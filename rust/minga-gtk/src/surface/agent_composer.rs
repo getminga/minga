@@ -11,11 +11,15 @@ use std::rc::Rc;
 use gtk::prelude::*;
 use gtk::{cairo, gdk, pango};
 use gtk4 as gtk;
+use minga_frontend_core::StructuredListChrome;
 use minga_model::design_tokens::{ColorRole, SpineState};
 use minga_model::pure::chat::Chat;
-use minga_wire::generated::enums::{AgentRemoteConnectionStatus, AgentWorkingFolderKind};
+use minga_wire::generated::enums::{
+    AgentRemoteConnectionStatus, AgentWorkingFolderKind, StructuredListSurface, StructuredListTone,
+};
 use minga_wire::generated::messages::{
-    ComposerHint, GuiAgentChatContinueTarget, GuiAgentChatWorkingFolder, ThinkingOption,
+    ComposerHint, GuiAgentChatContinueTarget, GuiAgentChatWorkingFolder, StructuredListRow,
+    ThinkingOption,
 };
 use minga_wire::hand::gui_theme::{GuiTheme, ThemeSlot};
 use minga_wire::hand::set_cursor_shape::CursorShape;
@@ -26,6 +30,7 @@ use minga_wire::outbound::{
 use super::agent::image_preview::{
     ImagePreviewPopover, PreviewContent, preview_anchor, preview_picture_size,
 };
+use super::task_review::build_xcode_path_breadcrumb;
 use super::{IntentSink, Presented};
 use crate::assets::{AssetCache, caption_for_label, format_details};
 use crate::editor::columns::checked_text;
@@ -550,6 +555,8 @@ enum ComposerIcon {
     Paperclip,
     Cpu,
     ChevronDown,
+    ChevronUp,
+    DiffPlusMinus,
     Ellipsis,
     ArrowUp,
     StopSquare,
@@ -648,6 +655,31 @@ fn draw_icon(cr: &cairo::Context, icon: ComposerIcon) {
             cr.move_to(4.0, 6.0);
             cr.line_to(8.0, 10.0);
             cr.line_to(12.0, 6.0);
+            let _ = cr.stroke();
+        }
+        ComposerIcon::ChevronUp => {
+            cr.set_line_width(1.8);
+            cr.move_to(4.0, 10.0);
+            cr.line_to(8.0, 6.0);
+            cr.line_to(12.0, 10.0);
+            let _ = cr.stroke();
+        }
+        ComposerIcon::DiffPlusMinus => {
+            cr.set_line_width(1.6);
+            // Plus at top-left
+            cr.move_to(3.0, 5.5);
+            cr.line_to(7.5, 5.5);
+            let _ = cr.stroke();
+            cr.move_to(5.25, 3.25);
+            cr.line_to(5.25, 7.75);
+            let _ = cr.stroke();
+            // Slash
+            cr.move_to(11.5, 3.5);
+            cr.line_to(4.5, 12.5);
+            let _ = cr.stroke();
+            // Minus at bottom-right
+            cr.move_to(8.5, 11.2);
+            cr.line_to(13.0, 11.2);
             let _ = cr.stroke();
         }
         ComposerIcon::Ellipsis => {
@@ -779,6 +811,15 @@ struct HoverSignature {
     context_detail: Option<Vec<u8>>,
 }
 
+#[derive(PartialEq, Eq)]
+struct ChangesSignature {
+    offer: u64,
+    current_id: u64,
+    status_label: Vec<u8>,
+    subtitle: Vec<u8>,
+    rows: Vec<StructuredListRow>,
+}
+
 struct SharedState {
     prompt_source: Option<Rc<ModelSource>>,
     pointer_remainder: ScrollRemainder,
@@ -797,6 +838,7 @@ struct SharedState {
     hover_signature: HoverSignature,
     working_folder_signature: Option<GuiAgentChatWorkingFolder>,
     hints_signature: (bool, u8, Vec<ComposerHint>),
+    changes_signature: Option<ChangesSignature>,
     hover_timer: Option<gtk::glib::SourceId>,
     asset_cache: Option<AssetCache>,
 }
@@ -826,6 +868,15 @@ pub struct AgentComposer {
     overflow_btn: gtk::MenuButton,
     overflow_popover_box: gtk::Box,
     overflow_popover: gtk::Popover,
+    changes_btn: gtk::MenuButton,
+    changes_label: gtk::Label,
+    changes_popover: gtk::Popover,
+    changes_header_count: gtk::Label,
+    changes_search: gtk::SearchEntry,
+    changes_list_box: gtk::Box,
+    changes_offer: Rc<Cell<u64>>,
+    changes_current_id: Rc<Cell<u64>>,
+    changes_rows: Rc<RefCell<Vec<StructuredListRow>>>,
     primary_btn: gtk::Button,
     primary_icon_box: gtk::Box,
     stop_btn: gtk::Button,
@@ -1062,6 +1113,192 @@ impl AgentComposer {
 
         let controls_spacer = gtk::Box::builder().hexpand(true).build();
 
+        // Session Changes control + anchored popover (`:edit_timeline` structured list, #6697).
+        let changes_content = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::SM as i32)
+            .valign(gtk::Align::Center)
+            .build();
+        changes_content.append(&build_icon(
+            ComposerIcon::DiffPlusMinus,
+            ICON_SIZE_PILL_CPU,
+            &["minga-model-pill-icon"],
+        ));
+        let changes_label = gtk::Label::builder()
+            .label("0 files")
+            .xalign(0.0)
+            .single_line_mode(true)
+            .ellipsize(pango::EllipsizeMode::End)
+            .css_classes(["minga-text-body"])
+            .build();
+        changes_content.append(&changes_label);
+        changes_content.append(&build_icon(
+            ComposerIcon::ChevronUp,
+            ICON_SIZE_CHEVRON,
+            &["minga-model-pill-chevron"],
+        ));
+
+        let changes_popover_root = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(0)
+            .build();
+        let changes_header_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::SM as i32)
+            .css_classes(["minga-composer-changes-popover-header"])
+            .build();
+        let changes_title = gtk::Label::builder()
+            .label("Changes")
+            .xalign(0.0)
+            .hexpand(true)
+            .single_line_mode(true)
+            .css_classes(["minga-text-emphasis", "minga-semibold"])
+            .build();
+        let changes_header_count = gtk::Label::builder()
+            .label("")
+            .single_line_mode(true)
+            .css_classes(["minga-text-small", "minga-muted"])
+            .build();
+        changes_header_row.append(&changes_title);
+        changes_header_row.append(&changes_header_count);
+
+        let changes_search = gtk::SearchEntry::builder()
+            .placeholder_text("Filter files\u{2026}")
+            .hexpand(true)
+            .css_classes(["minga-composer-changes-search", "minga-text-body"])
+            .build();
+
+        let changes_list_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(metrics::spacing::HAIRLINE as i32)
+            .css_classes(["minga-composer-changes-list"])
+            .build();
+        let changes_scroller = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vscrollbar_policy(gtk::PolicyType::Automatic)
+            .max_content_height(300)
+            .propagate_natural_height(true)
+            .hexpand(true)
+            .child(&changes_list_box)
+            .build();
+
+        let changes_footer = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::SM as i32)
+            .css_classes(["minga-composer-changes-footer"])
+            .build();
+        let footer_btn_content = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::SM as i32)
+            .hexpand(true)
+            .build();
+        footer_btn_content.append(
+            &gtk::Label::builder()
+                .label("All files")
+                .xalign(0.0)
+                .hexpand(true)
+                .css_classes(["minga-text-body", "minga-medium"])
+                .build(),
+        );
+        footer_btn_content.append(
+            &gtk::Label::builder()
+                .label("] F")
+                .css_classes(["minga-text-small", "monospace", "minga-muted"])
+                .build(),
+        );
+        let changes_footer_btn = gtk::Button::builder()
+            .child(&footer_btn_content)
+            .hexpand(true)
+            .can_focus(false)
+            .focus_on_click(false)
+            .tooltip_text("Search all Agent changed files (] F)")
+            .css_classes(["flat", "minga-composer-menu-item"])
+            .build();
+        changes_footer_btn.set_cursor_from_name(Some("pointer"));
+        changes_footer_btn.update_property(&[gtk::accessible::Property::Label(
+            "Search all Agent changed files",
+        )]);
+        changes_footer.append(&changes_footer_btn);
+
+        changes_popover_root.append(&changes_header_row);
+        changes_popover_root.append(&changes_search);
+        changes_popover_root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        changes_popover_root.append(&changes_scroller);
+        changes_popover_root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        changes_popover_root.append(&changes_footer);
+
+        let changes_popover = gtk::Popover::builder()
+            .child(&changes_popover_root)
+            .has_arrow(false)
+            .position(gtk::PositionType::Top)
+            .autohide(true)
+            .css_classes(["minga-model-hover-card", "minga-chat-changes-popover-card"])
+            .build();
+        let changes_btn = gtk::MenuButton::builder()
+            .child(&changes_content)
+            .popover(&changes_popover)
+            .visible(false)
+            .can_focus(false)
+            .focus_on_click(false)
+            .tooltip_text("Session file changes (] F to search all)")
+            .css_classes(["minga-composer-changes-btn"])
+            .build();
+        changes_btn.set_cursor_from_name(Some("pointer"));
+        changes_btn.update_property(&[gtk::accessible::Property::Label("Session changes")]);
+
+        let changes_offer = Rc::new(Cell::new(0u64));
+        let changes_current_id = Rc::new(Cell::new(0u64));
+        let changes_rows: Rc<RefCell<Vec<StructuredListRow>>> = Rc::new(RefCell::new(Vec::new()));
+
+        {
+            let sink = sink.clone();
+            let offer_cell = Rc::clone(&changes_offer);
+            let popover_weak = changes_popover.downgrade();
+            changes_footer_btn.connect_clicked(move |_| {
+                let offer = offer_cell.get();
+                if offer != 0 {
+                    if let Some(pop) = popover_weak.upgrade() {
+                        pop.popdown();
+                    }
+                    sink.action(GuiAction::SurfaceAction {
+                        surface_id: StructuredListSurface::EditTimeline.to_wire(),
+                        offer,
+                        action_id: b"browse_files".to_vec(),
+                        row_id: 0,
+                    });
+                }
+            });
+        }
+        {
+            let sink = sink.clone();
+            let offer_cell = Rc::clone(&changes_offer);
+            let current_cell = Rc::clone(&changes_current_id);
+            let rows_ref = Rc::clone(&changes_rows);
+            let list_box = changes_list_box.clone();
+            let popover_weak = changes_popover.downgrade();
+            changes_search.connect_search_changed(move |entry| {
+                let query = entry.text();
+                rebuild_changes_rows(
+                    &list_box,
+                    &rows_ref.borrow(),
+                    offer_cell.get(),
+                    current_cell.get(),
+                    query.as_str(),
+                    &offer_cell,
+                    &popover_weak,
+                    &sink,
+                );
+            });
+        }
+        {
+            let search = changes_search.clone();
+            changes_popover.connect_closed(move |_| {
+                if !search.text().is_empty() {
+                    search.set_text("");
+                }
+            });
+        }
+
         // Primary Send / Queue / Continue button
         let primary_icon_box = gtk::Box::builder()
             .halign(gtk::Align::Center)
@@ -1096,6 +1333,7 @@ impl AgentComposer {
         controls_row.append(&model_pill_btn);
         controls_row.append(&overflow_btn);
         controls_row.append(&controls_spacer);
+        controls_row.append(&changes_btn);
         controls_row.append(&primary_btn);
         controls_row.append(&stop_btn);
 
@@ -1157,6 +1395,7 @@ impl AgentComposer {
             hover_signature: HoverSignature::default(),
             working_folder_signature: None,
             hints_signature: (false, 0, Vec::new()),
+            changes_signature: None,
             hover_timer: None,
             asset_cache: None,
         }));
@@ -1468,6 +1707,15 @@ impl AgentComposer {
             overflow_btn,
             overflow_popover_box,
             overflow_popover,
+            changes_btn,
+            changes_label,
+            changes_popover,
+            changes_header_count,
+            changes_search,
+            changes_list_box,
+            changes_offer,
+            changes_current_id,
+            changes_rows,
             primary_btn,
             primary_icon_box,
             stop_btn,
@@ -1523,6 +1771,18 @@ impl AgentComposer {
     /// Handles a window-level key press against the preview popover (`Return` opens, `x` removes, `Escape` dismisses when focused; any key closes an unfocused hover popover without consuming it).
     pub fn handle_preview_key(&self, keyval: gdk::Key, mods: gdk::ModifierType) -> bool {
         self.preview_popover.handle_key(keyval, mods)
+    }
+
+    /// Routes window-level capture keys while the Session Changes popover is open so typing reaches its inline filter entry and `Escape` dismisses it cleanly without leaking to the BEAM.
+    pub fn handle_changes_popover_key(&self, keyval: gdk::Key) -> Option<gtk::glib::Propagation> {
+        if !self.changes_popover.is_visible() {
+            return None;
+        }
+        if keyval == gdk::Key::Escape {
+            self.changes_popover.popdown();
+            return Some(gtk::glib::Propagation::Stop);
+        }
+        Some(gtk::glib::Propagation::Proceed)
     }
 
     /// Maps a snapped composer grid cell to a wire [`TextPosition`] for `drop_files`, `drop_image_data`, or `Move`.
@@ -1672,12 +1932,17 @@ impl AgentComposer {
         });
         let (roles, editor_theme) = theme_from_model(model, &self.state.borrow().roles);
         let cursor_animation = model.chrome.cursor_animation().unwrap_or(true);
+        let edit_timeline = model
+            .chrome
+            .structured_list(StructuredListSurface::EditTimeline)
+            .filter(|list| list.visible());
         self.present_with_theme(
             chat,
             prompt_source,
             Some(roles),
             Some(editor_theme),
             cursor_animation,
+            edit_timeline,
         );
     }
 
@@ -1690,7 +1955,14 @@ impl AgentComposer {
         cursor_animation: bool,
     ) {
         let editor_theme = roles.as_ref().map(EditorTheme::from_roles);
-        self.present_with_theme(chat, prompt_source, roles, editor_theme, cursor_animation);
+        self.present_with_theme(
+            chat,
+            prompt_source,
+            roles,
+            editor_theme,
+            cursor_animation,
+            None,
+        );
     }
 
     fn present_with_theme(
@@ -1700,6 +1972,7 @@ impl AgentComposer {
         roles: Option<RoleColors>,
         editor_theme: Option<EditorTheme>,
         cursor_animation: bool,
+        edit_timeline: Option<&StructuredListChrome>,
     ) {
         let visible = is_composer_visible(chat);
         let badge_only = !visible && chat.visible && chat.working_folder.is_some();
@@ -1727,6 +2000,10 @@ impl AgentComposer {
             self.model_pill_btn.set_visible(false);
             self.overflow_btn.set_visible(false);
             self.controls_spacer.set_visible(false);
+            self.changes_popover.popdown();
+            self.changes_btn.set_visible(false);
+            self.changes_offer.set(0);
+            self.state.borrow_mut().changes_signature = None;
             self.primary_btn.set_visible(false);
             self.stop_btn.set_visible(false);
             self.pending_model_box.set_visible(false);
@@ -1910,6 +2187,9 @@ impl AgentComposer {
             self.rebuild_overflow_menu(&chat.thinking_options, &chat.thinking_level);
             self.state.borrow_mut().menu_signature = menu_sig;
         }
+
+        // Session Changes control + anchored popover (`:edit_timeline` structured list).
+        self.update_session_changes(edit_timeline);
 
         // Primary & Stop action buttons
         let primary = primary_button_state(chat);
@@ -2317,6 +2597,67 @@ impl AgentComposer {
         self.working_folder_btn.set_visible(true);
     }
 
+    fn update_session_changes(&self, timeline: Option<&StructuredListChrome>) {
+        let Some(list) = timeline.filter(|l| l.drawer.offer != 0 && !l.rows.is_empty()) else {
+            if self.changes_offer.get() != 0 || self.changes_btn.is_visible() {
+                self.changes_popover.popdown();
+                self.changes_btn.set_visible(false);
+                self.changes_offer.set(0);
+                self.changes_current_id.set(0);
+                self.changes_rows.borrow_mut().clear();
+                clear_box(&self.changes_list_box);
+                self.state.borrow_mut().changes_signature = None;
+            }
+            return;
+        };
+
+        let rows_vec: Vec<StructuredListRow> = list.rows.iter().map(|r| (**r).clone()).collect();
+        let sig = ChangesSignature {
+            offer: list.drawer.offer,
+            current_id: list.drawer.current_id,
+            status_label: list.drawer.status_label.clone(),
+            subtitle: list.drawer.subtitle.clone(),
+            rows: rows_vec.clone(),
+        };
+        if self.state.borrow().changes_signature.as_ref() == Some(&sig) {
+            return;
+        }
+        self.state.borrow_mut().changes_signature = Some(sig);
+
+        let full_label = if !list.drawer.status_label.is_empty() {
+            checked_text(&list.drawer.status_label).into_owned()
+        } else if !list.drawer.subtitle.is_empty() {
+            checked_text(&list.drawer.subtitle).into_owned()
+        } else if rows_vec.len() == 1 {
+            "1 file".to_string()
+        } else {
+            format!("{} files", rows_vec.len())
+        };
+
+        self.changes_label.set_label(&full_label);
+        self.changes_header_count.set_label(&full_label);
+        self.changes_btn
+            .update_property(&[gtk::accessible::Property::Description(&full_label)]);
+
+        self.changes_offer.set(list.drawer.offer);
+        self.changes_current_id.set(list.drawer.current_id);
+        *self.changes_rows.borrow_mut() = rows_vec.clone();
+
+        let query = self.changes_search.text();
+        let popover_weak = self.changes_popover.downgrade();
+        rebuild_changes_rows(
+            &self.changes_list_box,
+            &rows_vec,
+            list.drawer.offer,
+            list.drawer.current_id,
+            query.as_str(),
+            &self.changes_offer,
+            &popover_weak,
+            &self.sink,
+        );
+        self.changes_btn.set_visible(true);
+    }
+
     fn rebuild_model_hover_card(&self, chat: &Chat) {
         clear_box(&self.model_hover_box);
         let model = checked_text(&chat.model);
@@ -2532,6 +2873,131 @@ fn maybe_report_fit(state: &mut SharedState, sink: &IntentSink) {
 fn clear_box(container: &gtk::Box) {
     while let Some(child) = container.first_child() {
         container.remove(&child);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rebuild_changes_rows(
+    list_box: &gtk::Box,
+    rows: &[StructuredListRow],
+    offer: u64,
+    current_id: u64,
+    query: &str,
+    live_offer: &Rc<Cell<u64>>,
+    popover_weak: &gtk::glib::WeakRef<gtk::Popover>,
+    sink: &IntentSink,
+) {
+    clear_box(list_box);
+    let q = query.trim().to_lowercase();
+    let mut rendered = 0usize;
+
+    for row in rows {
+        let title = checked_text(&row.title).into_owned();
+        let subtitle = checked_text(&row.subtitle).into_owned();
+        let badge = checked_text(&row.badge).into_owned();
+        let meta = checked_text(&row.meta).into_owned();
+
+        if !q.is_empty()
+            && !title.to_lowercase().contains(&q)
+            && !badge.to_lowercase().contains(&q)
+            && !subtitle.to_lowercase().contains(&q)
+        {
+            continue;
+        }
+        rendered += 1;
+
+        let is_current = current_id != 0 && row.id == current_id;
+        let content = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::SM as i32)
+            .hexpand(true)
+            .valign(gtk::Align::Center)
+            .build();
+        content.append(&build_xcode_path_breadcrumb(&title, true));
+
+        if !meta.is_empty() {
+            let meta_lbl = gtk::Label::builder()
+                .label(&meta)
+                .single_line_mode(true)
+                .css_classes(["minga-text-small", "monospace", "minga-muted"])
+                .build();
+            content.append(&meta_lbl);
+        }
+
+        if !subtitle.is_empty() {
+            let pill_tone = match row.tone {
+                StructuredListTone::Accent => "minga-composer-changes-pill-accent",
+                StructuredListTone::Success => "minga-composer-changes-pill-success",
+                StructuredListTone::Error => "minga-composer-changes-pill-error",
+                StructuredListTone::Warning => "minga-composer-changes-pill-warning",
+                _ => "minga-composer-changes-pill-muted",
+            };
+            let pill = gtk::Label::builder()
+                .label(&subtitle)
+                .single_line_mode(true)
+                .css_classes(["minga-composer-changes-pill", pill_tone])
+                .build();
+            content.append(&pill);
+        }
+
+        let mut classes = vec!["flat", "minga-composer-changes-row"];
+        if is_current {
+            classes.push("minga-composer-changes-row-current");
+        }
+        let btn = gtk::Button::builder()
+            .child(&content)
+            .hexpand(true)
+            .can_focus(false)
+            .focus_on_click(false)
+            .tooltip_text(if badge.is_empty() { &title } else { &badge })
+            .css_classes(classes)
+            .build();
+        btn.set_cursor_from_name(Some("pointer"));
+        let verb = if row.tone == StructuredListTone::Accent {
+            "Review"
+        } else {
+            "Open"
+        };
+        let full_path = if badge.is_empty() { &title } else { &badge };
+        let a11y = if subtitle.is_empty() {
+            format!("{verb} {full_path}")
+        } else {
+            format!("{verb} {full_path}, {subtitle}")
+        };
+        btn.update_property(&[gtk::accessible::Property::Label(&a11y)]);
+        if is_current {
+            btn.update_state(&[gtk::accessible::State::Selected(Some(true))]);
+        }
+
+        let row_id = row.id;
+        let sink = sink.clone();
+        let live_offer = Rc::clone(live_offer);
+        let popover_weak = popover_weak.clone();
+        btn.connect_clicked(move |_| {
+            if live_offer.get() == offer && offer != 0 {
+                if let Some(pop) = popover_weak.upgrade() {
+                    pop.popdown();
+                }
+                sink.action(GuiAction::SurfaceAction {
+                    surface_id: StructuredListSurface::EditTimeline.to_wire(),
+                    offer,
+                    action_id: b"review_file".to_vec(),
+                    row_id,
+                });
+            }
+        });
+        list_box.append(&btn);
+    }
+
+    if rendered == 0 {
+        let empty = gtk::Label::builder()
+            .label("No matching files")
+            .halign(gtk::Align::Center)
+            .margin_top(metrics::spacing::MD as i32)
+            .margin_bottom(metrics::spacing::MD as i32)
+            .css_classes(["minga-text-body", "minga-muted"])
+            .build();
+        list_box.append(&empty);
     }
 }
 

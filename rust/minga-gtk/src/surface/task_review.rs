@@ -258,6 +258,7 @@ pub struct ReviewSummaryData {
     pub state: Option<SpineState>,
     pub title: String,
     pub celebration_word: Option<String>,
+    pub stop_field: Option<(u32, usize, String)>,
     pub meta_summary: String,
     pub added_text: Option<String>,
     pub removed_text: Option<String>,
@@ -297,6 +298,17 @@ impl ReviewSummaryData {
             .map(|f| checked_text(&f.text).trim().to_string());
 
         let fields = summary_node.map(|s| s.fields.as_slice()).unwrap_or(&[]);
+        let stop_field = summary_node.and_then(|s| {
+            s.fields.iter().enumerate().find_map(|(idx, f)| {
+                if f.role == TaskReviewFieldRole::Current {
+                    let text = checked_text(&f.text).trim().to_string();
+                    if text.starts_with("Stop ") {
+                        return Some((s.line, idx, text));
+                    }
+                }
+                None
+            })
+        });
         let added_text = fields
             .iter()
             .find(|f| f.role == TaskReviewFieldRole::Addition)
@@ -325,7 +337,9 @@ impl ReviewSummaryData {
             } else if let Some(rej) = Self::parse_rejected_count(&text) {
                 rejected = rej;
             } else if meta_head.is_empty() {
-                meta_head = text;
+                meta_head = text
+                    .trim_matches(|c: char| c == '·' || c.is_whitespace())
+                    .to_string();
             }
         }
 
@@ -344,6 +358,7 @@ impl ReviewSummaryData {
             state,
             title,
             celebration_word,
+            stop_field,
             meta_summary: meta_head,
             added_text,
             removed_text,
@@ -390,16 +405,43 @@ impl ReviewSummaryData {
     }
 }
 
+struct TourHunkSection<'a> {
+    header: &'a BodyRow<'a>,
+    diff_rows: Vec<&'a BodyRow<'a>>,
+}
+
 enum BodySegment<'a> {
     Row(&'a BodyRow<'a>),
     DiffBlock(&'a [BodyRow<'a>]),
+    TourDiffBlock(Vec<TourHunkSection<'a>>),
+}
+
+fn is_tour_hunk_change(node: &TaskReviewNode) -> bool {
+    node.kind == TaskReviewNodeKind::Change
+        && node
+            .fields
+            .iter()
+            .any(|f| f.role == TaskReviewFieldRole::Hunk)
 }
 
 fn group_body_rows<'a>(rows: &'a [BodyRow<'a>]) -> Vec<BodySegment<'a>> {
     let mut out = Vec::new();
     let mut idx = 0usize;
     while idx < rows.len() {
-        if rows[idx].node.kind == TaskReviewNodeKind::Diff {
+        if is_tour_hunk_change(rows[idx].node) {
+            let mut sections: Vec<TourHunkSection<'a>> = Vec::new();
+            while idx < rows.len() && is_tour_hunk_change(rows[idx].node) {
+                let header = &rows[idx];
+                idx += 1;
+                let mut diff_rows = Vec::new();
+                while idx < rows.len() && rows[idx].node.kind == TaskReviewNodeKind::Diff {
+                    diff_rows.push(&rows[idx]);
+                    idx += 1;
+                }
+                sections.push(TourHunkSection { header, diff_rows });
+            }
+            out.push(BodySegment::TourDiffBlock(sections));
+        } else if rows[idx].node.kind == TaskReviewNodeKind::Diff {
             let start = idx;
             while idx < rows.len() && rows[idx].node.kind == TaskReviewNodeKind::Diff {
                 idx += 1;
@@ -465,15 +507,26 @@ fn find_action(key: &str, action_rows: &[&TaskReviewNode]) -> Option<ActionMatch
 }
 
 fn resolve_decision_actions(action_rows: &[&TaskReviewNode]) -> Vec<DecisionPillItem> {
-    const SPECS: [(&str, &str); 4] = [
-        ("y", "Keep"),
-        ("n", "Reject"),
-        ("=", "Diff"),
-        ("Y", "Keep all"),
-    ];
-    let items: Vec<DecisionPillItem> = SPECS
-        .iter()
-        .map(|&(key, fallback_label)| DecisionPillItem {
+    let is_tour = find_action("] F", action_rows).is_some();
+    let specs: Vec<(&'static str, &'static str)> = if is_tour {
+        let mut list = vec![("y", "Keep"), ("n", "Reject")];
+        if find_action("s", action_rows).is_some() {
+            list.push(("s", "Skip"));
+        }
+        list.push(("Y", "Keep all"));
+        list.push(("] F", "Files"));
+        list
+    } else {
+        vec![
+            ("y", "Keep"),
+            ("n", "Reject"),
+            ("=", "Diff"),
+            ("Y", "Keep all"),
+        ]
+    };
+    let items: Vec<DecisionPillItem> = specs
+        .into_iter()
+        .map(|(key, fallback_label)| DecisionPillItem {
             key,
             fallback_label,
             matched: find_action(key, action_rows),
@@ -1584,7 +1637,8 @@ impl TaskReviewSurface {
         self.header_box.append(&rail);
 
         if show_summary_card && let Some(data) = summary_data {
-            self.header_box.append(&build_summary_card(data, roles));
+            self.header_box
+                .append(&build_summary_card(review, data, roles, &self.sink));
         }
 
         if show_pill_bar {
@@ -1743,6 +1797,20 @@ impl TaskReviewSurface {
             });
             menu_box.append(&btn);
         };
+
+        add_cmd_item(
+            "All changed files (] F)",
+            "timeline_browse_files",
+            true,
+            false,
+        );
+        add_cmd_item("Toggle inline diff (=)", "task_review_diff", true, false);
+
+        let sep_tour = gtk::Separator::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .css_classes(["minga-review-overflow-sep"])
+            .build();
+        menu_box.append(&sep_tour);
 
         add_cmd_item("Expand all files", "task_review_expand_all", true, false);
         add_cmd_item(
@@ -2009,6 +2077,19 @@ impl TaskReviewSurface {
 
         for segment in group_body_rows(body_rows) {
             match segment {
+                BodySegment::TourDiffBlock(sections) => {
+                    let block = self.build_tour_diff_box(
+                        review,
+                        &sections,
+                        focused,
+                        selected_line,
+                        cursor_viewport_row,
+                        source,
+                        window,
+                        roles,
+                    );
+                    self.body_box.append(&block);
+                }
                 BodySegment::DiffBlock(diff_rows) => {
                     let block = self.build_inline_diff_box(
                         diff_rows,
@@ -2073,6 +2154,223 @@ impl TaskReviewSurface {
                 }
             }
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_tour_diff_box(
+        &self,
+        review: &GuiTaskReview,
+        sections: &[TourHunkSection<'_>],
+        focused: bool,
+        selected_line: Option<u32>,
+        cursor_viewport_row: Option<usize>,
+        source: Option<&ModelSource>,
+        window: Option<&Window>,
+        roles: &RoleColors,
+    ) -> gtk::Box {
+        let frame = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(0)
+            .hexpand(true)
+            .css_classes(["minga-review-diff-box", "minga-review-tour-diff-box"])
+            .build();
+        frame.set_overflow(gtk::Overflow::Hidden);
+
+        for (index, section) in sections.iter().enumerate() {
+            if index > 0 {
+                let sep = gtk::Box::builder()
+                    .hexpand(true)
+                    .css_classes(["minga-review-tour-hunk-sep"])
+                    .build();
+                frame.append(&sep);
+            }
+            frame.append(&self.build_tour_hunk_header(
+                review,
+                section.header,
+                selected_line,
+                focused,
+                cursor_viewport_row,
+                source,
+                window,
+                roles,
+            ));
+
+            if !section.diff_rows.is_empty() {
+                let scroller = gtk::ScrolledWindow::builder()
+                    .hscrollbar_policy(gtk::PolicyType::Automatic)
+                    .vscrollbar_policy(gtk::PolicyType::Never)
+                    .propagate_natural_height(true)
+                    .hexpand(true)
+                    .build();
+
+                let inner = gtk::Box::builder()
+                    .orientation(gtk::Orientation::Vertical)
+                    .spacing(0)
+                    .hexpand(true)
+                    .build();
+
+                for diff_row in &section.diff_rows {
+                    inner.append(&self.build_diff_line_row(
+                        diff_row,
+                        focused,
+                        selected_line,
+                        cursor_viewport_row,
+                        source,
+                        window,
+                        roles,
+                    ));
+                }
+
+                scroller.set_child(Some(&inner));
+                frame.append(&scroller);
+            }
+        }
+
+        frame
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_tour_hunk_header(
+        &self,
+        review: &GuiTaskReview,
+        body_row: &BodyRow<'_>,
+        selected_line: Option<u32>,
+        focused: bool,
+        cursor_viewport_row: Option<usize>,
+        source: Option<&ModelSource>,
+        window: Option<&Window>,
+        roles: &RoleColors,
+    ) -> gtk::Button {
+        let node = body_row.node;
+        let selected = selected_line == Some(node.line);
+        let action_idx = node.fields.iter().position(|f| f.action != 0).unwrap_or(0);
+
+        let content = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::SM as i32)
+            .hexpand(true)
+            .valign(gtk::Align::Center)
+            .build();
+
+        let dot: gtk::Widget = if selected {
+            build_pending_dot().upcast()
+        } else {
+            gtk::Box::builder()
+                .width_request(metrics::pane_header::MODIFIED_DOT_SIZE_PX as i32)
+                .height_request(metrics::pane_header::MODIFIED_DOT_SIZE_PX as i32)
+                .valign(gtk::Align::Center)
+                .css_classes(["minga-review-hunk-dot-muted"])
+                .build()
+                .upcast()
+        };
+        content.append(&dot);
+
+        let hl_ctx = HighlightContext {
+            body_row,
+            focused,
+            selected_line,
+            cursor_viewport_row,
+            source,
+            window,
+            roles,
+        };
+
+        if let Some(hunk_field) = node
+            .fields
+            .iter()
+            .find(|f| f.role == TaskReviewFieldRole::Hunk)
+        {
+            let text = checked_text(&hunk_field.text);
+            let mut classes = vec!["minga-text-small", "monospace"];
+            if selected {
+                classes.push("minga-semibold");
+                classes.push("minga-review-tour-hunk-title-selected");
+            } else {
+                classes.push("minga-medium");
+                classes.push("minga-muted");
+            }
+            let lbl = gtk::Label::builder()
+                .label(text.as_ref())
+                .xalign(0.0)
+                .single_line_mode(true)
+                .css_classes(classes)
+                .build();
+            if let Some(attrs) = build_field_highlights(hunk_field, text.as_ref(), 0, &hl_ctx) {
+                lbl.set_attributes(Some(&attrs));
+            }
+            content.append(&lbl);
+        }
+
+        if let Some(meta_field) = node.fields.iter().find(|f| {
+            matches!(
+                f.role,
+                TaskReviewFieldRole::Meta | TaskReviewFieldRole::Current
+            )
+        }) {
+            let text = checked_text(&meta_field.text);
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                let lbl = gtk::Label::builder()
+                    .label(trimmed)
+                    .xalign(0.0)
+                    .single_line_mode(true)
+                    .ellipsize(pango::EllipsizeMode::End)
+                    .css_classes(["minga-text-small", "minga-muted"])
+                    .build();
+                content.append(&lbl);
+            }
+        }
+
+        let spacer = gtk::Box::builder().hexpand(true).build();
+        content.append(&spacer);
+
+        if selected {
+            let badge = gtk::Label::builder()
+                .label("current")
+                .single_line_mode(true)
+                .css_classes([
+                    "minga-text-small",
+                    "minga-medium",
+                    "minga-review-current-badge",
+                ])
+                .build();
+            content.append(&badge);
+        }
+
+        let mut classes = vec!["flat", "minga-review-tour-hunk"];
+        if selected {
+            classes.push("minga-review-tour-hunk-selected");
+        }
+        let btn = gtk::Button::builder()
+            .child(&content)
+            .hexpand(true)
+            .can_focus(false)
+            .focus_on_click(false)
+            .css_classes(classes)
+            .build();
+        btn.set_cursor_from_name(Some("pointer"));
+        if selected {
+            btn.update_state(&[gtk::accessible::State::Selected(Some(true))]);
+        }
+
+        let sink = self.sink.clone();
+        let window_id = review.window_id;
+        let generation = review.generation;
+        let offer = review.offer;
+        let line = node.line;
+        let field_index = u16::try_from(action_idx).unwrap_or(u16::MAX);
+        btn.connect_clicked(move |_| {
+            sink.action(GuiAction::TaskReviewAction {
+                window_id,
+                generation,
+                command: TaskReviewCommand::Press {
+                    offer,
+                    line,
+                    field_index,
+                },
+            });
+        });
+        btn
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2218,13 +2516,16 @@ impl TaskReviewSurface {
         roles: &RoleColors,
     ) -> gtk::Box {
         let node = body_row.node;
-        let is_selected_file =
-            node.kind == TaskReviewNodeKind::File && selected_file_id == Some(node.id.as_slice());
+        // Parent file headers must never share the child's selection fill when a change is selected (#6695).
+        let is_selected_file = node.kind == TaskReviewNodeKind::File
+            && selected_line.is_none()
+            && selected_file_id == Some(node.id.as_slice());
         let is_selected_change =
             node.kind == TaskReviewNodeKind::Change && selected_line == Some(node.line);
         let is_selected_empty = node.kind == TaskReviewNodeKind::EmptyAction
             && cursor_viewport_row == Some(body_row.viewport_row);
-        let is_settled_file = node.kind == TaskReviewNodeKind::File && !is_expandable(node);
+        let is_settled_file =
+            node.kind == TaskReviewNodeKind::File && is_settled_file_node(review, node);
 
         let mut row_classes = vec!["minga-review-row"];
         if is_selected_file || is_selected_change || is_selected_empty {
@@ -2628,6 +2929,10 @@ impl TaskReviewSurface {
             };
             return build_state_mark(state, MARK_SIZE_PX).upcast();
         }
+        if node.kind == TaskReviewNodeKind::File && field.role == TaskReviewFieldRole::File {
+            let path = checked_text(&field.text);
+            return build_xcode_path_breadcrumb(path.as_ref(), !settled_file).upcast();
+        }
         self.build_plain_field_label(node, field, settled_file, hl)
             .upcast()
     }
@@ -2749,7 +3054,116 @@ impl TaskReviewSurface {
     }
 }
 
-fn build_summary_card(data: &ReviewSummaryData, roles: &RoleColors) -> gtk::Box {
+fn is_settled_file_node(review: &GuiTaskReview, node: &TaskReviewNode) -> bool {
+    if let Some(parent) = review.nodes.iter().find(|n| n.id == node.parent_id)
+        && parent.kind == TaskReviewNodeKind::Section
+    {
+        let section_text = parent
+            .fields
+            .iter()
+            .find(|f| f.role == TaskReviewFieldRole::Section)
+            .map(|f| checked_text(&f.text))
+            .unwrap_or_default();
+        if section_text.starts_with("Kept")
+            || section_text.starts_with("Rejected")
+            || section_text.starts_with("History unavailable")
+        {
+            return true;
+        }
+    }
+    node.fields
+        .iter()
+        .any(|f| is_settled_status_text(&checked_text(&f.text)))
+}
+
+/// Xcode-style path-then-file breadcrumb (`seg › … › bold leaf`) so the filename always follows its path.
+pub(crate) fn build_xcode_path_breadcrumb(path: &str, emphasized: bool) -> gtk::Box {
+    let row = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(metrics::pane_header::BREADCRUMB_GAP_PX as i32)
+        .valign(gtk::Align::Center)
+        .hexpand(true)
+        .css_classes(["minga-xcode-crumb"])
+        .build();
+    row.update_property(&[gtk::accessible::Property::Label(path)]);
+
+    let (folders, leaf) = split_breadcrumb_path(path);
+    if !folders.is_empty() {
+        let dir_text = if folders.len() > 3 {
+            format!(
+                "{} › … › {}",
+                folders.first().map(String::as_str).unwrap_or(""),
+                folders.last().map(String::as_str).unwrap_or("")
+            )
+        } else {
+            folders.join(" › ")
+        };
+        let dir_lbl = gtk::Label::builder()
+            .label(format!("{dir_text} ›"))
+            .xalign(0.0)
+            .single_line_mode(true)
+            .ellipsize(pango::EllipsizeMode::Start)
+            .css_classes(["minga-text-small", "minga-muted", "minga-xcode-crumb-dir"])
+            .build();
+        row.append(&dir_lbl);
+    }
+
+    let mut leaf_classes = vec!["minga-text-emphasis", "minga-xcode-crumb-leaf"];
+    if emphasized {
+        leaf_classes.push("minga-semibold");
+        leaf_classes.push("minga-review-fg");
+    } else {
+        leaf_classes.push("minga-muted");
+    }
+    let leaf_lbl = gtk::Label::builder()
+        .label(&leaf)
+        .xalign(0.0)
+        .single_line_mode(true)
+        .ellipsize(pango::EllipsizeMode::Middle)
+        .css_classes(leaf_classes)
+        .build();
+    row.append(&leaf_lbl);
+    row
+}
+
+pub(crate) fn split_breadcrumb_path(path: &str) -> (Vec<String>, String) {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return (Vec::new(), String::new());
+    }
+    if let Some((worktree, rest)) = trimmed.split_once(':')
+        && !worktree.contains('/')
+    {
+        let mut parts: Vec<String> = rest
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        if let Some(leaf) = parts.pop() {
+            let mut folders = Vec::with_capacity(parts.len() + 1);
+            folders.push(worktree.to_string());
+            folders.extend(parts);
+            return (folders, leaf);
+        }
+    }
+    let mut parts: Vec<String> = trimmed
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    if let Some(leaf) = parts.pop() {
+        (parts, leaf)
+    } else {
+        (Vec::new(), trimmed.to_string())
+    }
+}
+
+fn build_summary_card(
+    review: &GuiTaskReview,
+    data: &ReviewSummaryData,
+    roles: &RoleColors,
+    sink: &IntentSink,
+) -> gtk::Box {
     let card = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(metrics::spacing::SM as i32)
@@ -2762,7 +3176,46 @@ fn build_summary_card(data: &ReviewSummaryData, roles: &RoleColors) -> gtk::Box 
         .spacing(metrics::spacing::XS as i32)
         .hexpand(true)
         .build();
-    kicker_row.append(&build_kicker(data));
+    if let Some((line, field_idx, label)) = data.stop_field.as_ref()
+        && !data.all_settled()
+    {
+        let stop_lbl = gtk::Label::builder()
+            .label(format!("{label} ▾"))
+            .single_line_mode(true)
+            .css_classes(["minga-text-small", "minga-semibold", "minga-review-fg"])
+            .build();
+        let stop_btn = gtk::Button::builder()
+            .child(&stop_lbl)
+            .can_focus(false)
+            .focus_on_click(false)
+            .tooltip_text("Browse all changed files (] F)")
+            .css_classes(["flat", "minga-review-stop-pill"])
+            .build();
+        stop_btn.set_cursor_from_name(Some("pointer"));
+        stop_btn.update_property(&[gtk::accessible::Property::Label(&format!(
+            "{label}, browse all changed files"
+        ))]);
+        let sink = sink.clone();
+        let window_id = review.window_id;
+        let generation = review.generation;
+        let offer = review.offer;
+        let line = *line;
+        let field_index = u16::try_from(*field_idx).unwrap_or(u16::MAX);
+        stop_btn.connect_clicked(move |_| {
+            sink.action(GuiAction::TaskReviewAction {
+                window_id,
+                generation,
+                command: TaskReviewCommand::Press {
+                    offer,
+                    line,
+                    field_index,
+                },
+            });
+        });
+        kicker_row.append(&stop_btn);
+    } else {
+        kicker_row.append(&build_kicker(data));
+    }
     let k_spacer = gtk::Box::builder().hexpand(true).build();
     kicker_row.append(&k_spacer);
     if !data.meta_summary.is_empty() {
@@ -4147,5 +4600,241 @@ mod tests {
             Some(&win),
             Some(&window_from_neutral(&next_epoch))
         ));
+    }
+
+    #[test]
+    fn guided_review_tour_groups_hunks_parses_stop_and_splits_xcode_breadcrumbs() {
+        assert_eq!(
+            split_breadcrumb_path("lib/minga_editor/agent/task_review.ex"),
+            (
+                vec![
+                    "lib".to_string(),
+                    "minga_editor".to_string(),
+                    "agent".to_string()
+                ],
+                "task_review.ex".to_string()
+            )
+        );
+        assert_eq!(
+            split_breadcrumb_path("feat-tour:lib/foo.ex"),
+            (
+                vec!["feat-tour".to_string(), "lib".to_string()],
+                "foo.ex".to_string()
+            )
+        );
+
+        let summary_node = TaskReviewNode {
+            id: b"summary".to_vec(),
+            parent_id: b"task".to_vec(),
+            kind: TaskReviewNodeKind::Summary,
+            line: CHROME_FIRST + 3,
+            flags: 0,
+            fields: vec![
+                TaskReviewField {
+                    role: TaskReviewFieldRole::Current,
+                    state: 0,
+                    action: ACTION_COMMAND,
+                    first_byte: 0,
+                    last_byte: 11,
+                    text: b"Stop 1 of 3".to_vec(),
+                },
+                TaskReviewField {
+                    role: TaskReviewFieldRole::Meta,
+                    state: 0,
+                    action: 0,
+                    first_byte: 11,
+                    last_byte: 22,
+                    text: " · 3 files".as_bytes().to_vec(),
+                },
+                TaskReviewField {
+                    role: TaskReviewFieldRole::Meta,
+                    state: 0,
+                    action: 0,
+                    first_byte: 22,
+                    last_byte: 44,
+                    text: " · 1 of 4 changes kept".as_bytes().to_vec(),
+                },
+            ],
+        };
+        let summary = ReviewSummaryData::from_nodes(None, Some(&summary_node)).unwrap();
+        assert_eq!(
+            summary.stop_field,
+            Some((CHROME_FIRST + 3, 0, "Stop 1 of 3".to_string()))
+        );
+        assert_eq!(summary.meta_summary, "3 files");
+        assert_eq!((summary.kept, summary.total), (1, 4));
+
+        let actions_node = TaskReviewNode {
+            id: b"actions".to_vec(),
+            parent_id: b"header".to_vec(),
+            kind: TaskReviewNodeKind::Actions,
+            line: CHROME_FIRST + 1,
+            flags: 0,
+            fields: vec![
+                TaskReviewField {
+                    role: TaskReviewFieldRole::KeepKey,
+                    state: 0,
+                    action: ACTION_REQUIRES_SELECTION,
+                    first_byte: 0,
+                    last_byte: 1,
+                    text: b"y".to_vec(),
+                },
+                TaskReviewField {
+                    role: TaskReviewFieldRole::PrimaryAction,
+                    state: 0,
+                    action: ACTION_REQUIRES_SELECTION,
+                    first_byte: 1,
+                    last_byte: 6,
+                    text: b" Keep".to_vec(),
+                },
+                TaskReviewField {
+                    role: TaskReviewFieldRole::RejectKey,
+                    state: 0,
+                    action: ACTION_REQUIRES_SELECTION,
+                    first_byte: 6,
+                    last_byte: 7,
+                    text: b"n".to_vec(),
+                },
+                TaskReviewField {
+                    role: TaskReviewFieldRole::PrimaryAction,
+                    state: 0,
+                    action: ACTION_REQUIRES_SELECTION,
+                    first_byte: 7,
+                    last_byte: 14,
+                    text: b" Reject".to_vec(),
+                },
+                TaskReviewField {
+                    role: TaskReviewFieldRole::Key,
+                    state: 0,
+                    action: ACTION_COMMAND,
+                    first_byte: 14,
+                    last_byte: 15,
+                    text: b"s".to_vec(),
+                },
+                TaskReviewField {
+                    role: TaskReviewFieldRole::Action,
+                    state: 0,
+                    action: ACTION_COMMAND,
+                    first_byte: 15,
+                    last_byte: 20,
+                    text: b" Skip".to_vec(),
+                },
+                TaskReviewField {
+                    role: TaskReviewFieldRole::Key,
+                    state: 0,
+                    action: ACTION_COMMAND,
+                    first_byte: 20,
+                    last_byte: 21,
+                    text: b"Y".to_vec(),
+                },
+                TaskReviewField {
+                    role: TaskReviewFieldRole::Action,
+                    state: 0,
+                    action: ACTION_COMMAND,
+                    first_byte: 21,
+                    last_byte: 30,
+                    text: b" Keep all".to_vec(),
+                },
+                TaskReviewField {
+                    role: TaskReviewFieldRole::Key,
+                    state: 0,
+                    action: ACTION_COMMAND,
+                    first_byte: 30,
+                    last_byte: 33,
+                    text: b"] F".to_vec(),
+                },
+                TaskReviewField {
+                    role: TaskReviewFieldRole::Action,
+                    state: 0,
+                    action: ACTION_COMMAND,
+                    first_byte: 33,
+                    last_byte: 39,
+                    text: b" Files".to_vec(),
+                },
+            ],
+        };
+        let pills = resolve_decision_actions(&[&actions_node]);
+        let keys: Vec<&str> = pills.iter().map(|p| p.key).collect();
+        assert_eq!(keys, vec!["y", "n", "s", "Y", "] F"]);
+
+        let file_node = TaskReviewNode {
+            id: b"file:a".to_vec(),
+            parent_id: b"unreviewed".to_vec(),
+            kind: TaskReviewNodeKind::File,
+            line: 0,
+            flags: 0,
+            fields: vec![],
+        };
+        let hunk1 = TaskReviewNode {
+            id: b"change:1".to_vec(),
+            parent_id: b"file:a".to_vec(),
+            kind: TaskReviewNodeKind::Change,
+            line: 1,
+            flags: 0,
+            fields: vec![TaskReviewField {
+                role: TaskReviewFieldRole::Hunk,
+                state: 0,
+                action: 1,
+                first_byte: 0,
+                last_byte: 16,
+                text: b"@@ -1,1 +1,1 @@".to_vec(),
+            }],
+        };
+        let diff1 = TaskReviewNode {
+            id: b"diff:1".to_vec(),
+            parent_id: b"change:1".to_vec(),
+            kind: TaskReviewNodeKind::Diff,
+            line: 2,
+            flags: 0,
+            fields: vec![],
+        };
+        let hunk2 = TaskReviewNode {
+            id: b"change:2".to_vec(),
+            parent_id: b"file:a".to_vec(),
+            kind: TaskReviewNodeKind::Change,
+            line: 3,
+            flags: 0,
+            fields: vec![TaskReviewField {
+                role: TaskReviewFieldRole::Hunk,
+                state: 0,
+                action: 1,
+                first_byte: 0,
+                last_byte: 18,
+                text: b"@@ -20,1 +20,1 @@".to_vec(),
+            }],
+        };
+        let rows = vec![
+            BodyRow {
+                node: &file_node,
+                logical_text: String::new(),
+                viewport_row: 0,
+            },
+            BodyRow {
+                node: &hunk1,
+                logical_text: String::new(),
+                viewport_row: 1,
+            },
+            BodyRow {
+                node: &diff1,
+                logical_text: String::new(),
+                viewport_row: 2,
+            },
+            BodyRow {
+                node: &hunk2,
+                logical_text: String::new(),
+                viewport_row: 3,
+            },
+        ];
+        let segments = group_body_rows(&rows);
+        assert_eq!(segments.len(), 2);
+        assert!(matches!(segments[0], BodySegment::Row(_)));
+        match &segments[1] {
+            BodySegment::TourDiffBlock(sections) => {
+                assert_eq!(sections.len(), 2);
+                assert_eq!(sections[0].diff_rows.len(), 1);
+                assert_eq!(sections[1].diff_rows.len(), 0);
+            }
+            _ => panic!("expected TourDiffBlock grouping consecutive hunks"),
+        }
     }
 }

@@ -953,6 +953,11 @@ impl AgentChatSurface {
             || self.queue.preview_popover().handle_key(keyval, mods)
     }
 
+    /// Routes window-level capture keys while the composer's Session Changes popover is open.
+    pub fn handle_changes_popover_key(&self, keyval: gdk::Key) -> Option<glib::Propagation> {
+        self.composer.handle_changes_popover_key(keyval)
+    }
+
     /// Clears transient drop/preview state on BEAM reconnect.
     pub fn reset_connection_state(&self) {
         self.drop_context.borrow_mut().reset_connection();

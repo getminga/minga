@@ -258,8 +258,13 @@ impl Shell {
         let mut extension_panels = None;
         let mut home_panel = None;
         let mut sidebar_panel = None;
-        let mut edit_timeline_panel = None;
+        let edit_timeline_panel = None;
         for kind in panels::KINDS {
+            // Session Changes (`:edit_timeline`) now live inside the Agent composer control rail + popover (#6697),
+            // never as a separate bottom footer strip above the modeline.
+            if kind == minga_gtk::surface::SurfaceKind::EditTimeline {
+                continue;
+            }
             let panel = Rc::new(panels::Panel::new(kind, sink.clone()));
             if kind == minga_gtk::surface::SurfaceKind::Extension {
                 extension_panels = Some(Rc::clone(&panel));
@@ -267,8 +272,6 @@ impl Shell {
                 home_panel = Some(Rc::clone(&panel));
             } else if kind == minga_gtk::surface::SurfaceKind::Sidebar {
                 sidebar_panel = Some(Rc::clone(&panel));
-            } else if kind == minga_gtk::surface::SurfaceKind::EditTimeline {
-                edit_timeline_panel = Some(Rc::clone(&panel));
             }
             surfaces.push(Box::new(panel));
         }
@@ -1291,6 +1294,14 @@ impl Shell {
                 && chat.handle_preview_key(keyval, state)
             {
                 return glib::Propagation::Stop;
+            }
+            if let Some(chat) = shell.agent_chat.as_ref().and_then(|s| s.as_chat())
+                && let Some(propagation) = chat.handle_changes_popover_key(keyval)
+            {
+                if propagation == glib::Propagation::Stop {
+                    shell.restore_primary_focus();
+                }
+                return propagation;
             }
             let ctx = shell.window_capture_context();
             let press = keys::WindowKeyPress {
