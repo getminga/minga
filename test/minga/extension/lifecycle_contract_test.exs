@@ -2145,6 +2145,50 @@ defmodule Minga.Extension.LifecycleContractTest do
     assert :ok = stop_extension(ctx, name, ctx.opts)
   end
 
+  test "a panel-only startup cannot succeed after losing its captured Publication owner", ctx do
+    name = unique_name(:panel_publication_owner_lost)
+    owner = start_supervised!({Publication, name: nil})
+    {:ok, host} = Publication.host(owner)
+    attempts = start_supervised!({Agent, fn -> 0 end})
+
+    entry =
+      register_module(
+        ctx,
+        name,
+        [attempts: attempts, runtime_test_pid: self(), panel_owner_name: name],
+        BlockedThenStarts
+      )
+
+    task = Task.async(fn -> start_extension(ctx, name, entry, publication_owner: host) end)
+    assert_receive {:blocked_child_start_mfa, child_start}
+    assert [%{panel: %{title: "Starting"}}] = PanelOffers.cards(panel_state(ctx, host))
+    assert Publication.sidebar_ids(host) == []
+    authority = instance_pid(ctx, name)
+
+    trace = :trace.session_create(__MODULE__, self(), [])
+    assert 1 = :trace.process(trace, owner, true, [:send])
+    assert 1 = :trace.process(trace, authority, true, [:send])
+    :ok = :sys.suspend(ctx.registry)
+
+    try do
+      send(child_start, :release_first_child_start)
+
+      assert_receive {:trace, publisher, :send, {:"$gen_call", _from, {:get_and_update, _}}, _}
+                     when publisher in [owner, authority]
+
+      ref = Process.monitor(owner)
+      Process.exit(owner, :kill)
+      assert_receive {:DOWN, ^ref, :process, ^owner, :killed}
+    after
+      :sys.resume(ctx.registry)
+      :trace.session_destroy(trace)
+    end
+
+    assert {:error, _reason} = Task.await(task, wait_timeout())
+    assert {:ok, %{pid: nil, status: :load_error}} = ExtRegistry.get(ctx.registry, name)
+    assert :inactive == CodeLease.source_status({:extension, name}, server: ctx.code_lease)
+  end
+
   test "a real blocked child start turns its disabled panel command into a fresh offer", ctx do
     name = unique_name(:panel_command_startup)
 

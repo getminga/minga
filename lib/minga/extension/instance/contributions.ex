@@ -30,15 +30,7 @@ defmodule Minga.Extension.Instance.Contributions do
 
   @doc "Finishes accepted setup and claims the result before the Instance replies to callers."
   @spec finish_setup(setup_sidebars(), CodeLease.startup() | nil, (-> result())) :: result()
-  def finish_setup({_activation, _publication, sidebars}, startup, project)
-      when map_size(sidebars) == 0 do
-    with :ok <- project.(),
-         :ok <- CodeLease.open_startup(startup) do
-      CodeLease.claim_startup(startup, :local)
-    end
-  end
-
-  def finish_setup({_activation, publication, sidebars}, startup, project) do
+  def finish_setup({_activation, %{host: _} = publication, sidebars}, startup, project) do
     case Publication.publish_sidebar_setup(publication, sidebars, startup, project) do
       :ok ->
         CodeLease.claim_startup(startup, :publication)
@@ -48,6 +40,14 @@ defmodule Minga.Extension.Instance.Contributions do
 
       {:error, _reason} = error ->
         error
+    end
+  end
+
+  def finish_setup({_activation, _editorless, sidebars}, startup, project)
+      when map_size(sidebars) == 0 do
+    with :ok <- project.(),
+         :ok <- CodeLease.open_startup(startup) do
+      CodeLease.claim_startup(startup, :local)
     end
   end
 
@@ -67,8 +67,12 @@ defmodule Minga.Extension.Instance.Contributions do
   @doc "Reserves startup readiness before the Registry or sidebar is exposed."
   @spec arm_runtime(Artifact.t(), setup_sidebars(), pid(), keyword()) ::
           {:ok, CodeLease.startup()} | {:error, term()}
-  def arm_runtime(artifact, {activation, publication, sidebars}, runtime, opts) do
-    finalizer = if map_size(sidebars) == 0, do: self(), else: publication.host.owner
+  def arm_runtime(artifact, {activation, publication, _sidebars}, runtime, opts) do
+    finalizer =
+      case publication do
+        %{host: %{owner: owner}} -> owner
+        _editorless -> self()
+      end
 
     CodeLease.arm_startup(artifact.source, activation, runtime,
       server: code_lease(opts),

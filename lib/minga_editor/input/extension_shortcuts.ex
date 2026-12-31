@@ -117,7 +117,7 @@ defmodule MingaEditor.Input.ExtensionShortcuts do
     end
   end
 
-  @doc "Ends any physical prefix when Help opens its own prefix."
+  @doc "Cancels the pending physical shortcut sequence."
   @spec clear_prefix(State.t()) :: State.t()
   def clear_prefix(state), do: put_prefix(state, nil)
 
@@ -195,7 +195,7 @@ defmodule MingaEditor.Input.ExtensionShortcuts do
     end
   end
 
-  @doc "Whether a native card owns the key instead of the selected stock sidebar."
+  @doc "Whether the key belongs to a native card, including a captured key whose focus has moved."
   @spec card_input?(State.t(), captured() | nil) :: boolean()
   def card_input?(_state, {:unbound_card, _}), do: true
   def card_input?(_state, %{scope: {kind, _}}) when kind in [:panel, :semantic_panel], do: true

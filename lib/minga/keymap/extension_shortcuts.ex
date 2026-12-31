@@ -10,7 +10,7 @@ defmodule Minga.Keymap.ExtensionShortcuts do
   @type scopes :: %{scope() => defaults()}
   @type error :: {:keybind_registration_failed, term(), String.t()}
 
-  @native_keys %{{9, 0} => "TAB", {13, 0} => "RET", {27, 0} => "ESC"}
+  @native_keys %{{9, 0} => "TAB", {9, 0x01} => "S-TAB", {13, 0} => "RET", {27, 0} => "ESC"}
 
   @doc "Whether a scope names one focusable extension contribution."
   defguard focused_scope?(scope)

@@ -147,6 +147,7 @@ defmodule MingaEditor.Input.Router do
   @spec claiming_handler(EditorState.t(), non_neg_integer(), non_neg_integer()) :: module() | nil
   def claiming_handler(%EditorState{} = state, codepoint, modifiers) do
     state = MingaEditor.Shell.Workflow.ensure_available(state)
+    shortcut = ExtensionShortcuts.capture_key(state, {codepoint, modifiers})
 
     %{overlay: handlers} =
       MingaEditor.Shell.Runtime.module(state.shell_runtime).input_handlers(state)
@@ -165,7 +166,7 @@ defmodule MingaEditor.Input.Router do
           MingaEditor.Shell.Runtime.module(state.shell_runtime).input_handlers(state)
 
         case find_claiming_handler(
-               key_surface_handlers(state, handlers),
+               key_surface_handlers(state, handlers, shortcut),
                state,
                codepoint,
                modifiers
@@ -456,7 +457,8 @@ defmodule MingaEditor.Input.Router do
             do: {:handled, NativeFocus.release(state, escape)},
             else: invoke_key_handler(handler, state, codepoint, modifiers)
       end,
-      :key
+      :key,
+      shortcut
     )
   end
 
@@ -478,9 +480,14 @@ defmodule MingaEditor.Input.Router do
            (MingaEditor.Input.dispatch_handler(), EditorState.t() ->
               MingaEditor.Input.Handler.result())
 
-  @spec dispatch_to_handlers(EditorState.t(), handler_invocation(), :key | :paste) ::
+  @spec dispatch_to_handlers(
+          EditorState.t(),
+          handler_invocation(),
+          :key | :paste,
+          ExtensionShortcuts.captured() | nil
+        ) ::
           EditorState.t()
-  defp dispatch_to_handlers(state, invoke, kind) do
+  defp dispatch_to_handlers(state, invoke, kind, shortcut \\ nil) do
     state = MingaEditor.Shell.Workflow.ensure_available(state)
 
     %{overlay: overlays} =
@@ -496,7 +503,9 @@ defmodule MingaEditor.Input.Router do
         %{surface: surface} =
           MingaEditor.Shell.Runtime.module(next.shell_runtime).input_handlers(next)
 
-        surface = if kind == :key, do: key_surface_handlers(next, surface), else: surface
+        surface =
+          if kind == :key, do: key_surface_handlers(next, surface, shortcut), else: surface
+
         {_result, next} = walk_handlers(surface, next, invoke)
         next
     end
@@ -550,12 +559,25 @@ defmodule MingaEditor.Input.Router do
       )
   end
 
-  @spec key_surface_handlers(EditorState.t(), [MingaEditor.Input.dispatch_handler()]) ::
+  @spec key_surface_handlers(
+          EditorState.t(),
+          [MingaEditor.Input.dispatch_handler()],
+          ExtensionShortcuts.captured() | nil
+        ) ::
           [MingaEditor.Input.dispatch_handler()]
-  defp key_surface_handlers(state, handlers) do
-    if document_replace_pending?(state) or vim_search_pending?(state),
-      do: [MingaEditor.Input.ModeFSM],
-      else: handlers
+  defp key_surface_handlers(state, handlers, shortcut) do
+    cond do
+      document_replace_pending?(state) or vim_search_pending?(state) ->
+        [MingaEditor.Input.ModeFSM]
+
+      ExtensionShortcuts.card_input?(state, shortcut) ->
+        # A drawer can stay open while the frontend moves keyboard focus to a card.
+        {card, rest} = Enum.split_with(handlers, &(handler_module(&1) == SidebarInput))
+        card ++ rest
+
+      true ->
+        handlers
+    end
   end
 
   @spec vim_search_pending?(EditorState.t()) :: boolean()

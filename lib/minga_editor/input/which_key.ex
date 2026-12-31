@@ -56,6 +56,7 @@ defmodule MingaEditor.Input.WhichKey do
 
   @key_escape 27
   @key_backspace 127
+  @leader_key {?\s, 0}
 
   @impl true
   @spec handle_key(state(), non_neg_integer(), non_neg_integer()) ::
@@ -362,11 +363,14 @@ defmodule MingaEditor.Input.WhichKey do
     scope = whichkey.extension_scope
 
     cond do
-      binding == :not_found or Minga.Editing.owns_next_key?(state) or
+      Minga.Editing.owns_next_key?(state) or
           Minga.Editing.binding_state(state) not in [:normal, :cua] ->
         {:passthrough, WhichKeyWorkflow.dismiss(state)}
 
-      not ExtensionShortcuts.current?(state, scope) ->
+      binding == :not_found and (whichkey.parents == [] or key == @leader_key) ->
+        {:passthrough, WhichKeyWorkflow.dismiss(state)}
+
+      binding == :not_found or not ExtensionShortcuts.current?(state, scope) ->
         {:handled, WhichKeyWorkflow.dismiss(state)}
 
       ExtensionShortcuts.same_scope?(captured, scope) ->

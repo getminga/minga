@@ -30,7 +30,13 @@ defmodule Minga.Keymap.Scope.UserOverrideTest do
           panel: :panel_action,
           semantic_panel: :panel_action
         ],
-        {key, reserved} <- [{"TAB", "TAB"}, {"r RET", "RET"}, {"g ESC", "ESC"}] do
+        {key, reserved} <- [
+          {"TAB", "TAB"},
+          {"S-TAB", "S-TAB"},
+          {"g S-TAB", "S-TAB"},
+          {"r RET", "RET"},
+          {"g ESC", "ESC"}
+        ] do
       mode = {{kind, "outline"}, :normal}
       reason = "#{reserved} is reserved for native focus and controls"
 

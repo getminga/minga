@@ -19,6 +19,7 @@ defmodule MingaEditor.Input.Interrupt do
   alias MingaEditor.Extension.Sidebar
   alias MingaEditor.Handlers.FileEventHandler
   alias MingaEditor.Input.CUA.TUISpaceLeader
+  alias MingaEditor.Input.ExtensionShortcuts
   alias MingaEditor.PickerUI
   alias MingaEditor.PromptUI
   alias MingaEditor.Session.State, as: SessionState
@@ -88,10 +89,10 @@ defmodule MingaEditor.Input.Interrupt do
   end
 
   def interrupt(%{shell_runtime: %{state: %{modal: {:picker, _}}}} = state),
-    do: PickerUI.cancel(state)
+    do: state |> ExtensionShortcuts.clear_prefix() |> PickerUI.cancel()
 
   def interrupt(%{shell_runtime: %{state: %{modal: {:onboarding, _}}}} = state) do
-    {state, []}
+    {ExtensionShortcuts.clear_prefix(state), []}
     |> maybe_clear_status()
     |> maybe_dismiss_modal()
     |> maybe_clear_whichkey()
@@ -110,7 +111,7 @@ defmodule MingaEditor.Input.Interrupt do
 
   @spec run_interrupt(EditorState.t()) :: EditorState.t()
   defp run_interrupt(state) do
-    {state, []}
+    {ExtensionShortcuts.clear_prefix(state), []}
     |> maybe_dismiss_modal()
     |> maybe_clear_whichkey()
     |> maybe_reset_focus_owners()

@@ -2805,6 +2805,85 @@ defmodule MingaEditor.Frontend.ManagerTest do
     end
 
     @tag :native_focus_return
+    test "a focused card dispatches its shortcut while the Tasks drawer stays open" do
+      {manager, port, ctx, origin} = start_native_focus_editor()
+      publish_card_pair(origin)
+      offer = write_card_frame(manager, ctx.editor, {7, 41, 0})["A"]
+      send_port_data(manager, port, <<0x0A, 7::32, 41::32>>)
+      await_card_ack(ctx, offer)
+
+      state =
+        Call.replace_state(ctx.editor, &MingaEditor.Shell.Traditional.TasksDrawerWorkflow.open/1)
+
+      assert MingaEditor.Shell.Traditional.TasksDrawerWorkflow.focused?(state)
+      native_focus_packet(manager, port, :card, :enter, offer)
+      card_key(manager, port, ?r, 1)
+
+      state = await_card_key(ctx, 1)
+      assert NativeFocus.focused?(state, :card, offer)
+      assert MingaEditor.Shell.Traditional.TasksDrawerWorkflow.focused?(state)
+      assert_receive {:card_action, "refresh", "A"}
+      refute_received {:card_action, _, _}
+    end
+
+    @tag :native_focus_return
+    test "Control-G cancels a focused card shortcut sequence before its suffix arrives" do
+      {manager, port, ctx, origin} = start_native_focus_editor()
+      publish_card_pair(origin)
+      offer = write_card_frame(manager, ctx.editor, {7, 41, 0})["A"]
+      send_port_data(manager, port, <<0x0A, 7::32, 41::32>>)
+      state = await_card_ack(ctx, offer)
+      keymap = state.interaction.keymap_server
+      scope = {{:panel, "status"}, :normal}
+      assert :ok = Active.bind(keymap, scope, "g x", :ordinary_refresh, "Refresh card")
+      native_focus_packet(manager, port, :card, :enter, offer)
+
+      card_key(manager, port, ?g, 1)
+      assert await_card_key(ctx, 1).interaction.extension_shortcut_prefix != nil
+      card_key(manager, port, ?g, 2, MingaEditor.Input.mod_ctrl())
+      assert await_card_key(ctx, 2).interaction.extension_shortcut_prefix == nil
+      card_key(manager, port, ?x, 3)
+      await_card_key(ctx, 3)
+      refute_received {:card_action, _, _}
+
+      card_key(manager, port, ?g, 4)
+      card_key(manager, port, ?x, 5)
+      await_card_key(ctx, 5)
+      assert_receive {:card_action, "refresh", "A"}
+    end
+
+    @tag :native_focus_return
+    test "an unmatched focused Help suffix cannot restart a root binding" do
+      {manager, port, ctx, origin} = start_native_focus_editor()
+      publish_card_pair(origin)
+      offer = write_card_frame(manager, ctx.editor, {7, 41, 0})["A"]
+      send_port_data(manager, port, <<0x0A, 7::32, 41::32>>)
+      state = await_card_ack(ctx, offer)
+      keymap = state.interaction.keymap_server
+      scope = {{:panel, "status"}, :normal}
+      assert :ok = Active.bind(keymap, scope, "g q", :ordinary_refresh, "Refresh card")
+      native_focus_packet(manager, port, :card, :enter, offer)
+      EditorCase.wait_until(ctx, &NativeFocus.focused?(&1, :card, offer))
+
+      card_key(manager, port, ?g, 1)
+      card_key(manager, port, ?r, 2)
+      await_card_key(ctx, 2)
+      refute_received {:card_action, _, _}
+
+      state = Call.replace_state(ctx.editor, &MingaEditor.Input.WhichKey.open/1)
+      assert state.shell_runtime.state.whichkey.extension_scope != nil
+      card_key(manager, port, ?g, 3)
+      assert await_card_key(ctx, 3).shell_runtime.state.whichkey.parents != []
+      card_key(manager, port, ?r, 4)
+      assert await_card_key(ctx, 4).shell_runtime.state.whichkey.node == nil
+      refute_received {:card_action, _, _}
+
+      card_key(manager, port, ?r, 5)
+      await_card_key(ctx, 5)
+      assert_receive {:card_action, "refresh", "A"}
+    end
+
+    @tag :native_focus_return
     test "native rail Escape restores document q and r even with a legacy-selected rail" do
       {manager, port, ctx, origin} = start_native_focus_editor()
       offer = publish_colliding_focus_surfaces(ctx.editor, origin, focus_rail?: true)
