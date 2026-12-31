@@ -1157,11 +1157,16 @@ RailLayout ==
 RailFileTreeFocused == Rail.fileTreeScope
 RailScope == IF RailFileTreeFocused THEN "file_tree" ELSE "editor"
 
-\* A ready completion claims its own keys (for example Tab), then passes other keys through. The browse-key example is j. In Normal, unmodified Space can start the leader; this fixture has a File Tree buffer in browse mode without a Space binding. Exclusive modal owners still claim the keys in this slice.
+\* Router walks exclusive overlays and claimed completion keys first, then WhichKey
+\* and surface handlers. Editing.owns_next_key? protects pending Normal input
+\* (Minga.Mode.Normal); unmodified Normal Space can instead enter the leader.
+\* The exact extension ID and shortcut prefix witness live in FocusedSidebarAdmission.
+RailDocumentSequence == pending # "none" \/ has_prefix
+
 RailKeyOwner(key) ==
     CASE focus_owner = "completion" /\ (key = "completion_key" \/ Fault = "rail_completion_owns_space") -> "completion"
       [] focus_owner \notin {"editor", "completion"} /\ Fault # "rail_bypasses_modal" -> focus_owner
-      [] leader_depth > 0 \/ (key = "space" /\ mode = "normal") -> "editor"
+      [] leader_depth > 0 \/ RailDocumentSequence \/ (key = "space" /\ mode = "normal") -> "editor"
       [] Rail.selected # "none" -> Rail.selected
       [] OTHER -> RailScope
 
@@ -1285,6 +1290,8 @@ RailNext ==
        /\ \/ RailSpaceOwner = "editor" /\ EnterLeader
           \/ RailEffectiveOwner = "editor" /\ (LeaderCompleteOrMiss \/ EscapeExitMode)
           \/ RailEffectiveOwner = "editor" /\ NormalEnterMode("insert")
+          \/ Rail.selected = "none" /\ (NormalStartPending("replace") \/ NormalStartPrefix)
+          \/ RailBrowseOwner = "editor" /\ (NormalCompletePending \/ NormalInvalidPendingKey \/ NormalCompletePrefix)
 
 RailConformance == (Init /\ RailInit) /\ [][RailNext]_AllVars
 
@@ -1295,8 +1302,10 @@ RailSelectionVisible ==
 
 RailInputPrecedence ==
     /\ (focus_owner \notin {"editor", "completion"} => RailEffectiveOwner = focus_owner /\ RailSpaceOwner = focus_owner /\ RailBrowseOwner = focus_owner)
-    /\ (focus_owner = "editor" /\ (leader_depth > 0 \/ Rail.selected = "none") => RailEffectiveOwner = "editor")
-    /\ (focus_owner = "editor" /\ leader_depth = 0 /\ Rail.selected # "none" => RailEffectiveOwner = RailLayout)
+    /\ (focus_owner = "editor" /\ (leader_depth > 0 \/ RailDocumentSequence \/ Rail.selected = "none")
+        => RailEffectiveOwner = "editor" /\ RailBrowseOwner = "editor")
+    /\ (focus_owner = "editor" /\ leader_depth = 0 /\ ~RailDocumentSequence /\ Rail.selected # "none"
+        => RailEffectiveOwner = RailLayout /\ RailBrowseOwner = RailLayout)
     /\ (focus_owner = "editor" /\ mode = "normal" => RailSpaceOwner = "editor")
 
 RailFileTreeScopeMatches ==

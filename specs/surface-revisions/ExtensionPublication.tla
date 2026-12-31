@@ -10,7 +10,7 @@ EXTENDS Naturals, Sequences, FiniteSets
  * Render, Discard: MingaEditor.Renderer, ExtensionPanelBuilder and PopoverCardBuilder. Look up the pinned rows/placement, or discard and request recapture. Cache identity includes the same publication/offer binding. Stable card IDs use the complete contribution identity.
  * Commit: PopoverCardEncoder, rust/minga-frontend-core Chrome's popover card staging, macOS PopoverCardCollectionState and GTK popover_card. Frontend.Manager and Manager.OutputHandler correlate accepted frame_applied and subsequent input in subscriber order. One frontend installs the complete frame; the shared frame protocol separately models ACK/transport/cache recovery.
  * QueueClick: macOS PopoverCardView and GTK popover_card emit surface 131 action intent from the committed card. Click history below represents what the user saw; it is never sent to or consulted by the resolver.
- * AdmitClick: MingaEditor.Handlers.GUIActionHandler resolves the Editor's exact (surface, offer) mapping; the publication owner checks live activation, visibility and target; CallbackInvoker and CodeLease acquire the source lease before invocation.
+ * AdmitClick: GuiActionHandler routes surface 131 to PanelOffers.displayed_action/dispatch_target; Publication checks live activation, visibility and target; CallbackInvoker and CodeLease acquire the source lease before invocation.
  * StartJob, FinishJob, DeliverResult: MingaEditor.EffectScheduler and CallbackInvoker. The effect result records the job's original binding and generation at completion, independently of its eventual delivery.
  * LoseOwner, StartOwner: MingaEditor.GenerationSupervisor and ExtensionSurfaces. Teardown invalidates the table, Editor offers and workers together. The frontend and its already-queued input may survive. Start empty under a fresh epoch and reactivate through trusted source lifetime.
  * ClickSibling: the same commit, click and admission path witnessed in a separate editor while editor 1 changes. The sibling starts with the same contributor label, local action, contribution ID, and numeric activation value.
@@ -215,11 +215,16 @@ LiveTarget(snapshot, target) ==
 
 CurrentTarget(target) == P.up /\ P.phase = "active" /\ LiveTarget(P.head, target)
 
+ResolveCurrent(binding, head, wire) ==
+    LET target == Resolve(binding, wire) IN
+    IF LiveTarget(head, target) THEN target ELSE No
+
 AdmitClick ==
     /\ P.click # No /\ P.job = No
-    /\ LET resolved == Resolve(P.binding, P.click.wire)
+    /\ LET resolved == ResolveCurrent(P.binding, P.head, P.click.wire)
        IN P' = [P EXCEPT !.click = No,
-               !.job = IF CurrentTarget(resolved) THEN [target |-> resolved, stage |-> "queued"] ELSE No]
+               !.job = IF P.up /\ P.phase = "active" /\ resolved # No
+                       THEN [target |-> resolved, stage |-> "queued"] ELSE No]
 
 StartJob ==
     /\ P.job # No /\ P.job.stage = "queued"
