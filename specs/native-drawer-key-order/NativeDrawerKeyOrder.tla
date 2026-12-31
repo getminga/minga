@@ -80,15 +80,19 @@ Dispatch           | of an Ordered wait can also change the owner before dispatc
                    | Ctrl-G keeps its existing interrupt route. A confirmed unowned
                    | key follows its usual route. Unknown evidence neither grants
                    | a drawer action nor implies normal fallback for an ambiguous
-                   | drawer key. Then Input.SnapshotDrawer may resolve against the
-                   | stamped projection and validate its original offer/action/row
-                   | (not the current selection) using the existing drawer validator
-                   | (SnapshotDrawer.click / allowed?). Remove the
-                   | eager native snapshotShortcut / activate_snapshot_shortcut route.
+                   | drawer key. Input.Router's drawer path must resolve against the
+                   | stamped projection and validate its original offer/action/row,
+                   | not the current selection. Native keys must not take the
+                   | eager snapshotShortcut / activate_snapshot_shortcut route.
 Pointer            | StructuredListView.emit / DrawerActions.send_for_offer emit the
                    | pointer's own displayed offer/action/row on writer acceptance.
-                   | GuiActionHandler + SnapshotDrawer.click keep existing authority
-                   | checks and FIFO order; neither takes the keyboard path.
+                   | GuiActionHandler delegates to the drawer workflows' click/4
+                   | (Extensions, Hosts, MCP Setup, Tools). Pointer packets keep
+                   | those checks and FIFO order; they are not keyboard input.
+
+The #6446 implementation moves drawer key routing to Input.SnapshotDrawer
+and shared action validation to Shell.Traditional.SnapshotDrawer. These
+modules are not source-list entries until their files exist.
 
 This slice refines FrameProtocol's ClientApply/ClientAcknowledge only where
 raw input can observe their ordering. Its FIFO collapses writer + live Port;

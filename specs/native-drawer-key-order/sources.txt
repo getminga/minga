@@ -37,8 +37,10 @@ lib/minga_editor/input.ex
 lib/minga_editor/input/interrupt.ex
 lib/minga_editor/input/ordered.ex
 lib/minga_editor/input/router.ex
-lib/minga_editor/input/snapshot_drawer.ex
 lib/minga_editor/input/target.ex
 lib/minga_editor/input/which_key.ex
 lib/minga_editor/handlers/gui_action_handler.ex
-lib/minga_editor/shell/traditional/snapshot_drawer.ex
+lib/minga_editor/shell/traditional/extensions_drawer_workflow.ex
+lib/minga_editor/shell/traditional/hosts_drawer_workflow.ex
+lib/minga_editor/shell/traditional/mcp_setup_drawer_workflow.ex
+lib/minga_editor/shell/traditional/tools_drawer_workflow.ex
