@@ -256,14 +256,22 @@ exec {real_git} "$@"
         self.assertIn("locked", self.retire("kept", "--yes"))
         self.assertTrue(self.build.is_file())
 
-    def test_private_worktree_refs_must_survive(self):
-        for ref in ("refs/worktree/retain", "refs/bisect/retain", "refs/rewritten/retain"):
-            with self.subTest(ref=ref):
-                self.git(self.tree, "update-ref", ref, self.head)
-                self.assertIn(repr(ref.rsplit("/", 1)[0]), self.retire("kept", "--yes"))
-                self.assertEqual(self.git(self.tree, "rev-parse", ref), self.head)
-                self.assertTrue(self.build.is_file())
-                self.git(self.tree, "update-ref", "-d", ref)
+    def assert_private_ref_survives(self, namespace):
+        ref = f"{namespace}/retain"
+        self.git(self.tree, "update-ref", ref, self.head)
+        self.assertIn(repr(namespace), self.retire("kept", "--yes"))
+        self.assertEqual(self.git(self.tree, "rev-parse", ref), self.head)
+        self.assertTrue(self.build.is_file())
+
+    # Deleting a ref can leave its directory behind, so each namespace needs a fresh worktree.
+    def test_private_worktree_ref_must_survive(self):
+        self.assert_private_ref_survives("refs/worktree")
+
+    def test_private_bisect_ref_must_survive(self):
+        self.assert_private_ref_survives("refs/bisect")
+
+    def test_private_rewritten_ref_must_survive(self):
+        self.assert_private_ref_survives("refs/rewritten")
 
     def test_custom_root_ref_and_its_orphaned_reflog_keep_checkout(self):
         recovery = self.git(self.tree, "commit-tree", "HEAD^{tree}", "-m", "unique recovery")
