@@ -1765,17 +1765,26 @@ defmodule MingaEditor.MCP.ServerTest do
       assert stale_pre_pk["status"] == "stale"
       assert stale_pre_pk["reason_code"] == "target_changed"
 
-      # 2. Agent/queue/editor command offer bound to conversation cannot redirect when conversation changes
+      # 2. Fire-and-forget commands like agent_set_model stay out of verified discovery and grants;
+      # verified conversation-bound commands cannot redirect when active conversation changes
+      assert %{"ok" => true, "result" => %{"operations" => []}} =
+               call_tool(sock, "d-no-model", "discover_operations", %{
+                 "query" => "agent_set_model"
+               })
+
+      assert {:error, :operation_not_discoverable} =
+               MingaEditor.authorize_mcp_operation(editor, "command:agent_set_model")
+
       Call.replace_state(editor, fn state ->
         %{state | last_conversation: "conv-alpha"}
       end)
 
-      assert {:ok, _} = MingaEditor.authorize_mcp_operation(editor, "command:agent_set_model")
+      assert {:ok, _} = MingaEditor.authorize_mcp_operation(editor, "command:composer_clear")
 
-      assert %{"ok" => true, "result" => %{"operations" => [model_op]}} =
-               call_tool(sock, "d-model", "discover_operations", %{"query" => "agent_set_model"})
+      assert %{"ok" => true, "result" => %{"operations" => [clear_op]}} =
+               call_tool(sock, "d-clear", "discover_operations", %{"query" => "composer_clear"})
 
-      assert model_op["target"]["target_id"] == "agent:conv-alpha"
+      assert clear_op["target"]["target_id"] == "agent:conv-alpha"
 
       Call.replace_state(editor, fn state ->
         %{state | last_conversation: "conv-beta"}
@@ -1783,9 +1792,8 @@ defmodule MingaEditor.MCP.ServerTest do
 
       assert %{"ok" => true, "result" => stale_conv} =
                call_tool(sock, "inv-stale-conv", "invoke_operation", %{
-                 "operation" => "command:agent_set_model",
-                 "offer" => model_op["offer"],
-                 "arguments" => %{"model" => "claude-sonnet"}
+                 "operation" => "command:composer_clear",
+                 "offer" => clear_op["offer"]
                })
 
       assert stale_conv["status"] == "stale"

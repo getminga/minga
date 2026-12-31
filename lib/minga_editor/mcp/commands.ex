@@ -86,6 +86,23 @@ defmodule MingaEditor.MCP.Commands do
       {:agent_queue_follow_up, "Queue the composer as a follow-up after the current turn."}
   }
 
+  # Commands whose BEAM execution synchronously completes and verifies its own state effect.
+  # Commands that schedule async work before an outcome is known or silently decline without a session
+  # (such as `agent_set_model`, `agent_set_thinking`, `agent_send`, or `picker_accept`) remain on
+  # legacy `run_command` and stay out of verified `discover_operations` / `invoke_operation`.
+  @verified_command_names MapSet.new([
+                            "agent_switcher",
+                            "agent_toggle",
+                            "completion_accept",
+                            "completion_dismiss",
+                            "composer_clear",
+                            "composer_insert",
+                            "picker_close",
+                            "queue_close",
+                            "queue_next",
+                            "queue_previous"
+                          ])
+
   @typedoc "A validated command, ready for the Editor to run."
   @type t :: %{name: String.t(), args: map()}
 
@@ -188,6 +205,16 @@ defmodule MingaEditor.MCP.Commands do
   @doc "Returns the command names, sorted."
   @spec names() :: [String.t()]
   def names, do: Enum.map(definitions(), & &1["name"])
+
+  @doc "Returns definitions eligible for verified `discover_operations` and `invoke_operation`."
+  @spec verified_definitions() :: [map()]
+  def verified_definitions do
+    Enum.filter(definitions(), &MapSet.member?(@verified_command_names, &1["name"]))
+  end
+
+  @doc "Returns command names eligible for verified `discover_operations` and `invoke_operation`."
+  @spec verified_names() :: [String.t()]
+  def verified_names, do: Enum.map(verified_definitions(), & &1["name"])
 
   @doc "Returns the strict JSON input schema for one allowlisted MCP command."
   @spec input_schema(String.t()) :: map()

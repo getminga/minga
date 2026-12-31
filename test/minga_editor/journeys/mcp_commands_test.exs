@@ -157,36 +157,19 @@ defmodule MingaEditor.Journeys.MCPCommandsTest do
 
     tool_ctx = %{identity: identity, editor: ctx.editor}
 
-    # 1. Unrelated picker (SPC ff file finder) stays refused in both discover_operations and invoke_operation
+    # 1. Unrelated picker (SPC ff) stays refused by picker_accept and out of verified operations
     Options.set(options, :mcp_commands, true)
     send_keys_sync(ctx, "<SPC>ff")
     assert picker_open?(ctx)
 
-    assert {:ok, picker_disc} =
+    assert {:ok, %{"operations" => []}} =
              Tools.execute(
                "discover_operations",
-               %{"target" => "picker", "query" => "picker_accept"},
+               %{"query" => "picker_accept"},
                tool_ctx
              )
 
-    assert [picker_op] = picker_disc["operations"]
-    assert picker_op["id"] == "command:picker_accept"
-    assert picker_op["availability"]["status"] == "unavailable_here"
-    assert picker_op["availability"]["reason_code"] == "picker_not_allowed"
-
-    assert {:ok, picker_refused} =
-             Tools.execute(
-               "invoke_operation",
-               %{
-                 "operation" => "command:picker_accept",
-                 "offer" => picker_op["offer"],
-                 "arguments" => %{"index" => 0}
-               },
-               tool_ctx
-             )
-
-    assert picker_refused["status"] == "refused"
-    assert picker_refused["reason_code"] == "picker_not_allowed"
+    assert {:error, :picker_not_allowed} = run(ctx, "picker_accept", %{"index" => 0})
     assert picker_open?(ctx)
 
     assert {:ok, _} = run(ctx, "picker_close")

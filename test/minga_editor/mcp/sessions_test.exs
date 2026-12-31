@@ -682,6 +682,199 @@ defmodule MingaEditor.MCP.SessionsTest do
       :gen_tcp.close(sock)
     end
 
+    test "session transitions invalidate discovery pagination cursors and send_prompt distinguishes admission from completion",
+         ctx do
+      suffix = System.unique_integer([:positive])
+      registry = :"mcp_cursor_routes_#{suffix}"
+      start_supervised!({InferenceRouteRegistry, name: registry})
+
+      script_path = Path.join(ctx.base, "stand_in_cursor.json")
+
+      File.write!(
+        script_path,
+        JSON.encode!([
+          %{
+            "reply" => "Proposing edit.",
+            "edits" => [
+              %{
+                "edit" => "notes.md",
+                "old" => "TODO: fill in the title",
+                "new" => "# Cursor verified title"
+              }
+            ],
+            "done" => "Approved edit done."
+          },
+          %{"reply" => "Quick turn.", "done" => "Quick turn complete."},
+          %{"reply" => "Final turn.", "done" => "Final turn complete."}
+        ])
+      )
+
+      env = %{
+        "MINGA_DRIVER_SOCKET" => Path.join(ctx.base, "cursor-driver.sock"),
+        "MINGA_DRIVE_AGENT_SCRIPT" => script_path
+      }
+
+      start_supervised!({StandIn, env: env, enabled?: true, registry: registry})
+      Options.set(ctx.options, :agent_model, StandIn.model_reference())
+      Options.set(ctx.options, :agent_tool_approval, :destructive)
+
+      %{editor: editor, info: info} =
+        start_mcp_generation!(ctx,
+          mode: :sessions,
+          agent_provider_module: MingaAgent.Providers.Native,
+          agent_provider_opts: [
+            mcp_enabled?: false,
+            model_resolver_opts: [inference_routes: registry, models: [], providers: []],
+            credential_opts: [credentials_reader: fn _path -> {:ok, %{}} end, env: %{}]
+          ]
+        )
+
+      {sock, %{"ok" => true}} = connect_and_hello(info)
+
+      assert %{"ok" => true, "result" => %{"session_id" => session_id}} =
+               call_tool(sock, "cur-start", "start_session", %{
+                 "model" => StandIn.model_reference(),
+                 "label" => "Cursor session"
+               })
+
+      target = "session:#{session_id}"
+
+      # 1. Idle session: list available operations with limit: 1
+      assert %{"ok" => true, "result" => idle_page1} =
+               call_tool(sock, "cur-p1", "discover_operations", %{
+                 "target" => target,
+                 "availability" => "available",
+                 "limit" => 1
+               })
+
+      assert [first_idle_op] = idle_page1["operations"]
+      assert first_idle_op["id"] == "session:clear_session"
+      assert idle_page1["page"]["truncated"] == true
+      stale_cursor = idle_page1["page"]["next_cursor"]
+      assert is_binary(stale_cursor)
+
+      # Fetch send_prompt offer while idle
+      assert %{"ok" => true, "result" => %{"operations" => [send_op1]}} =
+               call_tool(sock, "cur-send-disc", "discover_operations", %{
+                 "target" => target,
+                 "query" => "send_prompt"
+               })
+
+      # 2. Send a turn that pauses on needs_you approval via invoke_operation:
+      # admission/needs_you must NOT report applied: true!
+      assert %{"ok" => true, "result" => ny_inv} =
+               call_tool(sock, "cur-ny-inv", "invoke_operation", %{
+                 "operation" => "session:send_prompt",
+                 "offer" => send_op1["offer"],
+                 "arguments" => %{
+                   "session_id" => session_id,
+                   "prompt" => "Edit notes.md",
+                   "submission_id" => uuid(21),
+                   "wait_ms" => 5_000
+                 }
+               })
+
+      assert ny_inv["status"] == "timeout"
+      assert ny_inv["applied"] == false
+      assert ny_inv["queued"] == true
+      assert ny_inv["reason_code"] == "waiting_for_person"
+      assert ny_inv["state"]["state"] == "needs_you"
+      assert ny_inv["read_back"]["tool"] == "read_turn"
+      turn_handle = ny_inv["affected"]["turn_handle"]
+
+      # 3. Fresh discovery moves close_session to page 1; replaying old cursor MUST fail stale_cursor!
+      assert %{"ok" => true, "result" => waiting_page1} =
+               call_tool(sock, "cur-wait-p1", "discover_operations", %{
+                 "target" => target,
+                 "availability" => "available",
+                 "limit" => 1
+               })
+
+      assert [waiting_op] = waiting_page1["operations"]
+      assert waiting_op["id"] == "session:close_session"
+      assert waiting_page1["page"]["truncated"] == false
+
+      assert %{"ok" => false, "code" => "stale_cursor"} =
+               call_tool(sock, "cur-stale", "discover_operations", %{
+                 "target" => target,
+                 "availability" => "available",
+                 "limit" => 1,
+                 "cursor" => stale_cursor
+               })
+
+      # Approve the pending turn so the session returns to idle
+      state = Call.state(editor)
+      {:ok, %{session: session_pid}} = Conversations.fetch(state, session_id)
+      pending = Tasks.approval(state.agent_connection.tasks, session_pid)
+      assert pending != nil
+
+      Call.replace_state(editor, fn s ->
+        TaskWorkflow.answer_presented(s, session_pid, pending.approval.target, :approve)
+      end)
+
+      assert %{"ok" => true, "result" => %{"state" => "done"}} =
+               call_tool(sock, "cur-wait-done", "read_turn", %{
+                 "turn_handle" => turn_handle,
+                 "wait_ms" => 5_000
+               })
+
+      # 4. Admission-only send_prompt (wait_ms: 0) reports timeout/queued, NOT applied
+      assert %{"ok" => true, "result" => %{"operations" => [send_op2]}} =
+               call_tool(sock, "cur-send-disc2", "discover_operations", %{
+                 "target" => target,
+                 "query" => "send_prompt"
+               })
+
+      assert %{"ok" => true, "result" => admit_inv} =
+               call_tool(sock, "cur-admit", "invoke_operation", %{
+                 "operation" => "session:send_prompt",
+                 "offer" => send_op2["offer"],
+                 "arguments" => %{
+                   "session_id" => session_id,
+                   "prompt" => "Quick turn",
+                   "submission_id" => uuid(22),
+                   "wait_ms" => 0
+                 }
+               })
+
+      assert admit_inv["status"] == "timeout"
+      assert admit_inv["applied"] == false
+      assert admit_inv["queued"] == true
+      assert admit_inv["reason_code"] == "turn_in_progress"
+      assert admit_inv["read_back"]["tool"] == "read_turn"
+
+      assert %{"ok" => true, "result" => %{"state" => "done"}} =
+               call_tool(sock, "cur-admit-done", "read_turn", %{
+                 "turn_handle" => admit_inv["affected"]["turn_handle"],
+                 "wait_ms" => 5_000
+               })
+
+      # 5. Completed send_prompt (wait_ms: 5_000 reaching state: "done") reports applied: true
+      assert %{"ok" => true, "result" => %{"operations" => [send_op3]}} =
+               call_tool(sock, "cur-send-disc3", "discover_operations", %{
+                 "target" => target,
+                 "query" => "send_prompt"
+               })
+
+      assert %{"ok" => true, "result" => done_inv} =
+               call_tool(sock, "cur-done-inv", "invoke_operation", %{
+                 "operation" => "session:send_prompt",
+                 "offer" => send_op3["offer"],
+                 "arguments" => %{
+                   "session_id" => session_id,
+                   "prompt" => "Final turn",
+                   "submission_id" => uuid(23),
+                   "wait_ms" => 5_000
+                 }
+               })
+
+      assert done_inv["status"] == "applied"
+      assert done_inv["applied"] == true
+      assert done_inv["state"]["state"] == "done"
+
+      :gen_tcp.close(sock)
+    end
+
     test "reports token/cache telemetry and shell check observations via ScriptedProvider", ctx do
       usage = TurnUsage.new(1200, 300, 900, 200, 0.01)
       {:ok, range} = Output.Range.new(:full, :bytes, 0, 18, 18)

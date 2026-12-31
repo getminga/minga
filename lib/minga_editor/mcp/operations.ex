@@ -192,11 +192,12 @@ defmodule MingaEditor.MCP.Operations do
   def discover(%EditorState{} = state, scope_id, args, deps \\ %{})
       when is_binary(scope_id) and is_map(args) do
     snap = build_snapshot(state, scope_id, deps)
+    all_ops = build_operations(state, snap, args)
+    filtered = filter_operations(all_ops, args)
+    page_revision = page_eligibility_revision(scope_id, snap.discovery_revision, filtered)
     filter_fp = filter_fingerprint(args)
 
-    with {:ok, offset} <- decode_cursor(args.cursor, snap.discovery_revision, filter_fp) do
-      all_ops = build_operations(state, snap, args)
-      filtered = filter_operations(all_ops, args)
+    with {:ok, offset} <- decode_cursor(args.cursor, page_revision, filter_fp) do
       total = length(filtered)
 
       page_ops =
@@ -211,7 +212,7 @@ defmodule MingaEditor.MCP.Operations do
 
       next_cursor =
         if truncated?,
-          do: encode_cursor(snap.discovery_revision, filter_fp, next_offset),
+          do: encode_cursor(page_revision, filter_fp, next_offset),
           else: nil
 
       {waiting?, waiting_reason} = snap.waiting_for_person
@@ -251,7 +252,7 @@ defmodule MingaEditor.MCP.Operations do
            "commands_enabled" => snap.commands_enabled?,
            "granted_operations" => snap.active_grants
          },
-         "discovery_revision" => snap.discovery_revision,
+         "discovery_revision" => page_revision,
          "presentation" => snap.presentation,
          "operations" => page_ops,
          "page" => %{
@@ -346,33 +347,85 @@ defmodule MingaEditor.MCP.Operations do
       |> maybe_put_map("session_id", Map.get(result, "session_id"))
       |> maybe_put_map("turn_handle", Map.get(result, "turn_handle"))
 
-    read_back =
-      cond do
-        is_binary(Map.get(result, "turn_handle")) ->
-          %{"tool" => "read_turn", "arguments" => %{"turn_handle" => result["turn_handle"]}}
+    read_back = session_tool_read_back(meta, result)
 
-        is_binary(Map.get(result, "session_id")) ->
-          %{"tool" => "list_sessions", "arguments" => %{"owner" => "mcp"}}
+    case classify_session_ok_result(meta.operation, result) do
+      :applied ->
+        audit(:info, meta.operation, "applied", meta.target_summary, nil)
 
-        true ->
-          meta.read_back
-      end
+        {:ok,
+         %{
+           "status" => "applied",
+           "ok" => true,
+           "applied" => true,
+           "presented" => false,
+           "operation" => meta.operation,
+           "core_instance_id" => meta.core_instance_id,
+           "affected" => affected,
+           "state" => result,
+           "read_back" => read_back,
+           "presentation" => meta.presentation
+         }}
 
-    audit(:info, meta.operation, "applied", meta.target_summary, nil)
+      {:timeout, code, reason} ->
+        audit(:warning, meta.operation, "timeout", meta.target_summary, code)
 
-    {:ok,
-     %{
-       "status" => "applied",
-       "ok" => true,
-       "applied" => true,
-       "presented" => false,
-       "operation" => meta.operation,
-       "core_instance_id" => meta.core_instance_id,
-       "affected" => affected,
-       "state" => result,
-       "read_back" => read_back,
-       "presentation" => meta.presentation
-     }}
+        {:ok,
+         %{
+           "status" => "timeout",
+           "ok" => false,
+           "applied" => false,
+           "queued" => true,
+           "presented" => false,
+           "operation" => meta.operation,
+           "core_instance_id" => meta.core_instance_id,
+           "affected" => affected,
+           "state" => result,
+           "reason_code" => code,
+           "reason" => reason,
+           "read_back" => read_back,
+           "presentation" => meta.presentation
+         }}
+
+      {:stale, code, reason} ->
+        audit(:warning, meta.operation, "stale", meta.target_summary, code)
+
+        {:ok,
+         %{
+           "status" => "stale",
+           "ok" => false,
+           "applied" => false,
+           "presented" => false,
+           "operation" => meta.operation,
+           "core_instance_id" => meta.core_instance_id,
+           "affected" => affected,
+           "state" => result,
+           "reason_code" => code,
+           "reason" => reason,
+           "rediscover" => true,
+           "read_back" => read_back,
+           "presentation" => meta.presentation
+         }}
+
+      {:failed, code, reason} ->
+        audit(:warning, meta.operation, "failed", meta.target_summary, code)
+
+        {:ok,
+         %{
+           "status" => "failed",
+           "ok" => false,
+           "applied" => false,
+           "presented" => false,
+           "operation" => meta.operation,
+           "core_instance_id" => meta.core_instance_id,
+           "affected" => affected,
+           "state" => result,
+           "reason_code" => code,
+           "reason" => reason,
+           "read_back" => read_back,
+           "presentation" => meta.presentation
+         }}
+    end
   end
 
   def finish_session_tool(meta, {:error, code}) do
@@ -415,6 +468,48 @@ defmodule MingaEditor.MCP.Operations do
        "presentation" => meta.presentation
      }}
   end
+
+  @spec session_tool_read_back(map(), map()) :: map()
+  defp session_tool_read_back(meta, result) do
+    cond do
+      is_binary(Map.get(result, "turn_handle")) ->
+        %{"tool" => "read_turn", "arguments" => %{"turn_handle" => result["turn_handle"]}}
+
+      is_binary(Map.get(result, "session_id")) ->
+        %{"tool" => "list_sessions", "arguments" => %{"owner" => "mcp"}}
+
+      true ->
+        meta.read_back
+    end
+  end
+
+  @spec classify_session_ok_result(String.t(), map()) ::
+          :applied | {:timeout | :stale | :failed, String.t(), String.t()}
+  defp classify_session_ok_result("session:send_prompt", %{"state" => "done"}), do: :applied
+
+  defp classify_session_ok_result("session:send_prompt", %{"state" => "needs_you"}) do
+    {:timeout, "waiting_for_person",
+     "turn was admitted and is waiting for a person's decision; poll read_turn after the person responds"}
+  end
+
+  defp classify_session_ok_result("session:send_prompt", %{"state" => "failed"}) do
+    {:failed, "turn_failed", "session turn failed before completing"}
+  end
+
+  defp classify_session_ok_result("session:send_prompt", %{"state" => "cancelled"}) do
+    {:failed, "turn_cancelled", "session turn was cancelled before completing"}
+  end
+
+  defp classify_session_ok_result("session:send_prompt", _in_progress) do
+    {:timeout, "turn_in_progress",
+     "turn was admitted and is still running; admission is not completion; poll read_turn to verify the outcome"}
+  end
+
+  defp classify_session_ok_result("session:cancel_turn", %{"cancelled" => false}) do
+    {:stale, "no_active_turn", "session had no active turn to cancel"}
+  end
+
+  defp classify_session_ok_result(_operation, _result), do: :applied
 
   @doc "Builds the final receipt when a presentation waiter receives its native observation."
   @spec finish_presented(map(), map()) :: {:ok, map()}
@@ -737,7 +832,7 @@ defmodule MingaEditor.MCP.Operations do
   end
 
   defp resolve_operation(state, snap, %{op: "command:" <> name = id}) do
-    if name in MCPCommands.names() do
+    if name in MCPCommands.verified_names() do
       verdict = evaluate_mcp_command(state, snap, name, false)
 
       {:ok,
@@ -2476,7 +2571,10 @@ defmodule MingaEditor.MCP.Operations do
   defp build_operations(state, snap, args) do
     builtins = Enum.map(builtin_specs(), &project_builtin(state, snap, &1, args))
     authored = Enum.map(snap.authored_details, &project_authored(state, snap, &1, args))
-    commands = Enum.map(MCPCommands.definitions(), &project_mcp_command(state, snap, &1, args))
+
+    commands =
+      Enum.map(MCPCommands.verified_definitions(), &project_mcp_command(state, snap, &1, args))
+
     sessions = Enum.map(session_specs(), &project_session_op(state, snap, &1, args))
 
     (builtins ++ authored ++ commands ++ sessions)
@@ -3921,10 +4019,36 @@ defmodule MingaEditor.MCP.Operations do
 
   # ── Helpers ──────────────────────────────────────────────────────────────────
 
+  @spec page_eligibility_revision(String.t(), String.t(), [{map(), map()}]) :: String.t()
+  defp page_eligibility_revision(scope_id, base_revision, filtered) do
+    eligibility =
+      Enum.map(filtered, fn {op, _offer} ->
+        {
+          op["id"],
+          op["origin"]["registration_id"],
+          op["target"]["target_id"],
+          op["target"]["target_token"],
+          op["availability"]["status"],
+          op["availability"]["reason_code"]
+        }
+      end)
+
+    Control.token(scope_id, :mcp_discovery_page, [base_revision, eligibility])
+    |> Integer.to_string(36)
+  end
+
   @spec compute_discovery_revision(EditorState.t(), map()) :: String.t()
   defp compute_discovery_revision(state, base) do
     regs = Enum.map(base.authored_details, &{&1.id, &1.registration})
-    sessions = Map.keys(state.agent_connection.mcp_sessions.sessions) |> Enum.sort()
+    tasks = state.agent_connection.tasks
+
+    sessions =
+      state.agent_connection.mcp_sessions.sessions
+      |> Map.values()
+      |> Enum.map(fn entry ->
+        {entry.session_id, mcp_session_state_label(entry, tasks), entry.active_turn}
+      end)
+      |> Enum.sort()
 
     Control.token(base.scope_id, :mcp_discovery, [
       base.mode,
@@ -3934,6 +4058,7 @@ defmodule MingaEditor.MCP.Operations do
       base.focus_owner.surface,
       base.exclusive_modal,
       base.waiting_for_person,
+      agent_waiting_for_person(state),
       base.active_tab_id,
       base.active_pane_id,
       base.active_conversation_id,

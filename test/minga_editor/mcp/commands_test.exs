@@ -500,6 +500,20 @@ defmodule MingaEditor.MCP.CommandsTest do
         assert schema["additionalProperties"] == false
         assert is_map(schema["properties"])
       end
+
+      # Verified operations exclude fire-and-forget async / session-declining commands
+      verified = Commands.verified_names()
+      assert Enum.all?(verified, &(&1 in Commands.names()))
+
+      for excluded <- ~w(agent_set_model agent_set_thinking agent_cycle_thinking agent_send
+                       agent_steer agent_queue agent_stop picker_accept queue_remove) do
+        refute excluded in verified
+      end
+
+      live_state = EditorState.accept_mcp_server(state, self(), make_ref(), :read_only)
+
+      assert {:error, :operation_not_discoverable} =
+               MCPControl.authorize_operation(live_state, "command:agent_set_model")
     end
 
     test "MCP.Control grants bind to exact registrations, never inherit across replacements, and clear on stop" do

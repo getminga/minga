@@ -52,19 +52,24 @@ defmodule MingaEditor.MCP.Control do
   @spec do_authorize_operation(EditorState.t(), String.t()) ::
           {:ok, SessionState.mcp_operation_grant(), EditorState.t()} | {:error, grant_error()}
   defp do_authorize_operation(state, "command:" <> cmd_name = operation_id) do
-    if cmd_name in Commands.names() do
-      grant = %{
-        operation_id: operation_id,
-        source: :mcp_command,
-        command_name: cmd_name,
-        registration_id: nil,
-        granted_at: System.monotonic_time(:millisecond)
-      }
+    cond do
+      cmd_name in Commands.verified_names() ->
+        grant = %{
+          operation_id: operation_id,
+          source: :mcp_command,
+          command_name: cmd_name,
+          registration_id: nil,
+          granted_at: System.monotonic_time(:millisecond)
+        }
 
-      Minga.Log.message(:info, :editor, "MCP grant added: #{operation_id}")
-      {:ok, grant, EditorState.grant_mcp_operation(state, grant)}
-    else
-      {:error, :unknown_operation}
+        Minga.Log.message(:info, :editor, "MCP grant added: #{operation_id}")
+        {:ok, grant, EditorState.grant_mcp_operation(state, grant)}
+
+      cmd_name in Commands.names() ->
+        {:error, :operation_not_discoverable}
+
+      true ->
+        {:error, :unknown_operation}
     end
   end
 
