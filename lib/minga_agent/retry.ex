@@ -85,6 +85,7 @@ defmodule MingaAgent.Retry do
 
   def retryable?(%{__struct__: ReqLLM.Error.API.Stream, cause: cause}), do: retryable?(cause)
 
+  def retryable?(%ReqLLM.Error.API.Timeout{}), do: true
   def retryable?(:timeout), do: true
   def retryable?(:econnrefused), do: true
   def retryable?(:econnreset), do: true
@@ -104,7 +105,7 @@ defmodule MingaAgent.Retry do
       not auth_error_message?(lower) and
       (String.contains?(lower, "overloaded") or
          String.contains?(lower, "rate limit") or
-         String.contains?(lower, "timeout") or
+         String.contains?(lower, ["timeout", "timed out"]) or
          String.contains?(lower, "connection") or
          String.contains?(lower, "529") or
          String.contains?(lower, "500") or
@@ -147,24 +148,27 @@ defmodule MingaAgent.Retry do
           pos_integer()
         ) :: {:ok, term()} | {:error, term()}
   defp attempt(fun, attempt_num, max_retries, on_retry, base_delay) do
-    case fun.() do
+    # Catch only this invocation, not an exception escaping a later attempt with an exhausted budget.
+    try do
+      fun.()
+    rescue
+      e ->
+        maybe_retry_exception(
+          fun,
+          e,
+          __STACKTRACE__,
+          attempt_num,
+          max_retries,
+          on_retry,
+          base_delay
+        )
+    else
       {:ok, result} ->
         {:ok, result}
 
       {:error, reason} ->
         maybe_retry_error(fun, reason, attempt_num, max_retries, on_retry, base_delay)
     end
-  rescue
-    e ->
-      maybe_retry_exception(
-        fun,
-        e,
-        __STACKTRACE__,
-        attempt_num,
-        max_retries,
-        on_retry,
-        base_delay
-      )
   end
 
   @spec maybe_retry_error(
@@ -200,7 +204,7 @@ defmodule MingaAgent.Retry do
   defp maybe_retry_exception(
          fun,
          exception,
-         _stacktrace,
+         stacktrace,
          attempt_num,
          max_retries,
          on_retry,
@@ -213,11 +217,11 @@ defmodule MingaAgent.Retry do
         attempt_num,
         max_retries,
         on_retry,
-        Exception.message(exception),
+        format_reason(exception),
         base_delay
       )
     else
-      raise exception
+      reraise exception, stacktrace
     end
   end
 
@@ -261,6 +265,7 @@ defmodule MingaAgent.Retry do
   end
 
   @spec format_reason(term()) :: String.t()
+  defp format_reason(%ReqLLM.Error.API.Timeout{}), do: "Response stream timed out"
   defp format_reason(:timeout), do: "Response stream timed out"
   defp format_reason(%{reason: :timeout}), do: "Response stream timed out"
 
@@ -277,6 +282,10 @@ defmodule MingaAgent.Retry do
   defp format_reason(reason) when is_binary(reason), do: format_reason_text(reason)
   defp format_reason(%{message: msg}) when is_binary(msg), do: format_reason_text(msg)
   defp format_reason(%{status: status}), do: "HTTP #{status}"
+
+  defp format_reason(%{__exception__: true} = exception),
+    do: exception |> Exception.message() |> format_reason_text()
+
   defp format_reason(reason), do: inspect(reason)
 
   @spec format_reason_text(String.t()) :: String.t()

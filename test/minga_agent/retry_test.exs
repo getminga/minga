@@ -113,6 +113,7 @@ defmodule MingaAgent.RetryTest do
       assert Retry.retryable?("server overloaded")
       assert Retry.retryable?("connection reset")
       assert Retry.retryable?("request timeout")
+      assert Retry.retryable?("model response timed out")
     end
 
     test "unknown errors are not retryable" do
@@ -181,6 +182,28 @@ defmodule MingaAgent.RetryTest do
       assert {:error, %{status: 529}} = result
       # 1 initial + 2 retries = 3 total attempts
       assert :counters.get(counter, 1) == 3
+    end
+
+    test "does not restart the retry budget when a later attempt raises" do
+      attempts = :counters.new(1, [:atomics])
+
+      assert_raise ReqLLM.Error.API.Timeout, fn ->
+        Retry.with_retry(
+          fn ->
+            :counters.add(attempts, 1, 1)
+
+            if :counters.get(attempts, 1) == 1 do
+              {:error, :timeout}
+            else
+              raise ReqLLM.Error.API.Timeout, kind: :total, timeout: 30_000
+            end
+          end,
+          max_retries: 2,
+          base_delay_ms: 1
+        )
+      end
+
+      assert :counters.get(attempts, 1) == 3
     end
 
     test "calls on_retry callback before each retry" do

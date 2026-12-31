@@ -176,8 +176,10 @@ defmodule MingaAgent.Providers.NativeStreamTimeoutRecoveryTest do
         send(test_pid, {:llm_call, attempt, model, messages, opts})
 
         if attempt == 1 do
+          timeout = ReqLLM.Error.API.Timeout.exception(kind: :stream_idle, timeout: 30_000)
+
           NativeProviderFixture.build_stream_response(
-            Stream.map([:open], fn _ -> raise timeout_stream_error() end)
+            Stream.map([:open], fn _ -> raise timeout end)
           )
         else
           NativeProviderFixture.build_stream_response([StreamChunk.text("Recovered answer.")])
@@ -206,7 +208,7 @@ defmodule MingaAgent.Providers.NativeStreamTimeoutRecoveryTest do
              ] = Enum.filter(events, &match?(%Event.RetryScheduled{}, &1))
 
       refute Enum.any?(events, &match?(%Event.Error{}, &1))
-      assert Enum.any?(events, &match?(%Event.TextDelta{delta: "Recovered answer."}, &1))
+      assert for(%Event.TextDelta{delta: delta} <- events, do: delta) == ["Recovered answer."]
       assert %Event.AgentEnd{outcome: %Outcome{} = outcome} = hd(Enum.reverse(events))
 
       assert ReqLLM.Context.assistant("Recovered answer.").content ==
@@ -320,7 +322,7 @@ defmodule MingaAgent.Providers.NativeStreamTimeoutRecoveryTest do
             fn -> :emit end,
             fn
               :emit -> {[StreamChunk.text("Hi")], :fail}
-              :fail -> raise timeout_stream_error()
+              :fail -> raise ReqLLM.Error.API.Timeout, kind: :receive, timeout: 30_000
             end,
             fn _ -> :ok end
           )
@@ -630,13 +632,17 @@ defmodule MingaAgent.Providers.NativeStreamTimeoutRecoveryTest do
       assert {:error, :stale_offer} = Session.retry_send_error(session, offer, message_id)
     end
 
-    test "initial round timeout after partial output offers Continue instead of resending the prompt" do
+    test "Continue keeps the whole answer across thinking and the queued thinking-level notice" do
       session = start_timeout_session()
       assert :ok = Session.send_prompt(session, "Write a note")
       request = await_request()
 
-      emit_event(session, request.request_id, %Event.TextDelta{delta: "First half"})
-      emit_event(session, request.request_id, %Event.ThinkingDelta{delta: "checking details"})
+      emit_event(session, request.request_id, %Event.TextDelta{delta: "First "})
+      emit_event(session, request.request_id, %Event.ThinkingDelta{delta: "Private reasoning"})
+      emit_event(session, request.request_id, %Event.TextDelta{delta: "half"})
+      assert :queued = Session.set_thinking_level(session, "low")
+      notice = "Thinking level low at the next model request."
+      assert {:system, ^notice, :info} = List.last(Session.messages(session))
 
       emit_event(session, request.request_id, %Event.SystemMessage{
         message: "Thinking level low at the next model request.",
@@ -667,13 +673,39 @@ defmodule MingaAgent.Providers.NativeStreamTimeoutRecoveryTest do
 
       assert Enum.any?(last_message.content, fn
                %{text: text} ->
-                 text =~ "First half" and text =~ "continue from where you left off"
+                 text =~ "First half" and text =~ "continue from where you left off" and
+                   not String.contains?(text, "Private reasoning") and
+                   not String.contains?(text, notice)
 
                _ ->
                  false
              end)
 
-      assert Enum.count(Session.messages(session), &match?({:assistant, "First half"}, &1)) == 1
+      assert for({:assistant, text} <- Session.messages(session), do: text) == ["First ", "half"]
+
+      emit_event(session, continue_request.request_id, %Event.AgentStart{})
+
+      emit_event(session, continue_request.request_id, %Event.Error{
+        kind: :timeout,
+        message: "Stream failed: :timeout"
+      })
+
+      emit_event(session, continue_request.request_id, %Event.AgentEnd{usage: nil})
+
+      assert_receive {:agent_event, ^session,
+                      {:send_error_recovery_changed,
+                       %SendErrorRecovery{
+                         action_label: "Retry",
+                         offer: retry_offer,
+                         message_id: retry_message_id
+                       }}}
+
+      assert {:system, retry_error, :error} = message_for_id(session, retry_message_id)
+      assert retry_error =~ "timed out"
+      refute retry_error =~ "completed tool work"
+      assert :ok = Session.retry_send_error(session, retry_offer, retry_message_id)
+      assert await_request().messages == continue_request.messages
+      assert count_user_messages(session) == 1
     end
 
     test "uncheckpointed tool activity still refuses Retry and explains why" do

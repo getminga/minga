@@ -2,6 +2,7 @@ defmodule MingaAgent.Session.GatewayReplayTest do
   use MingaAgent.Test.PrefixSessionCase, async: true
 
   alias Minga.Config.Options
+  alias Minga.RenderModel.UI.AgentChat.SendErrorRecovery
   alias Minga.Test.Call
   alias Minga.Test.HandledObserver
   alias MingaAgent.Compaction
@@ -296,8 +297,6 @@ defmodule MingaAgent.Session.GatewayReplayTest do
 
   test "retrying a transient rate limit on a saved named gateway chat preserves gateway metadata and hits the same route",
        context do
-    alias Minga.RenderModel.UI.AgentChat.SendErrorRecovery
-
     reply = {:events, [{:text, "synthetic gateway response"}, {:finish, :stop}]}
 
     {context, gateway_model, _other_model, replace_installation} =
@@ -342,6 +341,47 @@ defmodule MingaAgent.Session.GatewayReplayTest do
     assert :ok = Session.set_model(session, "openai:other-model", Call.timeout())
     replace_installation.()
     assert_gateway_switch_rejected(session, gateway_model)
+  end
+
+  test "an extension stream retries before any answer and offers Continue after partial output",
+       context do
+    {context, gateway_model, _other_model, _replace_installation} =
+      gateway_replay_fixture(context, [
+        {:events, [{:finish, {:error, :timeout}}]},
+        {:events, [{:text, "First part."}, {:finish, {:error, :timeout}}]},
+        {:events, [{:text, "Second part."}, {:finish, :stop}]}
+      ])
+
+    session =
+      start_session(context,
+        model: gateway_model,
+        tool_call?: false,
+        provider_opts: [max_retries: 1, retry_base_delay_ms: 1]
+      )
+
+    assert :ok = Session.send_prompt(session, "Write a note")
+    assert_receive {:fixture_route_request, model, first_request}
+    assert_receive {:fixture_route_request, ^model, retry_request}
+    assert first_request.messages == retry_request.messages
+    assert first_request.credential == retry_request.credential
+
+    assert_receive {:agent_event, ^session,
+                    {:send_error_recovery_changed,
+                     %SendErrorRecovery{action_label: "Continue", offer: offer, message_id: id}}}
+
+    assert :ok = Session.retry_send_error(session, offer, id)
+    assert_receive {:fixture_route_request, ^model, continue_request}
+    assert continue_request.credential == first_request.credential
+
+    assert [%RouteMessage{role: :user, content: [{:text, "Write a note"}]}, next] =
+             continue_request.messages
+
+    assert %RouteMessage{role: :user, content: [{:text, instruction}]} = next
+    assert instruction =~ "First part."
+    await_live_turn(session)
+
+    assert for({:assistant, text} <- Session.messages(session), do: text) ==
+             ["First part.", "Second part."]
   end
 
   defp gateway_replay_fixture(context, steps \\ nil) do

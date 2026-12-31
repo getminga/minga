@@ -1526,11 +1526,11 @@ defmodule MingaAgent.Providers.Native do
     {:noreply, %{state | execution: ExecutionState.complete(state.execution)}}
   end
 
-  defp handle_task_error(state, {:reported, _reason}) do
-    # The agent loop already logged this error and emitted Error + AgentEnd via
-    # reported_error/3. Just clean up; re-emitting here would show the error
-    # twice in the transcript.
+  defp handle_task_error(state, {:reported, %Event.Error{} = event}) do
+    # Publish the terminal events from the task result handler so a recovery call cannot race a still-active worker.
     stop_registered_tool_workers(ExecutionState.workers(state.execution))
+    notify_active(state, event)
+    notify_active(state, %Event.AgentEnd{usage: nil})
     {:noreply, %{state | execution: ExecutionState.complete(state.execution)}}
   end
 
@@ -1916,13 +1916,6 @@ defmodule MingaAgent.Providers.Native do
   @spec execute_stream_request(loop_ctx(), Dispatch.source()) :: :ok | {:error, term()}
   defp execute_stream_request(lctx, source) do
     on_retry = fn attempt, delay_ms, reason ->
-      delay_s = Float.round(delay_ms / 1000, 1)
-
-      emit(lctx, %Event.TextDelta{
-        delta:
-          "\n⏳ #{reason} — retrying in #{delay_s}s (attempt #{attempt}/#{lctx.max_retries})...\n"
-      })
-
       emit(lctx, %Event.RetryScheduled{attempt: attempt, delay_ms: delay_ms, reason: reason})
     end
 
@@ -4539,19 +4532,9 @@ defmodule MingaAgent.Providers.Native do
     end
   end
 
-  @spec emit_error_and_end(loop_ctx(), Event.Error.t()) :: :ok
-  defp emit_error_and_end(lctx, %Event.Error{} = event) do
-    emit(lctx, event)
-    emit(lctx, %Event.AgentEnd{usage: nil})
-  end
-
-  # Reports an error that occurred inside the agent loop: logs a redacted
-  # diagnostic detail for Messages/logs, emits a friendly Error + AgentEnd to
-  # the UI, and returns a `{:reported, reason}` sentinel. The Task-completion
-  # handler matches that sentinel and skips re-emitting, so a single failure
-  # surfaces exactly once in the transcript instead of twice.
+  # Logs the diagnostic from the worker and hands the user-facing error to the process that settles the worker.
   @spec reported_error(loop_ctx(), String.t(), term(), Event.Error.recovery()) ::
-          {:error, {:reported, term()}}
+          {:error, {:reported, Event.Error.t()}}
   defp reported_error(lctx, message, reason, recovery \\ nil) do
     event =
       case {loop_error_event(lctx, message, reason), recovery} do
@@ -4566,8 +4549,7 @@ defmodule MingaAgent.Providers.Native do
 
     Log.error(:agent, "[Agent.Native] agent loop detail: #{detail}")
     Log.error(:agent, "[Agent.Native] agent loop error: #{event.message}")
-    emit_error_and_end(lctx, event)
-    {:error, {:reported, reason}}
+    {:error, {:reported, event}}
   end
 
   @spec error_event(String.t(), term(), ModelSelection.t()) :: Event.Error.t()
@@ -4832,6 +4814,8 @@ defmodule MingaAgent.Providers.Native do
 
   defp classify_error_reason(%ReqLLM.Error.API.Stream{cause: cause}),
     do: classify_error_reason(cause)
+
+  defp classify_error_reason(%ReqLLM.Error.API.Timeout{}), do: :timeout
 
   defp classify_error_reason(reason) when is_map(reason), do: classify_map_error_reason(reason)
 
