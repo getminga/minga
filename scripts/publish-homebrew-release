@@ -23,6 +23,10 @@ DRAFT_QUERY = """query($tag: String!) {
 }"""
 
 
+class DraftCreationDenied(ValueError):
+    """GitHub refused to create the draft, before any assets were uploaded."""
+
+
 def require(condition, message):
     if not condition:
         raise ValueError(message)
@@ -36,7 +40,14 @@ def gh(*args, missing_ok=False):
     if result.returncode:
         if missing_ok and re.match(r"HTTP/\S+ 404\b", result.stdout):
             return None
-        raise ValueError(f"gh {args[0]} {args[1]} failed: {result.stderr.strip() or result.returncode}")
+        detail = result.stderr.strip()
+        message = f"gh {args[0]} {args[1]} failed: {detail or result.returncode}"
+        if args[:2] == ("release", "create") and detail in (
+            f"HTTP 403: Resource not accessible by integration (https://api.github.com/{RELEASES})",
+            f"HTTP 404: Not Found (https://api.github.com/{RELEASES})",
+        ):
+            raise DraftCreationDenied(message)
+        raise ValueError(message)
     return result.stdout
 
 
@@ -81,10 +92,11 @@ def check_release(release, tag, sha):
 def check_tag(tag, sha, *, missing_ok=False):
     ref = api(f"{API}/git/ref/tags/{tag}", missing_ok=missing_ok)
     if ref is None and missing_ok:
-        return
+        return False
     require(ref["ref"] == f"refs/tags/{tag}", f"GitHub returned the wrong ref for {tag}")
     require(ref["object"]["type"] == "commit", f"tag {tag} is not a lightweight commit tag")
     require(ref["object"]["sha"] == sha, f"tag {tag} does not point to {sha}")
+    return True
 
 
 def release_assets(version):
@@ -173,15 +185,21 @@ def publish(bundle, version, sha, with_gtk=False):
         release = draft_release(tag)
 
     if release is None:
-        check_tag(tag, sha, missing_ok=True)
+        tagged = check_tag(tag, sha, missing_ok=True)
         notes_args = ["--generate-notes"]
         if prev_tag := previous_release_tag(version):
             notes_args.extend(["--notes-start-tag", prev_tag])
-        gh(
-            "release", "create", tag, "--repo", f"github.com/{REPO}", "--target", sha,
-            "--title", f"Minga {version}", *notes_args,
-            "--draft", "--prerelease", "--latest=false",
-        )
+        try:
+            gh(
+                "release", "create", tag, "--repo", f"github.com/{REPO}", "--target", sha,
+                "--title", f"Minga {version}", *notes_args,
+                "--draft", "--prerelease", "--latest=false",
+            )
+        except DraftCreationDenied as error:
+            # An existing tag makes GitHub ignore --target. Do not abandon it, even if created concurrently.
+            if tagged or check_tag(tag, sha, missing_ok=True):
+                raise ValueError(str(error)) from error
+            raise
         release = draft_release(tag)
         require(release is not None and release["draft"] is True, f"draft creation not confirmed for {tag}")
 
@@ -275,6 +293,8 @@ def main():
         else:
             publish(args.bundle.resolve(), args.version, args.source_sha, args.with_gtk)
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
+        if isinstance(error, DraftCreationDenied) and os.environ.get("MINGA_BUILTIN_RELEASE_TOKEN") == "true":
+            print(f"::error::GitHub denied draft creation for {args.source_sha} with the built-in token.")
         print(f"{parser.prog}: {error}", file=sys.stderr)
         return 1
     return 0

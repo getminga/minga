@@ -78,6 +78,24 @@ class RunnerAcquisitionTest(unittest.TestCase):
     def test_release_report_can_succeed_after_the_macos_job_was_abandoned(self):
         self.assertEqual(self.retry(), 1000)
 
+    def test_draft_denial_requires_the_only_failure_to_be_the_exact_publish_step(self):
+        source = "a" * 40
+        denial = annotation(f"GitHub denied draft creation for {source} with the built-in token.")
+        publish = failed_step("Publish verified prerelease v0.1.0-dev.3662")
+        self.mac["conclusion"] = "success"
+        self.jobs[3]["conclusion"] = "success"
+        self.jobs[4].update(conclusion="failure", steps=[publish])
+        self.responses[annotations_path(1004)] = [denial, annotation("Process completed with exit code 1.")]
+        self.assertEqual(self.retry(), runner_acquisition.DraftDenied(source))
+        with patch.dict(self.jobs[4], steps=[failed_step("Advance the formula and cask in one tap commit")]):
+            self.assertIsNone(self.retry())
+        with patch.dict(self.jobs[1], conclusion="failure"):
+            self.assertIsNone(self.retry())
+        for evidence in ([], [denial, annotation("another cause")], [annotation(denial["message"], "notice")]):
+            with self.subTest(evidence=evidence):
+                self.responses[annotations_path(1004)] = evidence
+                self.assertIsNone(self.retry())
+
     def test_ci_accepts_only_verdict_failures_explained_by_abandoned_swift(self):
         self.configure_ci()
         self.assertEqual(self.retry(), 1000)

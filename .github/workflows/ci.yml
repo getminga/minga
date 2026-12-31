@@ -4,6 +4,11 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
+    inputs:
+      cut_release:
+        description: "Internal Cut Release request. Reuse a concurrent CI failure instead of rebuilding."
+        type: boolean
+        default: false
   schedule:
     - cron: '17 * * * *'
 
@@ -74,6 +79,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           TARGET_SHA: ${{ github.sha }}
           IS_DRAFT: ${{ github.event.pull_request.draft }}
+          CUT_RELEASE: ${{ inputs.cut_release }}
         run: |
           python3 - <<'PY'
           import os
@@ -90,7 +96,8 @@ jobs:
           from release_ci_coverage import needs_main_ci
 
           sha = os.environ["TARGET_SHA"]
-          needed = needs_main_ci(os.environ["GITHUB_REPOSITORY"], sha, int(os.environ["GITHUB_RUN_ID"]), os.environ["EVENT_NAME"])
+          needed = needs_main_ci(os.environ["GITHUB_REPOSITORY"], sha, int(os.environ["GITHUB_RUN_ID"]), os.environ["EVENT_NAME"],
+                                 cut_release=os.environ.get("CUT_RELEASE") == "true")
           should_run = "true" if needed else "false"
           print(f"CI for main {sha}: should_run={should_run}")
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:

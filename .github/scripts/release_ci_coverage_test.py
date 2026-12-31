@@ -106,6 +106,11 @@ class ReleaseCoverageTest(unittest.TestCase):
                 self.assertEqual(coverage.needs_main_ci(REPO, SOURCE, 101, second), second == "workflow_dispatch")
                 self.run["conclusion"] = "success"
 
+    def test_cut_release_queued_behind_a_failed_schedule_does_not_repeat_the_build(self):
+        self.run.update(event="schedule", conclusion="failure")
+        self.assertFalse(coverage.needs_main_ci(REPO, SOURCE, 101, "workflow_dispatch", cut_release=True))
+        self.assertTrue(coverage.needs_main_ci(REPO, SOURCE, 101, "workflow_dispatch"))
+
     def test_release_waits_for_duplicate_to_record_its_verdict(self):
         waiter = dict(self.run, id=101, event="workflow_dispatch", run_attempt=1, status="pending", conclusion=None)
         self.responses[LATEST] = {"total_count": 2, "workflow_runs": [self.run, waiter]}
