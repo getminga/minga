@@ -142,13 +142,54 @@ defmodule MingaAgent.Tools.Grep do
        ) do
     case System.find_executable("rg") do
       nil ->
-        {cmd, args} = build_grep_command(pattern, file_name, glob, case_sensitive, context_lines)
-        run_collect(cmd, args, search_dir, sandbox_ctx, filter_dir, max_bytes, timeout_ms)
+        # GNU grep ignores --include for explicit file operands, so check basename glob eligibility first.
+        if is_nil(glob) or glob_matches?(file_name, glob) do
+          {cmd, args} =
+            build_grep_command(pattern, file_name, glob, case_sensitive, context_lines)
+
+          run_collect(cmd, args, search_dir, sandbox_ctx, filter_dir, max_bytes, timeout_ms)
+        else
+          {:ok, [], :complete}
+        end
 
       rg ->
         run_rg_file(rg, target, query, sandbox_ctx, limits)
     end
   end
+
+  @spec glob_matches?(String.t(), String.t()) :: boolean()
+  defp glob_matches?(file_name, glob) do
+    case glob_to_regex(glob) do
+      {:ok, regex} -> Regex.match?(regex, file_name)
+      {:error, _} -> true
+    end
+  end
+
+  @spec glob_to_regex(String.t()) :: {:ok, Regex.t()} | {:error, term()}
+  defp glob_to_regex(glob) do
+    body =
+      glob
+      |> String.graphemes()
+      |> translate_glob([], false)
+
+    Regex.compile("\\A" <> body <> "\\z")
+  end
+
+  @spec translate_glob([String.t()], [String.t()], boolean()) :: String.t()
+  defp translate_glob([], acc, _in_class?), do: acc |> Enum.reverse() |> IO.iodata_to_binary()
+
+  defp translate_glob(["\\", char | rest], acc, in_class?),
+    do: translate_glob(rest, [Regex.escape(char) | acc], in_class?)
+
+  defp translate_glob(["*" | rest], acc, false), do: translate_glob(rest, [".*" | acc], false)
+  defp translate_glob(["?" | rest], acc, false), do: translate_glob(rest, ["." | acc], false)
+  defp translate_glob(["[", "!" | rest], acc, false), do: translate_glob(rest, ["[^" | acc], true)
+  defp translate_glob(["[" | rest], acc, false), do: translate_glob(rest, ["[" | acc], true)
+  defp translate_glob(["]" | rest], acc, true), do: translate_glob(rest, ["]" | acc], false)
+  defp translate_glob([char | rest], acc, true), do: translate_glob(rest, [char | acc], true)
+
+  defp translate_glob([char | rest], acc, false),
+    do: translate_glob(rest, [Regex.escape(char) | acc], false)
 
   @spec run_rg_file(String.t(), search_target(), search_query(), sandbox_ctx(), limits()) ::
           SearchRoot.collect_result()

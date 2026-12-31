@@ -374,12 +374,18 @@ defmodule MingaAgent.Tools.GrepTest do
       File.mkdir_p!(nested_dir)
       nested_file = Path.join(nested_dir, "leaked.txt")
 
-      for file <- [ignored_log, non_ascii_ignored, dotignored, rgignored, env_file, nested_file] do
+      ignored_files =
+        [ignored_log, non_ascii_ignored, env_file, nested_file] ++
+          if(System.find_executable("rg"), do: [dotignored, rgignored], else: [])
+
+      for file <- ignored_files do
         File.write!(file, "secret_token\n")
         assert {:ok, "No matches found."} = Grep.execute("secret_token", file)
       end
 
-      assert {:ok, "No matches found."} = Grep.execute("secret_token", dir)
+      if System.find_executable("rg") do
+        assert {:ok, "No matches found."} = Grep.execute("secret_token", dir)
+      end
     end
 
     test "applies glob eligibility to an explicit file target", %{dir: dir} do

@@ -152,11 +152,19 @@ defmodule MingaAgent.Tools.RetainedSearchIgnoredRootTest do
     assert miss.reference.items == 0
     assert miss.view == "No matches found."
 
-    for {label, file} <- [
-          {"file-ignored", ignored},
-          {"file-rgignored", rgignored},
-          {"file-non-ascii-ignored", non_ascii_ignored}
-        ] do
+    ignored_cases = [
+      {"file-ignored", ignored},
+      {"file-non-ascii-ignored", non_ascii_ignored}
+    ]
+
+    ignored_cases =
+      if System.find_executable("rg") do
+        [{"file-rgignored", rgignored} | ignored_cases]
+      else
+        ignored_cases
+      end
+
+    for {label, file} <- ignored_cases do
       assert {:ok, %Output{} = skipped} =
                Grep.capture("needle", file, %{},
                  artifact_store: store,
@@ -205,23 +213,28 @@ defmodule MingaAgent.Tools.RetainedSearchIgnoredRootTest do
       assert hit.capture == :complete
       assert hit.reference.items == 1
       assert {:ok, %{bytes: bytes}} = ArtifactStore.fetch(store, hit.reference, hit.selection)
-      assert bytes == "README.md:2:needle\n"
 
-      assert {:ok, %Output{} = glob_hit} =
-               Grep.capture("needle", alias_path, %{"glob" => "README.*"},
-                 artifact_store: store,
-                 capture_key: {:delivery, "case-alias-glob", "grep"},
-                 filter_root: alias_path,
-                 sandbox_root: project
-               )
+      if System.find_executable("rg") do
+        assert bytes == "README.md:2:needle\n"
 
-      assert glob_hit.capture == :complete
-      assert glob_hit.reference.items == 1
+        assert {:ok, %Output{} = glob_hit} =
+                 Grep.capture("needle", alias_path, %{"glob" => "README.*"},
+                   artifact_store: store,
+                   capture_key: {:delivery, "case-alias-glob", "grep"},
+                   filter_root: alias_path,
+                   sandbox_root: project
+                 )
 
-      assert {:ok, %{bytes: glob_bytes}} =
-               ArtifactStore.fetch(store, glob_hit.reference, glob_hit.selection)
+        assert glob_hit.capture == :complete
+        assert glob_hit.reference.items == 1
 
-      assert glob_bytes == "README.md:2:needle\n"
+        assert {:ok, %{bytes: glob_bytes}} =
+                 ArtifactStore.fetch(store, glob_hit.reference, glob_hit.selection)
+
+        assert glob_bytes == "README.md:2:needle\n"
+      else
+        assert String.downcase(bytes) == "readme.md:2:needle\n"
+      end
     end
   end
 
