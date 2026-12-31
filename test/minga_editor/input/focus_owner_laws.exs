@@ -32,7 +32,8 @@ defmodule MingaEditor.Input.FocusOwnerLaws do
     :result_list
   ]
 
-  laws "menu keys follow the exact offer and keyboard ownership follows the active pane" do
+  laws "menu keys follow the exact offer and keyboard ownership follows the active pane",
+    options: [maxHeartbeats: 2_000_000] do
     # Escape has no choice to execute. Other menu key branches can invoke
     # commands and process effects; they are not in this law's domain.
     cutoff(&ActMenuWorkflow.choose_presented/4)
@@ -54,22 +55,34 @@ defmodule MingaEditor.Input.FocusOwnerLaws do
     # cannot end a drawer edit or allocate a new drawer offer.
     cutoff(&GroupedDrawer.next_offer/0)
 
+    # The drawer ownership branch makes this a Lynx result. These drawer-free
+    # states still reduce to a pure result at every dispatch depth.
+    @escape_proof ~LEAN"""
+    refine ⟨0, fun depth _ => ?_⟩
+    cases pid <;>
+      simp [«stale_escape_does_not_close_new_menu:requires/1»,
+        «fresh_escape_closes_current_menu:requires/1»,
+        «quit_prompt_blocks_even_matching_menu_escape:requires/1»,
+        Erlang.erlang.«is_pid/1»] at requires
+    exact Lynx.sequential_ok Lynx.Term.true
+    """
+
     law(stale_escape_does_not_close_new_menu(pid),
       requires: is_pid(pid),
       expects: escape(pid, @old.id) === @current.id,
-      proof: ~LEAN"first | rfl | (refine ⟨0, fun depth _ => ?_⟩; rfl)"
+      proof: @escape_proof
     )
 
     law(fresh_escape_closes_current_menu(pid),
       requires: is_pid(pid),
       expects: escape(pid, @current.id) === nil,
-      proof: ~LEAN"first | rfl | (refine ⟨0, fun depth _ => ?_⟩; rfl)"
+      proof: @escape_proof
     )
 
     law(quit_prompt_blocks_even_matching_menu_escape(pid),
       requires: is_pid(pid),
       expects: escape_while_quitting(pid) === {:prompt, @current.id},
-      proof: ~LEAN"first | rfl | (refine ⟨0, fun depth _ => ?_⟩; rfl)"
+      proof: @escape_proof
     )
 
     law(menu_owner_at_active_pane(scope, id),
@@ -78,8 +91,8 @@ defmodule MingaEditor.Input.FocusOwnerLaws do
       proof: ~LEAN"""
       refine ⟨0, fun depth _ => ?_⟩
       let owner := Lynx.Term.tuple #[.atom "editor_view", .atom "act_menu", id, .integer 0]
-      change Erlang.erlang.«=:=/2» owner owner = _
-      simp [Erlang.erlang.«=:=/2»]
+      change Lynx.sequential (Lynx.Result.ofExcept (Erlang.erlang.«=:=/2» owner owner)) = _
+      simp [Lynx.Result.ofExcept, Erlang.erlang.«=:=/2»]
       """
     )
   end

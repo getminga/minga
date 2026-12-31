@@ -1,7 +1,7 @@
 defmodule MingaEditor.Shell.Traditional.SnapshotDrawer do
   @moduledoc "Editor-owned descriptor and interaction dispatch for the singleton snapshot list slot."
 
-  alias Minga.RenderModel.UI.StructuredList
+  alias Minga.RenderModel.UI.{EmptyList, StructuredList}
   alias MingaEditor.FocusOwner
   alias MingaEditor.Input.SnapshotDrawer.KeyBinding
   alias MingaEditor.Shell.Traditional.GroupedDrawer
@@ -113,7 +113,7 @@ defmodule MingaEditor.Shell.Traditional.SnapshotDrawer do
     same_controls?(old.controls, next.controls) and
       banner_target(old.banner) == banner_target(next.banner) and
       same_hints?(old.hints, next.hints) and
-      empty_actions(old.empty) == empty_actions(next.empty) and
+      same_empty_action_ids?(empty_actions(old.empty), empty_actions(next.empty)) and
       same_rows?(old.rows, next.rows)
   end
 
@@ -121,9 +121,16 @@ defmodule MingaEditor.Shell.Traditional.SnapshotDrawer do
   defp banner_target(nil), do: nil
   defp banner_target(banner), do: {banner.id, banner.action_id}
 
-  @spec empty_actions(Minga.RenderModel.UI.EmptyList.t() | nil) :: [String.t()]
+  @spec empty_actions(EmptyList.t() | nil) :: [EmptyList.Action.t()]
   defp empty_actions(nil), do: []
-  defp empty_actions(empty), do: Enum.map(empty.actions, & &1.id)
+  defp empty_actions(empty), do: empty.actions
+
+  @spec same_empty_action_ids?([EmptyList.Action.t()], [EmptyList.Action.t()]) :: boolean()
+  defp same_empty_action_ids?([%{id: id} | old], [%{id: id} | next]),
+    do: same_empty_action_ids?(old, next)
+
+  defp same_empty_action_ids?([], []), do: true
+  defp same_empty_action_ids?(_old, _next), do: false
 
   @spec same_hints?([StructuredList.Hint.t()], [StructuredList.Hint.t()]) :: boolean()
   defp same_hints?([%{action_id: ""} | old], next), do: same_hints?(old, next)

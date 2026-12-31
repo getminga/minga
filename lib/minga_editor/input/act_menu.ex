@@ -3,7 +3,6 @@ defmodule MingaEditor.Input.ActMenu do
 
   @behaviour MingaEditor.Input.Handler
 
-  alias MingaEditor.FocusOwner
   alias MingaEditor.Input.Handler
   alias MingaEditor.Shell.Traditional.ActMenu
   alias MingaEditor.Shell.Traditional.ActMenuWorkflow
@@ -26,7 +25,7 @@ defmodule MingaEditor.Input.ActMenu do
   @spec presented_key(State.t(), pos_integer(), non_neg_integer(), non_neg_integer(), boolean()) ::
           State.t()
   def presented_key(state, offer, cp, mods, visible?) do
-    case bound_menu(state, offer) do
+    case ActMenuWorkflow.bound_keyboard_menu(state, offer) do
       nil -> state
       menu -> route_key(state, menu, cp, mods, visible?)
     end
@@ -34,22 +33,9 @@ defmodule MingaEditor.Input.ActMenu do
 
   @spec presented_text(State.t(), pos_integer(), String.t()) :: State.t()
   def presented_text(state, offer, text) do
-    case bound_menu(state, offer) do
+    case ActMenuWorkflow.bound_keyboard_menu(state, offer) do
       nil -> state
       menu -> ActMenuWorkflow.replace(state, ActMenu.filter(menu, text))
-    end
-  end
-
-  @spec bound_menu(State.t(), pos_integer()) :: ActMenu.t() | nil
-  defp bound_menu(state, offer) do
-    case ActMenuWorkflow.current(state) do
-      nil ->
-        nil
-
-      menu ->
-        if ActMenu.owns_bound_key?(menu, offer) and
-             match?(%{surface: :act_menu}, FocusOwner.derive(state)),
-           do: menu
     end
   end
 
