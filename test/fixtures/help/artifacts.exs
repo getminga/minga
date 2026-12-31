@@ -15,7 +15,7 @@ dir =
   )
 
 File.mkdir!(dir)
-ExUnit.after_suite(fn _result -> File.rm_rf!(dir) end)
+System.at_exit(fn _status -> File.rm_rf!(dir) end)
 ebin = Path.join(dir, "ebin")
 File.mkdir!(ebin)
 

@@ -25,7 +25,7 @@ defmodule MingaEditor.Extension.Sidebar do
   @doc """
   Registers an extension sidebar on the left. This build has no right-sidebar placement.
 
-  From an admitted extension callback, use `{:extension, name}` as the source, with the name from the extension declaration. Supply a unique string `id`, a `display_name`, and `placement: :left`. To handle actions, supply `action_handler: {Module, :function}` with arguments `(editor, action, context)`. See `t:register_attrs/0` and the [sidebar contributions guide](../../../../docs/EXTENSION_API.md#sidebar-contributions).
+  From an admitted extension callback, use `{:extension, name}` as the source, with the name from the extension declaration. Supply a unique string `id`, a `display_name`, and `placement: :left`. To handle actions, supply `action_handler: {Module, :function}` with arguments `(editor, action, context)`. See `t:register_attrs/0` and the [sidebar contributions guide](https://github.com/getminga/minga/blob/main/docs/EXTENSION_API.md#sidebar-contributions).
   """
   @spec register(source(), register_attrs()) :: :ok | {:error, term()}
   def register(_source, _attrs), do: raise("minga_sdk is compile-time only")
