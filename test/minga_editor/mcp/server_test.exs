@@ -466,17 +466,45 @@ defmodule MingaEditor.MCP.ServerTest do
                  call_tool(sock, "help", "minga_help", args)
       end
 
-      for id <- [
-            "MingaEditor.Extension.Sidebar.register/2",
-            "MingaEditor.Extension.Sidebar.publish_snapshot/3",
-            "MingaEditor.Extension.EditorAPI.navigate_to/4"
+      for {query, canonical} <- [
+            {"MingaEditor.Extension.Sidebar.register",
+             "MingaEditor.Extension.Sidebar.register/2"},
+            {"MingaEditor.Extension.Sidebar.publish_snapshot/3",
+             "MingaEditor.Extension.Sidebar.publish_snapshot/3"},
+            {"MingaEditor.Extension.EditorAPI.navigate_to/4",
+             "MingaEditor.Extension.EditorAPI.navigate_to/4"},
+            {"Minga.Config.bind/5", "Minga.Config.bind/5"}
           ] do
         assert %{"ok" => true, "result" => %{"status" => "entry", "text" => contract}} =
-                 call_tool(sock, "help-exact", "minga_help", %{"query" => id})
+                 call_tool(sock, "help-entry", "minga_help", %{"query" => query})
 
-        assert contract =~ id
+        assert contract =~ "\n\n#{canonical}\n"
         assert contract =~ "Sources: "
       end
+
+      assert %{"ok" => true, "result" => %{"status" => "matches", "text" => overloads}} =
+               call_tool(sock, "help-overloads", "minga_help", %{"query" => "Minga.Config.bind"})
+
+      assert [["Minga.Config.bind/4"], ["Minga.Config.bind/5"]] =
+               Regex.scan(~r/^\- (\S+) \(/m, overloads, capture: :all_but_first)
+
+      assert %{
+               "ok" => true,
+               "result" => %{"status" => "not_found", "text" => missing}
+             } =
+               call_tool(sock, "help-hidden", "minga_help", %{
+                 "query" => "Minga.Config.register_declared_command"
+               })
+
+      assert missing =~ "No public entry with that identity"
+
+      assert %{"ok" => true, "result" => %{"status" => "matches", "text" => placement}} =
+               call_tool(sock, "help-placement", "minga_help", %{"query" => "right sidebar"})
+
+      assert placement =~
+               "Installed Help matches:\n- MingaEditor.Extension.Sidebar.register/2 (extension):"
+
+      assert placement =~ "Only `placement: :left` is supported."
 
       guide = "help:guide:minga/architecture#the-big-idea"
 

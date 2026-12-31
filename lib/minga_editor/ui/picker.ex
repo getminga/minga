@@ -489,7 +489,13 @@ defmodule MingaEditor.UI.Picker do
   defp filter_help_source(picker, :apropos, reference),
     do: filter_apropos(picker, reference, split_query(picker.match_query))
 
-  defp filter_help_source(picker, :help, _reference), do: filter_fuzzy(picker)
+  defp filter_help_source(picker, :help, reference) do
+    case Search.identity(reference, picker.match_query) do
+      {:entry, entry} -> help_identity_results(picker, :help, [entry])
+      {:matches, entries} -> help_identity_results(picker, :help, entries)
+      _miss -> filter_fuzzy(picker)
+    end
+  end
 
   @spec filter_help_link(
           t(),
@@ -501,24 +507,41 @@ defmodule MingaEditor.UI.Picker do
     do: unscored_results(picker, [])
 
   defp filter_help_link(picker, source, reference, link) do
-    {id, fragment} =
-      case Search.section_query(link) do
-        {id, heading, _offset} -> {id, "#" <> heading}
-        nil -> {link, ""}
-      end
+    case Search.section_query(link) do
+      {id, heading, _offset} ->
+        filter_help_section(picker, source, reference, id, heading)
 
-    case Reference.lookup(reference, id) do
-      {:ok, entry} ->
-        item = help_link_item(source, entry, entry["id"] <> fragment)
-        unscored_results(picker, [item])
-
-      :not_found ->
-        picker |> unscored_results([]) |> offer_empty(no_help_entry())
-
-      {:error, :reference_unavailable} ->
-        unscored_results(picker, [])
+      nil ->
+        case Search.identity(reference, link) do
+          {:entry, entry} -> help_identity_results(picker, source, [entry])
+          {:matches, entries} -> help_identity_results(picker, source, entries)
+          :not_found -> picker |> ordered_results([]) |> offer_empty(no_help_entry())
+          {:error, :reference_unavailable} -> ordered_results(picker, [])
+        end
     end
   end
+
+  @spec filter_help_section(t(), :apropos | :help, Reference.t(), String.t(), String.t()) :: t()
+  defp filter_help_section(picker, source, reference, id, heading) do
+    case Reference.lookup(reference, id) do
+      {:ok, entry} ->
+        item = help_link_item(source, entry, entry["id"] <> "#" <> heading)
+        ordered_results(picker, [item])
+
+      :not_found ->
+        picker |> ordered_results([]) |> offer_empty(no_help_entry())
+
+      {:error, :reference_unavailable} ->
+        ordered_results(picker, [])
+    end
+  end
+
+  @spec help_identity_results(t(), :apropos | :help, [Reference.entry()]) :: t()
+  defp help_identity_results(picker, :apropos, entries),
+    do: apropos_results(picker, AproposSource.reference_items(entries))
+
+  defp help_identity_results(picker, :help, entries),
+    do: ordered_results(picker, Enum.map(entries, &HelpSource.reference_item(&1, &1["id"])))
 
   @spec help_link_item(:apropos | :help, Reference.entry(), String.t()) :: Item.t()
   defp help_link_item(:apropos, entry, target), do: AproposSource.link_item(entry, target)
@@ -628,13 +651,16 @@ defmodule MingaEditor.UI.Picker do
       |> Enum.uniq_by(& &1.id)
       |> Enum.map(&AproposSource.display_row(&1, picker.match_query))
 
-    count = length(filtered)
+    ordered_results(picker, filtered)
+  end
 
+  @spec ordered_results(t(), [Item.t()]) :: t()
+  defp ordered_results(picker, items) do
     %{
       picker
-      | filtered: filtered,
-        match_count: count,
-        selected: normalize_selection(picker.selected, filtered)
+      | filtered: items,
+        match_count: length(items),
+        selected: normalize_selection(picker.selected, items)
     }
   end
 

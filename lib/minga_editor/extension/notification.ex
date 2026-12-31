@@ -3,6 +3,8 @@ defmodule MingaEditor.Extension.Notification do
   Publishes and dismisses source-owned notifications for extensions.
 
   Notification ids are automatically scoped to the calling extension source (`"ext:<name>:<id>"`) and tagged with `owner_source` so source unload removes only that extension's notifications. Actions may attach `{:job, proposal}` dispatches validated via `MingaEditor.Extension.AsyncJob.owned_proposal/1`.
+
+  See the [notifications guide](https://github.com/getminga/minga/blob/main/docs/EXTENSION_API.md#notifications) for publishing a notification and adding actions.
   """
 
   alias Minga.Extension.ContributionCleanup

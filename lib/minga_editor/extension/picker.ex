@@ -10,7 +10,7 @@ defmodule MingaEditor.Extension.Picker do
 
   Call this from an admitted extension editor callback, such as a registered extension command. Minga passes the original arguments to the picker source, so capture paths or other inputs when opening the picker.
 
-  Implement the public [`MingaEditor.Extension.Picker.Source`](https://hexdocs.pm/minga_sdk/MingaEditor.Extension.Picker.Source.html) callbacks `title/0`, `candidates/2`, and `on_select/3`. Candidate loading and optional previews run outside the editor process. Selection runs after the picker closes and returns the updated editor state.
+  Implement the public [`MingaEditor.Extension.Picker.Source`](https://hexdocs.pm/minga_sdk/MingaEditor.Extension.Picker.Source.html) callbacks `title/0`, `candidates/2`, and `on_select/3`. Candidate loading and optional previews run outside the editor process. Selection runs after the picker closes and returns the updated editor state. See the [picker guide](https://github.com/getminga/minga/blob/main/docs/EXTENSION_API.md#picker) for pagination and secondary actions.
 
   ## Pick a note file
 

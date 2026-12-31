@@ -3,6 +3,8 @@ defmodule MingaEditor.Extension.VirtualBuffer do
   Creates, updates, queries, and closes source-owned read-only virtual buffers for extensions.
 
   Each virtual buffer is owned by the calling extension source (`{:extension, name}`). Extensions can reuse a buffer by `key`, apply theme-aware semantic decorations without depending on internal decoration structs, update content in place without stealing focus, and rely on automatic teardown during source unload.
+
+  See the [virtual buffers guide](https://github.com/getminga/minga/blob/main/docs/EXTENSION_API.md#virtual-buffers) for opening a buffer and controlling its placement.
   """
 
   alias Minga.Buffer

@@ -61,6 +61,27 @@ defmodule Minga.Help.ReferenceTest do
     assert_raise ArgumentError, fn -> String.to_existing_atom("ModuleWithNoSuchAtom") end
   end
 
+  test "names without arity list canonical public functions and macros in ID order" do
+    assert {:ok, reference} = Reference.load()
+
+    for {name, ids} <- [
+          {"Minga.Config.bind", ["Minga.Config.bind/4", "Minga.Config.bind/5"]},
+          {"Minga.Config.command", ["Minga.Config.command/3", "Minga.Config.command/4"]},
+          {"Minga.Buffer.replace_content_if_version",
+           ["Minga.Buffer.replace_content_if_version/4"]},
+          {"Minga.API.content", ["Minga.API.content/1"]},
+          {"MingaEditor.Extension.Sidebar.start_link", []},
+          {"MingaEditor.PickerUI.open", []},
+          {"Minga.Config.command/3", []},
+          {"Minga.API.no_such_operation", []}
+        ] do
+      entries = Reference.callables_named(reference, name)
+      assert Enum.map(entries, & &1["id"]) == ids
+    end
+
+    assert :not_found = Reference.lookup(reference, "Minga.API.content")
+  end
+
   test "publishes the shared extension declaration and the runtime picker with restart metadata" do
     assert {:ok, reference} = Reference.load()
 
@@ -103,6 +124,11 @@ defmodule Minga.Help.ReferenceTest do
 
       assert entry["markdown"] =~ phrase
     end
+
+    assert {:ok, %{"summary" => summary}} =
+             Reference.lookup(reference, "MingaEditor.Extension.Sidebar.register/2")
+
+    assert summary =~ "Only `placement: :left` is supported"
 
     assert {:ok, navigation} =
              Reference.lookup(reference, "MingaEditor.Extension.EditorAPI.navigate_to/3")
@@ -213,6 +239,9 @@ defmodule Minga.Help.ReferenceTest do
              Reference.lookup(reference, "#{id}.undocumented/0")
 
     assert :not_found = Reference.lookup(reference, "#{id}.discovery_helper/0")
+    assert Reference.callables_named(reference, "#{id}.discovery_helper") == []
+    assert Reference.callables_named(reference, "c:#{id}.resume") == []
+    assert Reference.callables_named(reference, "t:#{id}.step") == []
 
     assert {:ok, original} = Reference.load()
 

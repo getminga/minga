@@ -3,6 +3,8 @@ defmodule MingaEditor.Extension.AsyncJob do
   Proposes supervised background work for an extension without starting it immediately.
 
   Return `{:schedule, state, job}` from an extension command or editor event callback (including `:editor_action` and `:buffer_saved`) to submit the proposal. Workers receive immutable data arguments rather than editor state. Completions are discarded when the source activation is gone or when the captured scope has changed, invoking optional `on_stale/3` when exported and the activation is still live.
+
+  See the [async jobs guide](https://github.com/getminga/minga/blob/main/docs/EXTENSION_API.md#async-jobs) for proposing work and handling completion.
   """
 
   @behaviour MingaEditor.Effect
