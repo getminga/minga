@@ -1528,6 +1528,9 @@ defmodule MingaEditor.MCP.Tools do
     receive do
       {:mcp_presented, ^ref, observation} ->
         Operations.finish_presented(base_receipt, observation)
+
+      {:mcp_presentation_timeout, ^ref} ->
+        Operations.finish_presentation_timeout(base_receipt)
     after
       timeout_ms ->
         GenServer.cast(editor, {:mcp_cancel_presentation_wait, ref})
@@ -1535,6 +1538,9 @@ defmodule MingaEditor.MCP.Tools do
         receive do
           {:mcp_presented, ^ref, observation} ->
             Operations.finish_presented(base_receipt, observation)
+
+          {:mcp_presentation_timeout, ^ref} ->
+            Operations.finish_presentation_timeout(base_receipt)
         after
           0 ->
             Operations.finish_presentation_timeout(base_receipt)
@@ -1615,10 +1621,24 @@ defmodule MingaEditor.MCP.Tools do
     receive do
       {:mcp_presented, ^ref, observation} ->
         {:ok, Map.merge(base_result, %{"status" => "presented", "presentation" => observation})}
+
+      {:mcp_presentation_timeout, ^ref} ->
+        {:ok, Map.put(base_result, "status", "timeout")}
     after
       timeout_ms ->
         GenServer.cast(editor, {:mcp_cancel_presentation_wait, ref})
-        {:ok, Map.put(base_result, "status", "timeout")}
+
+        receive do
+          {:mcp_presented, ^ref, observation} ->
+            {:ok,
+             Map.merge(base_result, %{"status" => "presented", "presentation" => observation})}
+
+          {:mcp_presentation_timeout, ^ref} ->
+            {:ok, Map.put(base_result, "status", "timeout")}
+        after
+          0 ->
+            {:ok, Map.put(base_result, "status", "timeout")}
+        end
     end
   end
 

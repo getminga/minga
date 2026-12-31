@@ -1314,25 +1314,17 @@ defmodule MingaEditor do
 
   @spec register_and_wait_presented(state(), pid(), map()) :: {:reply, term(), state()}
   defp register_and_wait_presented(state, caller_pid, base_result) do
-    revision =
-      MingaEditor.State.RenderCorrelation.latest_intent_revision(state.render.render_correlation) +
-        1
-
     case PresentationTarget.from_editor_state(state) do
       %PresentationTarget{} = target ->
-        ref = make_ref()
-
-        next_state =
-          EditorState.register_presentation_waiter(
+        {ref, _revision, next_state} =
+          MingaEditor.MCP.Operations.submit_and_register_presentation_wait(
             state,
-            ref,
             caller_pid,
             target.token,
-            target.window_id,
-            revision
+            target.window_id
           )
 
-        {:reply, {:wait_presented, ref, base_result}, Renderer.render_or_async(next_state)}
+        {:reply, {:wait_presented, ref, base_result}, next_state}
 
       nil ->
         {:reply, {:ok, Map.put(base_result, "status", "unsupported")},
@@ -2043,13 +2035,17 @@ defmodule MingaEditor do
     frontend =
       MingaEditor.State.Frontend.observe_native_presentation(state.frontend, observation)
 
-    {matched_waiters, state} =
-      EditorState.take_matching_presentation_waiters(%{state | frontend: frontend}, observation)
+    {matched_waiters, superseded_waiters, state} =
+      EditorState.settle_presentation_waiters(%{state | frontend: frontend}, observation)
 
     obs_map = NativePresentationObservation.to_map(observation)
 
     for {ref, pid} <- matched_waiters do
       send(pid, {:mcp_presented, ref, obs_map})
+    end
+
+    for {ref, pid} <- superseded_waiters do
+      send(pid, {:mcp_presentation_timeout, ref})
     end
 
     {:noreply, state}

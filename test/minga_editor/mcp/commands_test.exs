@@ -633,7 +633,7 @@ defmodule MingaEditor.MCP.CommandsTest do
       assert MCPControl.active_grant_ids(stopped) == []
     end
 
-    test "Operations.validate_typed_inputs/2 enforces strict additionalProperties and types" do
+    test "Operations.validate_typed_inputs/2 enforces nested JSON Schema rules and fails closed on invalid schemas" do
       schema = %{
         "type" => "object",
         "additionalProperties" => false,
@@ -641,15 +641,30 @@ defmodule MingaEditor.MCP.CommandsTest do
         "properties" => %{
           "section" => %{"type" => "string", "minLength" => 1},
           "depth" => %{"type" => "integer", "minimum" => 1, "maximum" => 6},
-          "include_unsaved" => %{"type" => "boolean"}
+          "include_unsaved" => %{"type" => "boolean"},
+          "view" => %{
+            "type" => "object",
+            "additionalProperties" => false,
+            "required" => ["mode"],
+            "properties" => %{
+              "mode" => %{"type" => "string", "enum" => ["preview", "source"]}
+            }
+          }
         }
       }
 
-      assert {:ok, %{"section" => "Decisions", "depth" => 2, "include_unsaved" => true}} =
+      assert {:ok,
+              %{
+                "section" => "Decisions",
+                "depth" => 2,
+                "include_unsaved" => true,
+                "view" => %{"mode" => "preview"}
+              }} =
                Operations.validate_typed_inputs(schema, %{
                  "section" => "Decisions",
                  "depth" => 2,
-                 "include_unsaved" => true
+                 "include_unsaved" => true,
+                 "view" => %{"mode" => "preview"}
                })
 
       assert {:refused, "invalid_arguments", _, nil} =
@@ -667,6 +682,25 @@ defmodule MingaEditor.MCP.CommandsTest do
                  "include_unsaved" => "yes"
                })
 
+      # Nested object required field, enum, and additionalProperties are enforced
+      assert {:refused, "invalid_arguments", _, nil} =
+               Operations.validate_typed_inputs(schema, %{
+                 "section" => "Decisions",
+                 "view" => %{}
+               })
+
+      assert {:refused, "invalid_arguments", _, nil} =
+               Operations.validate_typed_inputs(schema, %{
+                 "section" => "Decisions",
+                 "view" => %{"mode" => "invalid"}
+               })
+
+      assert {:refused, "invalid_arguments", _, nil} =
+               Operations.validate_typed_inputs(schema, %{
+                 "section" => "Decisions",
+                 "view" => %{"mode" => "preview", "extra" => true}
+               })
+
       extended = %{
         "type" => "object",
         "additionalProperties" => false,
@@ -674,8 +708,7 @@ defmodule MingaEditor.MCP.CommandsTest do
           "ratio" => %{"type" => "number", "minimum" => 0.5, "maximum" => 2.0},
           "tags" => %{"type" => "array", "maxItems" => 2, "items" => %{"type" => "string"}},
           "meta" => %{"type" => "object"},
-          "priority" => %{"type" => "integer", "enum" => [1, 2, 3]},
-          "weird" => %{"type" => "unsupported_kind"}
+          "priority" => %{"type" => "integer", "enum" => [1, 2, 3]}
         }
       }
 
@@ -693,8 +726,30 @@ defmodule MingaEditor.MCP.CommandsTest do
       assert {:refused, "invalid_arguments", _, nil} =
                Operations.validate_typed_inputs(extended, %{"tags" => ["a", "b", "c"]})
 
+      # Invalid or unsupported JSON schemas fail closed
+      invalid_schema = %{
+        "type" => "object",
+        "additionalProperties" => false,
+        "properties" => %{
+          "weird" => %{"type" => "unsupported_kind"}
+        }
+      }
+
       assert {:refused, "invalid_arguments", _, nil} =
-               Operations.validate_typed_inputs(extended, %{"weird" => "anything"})
+               Operations.validate_typed_inputs(invalid_schema, %{})
+
+      assert {:refused, "invalid_arguments", _, nil} =
+               Operations.validate_typed_inputs(invalid_schema, %{"weird" => "anything"})
+
+      remote_ref_schema = %{
+        "type" => "object",
+        "properties" => %{
+          "ext" => %{"$ref" => "https://example.invalid/schema.json"}
+        }
+      }
+
+      assert {:refused, "invalid_arguments", _, nil} =
+               Operations.validate_typed_inputs(remote_ref_schema, %{"ext" => "anything"})
     end
 
     test "composer send availability matches run/2 on disallowed slash commands" do

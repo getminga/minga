@@ -301,7 +301,7 @@ defmodule MingaEditor.State do
     %{state | session: EditorSessionState.revoke_all_mcp_operations(state.session)}
   end
 
-  @doc "Registers a presentation waiter for a correlated native navigation jump or operation."
+  @doc "Registers a presentation waiter for a correlated native navigation jump or operation, returning any superseded waiters."
   @spec register_presentation_waiter(
           t(),
           reference(),
@@ -309,32 +309,31 @@ defmodule MingaEditor.State do
           non_neg_integer() | :any,
           non_neg_integer(),
           non_neg_integer()
-        ) :: t()
+        ) :: {[{reference(), pid()}], t()}
   def register_presentation_waiter(%__MODULE__{} = state, ref, pid, token, window_id, revision) do
-    %{
-      state
-      | frontend:
-          FrontendState.register_presentation_waiter(
-            state.frontend,
-            ref,
-            pid,
-            token,
-            window_id,
-            revision
-          )
-    }
+    {retired, frontend} =
+      FrontendState.register_presentation_waiter(
+        state.frontend,
+        ref,
+        pid,
+        token,
+        window_id,
+        revision
+      )
+
+    {retired, %{state | frontend: frontend}}
   end
 
-  @doc "Takes any presentation waiters satisfied by `observation`."
-  @spec take_matching_presentation_waiters(
+  @doc "Partitions presentation waiters into exact revision matches and superseded waiters for `observation`."
+  @spec settle_presentation_waiters(
           t(),
           MingaEditor.NativeIPC.NativePresentationObservation.t()
-        ) :: {[{reference(), pid()}], t()}
-  def take_matching_presentation_waiters(%__MODULE__{} = state, observation) do
-    {matched, frontend} =
-      FrontendState.take_matching_presentation_waiters(state.frontend, observation)
+        ) :: {[{reference(), pid()}], [{reference(), pid()}], t()}
+  def settle_presentation_waiters(%__MODULE__{} = state, observation) do
+    {matched, superseded, frontend} =
+      FrontendState.settle_presentation_waiters(state.frontend, observation)
 
-    {matched, %{state | frontend: frontend}}
+    {matched, superseded, %{state | frontend: frontend}}
   end
 
   @doc "Cancels a pending presentation waiter on timeout or client disconnect."

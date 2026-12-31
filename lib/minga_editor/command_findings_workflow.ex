@@ -8,9 +8,9 @@ defmodule MingaEditor.CommandFindingsWorkflow do
   alias MingaEditor.FocusOwner
   alias MingaEditor.Frontend.Capabilities
   alias MingaEditor.Input.Ordered
+  alias MingaEditor.MCP.Operations, as: MCPOperations
   alias MingaEditor.PresentationTarget
   alias MingaEditor.QuickfixWorkflow
-  alias MingaEditor.Renderer
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.QuickfixDrawerWorkflow
@@ -302,23 +302,15 @@ defmodule MingaEditor.CommandFindingsWorkflow do
   defp settle_applied_waiter(state, {wait_ref, caller_pid, true}, summary)
        when is_reference(wait_ref) and is_pid(caller_pid) do
     if Capabilities.supports_presented_wait?(state.frontend.capabilities) do
-      expected_revision =
-        RenderCorrelation.latest_intent_revision(state.render.render_correlation) + 1
-
       {target_token, window_id} = presentation_wait_target(state)
-      pres_ref = make_ref()
 
-      registered_state =
-        State.register_presentation_waiter(
+      {pres_ref, expected_revision, rendered_state} =
+        MCPOperations.submit_and_register_presentation_wait(
           state,
-          pres_ref,
           caller_pid,
           target_token,
-          window_id,
-          expected_revision
+          window_id
         )
-
-      rendered_state = Renderer.render_or_async(registered_state)
 
       send(
         caller_pid,

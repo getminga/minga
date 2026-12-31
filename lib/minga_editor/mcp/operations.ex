@@ -55,6 +55,13 @@ defmodule MingaEditor.MCP.Operations do
   @max_label_bytes 256
   @offer_version 1
 
+  @draft_2020_12 "https://json-schema.org/draft/2020-12/schema"
+  @draft_07 "http://json-schema.org/draft-07/schema"
+  @schema_meta_opts [resolver: [], atoms: false]
+  @schema_build_opts [resolver: [], atoms: false, formats: true]
+  @meta_2020_12 JSV.build!(%{"$ref" => @draft_2020_12}, @schema_meta_opts)
+  @meta_07 JSV.build!(%{"$ref" => @draft_07}, @schema_meta_opts)
+
   @purposes ~w(navigation inspection extension config agent session ui)
   @availabilities ~w(all available unavailable)
   @per_session_ops ~w(send_prompt cancel_turn clear_session close_session)
@@ -709,7 +716,7 @@ defmodule MingaEditor.MCP.Operations do
       deps: deps
     }
 
-    case resolve_operation(state, snap, offer) do
+    case resolve_operation(state, snap, offer, args.require_presented) do
       {:ok, resolved} ->
         revalidate_and_execute(state, ctx, resolved)
 
@@ -794,11 +801,17 @@ defmodule MingaEditor.MCP.Operations do
   @spec check_presented_requirement(EditorState.t(), invoke_args(), boolean()) ::
           :ok | {:refused, String.t(), String.t(), nil}
   defp check_presented_requirement(state, %{require_presented: true}, supports_op?) do
-    if supports_op? and Capabilities.supports_presented_wait?(state.frontend.capabilities) do
-      :ok
-    else
-      {:refused, "unsupported_capability", "frontend does not support presented confirmation",
-       nil}
+    cond do
+      not supports_op? ->
+        {:refused, "unsupported_capability", "operation does not support presented confirmation",
+         nil}
+
+      not Capabilities.supports_presented_wait?(state.frontend.capabilities) ->
+        {:refused, "unsupported_capability", "frontend does not support presented confirmation",
+         nil}
+
+      true ->
+        :ok
     end
   end
 
@@ -806,14 +819,14 @@ defmodule MingaEditor.MCP.Operations do
 
   # ── Operation Resolution for Invocation ──────────────────────────────────────
 
-  @spec resolve_operation(EditorState.t(), snapshot(), offer_payload()) ::
+  @spec resolve_operation(EditorState.t(), snapshot(), offer_payload(), boolean()) ::
           {:ok, map()}
           | {:stale, String.t(), String.t()}
-  defp resolve_operation(state, snap, %{op: "builtin:" <> name} = offer) do
+  defp resolve_operation(state, snap, %{op: "builtin:" <> name} = offer, require_presented?) do
     case find_builtin_spec(name) do
       {:ok, spec} ->
         target_map = %{"target_id" => offer.tid, "target_token" => offer.tt}
-        verdict = evaluate_builtin(state, snap, spec, target_map, false)
+        verdict = evaluate_builtin(state, snap, spec, target_map, require_presented?)
 
         {:ok,
          %{
@@ -831,9 +844,9 @@ defmodule MingaEditor.MCP.Operations do
     end
   end
 
-  defp resolve_operation(state, snap, %{op: "command:" <> name = id}) do
+  defp resolve_operation(state, snap, %{op: "command:" <> name = id}, require_presented?) do
     if name in MCPCommands.verified_names() do
-      verdict = evaluate_mcp_command(state, snap, name, false)
+      verdict = evaluate_mcp_command(state, snap, name, require_presented?)
 
       {:ok,
        %{
@@ -849,11 +862,11 @@ defmodule MingaEditor.MCP.Operations do
     end
   end
 
-  defp resolve_operation(state, snap, %{op: "session:" <> name = id} = offer) do
+  defp resolve_operation(state, snap, %{op: "session:" <> name = id} = offer, require_presented?) do
     case find_session_spec(name) do
       {:ok, spec} ->
         session_id = extract_session_target_id(offer.tid)
-        verdict = evaluate_session_op(state, snap, spec, session_id)
+        verdict = evaluate_session_op(state, snap, spec, session_id, require_presented?)
 
         {:ok,
          %{
@@ -871,10 +884,18 @@ defmodule MingaEditor.MCP.Operations do
     end
   end
 
-  defp resolve_operation(state, snap, %{op: id, reg: offered_reg}) do
+  defp resolve_operation(state, snap, %{op: id, reg: offered_reg}, require_presented?) do
     case MCPControl.parse_authored_operation_id(id) do
       {:ok, source, cmd_name} ->
-        resolve_authored_operation(state, snap, id, source, cmd_name, offered_reg)
+        resolve_authored_operation(
+          state,
+          snap,
+          id,
+          source,
+          cmd_name,
+          offered_reg,
+          require_presented?
+        )
 
       {:error, :unknown_operation} ->
         {:stale, "operation_removed", "authored operation is no longer registered"}
@@ -887,11 +908,20 @@ defmodule MingaEditor.MCP.Operations do
           String.t(),
           CommandRegistry.contribution_source(),
           atom(),
-          String.t() | nil
+          String.t() | nil,
+          boolean()
         ) ::
           {:ok, map()}
           | {:stale, String.t(), String.t()}
-  defp resolve_authored_operation(state, snap, id, source, cmd_name, offered_reg) do
+  defp resolve_authored_operation(
+         state,
+         snap,
+         id,
+         source,
+         cmd_name,
+         offered_reg,
+         require_presented?
+       ) do
     case CommandRegistry.lookup_external(
            state.interaction.command_registry,
            snap.project_root,
@@ -902,7 +932,7 @@ defmodule MingaEditor.MCP.Operations do
         live_reg_token = registration_token(snap.scope_id, source, cmd_name, detail.registration)
 
         if live_reg_token == offered_reg do
-          verdict = evaluate_authored(state, snap, detail, false)
+          verdict = evaluate_authored(state, snap, detail, require_presented?)
 
           {:ok,
            %{
@@ -1856,6 +1886,57 @@ defmodule MingaEditor.MCP.Operations do
 
   # ── Presentation Correlation & Receipt Finalization ──────────────────────────
 
+  @doc """
+  Submits the current editor state for rendering and registers a presentation waiter bound to the exact submitted intent revision.
+  """
+  @spec submit_and_register_presentation_wait(
+          EditorState.t(),
+          pid(),
+          non_neg_integer() | :any,
+          non_neg_integer()
+        ) :: {reference(), pos_integer(), EditorState.t()}
+  def submit_and_register_presentation_wait(
+        %EditorState{} = state,
+        caller_pid,
+        target_token,
+        window_id
+      )
+      when is_pid(caller_pid) do
+    before_rev = RenderCorrelation.latest_intent_revision(state.render.render_correlation)
+    rendered_state = Renderer.render_or_async(state)
+    after_rev = RenderCorrelation.latest_intent_revision(rendered_state.render.render_correlation)
+
+    {tracked_state, submitted_revision} =
+      cond do
+        after_rev > before_rev ->
+          {rendered_state, after_rev}
+
+        rendered_state.frontend.rendering == :disabled or is_nil(rendered_state.render.renderer) ->
+          EditorState.submit_render_intent(rendered_state)
+
+        true ->
+          {rendered_state, before_rev + 1}
+      end
+
+    ref = make_ref()
+
+    {retired, registered_state} =
+      EditorState.register_presentation_waiter(
+        tracked_state,
+        ref,
+        caller_pid,
+        target_token,
+        window_id,
+        submitted_revision
+      )
+
+    for {old_ref, old_pid} <- retired do
+      send(old_pid, {:mcp_presentation_timeout, old_ref})
+    end
+
+    {ref, submitted_revision, registered_state}
+  end
+
   @spec finish_stateful_operation(EditorState.t(), invoke_ctx(), String.t(), map()) ::
           {invoke_reply(), EditorState.t()}
   defp finish_stateful_operation(
@@ -1865,23 +1946,10 @@ defmodule MingaEditor.MCP.Operations do
          %{affected: affected, state: result_state, read_back: read_back}
        ) do
     if Capabilities.supports_presented_wait?(next_state.frontend.capabilities) do
-      expected_revision =
-        RenderCorrelation.latest_intent_revision(next_state.render.render_correlation) + 1
-
       {target_token, window_id} = presentation_wait_target(next_state)
-      ref = make_ref()
 
-      registered_state =
-        EditorState.register_presentation_waiter(
-          next_state,
-          ref,
-          caller_pid,
-          target_token,
-          window_id,
-          expected_revision
-        )
-
-      rendered_state = Renderer.render_or_async(registered_state)
+      {ref, expected_revision, rendered_state} =
+        submit_and_register_presentation_wait(next_state, caller_pid, target_token, window_id)
 
       base_receipt = %{
         "status" => "applied",
@@ -1924,10 +1992,10 @@ defmodule MingaEditor.MCP.Operations do
          operation_id,
          %{affected: affected, state: result_state, read_back: read_back}
        ) do
-    expected_revision =
-      RenderCorrelation.latest_intent_revision(next_state.render.render_correlation) + 1
-
+    before_rev = RenderCorrelation.latest_intent_revision(next_state.render.render_correlation)
     rendered_state = Renderer.render_or_async(next_state)
+    after_rev = RenderCorrelation.latest_intent_revision(rendered_state.render.render_correlation)
+    expected_revision = if after_rev > before_rev, do: after_rev, else: before_rev + 1
 
     receipt = %{
       "status" => "applied",
@@ -2673,7 +2741,7 @@ defmodule MingaEditor.MCP.Operations do
         do: extract_session_target_id(args.target),
         else: nil
 
-    verdict = evaluate_session_op(state, snap, spec, session_id)
+    verdict = evaluate_session_op(state, snap, spec, session_id, args.require_presented)
     target_id = if is_binary(session_id), do: "session:#{session_id}", else: "sessions"
 
     target_map = %{"kind" => "session", "target_id" => target_id, "target_token" => nil}
@@ -2706,7 +2774,7 @@ defmodule MingaEditor.MCP.Operations do
        },
        "target" => target_map,
        "inputs" => spec.inputs,
-       "prerequisites" => session_prerequisites(state, snap, spec),
+       "prerequisites" => session_prerequisites(state, snap, spec, args.require_presented),
        "availability" => format_verdict(verdict),
        "supports_wait_for_presented" => false
      }, offer_fields}
@@ -2722,12 +2790,12 @@ defmodule MingaEditor.MCP.Operations do
     cond do
       require_presented? and
           (not spec.supports_wait_for_presented or not snap.supports_presented?) ->
-        verdict(
-          :unsupported,
-          "unsupported_capability",
-          "frontend does not support presented confirmation",
-          nil
-        )
+        reason =
+          if spec.supports_wait_for_presented,
+            do: "frontend does not support presented confirmation",
+            else: "operation does not support presented confirmation"
+
+        verdict(:unsupported, "unsupported_capability", reason, nil)
 
       spec.blocked_by_human_modal? and waiting? ->
         verdict(:waiting_for_person, "waiting_for_person", waiting_reason, nil)
@@ -2792,6 +2860,14 @@ defmodule MingaEditor.MCP.Operations do
           :unsupported,
           "unsupported_capability",
           "frontend does not support presented confirmation",
+          nil
+        )
+
+      not valid_authored_input_schema?(detail.input_schema) ->
+        verdict(
+          :unsupported,
+          "invalid_input_schema",
+          "operation declares an invalid or unsupported input schema",
           nil
         )
 
@@ -2874,9 +2950,18 @@ defmodule MingaEditor.MCP.Operations do
     end
   end
 
-  @spec evaluate_session_op(EditorState.t(), snapshot(), map(), String.t() | nil) ::
+  @spec evaluate_session_op(EditorState.t(), snapshot(), map(), String.t() | nil, boolean()) ::
           availability_verdict()
-  defp evaluate_session_op(_state, %{mode: :read_only}, _spec, _session_id) do
+  defp evaluate_session_op(_state, _snap, _spec, _session_id, true) do
+    verdict(
+      :unsupported,
+      "unsupported_capability",
+      "session operations do not support presented confirmation",
+      nil
+    )
+  end
+
+  defp evaluate_session_op(_state, %{mode: :read_only}, _spec, _session_id, false) do
     verdict(
       :permission_required,
       "capability_disabled",
@@ -2885,7 +2970,13 @@ defmodule MingaEditor.MCP.Operations do
     )
   end
 
-  defp evaluate_session_op(state, %{mode: :sessions}, %{name: "start_session"}, _session_id) do
+  defp evaluate_session_op(
+         state,
+         %{mode: :sessions},
+         %{name: "start_session"},
+         _session_id,
+         false
+       ) do
     case MCPSessions.check_session_capacity(state.agent_connection.mcp_sessions) do
       :ok ->
         verdict(:available, nil, nil, nil)
@@ -2895,12 +2986,12 @@ defmodule MingaEditor.MCP.Operations do
     end
   end
 
-  defp evaluate_session_op(_state, %{mode: :sessions}, %{name: name}, _session_id)
+  defp evaluate_session_op(_state, %{mode: :sessions}, %{name: name}, _session_id, false)
        when name in ["list_sessions", "read_turn"] do
     verdict(:available, nil, nil, nil)
   end
 
-  defp evaluate_session_op(state, %{mode: :sessions}, %{name: name}, session_id)
+  defp evaluate_session_op(state, %{mode: :sessions}, %{name: name}, session_id, false)
        when is_binary(session_id) do
     mcp = state.agent_connection.mcp_sessions
     tasks = state.agent_connection.tasks
@@ -2914,7 +3005,7 @@ defmodule MingaEditor.MCP.Operations do
     end
   end
 
-  defp evaluate_session_op(state, %{mode: :sessions}, %{name: name}, nil) do
+  defp evaluate_session_op(state, %{mode: :sessions}, %{name: name}, nil, false) do
     mcp = state.agent_connection.mcp_sessions
 
     if MCPSessions.session_count(mcp) == 0 do
@@ -3361,15 +3452,23 @@ defmodule MingaEditor.MCP.Operations do
     |> Enum.reject(&is_nil/1)
   end
 
-  @spec session_prerequisites(EditorState.t(), snapshot(), map()) :: [map()]
-  defp session_prerequisites(_state, snap, _spec) do
+  @spec session_prerequisites(EditorState.t(), snapshot(), map(), boolean()) :: [map()]
+  defp session_prerequisites(_state, snap, _spec, require_presented?) do
     [
       %{
         "kind" => "permission",
         "requirement" => "mode:sessions",
         "met" => snap.mode == :sessions
-      }
+      },
+      if(require_presented?,
+        do: %{
+          "kind" => "capability",
+          "requirement" => "supports_presented_wait",
+          "met" => false
+        }
+      )
     ]
+    |> Enum.reject(&is_nil/1)
   end
 
   # ── Filtering & Pagination ───────────────────────────────────────────────────
@@ -3564,18 +3663,15 @@ defmodule MingaEditor.MCP.Operations do
 
   defp constant_time_equal?(_a, _b), do: false
 
-  # ── Typed Input Validation ───────────────────────────────────────────────────
+  # ── Typed Input Validation (JSON Schema via JSV) ─────────────────────────────
 
-  @doc "Validates a JSON-decoded argument map against an operation's strict `additionalProperties: false` schema."
-  @spec validate_typed_inputs(map(), term()) ::
+  @doc "Validates a JSON-decoded argument map against an operation's JSON Schema using JSV."
+  @spec validate_typed_inputs(map() | nil, term()) ::
           {:ok, map()} | {:refused, String.t(), String.t(), nil}
   def validate_typed_inputs(schema, args) when is_map(schema) and is_map(args) do
-    properties = Map.get(schema, "properties", %{})
-    required = Map.get(schema, "required", [])
-
-    with :ok <- check_allowed_keys(args, Map.keys(properties)),
-         :ok <- check_required_keys(args, required),
-         :ok <- check_property_types(args, properties) do
+    with :ok <- ensure_json_object(args),
+         {:ok, validator} <- compile_input_schema(schema),
+         :ok <- validate_against_jsv(args, validator) do
       {:ok, args}
     else
       {:error, reason} -> {:refused, "invalid_arguments", reason, nil}
@@ -3585,126 +3681,70 @@ defmodule MingaEditor.MCP.Operations do
   def validate_typed_inputs(_schema, _args),
     do: {:refused, "invalid_arguments", "arguments must be a JSON object", nil}
 
-  @spec check_allowed_keys(map(), [String.t()]) :: :ok | {:error, String.t()}
-  defp check_allowed_keys(args, allowed) do
-    case Enum.find(Map.keys(args), fn k -> not (is_binary(k) and k in allowed) end) do
-      nil -> :ok
-      _extra -> {:error, "unexpected argument key"}
-    end
+  @spec ensure_json_object(term()) :: :ok | {:error, String.t()}
+  defp ensure_json_object(%_{}), do: {:error, "arguments must be a JSON object"}
+
+  defp ensure_json_object(args) when is_map(args) do
+    if valid_json_value?(args),
+      do: :ok,
+      else: {:error, "arguments must contain valid UTF-8 JSON values"}
   end
 
-  @spec check_required_keys(map(), [String.t()]) :: :ok | {:error, String.t()}
-  defp check_required_keys(args, required) do
-    case Enum.find(required, &(not Map.has_key?(args, &1))) do
-      nil -> :ok
-      missing -> {:error, "missing required argument #{missing}"}
-    end
-  end
+  @spec valid_json_value?(term()) :: boolean()
+  defp valid_json_value?(%_{}), do: false
 
-  @spec check_property_types(map(), map()) :: :ok | {:error, String.t()}
-  defp check_property_types(args, properties) do
-    Enum.reduce_while(args, :ok, fn {key, value}, :ok ->
-      case validate_property_value(key, value, Map.fetch!(properties, key)) do
-        :ok -> {:cont, :ok}
-        {:error, _} = err -> {:halt, err}
-      end
+  defp valid_json_value?(map) when is_map(map) do
+    Enum.all?(map, fn {k, v} ->
+      is_binary(k) and String.valid?(k) and valid_json_value?(v)
     end)
   end
 
-  @spec validate_property_value(String.t(), term(), map()) :: :ok | {:error, String.t()}
-  defp validate_property_value(key, value, %{"type" => "string"} = prop) do
-    cond do
-      not is_binary(value) or not String.valid?(value) ->
-        {:error, "#{key} must be a valid UTF-8 string"}
+  defp valid_json_value?(list) when is_list(list), do: Enum.all?(list, &valid_json_value?/1)
+  defp valid_json_value?(bin) when is_binary(bin), do: String.valid?(bin)
+  defp valid_json_value?(val) when is_number(val) or is_boolean(val) or is_nil(val), do: true
+  defp valid_json_value?(_other), do: false
 
-      is_integer(prop["minLength"]) and String.length(value) < prop["minLength"] ->
-        {:error, "#{key} is shorter than minimum length"}
+  @spec compile_input_schema(term()) :: {:ok, JSV.Root.t()} | {:error, String.t()}
+  defp compile_input_schema(%{"type" => "object"} = schema) do
+    dialect = Map.get(schema, "$schema", @draft_2020_12)
 
-      is_integer(prop["maxLength"]) and byte_size(value) > prop["maxLength"] ->
-        {:error, "#{key} exceeds maximum length"}
-
-      is_list(prop["enum"]) and value not in prop["enum"] ->
-        {:error, "#{key} is not one of the allowed values"}
-
-      true ->
-        :ok
+    with :ok <- ensure_json_object(schema),
+         {:ok, meta} <- schema_dialect_validator(dialect),
+         {:ok, _validated} <- JSV.validate(schema, meta, cast: false),
+         {:ok, validator} <- JSV.build(schema, @schema_build_opts) do
+      {:ok, validator}
+    else
+      _error -> {:error, "operation input schema is invalid or unsupported"}
     end
   end
 
-  defp validate_property_value(key, value, %{"type" => "integer"} = prop) do
-    cond do
-      not is_integer(value) ->
-        {:error, "#{key} must be an integer"}
+  defp compile_input_schema(_schema),
+    do: {:error, "operation input schema must be a JSON Schema object"}
 
-      is_integer(prop["minimum"]) and value < prop["minimum"] ->
-        {:error, "#{key} is below minimum"}
+  @spec schema_dialect_validator(term()) :: {:ok, JSV.Root.t()} | {:error, :unsupported_dialect}
+  defp schema_dialect_validator(dialect)
+       when dialect in [@draft_2020_12, @draft_2020_12 <> "#"],
+       do: {:ok, @meta_2020_12}
 
-      is_integer(prop["maximum"]) and value > prop["maximum"] ->
-        {:error, "#{key} exceeds maximum"}
+  defp schema_dialect_validator(dialect)
+       when dialect in [@draft_07, @draft_07 <> "#"],
+       do: {:ok, @meta_07}
 
-      is_list(prop["enum"]) and value not in prop["enum"] ->
-        {:error, "#{key} is not one of the allowed values"}
+  defp schema_dialect_validator(_dialect), do: {:error, :unsupported_dialect}
 
-      true ->
-        :ok
+  @spec validate_against_jsv(map(), JSV.Root.t()) :: :ok | {:error, String.t()}
+  defp validate_against_jsv(args, validator) do
+    case JSV.validate(args, validator, cast: false) do
+      {:ok, _validated} -> :ok
+      {:error, _reason} -> {:error, "arguments do not match operation input schema"}
     end
   end
 
-  defp validate_property_value(key, value, %{"type" => "number"} = prop) do
-    cond do
-      not is_number(value) ->
-        {:error, "#{key} must be a number"}
+  @spec valid_authored_input_schema?(Command.input_schema()) :: boolean()
+  defp valid_authored_input_schema?(nil), do: true
 
-      is_number(prop["minimum"]) and value < prop["minimum"] ->
-        {:error, "#{key} is below minimum"}
-
-      is_number(prop["maximum"]) and value > prop["maximum"] ->
-        {:error, "#{key} exceeds maximum"}
-
-      is_list(prop["enum"]) and value not in prop["enum"] ->
-        {:error, "#{key} is not one of the allowed values"}
-
-      true ->
-        :ok
-    end
-  end
-
-  defp validate_property_value(key, value, %{"type" => "boolean"}) do
-    if is_boolean(value), do: :ok, else: {:error, "#{key} must be a boolean"}
-  end
-
-  defp validate_property_value(key, value, %{"type" => "array"} = prop) do
-    cond do
-      not is_list(value) ->
-        {:error, "#{key} must be a list"}
-
-      is_integer(prop["maxItems"]) and length(value) > prop["maxItems"] ->
-        {:error, "#{key} exceeds maximum item count"}
-
-      is_map(prop["items"]) ->
-        validate_array_items(key, value, prop["items"])
-
-      true ->
-        :ok
-    end
-  end
-
-  defp validate_property_value(key, value, %{"type" => "object"}) do
-    if is_map(value), do: :ok, else: {:error, "#{key} must be a JSON object"}
-  end
-
-  defp validate_property_value(key, _value, _prop) do
-    {:error, "#{key} has an unsupported schema type"}
-  end
-
-  @spec validate_array_items(String.t(), [term()], map()) :: :ok | {:error, String.t()}
-  defp validate_array_items(key, items, item_schema) do
-    Enum.reduce_while(items, :ok, fn item, :ok ->
-      case validate_property_value(key, item, item_schema) do
-        :ok -> {:cont, :ok}
-        {:error, _} = err -> {:halt, err}
-      end
-    end)
+  defp valid_authored_input_schema?(schema) do
+    match?({:ok, _validator}, compile_input_schema(authored_input_schema(schema)))
   end
 
   # ── Built-in & Session Specs ─────────────────────────────────────────────────
@@ -4158,20 +4198,26 @@ defmodule MingaEditor.MCP.Operations do
     |> Integer.to_string(36)
   end
 
-  @spec authored_input_schema(Command.input_schema()) :: map()
-  defp authored_input_schema(%{"type" => "object"} = schema) do
-    schema
-    |> Map.put("additionalProperties", false)
-    |> Map.put_new("properties", %{})
-  end
-
-  defp authored_input_schema(_nil_or_other) do
+  @spec authored_input_schema(Command.input_schema()) :: map() | nil
+  defp authored_input_schema(nil) do
     %{
       "type" => "object",
       "additionalProperties" => false,
       "properties" => %{}
     }
   end
+
+  defp authored_input_schema(%{"type" => "object"} = schema) do
+    schema
+    |> Map.put_new("additionalProperties", false)
+    |> Map.put_new("properties", %{})
+  end
+
+  defp authored_input_schema(schema) when is_map(schema) do
+    if valid_json_value?(schema), do: schema, else: nil
+  end
+
+  defp authored_input_schema(_other), do: nil
 
   @spec authored_purpose(CommandRegistry.contribution_source()) :: String.t()
   defp authored_purpose({:extension, _}), do: "extension"

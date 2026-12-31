@@ -1474,6 +1474,85 @@ defmodule MingaEditor.MCP.SessionsTest do
       :gen_tcp.close(sock1)
       :gen_tcp.close(sock2)
     end
+
+    test "discover_operations and invoke_operation reject require_presented for session operations even on GUI backend with an idle session",
+         ctx do
+      %{info: info} =
+        start_mcp_generation!(ctx,
+          mode: :sessions,
+          backend: :gui,
+          agent_provider_module: ScriptedProvider,
+          agent_provider_opts: [script: [%{events: []}]]
+        )
+
+      {sock, %{"ok" => true}} = connect_and_hello(info)
+
+      assert %{"ok" => true, "result" => %{"session_id" => session_id}} =
+               call_tool(sock, "rp-start", "start_session", %{})
+
+      # Without require_presented, clear_session is available on the idle session
+      assert %{"ok" => true, "result" => %{"operations" => [clear_op]}} =
+               call_tool(sock, "rp-disc-avail", "discover_operations", %{
+                 "purpose" => "session",
+                 "target" => "session:#{session_id}",
+                 "query" => "clear_session",
+                 "availability" => "available"
+               })
+
+      assert clear_op["id"] == "session:clear_session"
+      assert clear_op["availability"]["status"] == "available"
+      assert clear_op["supports_wait_for_presented"] == false
+
+      # With require_presented: true, NO session operations are reported as available
+      assert %{"ok" => true, "result" => %{"operations" => []}} =
+               call_tool(sock, "rp-disc-none", "discover_operations", %{
+                 "purpose" => "session",
+                 "availability" => "available",
+                 "require_presented" => true
+               })
+
+      assert %{"ok" => true, "result" => %{"operations" => []}} =
+               call_tool(sock, "rp-disc-target-none", "discover_operations", %{
+                 "purpose" => "session",
+                 "target" => "session:#{session_id}",
+                 "availability" => "available",
+                 "require_presented" => true
+               })
+
+      # Listing all session operations with require_presented: true marks every one unsupported
+      assert %{"ok" => true, "result" => %{"operations" => all_session_ops}} =
+               call_tool(sock, "rp-disc-all", "discover_operations", %{
+                 "purpose" => "session",
+                 "require_presented" => true
+               })
+
+      assert length(all_session_ops) == 7
+
+      for op <- all_session_ops do
+        assert op["availability"]["status"] == "unsupported"
+        assert op["availability"]["available"] == false
+        assert op["availability"]["reason_code"] == "unsupported_capability"
+
+        assert Enum.any?(op["prerequisites"], fn pre ->
+                 pre["requirement"] == "supports_presented_wait" and pre["met"] == false
+               end)
+      end
+
+      # Invoking a session operation with require_presented: true is refused with the same reason code
+      assert %{"ok" => true, "result" => refused} =
+               call_tool(sock, "rp-inv-clear", "invoke_operation", %{
+                 "operation" => "session:clear_session",
+                 "offer" => clear_op["offer"],
+                 "arguments" => %{"session_id" => session_id},
+                 "require_presented" => true
+               })
+
+      assert refused["status"] == "refused"
+      assert refused["applied"] == false
+      assert refused["reason_code"] == "unsupported_capability"
+
+      :gen_tcp.close(sock)
+    end
   end
 
   defp wait_until_waiters(editor, count) do
