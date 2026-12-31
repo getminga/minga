@@ -5,7 +5,9 @@ defmodule MingaAgent.SessionExtensionThinkingTest do
 
   use ExUnit.Case, async: true
 
+  alias Minga.RenderModel.UI.AgentChat.SendErrorRecovery
   alias Minga.Test.Call
+  alias MingaAgent.Event
   alias MingaAgent.ProviderRegistry
   alias MingaAgent.Session
   alias MingaAgent.Session.ConnectionSnapshot
@@ -144,6 +146,39 @@ defmodule MingaAgent.SessionExtensionThinkingTest do
     # The provider interprets the level itself, as before.
     assert :ok = Session.set_thinking_level(session, "high")
     assert %{calls: [{:set_thinking_level, "high"}]} = Call.state(provider_pid(session))
+  end
+
+  test "an opaque provider timeout preserves the answer without offering to replay its prompt", %{
+    session: session
+  } do
+    assert :ok = Session.set_provider(session, "levels_ext", model: "carbon")
+    assert :ok = Session.subscribe(session)
+    provider = provider_pid(session)
+    assert :ok = Session.send_prompt(session, "Inspect the project")
+    request_id = wait_for_request(provider)
+
+    send(session, {:agent_provider_event, request_id, %Event.TextDelta{delta: "I found a file."}})
+
+    send(
+      session,
+      {:agent_provider_event, request_id,
+       %Event.Error{kind: :timeout, message: "The Antigravity response timed out."}}
+    )
+
+    send(session, {:agent_provider_event, request_id, %Event.AgentEnd{usage: nil}})
+
+    assert_receive {:agent_event, ^session,
+                    {:send_error_recovery_changed,
+                     %SendErrorRecovery{kind: :open_messages, offer: offer, message_id: id}}}
+
+    assert {:error, :stale_offer} = Session.retry_send_error(session, offer, id)
+    assert {:assistant, "I found a file."} in Session.messages(session)
+    assert {:system, error, :error} = Map.fetch!(Map.new(Session.messages_with_ids(session)), id)
+    assert error =~ "timed out"
+    assert error =~ "cannot verify whether this provider ran any tools"
+
+    assert :ok = Session.send_prompt(session, "I checked; describe the file")
+    refute wait_for_request(provider) == request_id
   end
 
   test "a level picked during a turn waits for the next request, like a native one", %{

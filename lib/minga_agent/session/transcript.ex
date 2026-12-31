@@ -353,6 +353,35 @@ defmodule MingaAgent.Session.Transcript do
   def request_start(%__MODULE__{request_start: {ordinal, _first_new_id}}), do: ordinal
   def request_start(%__MODULE__{request_start: nil}), do: nil
 
+  @doc "Returns the visible answer from the live request's last model round, excluding thinking and status rows."
+  @spec partial_answer(t()) :: String.t()
+  def partial_answer(%__MODULE__{active: active} = transcript) do
+    active
+    |> partial_answer(Active.size(active) - 1, request_start(transcript) || 0, [])
+    |> :erlang.iolist_to_binary()
+  end
+
+  defp partial_answer(active, ordinal, start, parts) when ordinal >= start do
+    case Active.at(active, ordinal) do
+      %Entry{message: {:assistant, text}} ->
+        partial_answer(active, ordinal - 1, start, [text | parts])
+
+      %Entry{message: {:thinking, _, _, _}} ->
+        partial_answer(active, ordinal - 1, start, parts)
+
+      %Entry{message: {:usage, _}} ->
+        partial_answer(active, ordinal - 1, start, parts)
+
+      %Entry{message: {:system, _, _}} ->
+        partial_answer(active, ordinal - 1, start, parts)
+
+      _boundary ->
+        parts
+    end
+  end
+
+  defp partial_answer(_active, _ordinal, _start, parts), do: parts
+
   @doc "Returns the transcript mutation revision."
   @spec revision(t()) :: non_neg_integer()
   def revision(%__MODULE__{} = transcript), do: transcript.revision

@@ -1526,11 +1526,11 @@ defmodule MingaAgent.Providers.Native do
     {:noreply, %{state | execution: ExecutionState.complete(state.execution)}}
   end
 
-  defp handle_task_error(state, {:reported, _reason}) do
-    # The agent loop already logged this error and emitted Error + AgentEnd via
-    # reported_error/3. Just clean up; re-emitting here would show the error
-    # twice in the transcript.
+  defp handle_task_error(state, {:reported, %Event.Error{} = event}) do
+    # Publish the terminal events from the task result handler so a recovery call cannot race a still-active worker.
     stop_registered_tool_workers(ExecutionState.workers(state.execution))
+    notify_active(state, event)
+    notify_active(state, %Event.AgentEnd{usage: nil})
     {:noreply, %{state | execution: ExecutionState.complete(state.execution)}}
   end
 
@@ -1916,13 +1916,6 @@ defmodule MingaAgent.Providers.Native do
   @spec execute_stream_request(loop_ctx(), Dispatch.source()) :: :ok | {:error, term()}
   defp execute_stream_request(lctx, source) do
     on_retry = fn attempt, delay_ms, reason ->
-      delay_s = Float.round(delay_ms / 1000, 1)
-
-      emit(lctx, %Event.TextDelta{
-        delta:
-          "\n⏳ #{reason} — retrying in #{delay_s}s (attempt #{attempt}/#{lctx.max_retries})...\n"
-      })
-
       emit(lctx, %Event.RetryScheduled{attempt: attempt, delay_ms: delay_ms, reason: reason})
     end
 
@@ -4539,19 +4532,9 @@ defmodule MingaAgent.Providers.Native do
     end
   end
 
-  @spec emit_error_and_end(loop_ctx(), Event.Error.t()) :: :ok
-  defp emit_error_and_end(lctx, %Event.Error{} = event) do
-    emit(lctx, event)
-    emit(lctx, %Event.AgentEnd{usage: nil})
-  end
-
-  # Reports an error that occurred inside the agent loop: logs a redacted
-  # diagnostic detail for Messages/logs, emits a friendly Error + AgentEnd to
-  # the UI, and returns a `{:reported, reason}` sentinel. The Task-completion
-  # handler matches that sentinel and skips re-emitting, so a single failure
-  # surfaces exactly once in the transcript instead of twice.
+  # Logs the diagnostic from the worker and hands the user-facing error to the process that settles the worker.
   @spec reported_error(loop_ctx(), String.t(), term(), Event.Error.recovery()) ::
-          {:error, {:reported, term()}}
+          {:error, {:reported, Event.Error.t()}}
   defp reported_error(lctx, message, reason, recovery \\ nil) do
     event =
       case {loop_error_event(lctx, message, reason), recovery} do
@@ -4566,8 +4549,7 @@ defmodule MingaAgent.Providers.Native do
 
     Log.error(:agent, "[Agent.Native] agent loop detail: #{detail}")
     Log.error(:agent, "[Agent.Native] agent loop error: #{event.message}")
-    emit_error_and_end(lctx, event)
-    {:error, {:reported, reason}}
+    {:error, {:reported, event}}
   end
 
   @spec error_event(String.t(), term(), ModelSelection.t()) :: Event.Error.t()
@@ -4667,28 +4649,38 @@ defmodule MingaAgent.Providers.Native do
     end
   end
 
-  # A contributed route classifies its own failures; admission and tool-state failures keep core wording.
+  # A contributed route classifies its own failures unless the core already knows the meaning.
   @spec route_error_event(loop_ctx(), String.t(), term()) :: Event.Error.t()
   defp route_error_event(
-         %{selection: %{route: %{request_provider: :contributed}}} = lctx,
+         %{
+           selection: %{
+             route: %{request_provider: :contributed, origin: {:contributed, route_id, _}}
+           }
+         } =
+           lctx,
          message,
          reason
        ) do
-    case error_event(message, reason, lctx.selection) do
-      %Event.Error{kind: kind} = event when kind in [:tool_error, :request_admission_refused] ->
+    event = error_event(message, reason, lctx.selection)
+    route_reason = route_failure(reason)
+
+    case {event, route_reason} do
+      {%Event.Error{kind: kind}, _} when kind in [:tool_error, :request_admission_refused] ->
         event
 
+      {%Event.Error{kind: :timeout}, :timeout} ->
+        %{event | provider: route_id}
+
       _route_failure ->
-        contributed_error_event(lctx, reason)
+        contributed_error_event(lctx, route_id, route_reason)
     end
   end
 
   defp route_error_event(lctx, message, reason), do: error_event(message, reason, lctx.selection)
 
-  @spec contributed_error_event(loop_ctx(), term()) :: Event.Error.t()
-  defp contributed_error_event(lctx, reason) do
-    {:contributed, route_id, _model_id} = lctx.selection.route.origin
-    {kind, message} = contributed_error(lctx.inference_routes, route_id, route_failure(reason))
+  @spec contributed_error_event(loop_ctx(), String.t(), term()) :: Event.Error.t()
+  defp contributed_error_event(lctx, route_id, reason) do
+    {kind, message} = contributed_error(lctx.inference_routes, route_id, reason)
     now = DateTime.utc_now()
 
     case contributed_usage_limit(kind, lctx.inference_routes, route_id, now) do
@@ -4832,6 +4824,8 @@ defmodule MingaAgent.Providers.Native do
 
   defp classify_error_reason(%ReqLLM.Error.API.Stream{cause: cause}),
     do: classify_error_reason(cause)
+
+  defp classify_error_reason(%ReqLLM.Error.API.Timeout{}), do: :timeout
 
   defp classify_error_reason(reason) when is_map(reason), do: classify_map_error_reason(reason)
 

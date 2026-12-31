@@ -17937,7 +17937,7 @@ defmodule MingaAgent.Session do
 
     partial_text =
       if mode == :continue_partial,
-        do: latest_partial_assistant_text(state.transcript),
+        do: Transcript.partial_answer(state.transcript),
         else: ""
 
     message = timeout_error_message(mode, checkpoint_safety)
@@ -17959,7 +17959,13 @@ defmodule MingaAgent.Session do
           install_send_error_recovery(state, :timeout)
 
         {safety, _mode}
-        when safety in [:indeterminate, :incomplete, :tool_activity, :no_continue] ->
+        when safety in [
+               :indeterminate,
+               :incomplete,
+               :tool_activity,
+               :opaque_provider,
+               :no_continue
+             ] ->
           install_recovery_at(state, error_message_id, :open_messages)
 
         _await_reconciliation ->
@@ -17969,30 +17975,46 @@ defmodule MingaAgent.Session do
     announce_model_limit(state, event, message)
   end
 
-  @spec classify_timeout_recovery(state(), Event.Error.t()) ::
-          {:retry_round | :continue_partial,
-           :safe | :indeterminate | :incomplete | :tool_activity | :no_checkpoint | :no_continue}
+  @typep timeout_mode :: :retry_round | :continue_partial
+  @typep timeout_safety ::
+           :safe
+           | :saved_round
+           | :indeterminate
+           | :incomplete
+           | :tool_activity
+           | :opaque_provider
+           | :no_checkpoint
+           | :no_continue
+
+  @spec classify_timeout_recovery(state(), Event.Error.t()) :: {timeout_mode(), timeout_safety()}
   defp classify_timeout_recovery(state, event) do
     mode = if event.recovery == :continue, do: :continue_partial, else: :retry_round
+    {mode, timeout_recovery_safety(state, mode)}
+  end
 
+  @spec timeout_recovery_safety(state(), timeout_mode()) :: timeout_safety()
+  defp timeout_recovery_safety(state, mode) do
     cond do
       mode == :continue_partial and not function_exported?(state.provider.module, :continue, 2) ->
-        {mode, :no_continue}
+        :no_continue
 
       is_map(state.continuation.tool_checkpoint) ->
-        {mode, checkpoint_recovery_safety(state.continuation.tool_checkpoint)}
+        checkpoint_recovery_safety(state.continuation.tool_checkpoint)
 
       TurnExecution.active_tools(state.turn_execution) != [] ->
-        {mode, :indeterminate}
-
-      is_map(state.round_retry_origin) and not state.round_retry_origin.tool_activity? ->
-        {mode, :safe}
+        :indeterminate
 
       is_map(state.last_turn_origin) and state.last_turn_origin.tool_activity? ->
-        {mode, :tool_activity}
+        :tool_activity
+
+      mode == :retry_round and is_registered_external_provider(state.provider) ->
+        :opaque_provider
+
+      is_map(state.round_retry_origin) and not state.round_retry_origin.tool_activity? ->
+        :saved_round
 
       true ->
-        {mode, :no_checkpoint}
+        :no_checkpoint
     end
   end
 
@@ -18006,7 +18028,11 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec timeout_error_message(:retry_round | :continue_partial, atom()) :: String.t()
+  @spec timeout_error_message(timeout_mode(), timeout_safety()) :: String.t()
+  defp timeout_error_message(_mode, :opaque_provider),
+    do:
+      "The model response timed out. Minga cannot safely retry because it cannot verify whether this provider ran any tools."
+
   defp timeout_error_message(_mode, :no_continue),
     do: "The model response timed out, and Continue is unavailable for this provider."
 
@@ -18030,9 +18056,13 @@ defmodule MingaAgent.Session do
     do:
       "The model response timed out after completed tool work. Select Retry to run this model round again without rerunning completed tools."
 
-  defp timeout_error_message(:continue_partial, :no_checkpoint),
-    do:
-      "The model response timed out. Your partial response is preserved. Select Continue to ask the model to finish."
+  defp timeout_error_message(:retry_round, :saved_round),
+    do: "The model response timed out. Select Retry to try this model round again."
+
+  defp timeout_error_message(:continue_partial, safety)
+       when safety in [:saved_round, :no_checkpoint],
+       do:
+         "The model response timed out. Your partial response is preserved. Select Continue to ask the model to finish."
 
   defp timeout_error_message(:retry_round, :no_checkpoint),
     do: "The model response timed out. Try again when you're ready."
@@ -18046,7 +18076,7 @@ defmodule MingaAgent.Session do
 
     case {pending.checkpoint_safety, pending.mode} do
       {safety, _mode}
-      when safety in [:indeterminate, :incomplete, :tool_activity, :no_continue] ->
+      when safety in [:indeterminate, :incomplete, :tool_activity, :opaque_provider, :no_continue] ->
         install_recovery_at(state, pending.message_id, :open_messages)
 
       {:no_checkpoint, :retry_round} ->
@@ -18149,25 +18179,6 @@ defmodule MingaAgent.Session do
 
   defp install_round_recovery(state, _message_id, _mode, _partial_text),
     do: clear_send_error_recovery(state)
-
-  @spec latest_partial_assistant_text(Transcript.t()) :: String.t()
-  defp latest_partial_assistant_text(transcript) do
-    transcript
-    |> Transcript.messages()
-    |> Enum.reverse()
-    |> Enum.reduce_while([], fn
-      {:assistant, text}, acc when is_binary(text) -> {:cont, [text | acc]}
-      {:thinking, _text, _collapsed, _duration_ms}, acc -> {:cont, acc}
-      {:usage, _usage}, acc -> {:cont, acc}
-      {:system, _text, :info}, acc -> {:cont, acc}
-      {:system, _text, :error}, acc -> {:halt, acc}
-      {:tool_call, _call}, acc -> {:halt, acc}
-      {:user, _text}, acc -> {:halt, acc}
-      {:user, _text, _attachments}, acc -> {:halt, acc}
-      {:user, _text, _attachments, :sent_now}, acc -> {:halt, acc}
-    end)
-    |> IO.iodata_to_binary()
-  end
 
   @spec timeout_continue_prompt(String.t()) :: String.t()
   defp timeout_continue_prompt(partial_text)
@@ -18284,8 +18295,8 @@ defmodule MingaAgent.Session do
           {:reply, :ok, continued} ->
             origin = %{
               request_id: continued.continuation.active_request.request_id,
-              model_selection: round.model_selection,
-              provider_id: round.provider_id,
+              model_selection: continued.model_selection,
+              provider_id: continued.provider.id,
               tool_activity?: false
             }
 
