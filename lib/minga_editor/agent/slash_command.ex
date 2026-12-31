@@ -232,6 +232,9 @@ defmodule MingaEditor.Agent.SlashCommand do
       model_argument_input?(input) ->
         cached_model_completions(state, input)
 
+      skill_argument_input?(input) ->
+        cached_skill_completions(state, input)
+
       thinking_argument_input?(input) ->
         thinking_completion_candidates(state.workspace.agent_ui.panel, input)
 
@@ -243,6 +246,91 @@ defmodule MingaEditor.Agent.SlashCommand do
         |> Enum.map(&command_completion_candidate(&1, matches))
     end
   end
+
+  @doc "Whether the slash input is completing a skill name after `/skill:`."
+  @spec skill_argument_input?(String.t()) :: boolean()
+  def skill_argument_input?("skill:" <> _rest), do: true
+  def skill_argument_input?(_input), do: false
+
+  @doc "Filters discovered skills for the current `/skill:` argument."
+  @spec skill_completion_candidates(String.t(), [Skills.skill()]) :: [completion_candidate()]
+  def skill_completion_candidates(input, skills) when is_binary(input) and is_list(skills) do
+    prefix = String.replace_prefix(input, "skill:", "")
+
+    skills
+    |> filter_skills(prefix)
+    |> Enum.map(&skill_completion_candidate(&1, prefix))
+  end
+
+  @spec cached_skill_completions(state(), String.t()) :: [completion_candidate()]
+  defp cached_skill_completions(state, input) do
+    with session when is_pid(session) <- Conversations.session(state),
+         false <- ProjectMove.moving_session?(state, session) do
+      skill_completion_candidates(input, cached_skills_for_session(state, session))
+    else
+      _no_session_or_moving -> []
+    end
+  end
+
+  @spec cached_skills_for_session(state(), pid()) :: [Skills.skill()]
+  defp cached_skills_for_session(
+         %{
+           workspace: %{
+             agent_ui: %{
+               panel: %{mention_completion: %{skill_session: session, skill_lookup: lookup}}
+             }
+           }
+         },
+         session
+       ) do
+    case lookup do
+      {:ready, ^session, skills} when is_list(skills) -> skills
+      {:pending, ^session, _id, skills} when is_list(skills) -> skills
+      _other -> []
+    end
+  end
+
+  defp cached_skills_for_session(_state, _session), do: []
+
+  @spec filter_skills([Skills.skill()], String.t()) :: [Skills.skill()]
+  defp filter_skills(skills, ""), do: Enum.sort_by(skills, & &1.name)
+
+  defp filter_skills(skills, prefix) do
+    lower = String.downcase(prefix)
+
+    skills
+    |> Enum.filter(&String.contains?(String.downcase(&1.name), lower))
+    |> Enum.sort_by(fn skill ->
+      {not String.starts_with?(String.downcase(skill.name), lower), skill.name}
+    end)
+  end
+
+  @spec skill_completion_candidate(Skills.skill(), String.t()) :: completion_candidate()
+  defp skill_completion_candidate(skill, prefix) do
+    %{
+      label: skill.name,
+      insert: "skill:#{skill.name}",
+      description: skill_description(Map.get(skill, :description)),
+      group: "Skills",
+      tag: skill_source_label(Map.get(skill, :source)),
+      matches: substring_matches(skill.name, prefix)
+    }
+  end
+
+  @spec skill_description(term()) :: String.t()
+  defp skill_description(description) when is_binary(description) do
+    description
+    |> String.replace(~r/\s+/, " ")
+    |> String.trim()
+  end
+
+  defp skill_description(_description), do: ""
+
+  @spec skill_source_label(term()) :: String.t()
+  defp skill_source_label(:project), do: "project"
+  defp skill_source_label(:global), do: "personal"
+  defp skill_source_label(:extension), do: "extension"
+  defp skill_source_label(_source), do: ""
 
   @doc "Whether the slash input is completing a thinking level rather than a command name."
   @spec thinking_argument_input?(String.t()) :: boolean()
