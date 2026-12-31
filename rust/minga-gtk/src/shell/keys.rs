@@ -31,6 +31,52 @@ pub enum KeyRoute {
     Ignore,
 }
 
+pub enum PhysicalSpaceEvent {
+    Down {
+        keycode: u32,
+        is_space: bool,
+        modifiers: u8,
+    },
+    Up {
+        keycode: u32,
+    },
+}
+
+/// Capture Space independently of GtkEventControllerKey's handled-keyval
+/// bookkeeping. GTK prepends new controllers: the physical capture must see
+/// the release before the general key controller can claim it.
+pub fn install_window_key_capture(
+    widget: &impl IsA<gtk::Widget>,
+    keys: gtk::EventControllerKey,
+    handle_space: impl Fn(PhysicalSpaceEvent) -> bool + 'static,
+) {
+    widget.add_controller(keys);
+    let space = gtk::EventControllerLegacy::new();
+    space.set_propagation_phase(gtk::PropagationPhase::Capture);
+    space.connect_event(move |_, event| {
+        let Some(key) = event.downcast_ref::<gdk::KeyEvent>() else {
+            return glib::Propagation::Proceed;
+        };
+        let capture = match key.event_type() {
+            gdk::EventType::KeyPress => handle_space(PhysicalSpaceEvent::Down {
+                keycode: key.keycode(),
+                is_space: key.keyval() == gdk::Key::space,
+                modifiers: modifier_bits(key.modifier_state()),
+            }),
+            gdk::EventType::KeyRelease => handle_space(PhysicalSpaceEvent::Up {
+                keycode: key.keycode(),
+            }),
+            _ => false,
+        };
+        if capture {
+            glib::Propagation::Stop
+        } else {
+            glib::Propagation::Proceed
+        }
+    });
+    widget.add_controller(space);
+}
+
 /// The protocol's modifier bits for a GDK modifier state.
 pub fn modifier_bits(state: gdk::ModifierType) -> u8 {
     let mut bits = 0;

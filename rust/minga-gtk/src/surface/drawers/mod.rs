@@ -2198,6 +2198,8 @@ impl StructuredListDrawer {
         let saved_focus = captured_focus.or(prior_pending);
         *self.pending_focus.borrow_mut() = None;
 
+        let extension_provider = self.surface == StructuredListSurface::ExtensionSidebar
+            && drawer.instance_id != super::panels::SESSIONS_INSTANCE;
         let match_by_id = same_offer;
         let allows_cross_offer_row =
             self.surface == StructuredListSurface::Observatory || same_offer;
@@ -2256,7 +2258,7 @@ impl StructuredListDrawer {
         toggle_class(
             &self.frame,
             "minga-structured-list-focused",
-            next_state.focused,
+            next_state.focused && !extension_provider,
         );
         self.frame.set_can_target(next_state.allows_hits);
 

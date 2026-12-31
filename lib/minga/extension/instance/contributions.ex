@@ -13,14 +13,41 @@ defmodule Minga.Extension.Instance.Contributions do
   alias Minga.Log
 
   @type result :: :ok | {:error, term()}
+  @type setup_sidebars ::
+          {CodeLease.activation() | nil, InvocationContext.publication_context(), map()}
 
   @doc "Runs setup callbacks which must complete before a runtime child starts."
-  @spec prepare_runtime(atom(), Artifact.t(), keyword(), keyword()) :: result()
+  @spec prepare_runtime(atom(), Artifact.t(), keyword(), keyword()) ::
+          {:ok, setup_sidebars()} | {:error, term()}
   def prepare_runtime(name, artifact, config, opts) do
     with :ok <- register_options(name, artifact.module, config),
-         {:ok, publication} <- prepare_setup_publication(artifact, opts),
-         {:ok, _setup} <- call_init(artifact, config, publication) do
-      register_modeline_segments(artifact.module, name, opts)
+         {:ok, {activation, publication}} <- prepare_setup_publication(artifact, opts),
+         {:ok, sidebars} <- call_init(artifact, config, publication),
+         :ok <- register_modeline_segments(artifact.module, name, opts) do
+      {:ok, {activation, publication, sidebars}}
+    end
+  end
+
+  @doc "Finishes accepted setup and claims the result before the Instance replies to callers."
+  @spec finish_setup(setup_sidebars(), CodeLease.startup() | nil, (-> result())) :: result()
+  def finish_setup({_activation, _publication, sidebars}, startup, project)
+      when map_size(sidebars) == 0 do
+    with :ok <- project.(),
+         :ok <- CodeLease.open_startup(startup) do
+      CodeLease.claim_startup(startup, :local)
+    end
+  end
+
+  def finish_setup({_activation, publication, sidebars}, startup, project) do
+    case Publication.publish_sidebar_setup(publication, sidebars, startup, project) do
+      :ok ->
+        CodeLease.claim_startup(startup, :publication)
+
+      {:error, {:sidebar_setup, reason}} ->
+        {:error, "could not publish setup sidebars: #{inspect(reason)}"}
+
+      {:error, _reason} = error ->
+        error
     end
   end
 
@@ -31,14 +58,22 @@ defmodule Minga.Extension.Instance.Contributions do
     keymap = Keyword.get(opts, :keymap, Minga.Keymap.Active)
 
     with :ok <- register_commands(artifact, name, command_registry, opts),
-         :ok <- register_keybinds(artifact.module, name, keymap),
-         :ok <- register_event_handlers(artifact.module, name, opts),
-         :ok <-
-           CodeLease.activate_source(artifact.source, artifact.owned_modules,
-             server: code_lease(opts)
-           ) do
+         :ok <- register_keybinds(artifact, keymap),
+         :ok <- register_event_handlers(artifact.module, name, opts) do
       refresh_panel_commands(artifact, opts)
     end
+  end
+
+  @doc "Reserves startup readiness before the Registry or sidebar is exposed."
+  @spec arm_runtime(Artifact.t(), setup_sidebars(), pid(), keyword()) ::
+          {:ok, CodeLease.startup()} | {:error, term()}
+  def arm_runtime(artifact, {activation, publication, sidebars}, runtime, opts) do
+    finalizer = if map_size(sidebars) == 0, do: self(), else: publication.host.owner
+
+    CodeLease.arm_startup(artifact.source, activation, runtime,
+      server: code_lease(opts),
+      finalizer: finalizer
+    )
   end
 
   @doc """
@@ -53,7 +88,7 @@ defmodule Minga.Extension.Instance.Contributions do
 
     with :ok <- register_options(name, artifact.module, config),
          :ok <- register_commands(artifact, name, command_registry, opts),
-         :ok <- register_keybinds(artifact.module, name, keymap) do
+         :ok <- register_keybinds(artifact, keymap) do
       refresh_panel_commands(artifact, opts)
     end
   end
@@ -91,7 +126,7 @@ defmodule Minga.Extension.Instance.Contributions do
     with :ok <- register_options(name, artifact.module, config),
          :ok <-
            register_stub_commands(instance, name, declaration, artifact, command_registry) do
-      register_stub_keybinds(name, artifact.module, keymap)
+      register_keybinds(artifact, keymap)
     end
   end
 
@@ -179,12 +214,13 @@ defmodule Minga.Extension.Instance.Contributions do
   end
 
   @spec prepare_setup_publication(Artifact.t(), keyword()) ::
-          {:ok, InvocationContext.publication_context()} | {:error, term()}
+          {:ok, {CodeLease.activation(), InvocationContext.publication_context()}}
+          | {:error, term()}
   defp prepare_setup_publication(artifact, opts) do
     case Keyword.fetch(opts, :publication_owner) do
       {:ok, :editorless} ->
-        with {:ok, nil} <- prepare_publication(artifact, nil, opts) do
-          {:ok, {:editorless_setup, artifact.source, artifact.owned_modules}}
+        with {:ok, {activation, nil}} <- prepare_publication(artifact, nil, opts) do
+          {:ok, {activation, {:editorless_setup, artifact.source, artifact.owned_modules}}}
         end
 
       owner ->
@@ -195,10 +231,11 @@ defmodule Minga.Extension.Instance.Contributions do
   end
 
   @spec prepare_publication(Artifact.t(), Publication.t() | nil, keyword()) ::
-          {:ok, Publication.origin() | nil} | {:error, term()}
+          {:ok, {CodeLease.activation(), Publication.origin() | nil}} | {:error, term()}
   defp prepare_publication(artifact, host, opts) do
-    CodeLease.prepare_publication(artifact.source, artifact.owned_modules, host,
-      server: code_lease(opts)
+    CodeLease.prepare_activation(artifact.source, artifact.owned_modules, host,
+      server: code_lease(opts),
+      sidebar_policy: artifact.sidebar_policy
     )
   end
 
@@ -215,14 +252,24 @@ defmodule Minga.Extension.Instance.Contributions do
 
   # init/1 runs with the extension as invocation source, so registration APIs attribute to it.
   @spec call_init(Artifact.t(), keyword(), InvocationContext.publication_context()) ::
-          {:ok, term()} | {:error, term()}
-  defp call_init(%Artifact{source: source, module: module}, config, publication) do
+          {:ok, map()} | {:error, term()}
+  defp call_init(%Artifact{source: source, module: module} = artifact, config, publication) do
+    init = fn -> module.init(config) end
+
     case InvocationContext.with_publication(source, publication, fn ->
-           module.init(config)
+           InvocationContext.with_sidebar_setup(source, artifact.sidebar_policy, init)
          end) do
-      {:ok, state} -> {:ok, state}
-      {:error, reason} -> {:error, "init failed: #{inspect(reason)}"}
-      other -> {:error, "init returned unexpected value: #{inspect(other)}"}
+      {:sidebar_setup, {:ok, _state}, sidebars} ->
+        {:ok, sidebars}
+
+      {:sidebar_setup_failed, reason} ->
+        {:error, "init failed: #{reason}"}
+
+      {:sidebar_setup, {:error, reason}, _} ->
+        {:error, "init failed: #{inspect(reason)}"}
+
+      {:sidebar_setup, other, _} ->
+        {:error, "init returned unexpected value: #{inspect(other)}"}
     end
   rescue
     error -> {:error, "init crashed: #{Exception.message(error)}"}
@@ -341,25 +388,9 @@ defmodule Minga.Extension.Instance.Contributions do
     end
   end
 
-  @spec register_keybinds(module(), atom(), GenServer.server()) :: result()
-  defp register_keybinds(module, extension, keymap) do
-    Enum.reduce_while(schema(module, :__keybind_schema__), :ok, fn
-      {mode, key, command, description, bind_opts}, :ok ->
-        case Minga.Keymap.Active.bind(
-               keymap,
-               mode,
-               key,
-               command,
-               description,
-               Keyword.put(bind_opts, :source, {:extension, extension})
-             ) do
-          :ok -> {:cont, :ok}
-          {:error, reason} -> {:halt, {:error, {:keybind_registration_failed, key, reason}}}
-        end
-    end)
-  rescue
-    error -> {:error, {:keybind_registration_failed, :schema, Exception.message(error)}}
-  end
+  @spec register_keybinds(Artifact.t(), GenServer.server()) :: result()
+  defp register_keybinds(%Artifact{source: source, keybindings: {regular, focused}}, keymap),
+    do: Minga.Keymap.Active.register_extension_bindings(keymap, source, regular, focused)
 
   @spec register_event_handlers(module(), atom(), keyword()) :: result()
   defp register_event_handlers(module, name, opts) do
@@ -502,11 +533,6 @@ defmodule Minga.Extension.Instance.Contributions do
       :config,
       "Extension #{extension} lazy command #{name} failed: #{inspect(reason)}"
     )
-  end
-
-  @spec register_stub_keybinds(atom(), module(), GenServer.server()) :: result()
-  defp register_stub_keybinds(extension, module, keymap) do
-    register_keybinds(module, extension, keymap)
   end
 
   @spec schema(module(), atom()) :: [term()]

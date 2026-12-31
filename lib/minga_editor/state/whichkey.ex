@@ -10,11 +10,12 @@ defmodule MingaEditor.State.WhichKey do
           prefix_keys: [String.t()],
           labels: [String.t()],
           parents: [Minga.Keymap.Bindings.node_t()],
-          owner: owner()
+          owner: owner(),
+          extension_scope: MingaEditor.Input.ExtensionShortcuts.shortcut() | nil
         }
 
   @typedoc """
-  Who reads the next key: `:leader` walks a leader sequence, `:mode_prefix` leaves the key with the Vim mode, and `:scope` leaves it with the prompt or picker and closes the panel.
+  Who reads the next key: `:leader` walks a leader sequence, `:mode_prefix` leaves the key with the Vim mode, and `:scope` gives it to the prompt or picker, or walks an extension's scoped trie under its captured offer.
   """
   @type owner :: :leader | :mode_prefix | :scope
 
@@ -25,7 +26,8 @@ defmodule MingaEditor.State.WhichKey do
             prefix_keys: [],
             labels: [],
             parents: [],
-            owner: :leader
+            owner: :leader,
+            extension_scope: nil
 
   @doc "Begins a new hidden which-key generation."
   @spec begin(t(), Minga.Keymap.Bindings.node_t(), [String.t()], :leader | :mode_prefix) :: t()
@@ -53,7 +55,8 @@ defmodule MingaEditor.State.WhichKey do
       labels: labels(whichkey.labels, label_node(node, label), prefix_keys),
       parents: parents(whichkey, length(prefix_keys)),
       show: whichkey.show,
-      owner: whichkey.owner
+      owner: whichkey.owner,
+      extension_scope: whichkey.extension_scope
     }
   end
 
@@ -114,24 +117,43 @@ defmodule MingaEditor.State.WhichKey do
   def record_timer(%__MODULE__{} = whichkey, _generation, _timer), do: whichkey
 
   @doc "Opens the keys of a prompt or picker scope, shown at once: the mode pill opens it, and the next key closes it."
-  @spec open_scope(t(), Minga.Keymap.Bindings.node_t(), String.t()) :: t()
-  def open_scope(%__MODULE__{} = whichkey, node, name) do
+  @spec open_scope(
+          t(),
+          Minga.Keymap.Bindings.node_t(),
+          String.t(),
+          MingaEditor.Input.ExtensionShortcuts.shortcut() | nil
+        ) :: t()
+  def open_scope(%__MODULE__{} = whichkey, node, name, extension_scope \\ nil) do
     %__MODULE__{
       generation: whichkey.generation + 1,
       node: node,
       prefix_keys: [name],
       labels: [""],
       show: true,
-      owner: :scope
+      owner: :scope,
+      extension_scope: extension_scope
     }
   end
 
   @doc "Returns the open panel's path, the formatted prefix a click names (`\"SPC a\"`), or nil when no panel is open."
   @spec path(t()) :: String.t() | nil
+  def path(%__MODULE__{show: true, extension_scope: scope, generation: generation})
+      when scope != nil,
+      do: "extension:#{generation}"
+
   def path(%__MODULE__{show: true, node: node, prefix_keys: prefix_keys}) when node != nil,
     do: Enum.join(prefix_keys, " ")
 
   def path(%__MODULE__{}), do: nil
+
+  @doc "Returns the breadcrumb path; scoped extension crumbs name this exact presentation."
+  @spec crumb_path(t(), pos_integer()) :: String.t()
+  def crumb_path(%__MODULE__{extension_scope: scope, generation: generation}, depth)
+      when scope != nil,
+      do: "extension:#{generation}:#{depth}"
+
+  def crumb_path(%__MODULE__{prefix_keys: keys}, depth),
+    do: keys |> Enum.take(depth) |> Enum.join(" ")
 
   @doc "Reveals only the matching active generation."
   @spec reveal(t(), generation()) :: t()

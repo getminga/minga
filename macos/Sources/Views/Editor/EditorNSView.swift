@@ -1066,6 +1066,7 @@ package final class EditorNSView: MTKView {
     package func installConnectionEncoder(_ encoder: OutboundActionEncoding) {
         handshakeEncoder = nil
         self.encoder = encoder
+        focusPolicy.retireExtensionCardFocus()
         inputEnabled = true
         refreshPresentationAvailability()
     }
@@ -1743,6 +1744,11 @@ package final class EditorNSView: MTKView {
     }
 
     @objc private func windowDidResignKey(_ notification: Notification) {
+#if DEBUG
+        if focusPolicy.activatesApplication { focusPolicy.windowDidResignKey() }
+#else
+        focusPolicy.windowDidResignKey()
+#endif
         pendingKeyEcho = nil
         refreshAccessibilityNativeFocus()
         stopCursorBlink()

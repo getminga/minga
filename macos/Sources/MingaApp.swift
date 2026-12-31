@@ -1001,8 +1001,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         observeWorkspaceLifecycleNotifications()
         os_signpost(.event, log: startupLog, name: "EditorViewCreated")
 
-        disp.onFramePresented = { [weak recovery] in
+        disp.onFramePresented = { [weak recovery, weak nsView] inputSequence in
             recovery?.onRenderReceived()
+            nsView?.focusPolicy.settleExtensionEscape(inputSequence: inputSequence)
         }
         // The core writes every frame status at semantic publication or rejection, never delayed until Metal presentation; this only observes it.
         disp.onTransactionResult = { [weak self] result in

@@ -193,24 +193,35 @@ struct StructuredListSidebarHeader: View {
 
                     ForEach(Array(actionableHints.enumerated()), id: \.offset) { _, hint in
                         let a11y = hint.accessibilityLabel.isEmpty ? hint.label : hint.accessibilityLabel
+                        let tip = hint.key.isEmpty ? a11y : "\(a11y) (\(hint.key))"
                         let isFocused = state.focusedKeyboardTarget?.rowID == 0 && state.focusedKeyboardTarget?.actionID == hint.actionID
                         Button {
                             sendAction?(.trigger(surface: list.surface, offer: list.offer, actionID: hint.actionID, rowID: 0))
                         } label: {
-                            Text(hint.key)
-                                .font(Typography.font(.small, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(theme.accent)
-                                .padding(.horizontal, Spacing.xs)
-                                .padding(.vertical, Spacing.pixel)
-                                .overlay {
-                                    if isFocused {
-                                        RoundedRectangle(cornerRadius: Radius.sm).stroke(theme.accent, lineWidth: 1)
-                                    }
+                            Group {
+                                if hint.key.isEmpty, let symbol = Self.toolbarSymbol(for: hint.actionID) {
+                                    Image(systemName: symbol)
+                                        .font(Typography.font(.small, weight: .medium))
+                                        .foregroundStyle(theme.roleColor(.text).opacity(0.62))
+                                        .frame(width: 24, height: 28)
+                                } else {
+                                    Text(hint.key.isEmpty ? hint.label : hint.key)
+                                        .font(Typography.font(.small, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(hint.key.isEmpty ? theme.roleColor(.text) : theme.accent)
+                                        .padding(.horizontal, Spacing.xs)
+                                        .padding(.vertical, Spacing.pixel)
                                 }
+                            }
+                            .contentShape(Rectangle())
+                            .overlay {
+                                if isFocused {
+                                    RoundedRectangle(cornerRadius: Radius.sm).stroke(theme.accent, lineWidth: 1)
+                                }
+                            }
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(a11y)
-                        .help("\(a11y) (\(hint.key))")
+                        .help(tip)
                     }
                 }
                 .layoutPriority(1)

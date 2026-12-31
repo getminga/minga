@@ -12,6 +12,9 @@ use gtk::gdk;
 use gtk::glib;
 use gtk::prelude::*;
 use gtk4 as gtk;
+use minga_gtk::shell::focus::{ExtensionFocusStream, LocalExtensionFocus};
+use minga_gtk::shell::intents::ExtensionFocusClass;
+use minga_gtk::shell::keys::{self, KeyRoute};
 use minga_gtk::style::{RoleColors, Stylesheet, bundled_themes};
 use minga_gtk::surface::panels::{self, Panel};
 use minga_gtk::surface::popover_card::AnchorMetrics;
@@ -30,7 +33,7 @@ use minga_wire::generated::messages::{
     GuiPopoverCard, PopoverAction, PopoverBlock, PopoverPayloadAction, PopoverSpan,
 };
 use minga_wire::hand::gui_theme::{GuiTheme, ThemeSlot};
-use minga_wire::outbound::{GuiAction, Outbound};
+use minga_wire::outbound::{GuiAction, Outbound, SURFACE_EXTENSION_CARD_FOCUS};
 
 const CHILD: &str = "MINGA_POPOVER_CARD_TEST_CHILD";
 
@@ -807,16 +810,43 @@ fn theme_command_for_roles(roles: &RoleColors) -> Command {
 
 fn verify_extension_panel_payload_actions() {
     let actions = Rc::new(RefCell::new(Vec::new()));
+    let focus_and_keys = Rc::new(RefCell::new(Vec::new()));
     let sink = IntentSink::new({
         let actions = Rc::clone(&actions);
+        let focus_and_keys = Rc::clone(&focus_and_keys);
         move |message| {
-            if let Outbound::GuiAction(action) = message {
-                actions.borrow_mut().push(action.clone());
+            match message {
+                Outbound::GuiAction(GuiAction::SurfaceAction {
+                    surface_id: SURFACE_EXTENSION_CARD_FOCUS,
+                    ..
+                })
+                | Outbound::KeyPress(_) => {
+                    focus_and_keys.borrow_mut().push(message.clone());
+                }
+                Outbound::GuiAction(action) => actions.borrow_mut().push(action.clone()),
+                _ => {}
             }
             true
         }
     });
-    let ext = Rc::new(Panel::new(SurfaceKind::Extension, sink));
+    let ext = Rc::new(Panel::new(SurfaceKind::Extension, sink.clone()));
+    let focus = Rc::new(RefCell::new(ExtensionFocusStream::default()));
+    let observe_focus = {
+        let ext = Rc::clone(&ext);
+        let focus = Rc::clone(&focus);
+        let sink = sink.clone();
+        move || {
+            focus.borrow_mut().observe(
+                ext.extension_card_keyboard_focus()
+                    .map(|(offer, root)| LocalExtensionFocus {
+                        class: ExtensionFocusClass::Card,
+                        offer,
+                        root,
+                    }),
+                &sink,
+            )
+        }
+    };
     let editor = gtk::Box::builder()
         .focusable(true)
         .hexpand(true)
@@ -867,7 +897,35 @@ fn verify_extension_panel_payload_actions() {
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     keys.connect_key_pressed({
         let route_panel_key = route_panel_key.clone();
-        move |_, keyval, _, state| route_panel_key(keyval, state).unwrap_or(glib::Propagation::Stop)
+        let observe_focus = observe_focus.clone();
+        let focus = Rc::clone(&focus);
+        let sink = sink.clone();
+        move |_, keyval, _, state| {
+            observe_focus();
+            let card_focused = focus.borrow().has_local_focus();
+            let key = keys::route(keyval, None, state);
+            if !(card_focused
+                && matches!(
+                    key,
+                    KeyRoute::Key {
+                        codepoint: '\x1b',
+                        modifiers: 0
+                    }
+                ))
+                && let Some(propagation) = route_panel_key(keyval, state)
+            {
+                return propagation;
+            }
+            if card_focused
+                && let KeyRoute::Key {
+                    codepoint,
+                    modifiers,
+                } = key
+            {
+                focus.borrow_mut().send_key(&sink, codepoint, modifiers);
+            }
+            glib::Propagation::Stop
+        }
     });
     window.add_controller(keys);
 
@@ -924,16 +982,20 @@ fn verify_extension_panel_payload_actions() {
     };
     let mut model = Model::default();
     let mut chrome = Chrome::default();
-    let mut present = |seq, base, commands| {
+    let mut present = |seq, base, echo, commands| {
         let frame = ReferenceFrame::committed(1, seq, base, commands);
         let minga_reference::FrameEnd::Commit(end) = frame.end() else {
             unreachable!("committed frame")
+        };
+        let end = minga_wire::hand::commit_frame::CommitFrame {
+            input_seq: echo,
+            ..end.clone()
         };
         let (status, staged) = model.apply_staged(
             &Frame {
                 begin: frame.begin(),
                 commands: frame.commands(),
-                end: FrameEnd::Commit(end),
+                end: FrameEnd::Commit(&end),
             },
             |next, frame| chrome.stage(next, frame),
         );
@@ -943,12 +1005,19 @@ fn verify_extension_panel_payload_actions() {
                 committed: model.committed(),
                 chrome: &chrome,
             });
+            observe_focus();
+            let released = focus.borrow_mut().settle_escape(&chrome);
+            if released {
+                editor.grab_focus();
+                observe_focus();
+            }
         }
         status.expect("frame status")
     };
     assert!(matches!(
         present(
             1,
+            0,
             0,
             vec![
                 theme(1),
@@ -1011,9 +1080,18 @@ fn verify_extension_panel_payload_actions() {
             route_panel_key(gdk::Key::F6, state),
             Some(glib::Propagation::Stop)
         );
+        observe_focus();
     };
     cycle(gdk::ModifierType::empty());
     assert!(plain.has_focus(), "F6 reaches the enabled extension footer");
+    let release = panel_footer_buttons(&overlay, "Release panel");
+    cycle(gdk::ModifierType::empty());
+    assert!(
+        release[0].has_focus(),
+        "F6 reaches the second extension card"
+    );
+    xdotool(&["key", "r"]);
+    paint(&window);
     cycle(gdk::ModifierType::empty());
     assert!(scratch_move.has_focus());
     cycle(gdk::ModifierType::empty());
@@ -1022,11 +1100,19 @@ fn verify_extension_panel_payload_actions() {
     cycle(gdk::ModifierType::SHIFT_MASK);
     assert!(scratch_move.has_focus());
     cycle(gdk::ModifierType::SHIFT_MASK);
+    assert!(release[0].has_focus());
+    cycle(gdk::ModifierType::SHIFT_MASK);
     assert!(plain.has_focus());
     xdotool(&["key", "Tab"]);
     paint(&window);
     assert!(apply.has_focus());
     xdotool(&["key", "space"]);
+    paint(&window);
+    assert!(
+        actions.borrow().is_empty(),
+        "the editor receives the leader while the footer holds focus"
+    );
+    xdotool(&["key", "Return"]);
     wait_for_action(&actions);
     assert_eq!(
         actions.take(),
@@ -1038,9 +1124,46 @@ fn verify_extension_panel_payload_actions() {
     xdotool(&["key", "Return"]);
     wait_for_action(&actions);
     assert_eq!(actions.take(), [payload_action(10, b"clear", 0, 0, b"")]);
-    xdotool(&["key", "Escape"]);
+    xdotool(&["key", "Escape", "Escape"]);
     paint(&window);
-    assert!(editor.has_focus());
+    assert!(clear.has_focus(), "Escape waits for a committed result");
+    let second_escape = sink.last_key_seq();
+    let mut focused = card(10, false);
+    focused.focused = 1;
+    assert!(matches!(
+        present(
+            2,
+            1,
+            second_escape - 1,
+            vec![Command::GuiPopoverCard(focused)]
+        ),
+        Status::Applied(_)
+    ));
+    assert!(
+        clear.has_focus(),
+        "the first Escape retains the same native control"
+    );
+    assert!(matches!(
+        present(
+            3,
+            2,
+            second_escape - 1,
+            vec![Command::GuiPopoverCard(card(10, false))]
+        ),
+        Status::Applied(_)
+    ));
+    assert!(
+        clear.has_focus(),
+        "an old echo cannot settle the second Escape"
+    );
+    assert!(matches!(
+        present(4, 3, second_escape + 1, vec![]),
+        Status::Applied(_)
+    ));
+    assert!(
+        editor.has_focus(),
+        "a later echo of the exact unfocused card settles Escape"
+    );
 
     // The native activation signal uses the same captured input as a pointer click or key.
     assert!(apply.activate());
@@ -1050,13 +1173,52 @@ fn verify_extension_panel_payload_actions() {
         [payload_action(10, b"apply", 42, 7, unicode)]
     );
 
+    cycle(gdk::ModifierType::empty());
+    assert!(plain.has_focus());
+    xdotool(&["key", "Escape"]);
+    paint(&window);
+    let old_escape = sink.last_key_seq();
     assert!(matches!(
-        present(2, 1, vec![Command::GuiPopoverCard(card(11, true))]),
+        present(
+            5,
+            4,
+            old_escape,
+            vec![Command::GuiPopoverCard(card(11, true))]
+        ),
         Status::Applied(_)
     ));
     paint(&window);
     let new_buttons = panel_footer_buttons(&overlay, "Build panel");
-    let release = panel_footer_buttons(&overlay, "Release panel");
+    assert!(
+        new_buttons[0].has_focus(),
+        "the replacement preserves the focused footer"
+    );
+    observe_focus();
+    xdotool(&["key", "q"]);
+    paint(&window);
+    let ordered: Vec<_> = focus_and_keys
+        .borrow()
+        .iter()
+        .map(|message| match message {
+            Outbound::GuiAction(GuiAction::SurfaceAction {
+                offer,
+                action_id,
+                row_id: 0,
+                ..
+            }) => {
+                format!("{} {offer}", std::str::from_utf8(action_id).unwrap())
+            }
+            Outbound::KeyPress(key) => format!("key {}", key.codepoint),
+            other => panic!("unexpected keyboard message {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        ordered,
+        [
+            "enter 10", "enter 20", "key r", "leave 20", "enter 20", "enter 10", "key  ",
+            "key \x1b", "key \x1b", "leave 10", "enter 10", "key \x1b", "enter 11", "key q"
+        ]
+    );
     assert!(apply.root().is_none());
     apply.emit_clicked();
     click_native_button(&window, &new_buttons[2]);
@@ -1077,9 +1239,13 @@ fn verify_extension_panel_payload_actions() {
         title: b"Rejected panel".to_vec(),
         ..other
     };
+    assert!(new_buttons[0].grab_focus());
+    xdotool(&["key", "Escape"]);
+    paint(&window);
     let status = present(
-        3,
-        2,
+        6,
+        5,
+        sink.last_key_seq(),
         vec![
             Command::GuiPopoverCard(card(12, false)),
             Command::GuiPopoverCard(alias),
@@ -1090,6 +1256,10 @@ fn verify_extension_panel_payload_actions() {
         && rejected.disposition == FrameRejectionDisposition::RetryableRecovery.to_wire()));
     assert!(find_card_with_title(overlay.upcast_ref(), "Rejected panel").is_none());
     assert_eq!(panel_footer_buttons(&overlay, "Build panel"), new_buttons);
+    assert!(
+        new_buttons[0].has_focus(),
+        "a rejected frame cannot settle Escape"
+    );
     click_native_button(&window, &new_buttons[2]);
     paint(&window);
     assert_eq!(

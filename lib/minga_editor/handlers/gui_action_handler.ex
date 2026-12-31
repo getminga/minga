@@ -61,6 +61,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   alias MingaEditor.State.Windows
 
   alias MingaEditor.Handlers.GuiActionHandler.Admission
+  alias MingaEditor.Input.CUA.SpaceLeader
 
   alias MingaAgent.Session, as: AgentSession
 
@@ -84,7 +85,11 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   Returns the updated editor state. Unrecognized actions are logged and
   the state is returned unchanged.
   """
-  @spec dispatch(state(), Protocol.GUI.gui_action(), keyword()) :: state()
+  @spec dispatch(
+          state(),
+          Protocol.GUI.gui_action() | {:space_leader_gesture, SpaceLeader.admitted_gesture()},
+          keyword()
+        ) :: state()
   def dispatch(state, action, opts \\ [])
 
   def dispatch(state, action, _opts) do
@@ -1157,9 +1162,8 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   defp dispatch_action(state, {:which_key_back, path}),
     do: MingaEditor.Input.WhichKey.back(state, path)
 
-  defp dispatch_action(state, {:space_leader_gesture, gesture}) do
-    MingaEditor.Input.CUA.SpaceLeader.handle_gesture(state, gesture)
-  end
+  defp dispatch_action(state, {:space_leader_gesture, gesture}),
+    do: SpaceLeader.handle_gesture(state, gesture)
 
   defp dispatch_action(state, {:text_commit, origin, text}),
     do: MingaEditor.Input.TextCommit.handle(state, origin, text)

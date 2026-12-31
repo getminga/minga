@@ -16,6 +16,7 @@ defmodule MingaEditor.State.ExtensionSurfaces do
           displayed_sidebar_offer: MingaEditor.Extension.Sidebar.Offers.target() | nil,
           panel_offers: MingaEditor.Extension.PanelOffers.t(),
           displayed_panel_offers: %{pos_integer() => MingaEditor.Extension.PanelOffers.target()},
+          native_focus: MingaEditor.Extension.NativeFocus.selection(),
           extension_overlay_registry: Minga.Extension.Overlay.table(),
           extension_registry: GenServer.server(),
           extension_installer: GenServer.server()
@@ -30,6 +31,7 @@ defmodule MingaEditor.State.ExtensionSurfaces do
             displayed_sidebar_offer: nil,
             panel_offers: %MingaEditor.Extension.PanelOffers{},
             displayed_panel_offers: %{},
+            native_focus: nil,
             extension_overlay_registry: Minga.Extension.Overlay,
             extension_registry: Minga.Extension.Registry,
             extension_installer: Minga.Extension.BackgroundInstall
@@ -79,6 +81,7 @@ defmodule MingaEditor.State.ExtensionSurfaces do
         sidebar_view: %MingaEditor.Extension.Sidebar.View{},
         displayed_sidebar_offer: nil,
         panel_offers: %MingaEditor.Extension.PanelOffers{},
-        displayed_panel_offers: %{}
+        displayed_panel_offers: %{},
+        native_focus: nil
     }
 end

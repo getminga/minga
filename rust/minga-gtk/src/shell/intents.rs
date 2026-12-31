@@ -3,12 +3,19 @@
 //! A surface never holds the connection. It holds an [`IntentSink`], whose methods are the frontend-to-BEAM messages a surface may send, each built from `minga-wire`'s outbound types. The sink stamps what the frontend owns, the key sequence and the horizontal pan sequence, so two surfaces can never reuse a number. Frame statuses, `ready` and the quit handshake are not here: the shell sends them itself.
 
 use std::cell::Cell;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExtensionFocusClass {
+    Card,
+    Rail,
+}
 use std::rc::Rc;
 
 use minga_model::window::Window;
 use minga_wire::outbound::{
     EditorTextEvent, GuiAction, HorizontalPan, KeyPress, MouseEvent, Outbound, PasteEvent,
-    PresentationLifetime, ScrollBatch, ScrollDirection, TextCommit, TextPresentationState,
+    PresentationLifetime, SURFACE_EXTENSION_CARD_FOCUS, ScrollBatch, ScrollDirection,
+    SpaceLeaderGesture, TextCommit, TextPresentationState,
 };
 
 /// The scroll fences a pane's last committed content carries. A scroll that names no anchor still echoes them, because the BEAM drops a wheel whose content epoch or authority is older than the pane's.
@@ -70,6 +77,10 @@ impl IntentSink {
 
     /// A key, as `key_press`: a protocol codepoint (`shell::keys`) and the modifier bits.
     pub fn key(&self, codepoint: char, modifiers: u8) -> bool {
+        self.sequenced_key(codepoint, modifiers).is_some()
+    }
+
+    pub fn sequenced_key(&self, codepoint: char, modifiers: u8) -> Option<u32> {
         let seq = self.inner.key_seq.get().wrapping_add(1).max(1);
         self.inner.key_seq.set(seq);
         self.send(&Outbound::KeyPress(KeyPress {
@@ -78,6 +89,7 @@ impl IntentSink {
             seq,
             offer: None,
         }))
+        .then_some(seq)
     }
 
     /// The sequence number assigned to the most recent `key_press`.
@@ -190,6 +202,28 @@ impl IntentSink {
     /// A `gui_action`, such as `cmd_copy`.
     pub fn action(&self, action: GuiAction) -> bool {
         self.send(&Outbound::GuiAction(action))
+    }
+
+    pub fn space_leader_gesture(&self, gesture: SpaceLeaderGesture) -> bool {
+        self.action(GuiAction::SpaceLeaderGesture(gesture))
+    }
+
+    /// Reports one effective focus edge for a committed extension surface.
+    pub fn extension_focus(&self, class: ExtensionFocusClass, offer: u64, entered: bool) -> bool {
+        if offer == 0 {
+            return false;
+        }
+        self.action(GuiAction::SurfaceAction {
+            surface_id: SURFACE_EXTENSION_CARD_FOCUS,
+            offer,
+            action_id: match (class, entered) {
+                (ExtensionFocusClass::Card, true) => b"enter".to_vec(),
+                (ExtensionFocusClass::Card, false) => b"leave".to_vec(),
+                (ExtensionFocusClass::Rail, true) => b"rail_enter".to_vec(),
+                (ExtensionFocusClass::Rail, false) => b"rail_leave".to_vec(),
+            },
+            row_id: 0,
+        })
     }
 
     /// Raises the pan sequence to what a pane acknowledged, so a sequence the BEAM has seen is never reused.

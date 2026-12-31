@@ -16,11 +16,12 @@ defmodule Minga.Extension.Publication do
   @type t :: %__MODULE__{owner: pid(), table: :ets.tid(), epoch: reference(), primary?: boolean()}
   @type source :: ContributionCleanup.contribution_source()
   @type origin :: %{
-          host: t(),
-          source: source(),
-          activation: reference() | :core,
-          admission: GenServer.server(),
-          module: module() | nil
+          required(:host) => t(),
+          required(:source) => source(),
+          required(:activation) => reference() | :core,
+          required(:admission) => GenServer.server(),
+          required(:module) => module() | nil,
+          optional(:sidebar_policy) => InvocationContext.sidebar_policy()
         }
   @type kind :: :panel | :semantic | :sidebar | :sidebar_replacement
   @type semantic_surface :: :panel | :dashboard_section | :transcript_enrichment
@@ -174,6 +175,42 @@ defmodule Minga.Extension.Publication do
   @spec publish(origin(), kind(), [{term(), term()}], :merge | :replace | :initialize) :: result()
   def publish(origin, kind, entries, mode \\ :merge),
     do: mutate(origin, {:publish, kind, entries, mode})
+
+  @doc "Checks ownership before adding a sidebar to an extension setup draft."
+  @spec check_sidebar_setup(origin(), String.t(), term()) :: result()
+  def check_sidebar_setup(origin, id, entry) do
+    handlers = handler_modules(origin, {:publish, :sidebar, [{id, entry}], :merge})
+
+    with :ok <- admit(origin.host, origin, handlers) do
+      case sidebar(origin.host, id) do
+        %{origin: %{source: owner}} when owner != origin.source ->
+          {:error, {:duplicate_sidebar_id, id, owner}}
+
+        _ ->
+          :ok
+      end
+    end
+  end
+
+  @doc "Preserves the ownership error for a sidebar absent from a setup draft."
+  @spec check_sidebar_setup_owner(origin(), String.t()) :: result()
+  def check_sidebar_setup_owner(origin, id) do
+    case sidebar(origin.host, id) do
+      %{origin: %{source: owner}} when owner != origin.source -> {:error, {:owned_by, owner}}
+      %{origin: prior} when prior != origin -> {:error, :stale_activation}
+      _ -> :ok
+    end
+  end
+
+  @doc "Accepts startup, installs the private sidebar batch, and opens readiness before waking the Editor."
+  @spec publish_sidebar_setup(origin(), map(), CodeLease.startup(), (-> result())) :: result()
+  def publish_sidebar_setup(origin, entries, startup, project) do
+    call(
+      origin.host.owner,
+      {:publish_sidebar_setup, origin, Map.to_list(entries), startup, project},
+      :infinity
+    )
+  end
 
   @doc "Replaces the accepted config batch with the registrations captured when it was evaluated."
   @spec publish_config_semantic(
@@ -343,9 +380,9 @@ defmodule Minga.Extension.Publication do
     end
   end
 
-  @spec call(pid(), term()) :: term()
-  defp call(pid, message) do
-    GenServer.call(pid, message)
+  @spec call(pid(), term(), timeout()) :: term()
+  defp call(pid, message, timeout \\ 5_000) do
+    GenServer.call(pid, message, timeout)
   catch
     :exit, {reason, {GenServer, :call, _}}
     when reason in [:noproc, :normal, :shutdown, :killed] ->
@@ -490,6 +527,17 @@ defmodule Minga.Extension.Publication do
     end
   end
 
+  def handle_call({:publish_sidebar_setup, origin, entries, startup, project}, _from, state) do
+    operation = {:publish_sidebar_setup, entries}
+
+    with :ok <- admit(state.host, origin, handler_modules(origin, operation)),
+         {:ok, slots} <- apply_operation(state, origin, operation) do
+      finish_sidebar_setup(state, slots, startup, project)
+    else
+      {:error, reason} -> {:reply, {:error, {:sidebar_setup, reason}}, state}
+    end
+  end
+
   def handle_call({:mutate, origin, operation, mode}, {caller, _}, state) do
     with :ok <- admit_result_write(state, origin, caller, mode),
          :ok <- admit(state.host, origin, handler_modules(origin, operation)),
@@ -536,6 +584,9 @@ defmodule Minga.Extension.Publication do
 
   @spec handler_modules(origin(), term()) :: [module()]
   defp handler_modules(%{activation: :core}, {:publish, :sidebar, _, _}), do: []
+
+  defp handler_modules(origin, {:publish_sidebar_setup, entries}),
+    do: handler_modules(origin, {:publish, :sidebar, entries, :merge})
 
   defp handler_modules(_origin, {:publish, _, entries, _}) do
     for {_, value} <- entries,
@@ -657,6 +708,15 @@ defmodule Minga.Extension.Publication do
          {:ok, slots} <- config_sidebars(slots, origin, sidebar.entries) do
       config_replacements(slots, origin, sidebar.replacements)
     end
+  end
+
+  defp transition(slots, origin, {:publish_sidebar_setup, entries}) do
+    Enum.reduce_while(entries, {:ok, slots}, fn entry, {:ok, current} ->
+      case transition(current, origin, {:publish, :sidebar, [entry], :merge}) do
+        {:ok, updated} -> {:cont, {:ok, updated}}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
   end
 
   defp transition(slots, origin, {:publish, :sidebar, [{id, value}], :merge}) do
@@ -960,11 +1020,42 @@ defmodule Minga.Extension.Publication do
   defp local_selector(:panel, id), do: id
   defp local_selector({:semantic, surface}, id), do: {surface, id}
 
+  @spec finish_sidebar_setup(state(), map(), CodeLease.startup(), (-> result())) ::
+          {:reply, result(), state()}
+  defp finish_sidebar_setup(state, slots, startup, project) do
+    case project.() do
+      :ok ->
+        installed = install(state, slots, nil)
+        {:reply, notify_sidebar_setup(installed, state.revision, startup), installed}
+
+      {:error, _reason} = error ->
+        {:reply, error, state}
+    end
+  end
+
+  @spec notify_sidebar_setup(state(), non_neg_integer(), CodeLease.startup()) :: result()
+  defp notify_sidebar_setup(installed, previous_revision, startup) do
+    with :ok <- CodeLease.open_startup(startup),
+         :ok <- CodeLease.wake_startup(startup) do
+      if installed.revision != previous_revision, do: wake_editor(installed)
+      :ok
+    end
+  end
+
   @spec commit(state(), map(), :panel_result | nil) :: state()
   defp commit(state, slots, mode \\ nil)
   defp commit(%{slots: slots} = state, slots, _mode), do: state
 
   defp commit(state, slots, mode) do
+    installed = install(state, slots, mode)
+    wake_editor(installed)
+    installed
+  end
+
+  @spec install(state(), map(), :panel_result | nil) :: state()
+  defp install(%{slots: slots} = state, slots, _mode), do: state
+
+  defp install(state, slots, mode) do
     table = state.host.table
     values = Map.values(slots)
     semantic = Enum.filter(values, &match?({_, _, {:semantic, _}, _}, &1.key))
@@ -1029,11 +1120,6 @@ defmodule Minga.Extension.Publication do
 
     Enum.each(tombstones, &:ets.delete_object(table, &1))
 
-    case state.editor do
-      {editor, _} -> send(editor, {:extension_publication_changed, state.host.epoch})
-      nil -> :ok
-    end
-
     state = invalidate_panel_result(state, slots, mode)
 
     %{
@@ -1044,6 +1130,16 @@ defmodule Minga.Extension.Publication do
         panels: panels,
         transcript: transcript
     }
+  end
+
+  @spec wake_editor(state()) :: :ok
+  defp wake_editor(state) do
+    case state.editor do
+      {editor, _} -> send(editor, {:extension_publication_changed, state.host.epoch})
+      nil -> :ok
+    end
+
+    :ok
   end
 
   @spec semantic_projections(state(), [slot()], [slot()], non_neg_integer()) ::

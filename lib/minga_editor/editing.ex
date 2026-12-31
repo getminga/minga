@@ -12,6 +12,7 @@ defmodule MingaEditor.Editing do
   live on the `Minga.Editing` facade, not here.
   """
 
+  alias Minga.Editing, as: CoreEditing
   alias MingaEditor.JumpList
   alias MingaEditor.MacroRecorder
   alias MingaEditor.Session.State, as: SessionState
@@ -37,6 +38,22 @@ defmodule MingaEditor.Editing do
       do: ms.visual_anchor
 
   def visual_anchor(_state), do: nil
+
+  @doc "Whether Escape has editing state to cancel before a focused extension can return focus."
+  @spec owns_escape?(EditorState.t()) :: boolean()
+  def owns_escape?(state) do
+    case CoreEditing.binding_state(state) do
+      :normal ->
+        CoreEditing.owns_next_key?(state) or mode_state(state).count != nil or
+          active_register(state) != ""
+
+      :cua ->
+        CoreEditing.owns_next_key?(state) or CoreEditing.selecting?(state)
+
+      _editing_mode ->
+        true
+    end
+  end
 
   @doc "Returns the macro recorder struct."
   @spec macro_recorder(EditorState.t()) :: MacroRecorder.t()

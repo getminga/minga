@@ -2606,8 +2606,9 @@ struct ObservatoryViewTests {
         #expect(narrowHost.height > wideHost.height)
     }
 
-    @Test("extension sidebar header keeps actionable hints alongside toolbar and deduplicates shared actionIDs")
+    @Test("extension sidebar header offers keyless Close without turning a passive hint into a control")
     @MainActor func extensionSidebarHeaderKeepsCloseHintWithToolbar() throws {
+        var emitted: [StructuredListView.Action] = []
         let state = StructuredListState(surface: .extensionSidebar)
         state.update(Wire.StructuredList(
             surface: .extensionSidebar,
@@ -2621,8 +2622,9 @@ struct ObservatoryViewTests {
             currentID: 0,
             title: "Custom",
             hints: [
-                Wire.StructuredListHint(key: "q", label: "Close", actionID: "close", accessibilityLabel: "Close sidebar"),
+                Wire.StructuredListHint(key: "", label: "Close", actionID: "close", accessibilityLabel: "Close sidebar"),
                 Wire.StructuredListHint(key: "r", label: "Refresh", actionID: "refresh", accessibilityLabel: "Refresh list"),
+                Wire.StructuredListHint(key: "", label: "Passive hint", actionID: "", accessibilityLabel: "Passive hint"),
             ],
             controls: [
                 Wire.StructuredListControl(kind: .toolbar, key: "r", label: "Refresh", value: "", actionID: "refresh", accessibilityLabel: "Refresh list", tone: .none, flags: []),
@@ -2634,13 +2636,18 @@ struct ObservatoryViewTests {
         let targets = StructuredListView.keyboardTargets(for: state.list, rows: state.rows)
         #expect(targets.filter { $0.actionID == "refresh" }.count == 1)
         #expect(targets.filter { $0.actionID == "close" }.count == 1)
+        #expect(!targets.contains { $0.actionID.isEmpty })
 
-        let header = StructuredListSidebarHeader(state: state, leadingPadding: Spacing.md, sendAction: { _ in })
+        let header = StructuredListSidebarHeader(state: state, leadingPadding: Spacing.md, sendAction: { emitted.append($0) })
             .environment(\.themeColors, ThemeColors())
         let buttons = try header.inspect().findAll(ViewType.Button.self)
         let labels = buttons.compactMap { try? $0.accessibilityLabel().string() }
-        #expect(labels.filter { $0 == "Refresh list" }.count == 1)
-        #expect(labels.contains("Close sidebar"))
+        #expect(labels == ["Refresh list", "Close sidebar"])
+        let close = try #require(buttons.first { (try? $0.accessibilityLabel().string()) == "Close sidebar" })
+        let images = try close.labelView().findAll(ViewType.Image.self)
+        #expect(images.contains { (try? $0.actualImage().name()) == "xmark" })
+        try close.tap()
+        #expect(emitted == [.trigger(surface: .extensionSidebar, offer: 7, actionID: "close", rowID: 0)])
     }
 
     @Test("extension Source Control sidebar preserves custom toolbar labels, actions, total count, and section counts")

@@ -137,6 +137,8 @@ Help pages open below the current pane. Press `q`, `Esc`, or `SPC b d` in Help t
 
 Press `SPC o s` or click the mode pill and choose **Open → Sidebars**. Type a sidebar name, then press Enter or click its row. Hidden sidebars from enabled extensions appear in the list. Select the active sidebar again to close it.
 
+When an extension sidebar or panel has keyboard focus, Which-key shows its declared keys, and `SPC h k` describes a particular key. A sidebar can bind `q` to Close or `r` to Refresh; these are not global keys. Your scoped bindings take priority. The Close button remains available even if you unbind the keyboard shortcut.
+
 **Agent (`SPC a`)**
 
 | Keys | Action |

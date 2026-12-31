@@ -1502,6 +1502,12 @@ defmodule MingaEditor.State do
     %{state | extension_surfaces: %{surfaces | displayed_panel_offers: offers}}
   end
 
+  @doc "Records observed native extension focus separately from the acknowledged frame."
+  @spec install_native_focus(t(), MingaEditor.Extension.NativeFocus.selection()) :: t()
+  def install_native_focus(%__MODULE__{extension_surfaces: surfaces} = state, focus) do
+    %{state | extension_surfaces: %{surfaces | native_focus: focus}}
+  end
+
   @doc "Installs the Editor’s pinned sidebar selection and publication."
   @spec install_sidebar_view(t(), MingaEditor.Extension.Sidebar.View.t()) :: t()
   def install_sidebar_view(%__MODULE__{extension_surfaces: surfaces} = state, view) do

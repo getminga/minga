@@ -11,9 +11,12 @@ defmodule Minga.Extension.Instance.Source do
   alias Minga.Extension.ArtifactAdmission
   alias Minga.Extension.CompileCache
   alias Minga.Extension.Entry
+  alias Minga.Extension.Git
+  alias Minga.Extension.HexIsolatedInstall
   alias Minga.Extension.Instance.Artifact
   alias Minga.Extension.Manifest
   alias Minga.Extension.Sdk
+  alias Minga.Extension.SourceFiles
 
   @doc "Prepares the exact admitted artifact for one declaration."
   @spec prepare(atom(), Entry.t(), keyword()) :: {:ok, Artifact.t()} | {:error, term()}
@@ -23,16 +26,19 @@ defmodule Minga.Extension.Instance.Source do
 
     with {:ok, module, owned_modules} <- resolve(name, declaration, source, admission, opts),
          :ok <- validate_behaviour(module, name),
-         :ok <- check_module_sdk_requirement(name, declaration, module),
-         {:ok, manifest} <- manifest(module, Entry.source_type(declaration)) do
-      Artifact.build(
-        name,
-        module,
-        manifest,
-        owned_modules,
-        declaration.config,
-        declaration.command_visibility
-      )
+         {:ok, module_requirement} <- check_module_sdk_requirement(name, declaration, module),
+         {:ok, manifest} <- manifest(module, Entry.source_type(declaration)),
+         {:ok, artifact} <-
+           Artifact.build(
+             name,
+             module,
+             manifest,
+             owned_modules,
+             declaration.config,
+             declaration.command_visibility
+           ) do
+      mix_requirement = ArtifactAdmission.mix_sdk_requirement(source, server: admission)
+      {:ok, Artifact.with_sidebar_policy(artifact, [mix_requirement, module_requirement])}
     end
   end
 
@@ -58,8 +64,16 @@ defmodule Minga.Extension.Instance.Source do
     case Entry.source_path(declaration) do
       path when is_binary(path) ->
         expanded = Path.expand(path)
-        files = source_files(expanded)
-        report_staged_source_change(name, expanded, files, {:extension, name}, opts)
+
+        case Sdk.capture_mix_exs(expanded) do
+          {:ok, mix_exs} ->
+            files = source_files(expanded, mix_exs)
+            opts = Keyword.put(opts, :captured_mix_exs, mix_exs)
+            report_staged_source_change(name, expanded, files, {:extension, name}, opts)
+
+          {:error, _reason} ->
+            false
+        end
 
       nil ->
         false
@@ -103,11 +117,12 @@ defmodule Minga.Extension.Instance.Source do
   end
 
   defp admit_initial(_name, %Entry{source: {:hex, %{app: app}}}, source, admission, _opts) do
-    with :ok <- ensure_hex_application_started(app),
+    with {:ok, requirement} <- HexIsolatedInstall.installed_sdk_requirement(app),
+         :ok <- ensure_hex_application_started(app),
          {:ok, modules} <- application_modules(app),
          :ok <- ensure_modules_loaded(modules),
          {:ok, module} <- find_extension_module(modules),
-         :ok <- admit_resident(source, modules, app, admission) do
+         :ok <- admit_resident(source, modules, app, admission, requirement) do
       {:ok, module, modules}
     end
   end
@@ -121,7 +136,7 @@ defmodule Minga.Extension.Instance.Source do
 
   defp admit_initial(name, %Entry{source: {:git, %{path: path}}}, source, admission, opts)
        when is_binary(path) do
-    admit_path_or_checkout(name, path, source, admission, opts)
+    admit_path_or_checkout(name, path, source, admission, Keyword.put(opts, :git_source?, true))
   end
 
   @spec admit_path_or_checkout(atom(), String.t(), term(), GenServer.server(), keyword()) ::
@@ -130,7 +145,11 @@ defmodule Minga.Extension.Instance.Source do
     expanded = Path.expand(path)
 
     if File.dir?(expanded) do
-      with :ok <- check_mix_exs_sdk_requirement(name, expanded) do
+      with {:ok, mix_exs} <- Sdk.capture_mix_exs(expanded),
+           requirement = Sdk.mix_requirement(mix_exs),
+           :ok <- check_sdk_requirement(name, requirement),
+           {:ok, opts} <- snapshot_options(expanded, mix_exs, opts) do
+        opts = Keyword.merge(opts, captured_mix_exs: mix_exs, mix_sdk_requirement: requirement)
         compile_path(name, expanded, source, admission, opts)
       end
     else
@@ -138,29 +157,54 @@ defmodule Minga.Extension.Instance.Source do
     end
   end
 
+  @spec snapshot_options(String.t(), binary() | nil, keyword()) ::
+          {:ok, keyword()} | {:error, term()}
+  defp snapshot_options(expanded, mix_exs, opts) do
+    if Keyword.get(opts, :git_source?, false) do
+      with {:ok, revision} <- Git.source_revision(expanded),
+           :ok <- Git.verify_source_blob(revision, "mix.exs", mix_exs) do
+        {:ok, Keyword.put(opts, :git_revision, revision)}
+      end
+    else
+      {:ok, Keyword.put(opts, :verify_path_snapshot, true)}
+    end
+  end
+
   @spec compile_path(atom(), String.t(), term(), GenServer.server(), keyword()) ::
           {:ok, module(), [module()]} | {:error, term()}
   defp compile_path(name, expanded, source, admission, opts) do
-    case source_files(expanded) do
+    mix_exs = Keyword.fetch!(opts, :captured_mix_exs)
+
+    files =
+      case Keyword.fetch(opts, :git_revision) do
+        {:ok, %{blobs: blobs}} ->
+          SourceFiles.from_revision(expanded, Map.keys(blobs), not is_nil(mix_exs))
+
+        :error ->
+          source_files(expanded, mix_exs)
+      end
+
+    case files do
       [] -> load_json(name, expanded, source, admission, opts)
-      files -> load_compiled(expanded, files, source, admission)
+      files -> load_compiled(expanded, files, source, admission, opts)
     end
   end
 
   @spec load_json(atom(), String.t(), term(), GenServer.server(), keyword()) ::
           {:ok, module(), [module()]} | {:error, term()}
-  defp load_json(name, expanded, source, admission, _opts) do
-    with {:ok, module} <-
-           Minga.Extension.JsonLoader.load(expanded, name, artifact_admission: admission),
+  defp load_json(name, expanded, source, admission, opts) do
+    load_opts = [artifact_admission: admission] ++ snapshot_metadata(opts)
+
+    with {:ok, module} <- Minga.Extension.JsonLoader.load(expanded, name, load_opts),
          {:ok, modules} <- ArtifactAdmission.source_modules(source, server: admission) do
       {:ok, module, modules}
     end
   end
 
-  @spec load_compiled(String.t(), [String.t()], term(), GenServer.server()) ::
+  @spec load_compiled(String.t(), [String.t()], term(), GenServer.server(), keyword()) ::
           {:ok, module(), [module()]} | {:error, term()}
-  defp load_compiled(expanded, files, source, admission) do
-    compile_opts = [source: source, artifact_admission: admission]
+  defp load_compiled(expanded, files, source, admission, opts) do
+    compile_opts = [source: source, artifact_admission: admission] ++ snapshot_metadata(opts)
 
     with {:ok, %{modules: compiled, diagnostics: diagnostics}} <-
            CompileCache.load_or_compile(expanded, files, compile_opts),
@@ -169,6 +213,16 @@ defmodule Minga.Extension.Instance.Source do
          {:ok, module} <- find_extension_module(modules) do
       {:ok, module, modules}
     end
+  end
+
+  @spec snapshot_metadata(keyword()) :: keyword()
+  defp snapshot_metadata(opts) do
+    Keyword.take(opts, [
+      :captured_mix_exs,
+      :mix_sdk_requirement,
+      :git_revision,
+      :verify_path_snapshot
+    ])
   end
 
   @spec committed_modules(term(), GenServer.server(), [module()]) ::
@@ -180,8 +234,9 @@ defmodule Minga.Extension.Instance.Source do
     end
   end
 
-  @spec admit_resident(term(), [module()], atom(), GenServer.server()) :: :ok | {:error, term()}
-  defp admit_resident(source, modules, application, admission) do
+  @spec admit_resident(term(), [module()], atom(), GenServer.server(), String.t() | nil) ::
+          :ok | {:error, term()}
+  defp admit_resident(source, modules, application, admission, requirement \\ nil) do
     fingerprint = resident_fingerprint(application, modules)
 
     with {:ok, claim} <-
@@ -189,7 +244,8 @@ defmodule Minga.Extension.Instance.Source do
              server: admission,
              trusted_application: application,
              exclusive_adoption: true,
-             source_fingerprint: fingerprint
+             source_fingerprint: fingerprint,
+             mix_sdk_requirement: requirement
            ),
          :ok <- verify_adoption(claim, modules, admission) do
       ArtifactAdmission.commit_attempt(claim, server: admission)
@@ -338,8 +394,9 @@ defmodule Minga.Extension.Instance.Source do
     kind, reason -> {:error, "manifest introspection failed: #{inspect(kind)} #{inspect(reason)}"}
   end
 
-  @spec source_files(String.t()) :: [String.t()]
-  defp source_files(expanded), do: Minga.Extension.SourceFiles.list(expanded)
+  @spec source_files(String.t(), binary() | nil) :: [String.t()]
+  defp source_files(expanded, mix_exs),
+    do: SourceFiles.list(expanded, not is_nil(mix_exs))
 
   @spec report_staged_source_change(atom(), String.t(), [String.t()], term(), keyword()) ::
           boolean()
@@ -367,10 +424,11 @@ defmodule Minga.Extension.Instance.Source do
 
   @spec current_source_fingerprint(atom(), String.t(), [String.t()], keyword()) ::
           {:ok, binary()} | {:error, term()}
-  defp current_source_fingerprint(name, expanded, [], _opts) do
+  defp current_source_fingerprint(name, expanded, [], opts) do
     json_path = Path.join(expanded, "plugin.json")
 
     with {:ok, raw} <- File.read(json_path),
+         :ok <- Sdk.verify_mix_exs(expanded, opts),
          {:ok, manifest} when is_map(manifest) <- JSON.decode(raw) do
       substituted = substitute_json_root(manifest, expanded)
 
@@ -387,7 +445,12 @@ defmodule Minga.Extension.Instance.Source do
           [:deterministic]
         )
 
-      {:ok, :crypto.hash(:sha256, payload)}
+      fingerprint = :crypto.hash(:sha256, payload)
+
+      case Keyword.get(opts, :captured_mix_exs) do
+        nil -> {:ok, fingerprint}
+        _ -> {:ok, :crypto.hash(:sha256, Sdk.fingerprint_mix_exs(fingerprint, opts))}
+      end
     else
       {:error, reason} -> {:error, reason}
       _invalid -> {:error, :invalid_plugin_json}
@@ -424,24 +487,25 @@ defmodule Minga.Extension.Instance.Source do
     end)
   end
 
-  @spec check_mix_exs_sdk_requirement(atom(), String.t()) :: :ok | {:error, String.t()}
-  defp check_mix_exs_sdk_requirement(name, expanded) do
-    case Sdk.read_mix_exs_requirement(expanded) do
-      nil -> :ok
-      req -> Sdk.check_requirement(name, req)
-    end
-  end
+  @spec check_sdk_requirement(atom(), String.t() | nil) :: :ok | {:error, String.t()}
+  defp check_sdk_requirement(_name, nil), do: :ok
+  defp check_sdk_requirement(name, requirement), do: Sdk.check_requirement(name, requirement)
 
-  @spec check_module_sdk_requirement(atom(), Entry.t(), module()) :: :ok | {:error, String.t()}
+  @spec check_module_sdk_requirement(atom(), Entry.t(), module()) ::
+          {:ok, String.t() | nil} | {:error, String.t()}
   defp check_module_sdk_requirement(name, declaration, module) do
-    if Entry.source_type(declaration) in [:path, :git] and
-         function_exported?(module, :sdk_version, 0) do
-      case module.sdk_version() do
-        req when is_binary(req) -> Sdk.check_requirement(name, req)
-        _other -> :ok
+    requirement =
+      if Entry.source_type(declaration) in [:path, :git] and
+           function_exported?(module, :sdk_version, 0) do
+        module.sdk_version()
       end
-    else
-      :ok
+
+    case requirement do
+      req when is_binary(req) ->
+        with :ok <- Sdk.check_requirement(name, req), do: {:ok, req}
+
+      _other ->
+        {:ok, nil}
     end
   end
 

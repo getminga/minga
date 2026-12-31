@@ -258,6 +258,7 @@ defmodule Minga.Extension.LazyTest do
       assert log =~ "Extension lazy_redeclare_race lazy activation failed"
       assert log =~ "stale_deferred_declaration"
       refute_received {:lazy_redeclare_init, :old}
+      assert {:ok, ^new_declaration} = ExtRegistry.get(ctx.registry, :lazy_redeclare_race)
 
       assert :ok =
                Lazy.register_stubs(

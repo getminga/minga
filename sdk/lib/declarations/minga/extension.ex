@@ -160,15 +160,23 @@ defmodule Minga.Extension do
   """
   @type bindable_mode :: :normal | :insert | :visual | :operator_pending
 
-  @typedoc """
-  A single keybinding specification: `{mode, key_string, command, description, opts}`.
+  @typedoc "A Vim mode, a named scope and mode, or a focused extension's Normal scope."
+  @type keybind_mode ::
+          bindable_mode()
+          | {atom(), atom()}
+          | {{:sidebar | :panel | :semantic_panel, String.t()}, :normal}
 
-  The mode must be a `bindable_mode` (`:normal`, `:insert`, `:visual`,
-  or `:operator_pending`). The key string uses the same format as
-  `Minga.Keymap.Active.bind/5` (e.g. `"SPC m t"`, `"M-h"`, `"TAB"`).
-  Opts supports `:filetype` for scoping.
+  @typedoc """
+  A static keybinding specification: `{mode, key_string, command, description, opts}`.
+
+  The key string uses the existing key notation (e.g. `\"SPC m t\"`, `\"M-h\"`, `\"TAB\"`).
+  Normal sidebar bindings use `sidebar_action: \"action_id\"`; name an enabled
+  plain control or the sidebar's host Close. Ordinary panels (`:panel`) and
+  semantic panels (`:semantic_panel`) use `panel_action: \"action_id\"`; name a
+  displayed, enabled plain action. The command atom names the binding in overrides and Help.
+  Focused extension shortcuts reserve `"TAB"`, `"RET"` and `"ESC"` for native focus and controls. A focused shortcut cannot start with `"SPC"`, which starts the leader.
   """
-  @type keybind_spec :: {bindable_mode(), String.t(), atom(), String.t(), keyword()}
+  @type keybind_spec :: {keybind_mode(), String.t(), atom(), String.t(), keyword()}
 
   @typedoc "A modeline segment declaration: `{name, opts, {module, function}}`."
   @type modeline_segment_spec :: {atom(), keyword(), {module(), atom()}}

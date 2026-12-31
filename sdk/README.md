@@ -24,6 +24,7 @@ Both options matter. The SDK only defines compile-time stubs of modules the edit
 
 | minga_sdk | Minga |
 |-----------|-------|
+| 0.3.0 | First rolling Minga build with [focused extension shortcuts](https://github.com/getminga/minga/issues/6460) |
 | 0.2.2 | First rolling Minga build after [#6415](https://github.com/getminga/minga/pull/6415), which adds session-scoped access to installed Help for registered providers |
 | 0.2.1 | First rolling Minga build after [#5357](https://github.com/getminga/minga/pull/5357), which adds provider model lists and conversation forking |
 | 0.2.0 | First rolling Minga build after [#5353](https://github.com/getminga/minga/pull/5353), which adds extension agent providers |
@@ -32,6 +33,10 @@ Both options matter. The SDK only defines compile-time stubs of modules the edit
 | 0.1.0 | `main` from getminga/minga#3756 (model routes with setup rows and plan usage) onward; the first rolling build after that merge and later |
 
 The SDK is versioned separately from Minga. New SDK APIs can require a newer Minga build, even within the same minor SDK series.
+
+SDK 0.3.0 replaces raw sidebar `"key"` callbacks with static, focused `keybind` declarations. See [Focused sidebar shortcuts](https://github.com/getminga/minga/blob/main/docs/EXTENSION_API.md#focused-sidebar-shortcuts) before upgrading a sidebar that handles raw keys. [Focused panel shortcuts](https://github.com/getminga/minga/blob/main/docs/EXTENSION_API.md#focused-panel-shortcuts) use the same keymap and key help for ordinary and semantic panels.
+
+If your extension still accepts SDK 0.2.2 or has no SDK requirement, declare scoped shortcuts for every actionable sidebar or pass `pointer_only?: true` to `Sidebar.register/2`. Minga reports the sidebar ID and these two options if setup fails.
 
 ## Usage
 

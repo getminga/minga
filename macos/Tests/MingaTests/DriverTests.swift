@@ -24,6 +24,7 @@ struct DriverScriptParsingTests {
             DriverKey(base: .character("-"), modifiers: .control),
         ])
         #expect(try DriverKey.sequence("a<b") == "a<b".map { DriverKey(base: .character($0), modifiers: []) })
+        #expect(try DriverKey.sequence("<F6><S-F6>") == [DriverKey(base: .named(.f6), modifiers: []), DriverKey(base: .named(.f6), modifiers: .shift)])
         #expect(throws: DriverParseError.self) { try DriverKey.sequence("<C-nope>") }
         #expect(throws: DriverParseError.self) { try DriverKey.sequence("") }
     }
@@ -431,6 +432,174 @@ struct DriverHandlerTests {
             return [codepoint, UInt32(modifiers)]
         }
         #expect(presses == [[0x75, 0x02], [27, 0]])
+    }
+
+    @Test("extension card focus and its physical keys leave in native responder order")
+    func focusedExtensionCardKeys() async throws {
+        let mounted = try mount()
+        defer { mounted.window.close() }
+        let policy = mounted.editor.focusPolicy
+        policy.focusOwnerDidChange(Wire.FocusOwner(responder: 0, surface: 0, windowID: 1, generation: 0))
+        let cardA = PopoverFooterKeyboardResponder(frame: NSRect(x: 0, y: 0, width: 70, height: 24))
+        let cardB = PopoverFooterKeyboardResponder(frame: NSRect(x: 0, y: 30, width: 70, height: 24))
+        let replacementA = PopoverFooterKeyboardResponder(frame: NSRect(x: 75, y: 0, width: 70, height: 24))
+        func configure(_ responder: PopoverFooterKeyboardResponder, cardID: UInt64, offer: UInt64) {
+            responder.configure(cardID: cardID, offer: offer, intents: [
+                .trigger(surface: .extensionPanel, offer: offer, actionID: "refresh", rowID: 0),
+                .trigger(surface: .extensionPanel, offer: offer, actionID: "close", rowID: 0),
+            ], focusPolicy: policy, sendAction: { mounted.spy.send(FrontendActionComposition.outbound($0)) }, onFocusChange: { _ in })
+        }
+        for responder in [cardA, cardB, replacementA] { mounted.editor.addSubview(responder) }
+        configure(cardA, cardID: 1, offer: 10)
+        configure(cardB, cardID: 2, offer: 20)
+        _ = try reply(await mounted.controller.handle(line: #"{"action":"key","keys":"<F6>r<Tab>q<F6>q"}"#))
+        #expect(mounted.window.firstResponder === cardB)
+
+        mounted.spy.send(.frameApplied(generation: 1, frameSequence: 2))
+        configure(cardB, cardID: 2, offer: 21)
+        _ = try reply(await mounted.controller.handle(line: #"{"action":"key","keys":"<Space>r"}"#))
+        let space = DriverEvents.keyEvents(DriverKey(base: .character(" "), modifiers: []), windowNumber: mounted.window.windowNumber, timestamp: 0)
+        let suffix = DriverEvents.keyEvents(DriverKey(base: .character("r"), modifiers: []), windowNumber: mounted.window.windowNumber, timestamp: 0)
+        try #require(space.count == 2 && suffix.count == 2)
+        for event in [space[0], suffix[0], suffix[1], space[1]] { mounted.window.sendEvent(event) }
+        #expect(mounted.window.firstResponder === cardB)
+
+        configure(replacementA, cardID: 1, offer: 10)
+        _ = try reply(await mounted.controller.handle(line: #"{"action":"key","keys":"<S-F6>"}"#))
+        cardA.unregisterFromPolicy()
+        #expect(mounted.window.firstResponder === replacementA)
+        _ = try reply(await mounted.controller.handle(line: #"{"action":"key","keys":"r<CR><Esc>"}"#))
+        #expect(mounted.window.firstResponder === replacementA)
+
+        let input = mounted.spy.actions.compactMap { action -> String? in
+            switch action {
+            case .surfaceAction(.singleton(.extensionCardFocus), let offer, let verb, 0): "\(verb) \(offer)"
+            case .surfaceAction(.popoverCard(.extensionPanel), let offer, let verb, 0): "activate \(verb) \(offer)"
+            case .keyPress(let codepoint, _, _, _): UnicodeScalar(codepoint).map(String.init)
+            case .spaceLeaderGesture(.begin): "space down"
+            case .spaceLeaderGesture(.tap): "space tap"
+            case .spaceLeaderGesture(.chord(114, 0)): "space-r chord"
+            case .frameApplied(1, 2): "ack 2"
+            default: nil
+            }
+        }
+        #expect(input == ["enter 10", "r", "q", "enter 20", "q", "ack 2", "enter 21", "space down", "space tap", "r", "space down", "space-r chord", "enter 10", "r", "activate close 10", "\u{1b}"])
+    }
+
+    @Test("rapid Escape uses the second ordered key and the exact committed card")
+    func extensionEscapeCommit() async throws {
+        let mounted = try mount()
+        defer { mounted.window.close() }
+        let editor = mounted.editor
+        let policy = editor.focusPolicy
+        let dispatcher = editor.dispatcher
+        dispatcher.onFramePresented = { [weak editor] sequence in
+            editor?.focusPolicy.settleExtensionEscape(inputSequence: sequence)
+        }
+        let responder = PopoverFooterKeyboardResponder()
+        editor.addSubview(responder)
+        responder.configure(cardID: 1, offer: 10, intents: [
+            .trigger(surface: .extensionPanel, offer: 10, actionID: "close", rowID: 0),
+        ], focusPolicy: policy, sendAction: { _ in }, onFocusChange: { _ in })
+        _ = try reply(await mounted.controller.handle(line: #"{"action":"key","keys":"<F6><Esc><Esc>"}"#))
+        #expect(mounted.window.firstResponder === responder)
+        let keys = mounted.spy.actions.compactMap { action -> UInt32? in
+            guard case .keyPress(27, 0, let sequence, 0) = action else { return nil }
+            return sequence
+        }
+        try #require(keys.count == 2)
+
+        let harness = CoreFrameHarness()
+        func publish(_ frame: UInt32, base: UInt32, echo: UInt32, card: Wire.PopoverCard, rail: Wire.StructuredList? = nil) {
+            harness.send([
+                .beginFrame(frameSeq: frame, baseFrameSeq: base, generation: 1),
+                .commitFrame(frameSeq: frame, seq: echo),
+            ], to: dispatcher, coreOnly: CoreFrameHarness.popoverCard(card)
+                + (rail.map { CoreFrameHarness.structuredList($0) } ?? Data()))
+        }
+        publish(2, base: 1, echo: keys[0], card: Wire.PopoverCard(
+            surface: .extensionPanel, cardID: 1, offer: 10, placement: .dockRight, focused: true, title: "Tasks"
+        ))
+        #expect(mounted.window.firstResponder === responder)
+        publish(3, base: 2, echo: keys[0], card: Wire.PopoverCard(
+            surface: .extensionPanel, cardID: 1, offer: 10, placement: .dockRight, title: "Tasks"
+        ))
+        #expect(mounted.window.firstResponder === responder)
+        publish(4, base: 3, echo: keys[1], card: Wire.PopoverCard(
+            surface: .extensionPanel, cardID: 1, offer: 11, placement: .dockRight, title: "Other offer"
+        ), rail: Wire.StructuredList(
+            surface: .extensionSidebar, instanceID: 42, placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 10, focused: false, flags: [], selectedID: 0, currentID: 0, title: "Colliding rail",
+            hints: [], empty: nil
+        ))
+        #expect(mounted.window.firstResponder === responder)
+        publish(5, base: 4, echo: keys[1] &+ 1, card: Wire.PopoverCard(
+            surface: .extensionPanel, cardID: 1, offer: 10, placement: .dockRight, title: "Tasks"
+        ))
+        #expect(mounted.window.firstResponder === editor)
+    }
+
+    @Test("F6 routes physical Space through the extension keymap but preserves native activation and filter text")
+    func focusedExtensionRailKeys() async throws {
+        let mounted = try mount()
+        defer { mounted.window.close() }
+        let editor = mounted.editor
+        let policy = editor.focusPolicy
+        let responder = StructuredListKeyboardResponder()
+        let filter = NSTextField(frame: NSRect(x: 4, y: 4, width: 80, height: 24))
+        editor.addSubview(responder)
+        editor.addSubview(filter)
+        let state = StructuredListState(surface: .extensionSidebar)
+        func configure(instance: UInt64, offer: UInt64) {
+            state.update(Wire.StructuredList(
+                surface: .extensionSidebar, instanceID: instance, placement: Wire.StructuredListPlacement.sidebar.rawValue,
+                offer: offer, focused: false, flags: [], selectedID: 1, currentID: 0, title: "Rail",
+                hints: [], empty: nil, rows: [Wire.StructuredListRow(id: 1, flags: [.actionable], title: "Result")]
+            ))
+            responder.configure(state: state, kind: .sidebar, focusPolicy: policy, sendAction: {
+                mounted.spy.send(FrontendActionComposition.outbound($0))
+            })
+        }
+        configure(instance: 42, offer: 10)
+        _ = try reply(await mounted.controller.handle(line: #"{"action":"key","keys":"<F6>rg<Space><Tab><CR>"}"#))
+        #expect(mounted.window.firstResponder === responder)
+        let space = DriverEvents.keyEvents(DriverKey(base: .character(" "), modifiers: []), windowNumber: mounted.window.windowNumber, timestamp: 0)
+        let suffix = DriverEvents.keyEvents(DriverKey(base: .character("h"), modifiers: []), windowNumber: mounted.window.windowNumber, timestamp: 0)
+        try #require(space.count == 2 && suffix.count == 2)
+        for event in [space[0], suffix[0], suffix[1], space[1]] { mounted.window.sendEvent(event) }
+        _ = try reply(await mounted.controller.handle(line: #"{"action":"key","keys":"k"}"#))
+        configure(instance: 42, offer: 11)
+        _ = try reply(await mounted.controller.handle(line: #"{"action":"key","keys":"q"}"#))
+
+        filter.isEditable = true
+        policy.registerLocalTextField(filter, wantsFocus: true)
+        filter.selectText(nil)
+        let fieldEditor = try #require(filter.currentEditor())
+        #expect(mounted.window.firstResponder === fieldEditor)
+        _ = try reply(await mounted.controller.handle(line: #"{"action":"key","keys":"f<Space>f"}"#))
+        #expect(mounted.window.firstResponder === fieldEditor)
+        #expect(fieldEditor.string == "f f")
+        policy.unregisterLocalTextField(filter)
+
+        configure(instance: 726_079_627_764_575_566, offer: 99)
+        #expect(mounted.window.makeFirstResponder(responder))
+        responder.enterPanelFocus(fromEnd: false)
+        _ = try reply(await mounted.controller.handle(line: #"{"action":"key","keys":"q<Space>"}"#))
+        let inputs = mounted.spy.actions.compactMap { action -> String? in
+            switch action {
+            case .surfaceAction(.singleton(.extensionCardFocus), let offer, let verb, 0): "\(verb) \(offer)"
+            case .keyPress(let codepoint, _, _, _): UnicodeScalar(codepoint).map(String.init)
+            case .spaceLeaderGesture(.begin): "space down"
+            case .spaceLeaderGesture(.tap): "space tap"
+            case .spaceLeaderGesture(.chord(104, 0)): "space-h chord"
+            case .surfaceAction(.structuredList(.extensionSidebar), let offer, "visit", 1): "visit \(offer)"
+            default: nil
+            }
+        }
+        #expect(inputs == [
+            "rail_enter 10", "r", "g", "space down", "space tap", "visit 10",
+            "space down", "space-h chord", "k", "rail_enter 11", "q", "rail_leave 11", "visit 99",
+        ])
     }
 
     @Test("waitFrame accepts an input barrier echo even when the editor keeps its existing presented snapshot",

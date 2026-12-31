@@ -7,6 +7,7 @@ defmodule Minga.Extension.SourceSnapshot do
   snapshot, so cache selection and compilation cannot observe different bytes.
   """
 
+  alias Minga.Extension.{Git, Sdk, SourceFiles}
   alias Minga.SecureFile
 
   @default_max_files 128
@@ -23,6 +24,9 @@ defmodule Minga.Extension.SourceSnapshot do
           | {:source_total_bytes_exceeded, non_neg_integer(), pos_integer()}
           | {:source_outside_root, String.t()}
           | {:source_snapshot_failed, term()}
+          | {:extension_mix_exs_changed_during_snapshot, String.t()}
+          | {:extension_sources_changed_during_snapshot, String.t()}
+          | {:extension_git_source_changed, String.t(), String.t()}
           | SecureFile.read_error()
 
   @doc "Snapshots the exact regular source files used by hashing and compilation."
@@ -32,12 +36,23 @@ defmodule Minga.Extension.SourceSnapshot do
     max_file_bytes = limit(opts, :max_source_file_bytes, @default_max_file_bytes)
     max_total_bytes = limit(opts, :max_source_total_bytes, @default_max_total_bytes)
 
+    files = Enum.sort(files)
+
     with :ok <- validate_count(files, max_files),
          {:ok, dir} <- make_private_dir(opts),
          {:ok, copied, payload} <-
-           copy_files(Path.expand(root), Enum.sort(files), dir, max_file_bytes, max_total_bytes) do
-      fingerprint = :crypto.hash(:sha256, [version_tag(), 0, payload])
-      {:ok, %__MODULE__{dir: dir, files: copied, fingerprint: fingerprint}}
+           copy_files(Path.expand(root), files, dir, max_file_bytes, max_total_bytes) do
+      case verify_snapshot(root, files, copied, max_file_bytes, opts) do
+        :ok ->
+          fingerprint =
+            :crypto.hash(:sha256, [version_tag(), 0, Sdk.fingerprint_mix_exs(payload, opts)])
+
+          {:ok, %__MODULE__{dir: dir, files: copied, fingerprint: fingerprint}}
+
+        {:error, _reason} = error ->
+          File.rm_rf(dir)
+          error
+      end
     else
       {:error, _reason} = error -> error
     end
@@ -48,6 +63,64 @@ defmodule Minga.Extension.SourceSnapshot do
   def cleanup(%__MODULE__{dir: dir}) do
     File.rm_rf(dir)
     :ok
+  end
+
+  @spec verify_snapshot(String.t(), [String.t()], [String.t()], pos_integer(), keyword()) ::
+          :ok | {:error, error()}
+  defp verify_snapshot(root, files, copied, max_bytes, opts) do
+    verification =
+      case Keyword.fetch(opts, :git_revision) do
+        {:ok, revision} ->
+          verify_git_files(root, files, copied, revision)
+
+        :error ->
+          if Keyword.get(opts, :verify_path_snapshot, false),
+            do: verify_path_files(root, files, copied, max_bytes, opts),
+            else: :ok
+      end
+
+    with :ok <- verification, do: Sdk.verify_mix_exs(root, opts)
+  end
+
+  @spec verify_git_files(String.t(), [String.t()], [String.t()], Git.source_revision()) ::
+          :ok | {:error, error()}
+  defp verify_git_files(root, files, copied, revision) do
+    Enum.zip(files, copied)
+    |> Enum.reduce_while(:ok, fn {file, private}, :ok ->
+      path = Path.relative_to(file, root)
+
+      with {:ok, bytes} <- File.read(private),
+           :ok <- Git.verify_source_blob(revision, path, bytes) do
+        {:cont, :ok}
+      else
+        {:error, _reason} = error -> {:halt, error}
+      end
+    end)
+  end
+
+  @spec verify_path_files(String.t(), [String.t()], [String.t()], pos_integer(), keyword()) ::
+          :ok | {:error, error()}
+  defp verify_path_files(root, files, copied, max_bytes, opts) do
+    mix_project? = not is_nil(Keyword.fetch!(opts, :captured_mix_exs))
+
+    if files == SourceFiles.list(root, mix_project?) do
+      verify_path_file_contents(files, copied, max_bytes)
+    else
+      {:error, {:extension_sources_changed_during_snapshot, root}}
+    end
+  end
+
+  @spec verify_path_file_contents([String.t()], [String.t()], pos_integer()) ::
+          :ok | {:error, error()}
+  defp verify_path_file_contents([], [], _max_bytes), do: :ok
+
+  defp verify_path_file_contents([file | files], [private | copied], max_bytes) do
+    with {:ok, bytes} <- File.read(private),
+         {:ok, ^bytes} <- SecureFile.read(file, max_bytes) do
+      verify_path_file_contents(files, copied, max_bytes)
+    else
+      _changed -> {:error, {:extension_sources_changed_during_snapshot, file}}
+    end
   end
 
   @spec validate_count([String.t()], pos_integer()) :: :ok | {:error, error()}

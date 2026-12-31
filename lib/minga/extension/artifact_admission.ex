@@ -41,6 +41,11 @@ defmodule Minga.Extension.ArtifactAdmission do
           | {:invalid_trusted_application, term()}
           | {:module_not_in_trusted_application, module(), atom()}
 
+  @typep adoption :: %{
+           application: atom() | nil,
+           exclusive?: boolean(),
+           mix_sdk_requirement: String.t() | nil
+         }
   @typep waiter :: %{from: GenServer.from(), pid: pid(), monitor: reference()}
   @typep pending_phase :: :claimed | :loading
   @typep pending_attempt :: %{
@@ -55,6 +60,7 @@ defmodule Minga.Extension.ArtifactAdmission do
   @typep source_record :: %{
            fingerprint: fingerprint(),
            source_fingerprint: fingerprint(),
+           mix_sdk_requirement: String.t() | nil,
            modules: [module()],
            load_modules: [module()],
            adopted_modules: [module()],
@@ -109,13 +115,17 @@ defmodule Minga.Extension.ArtifactAdmission do
 
     if valid_module_set?(modules, fingerprint, source_fingerprint) do
       server = Keyword.get(opts, :server, __MODULE__)
-      trusted_application = Keyword.get(opts, :trusted_application)
-      exclusive_adoption? = Keyword.get(opts, :exclusive_adoption, false)
+
+      adoption = %{
+        application: Keyword.get(opts, :trusted_application),
+        exclusive?: Keyword.get(opts, :exclusive_adoption, false),
+        mix_sdk_requirement: Keyword.get(opts, :mix_sdk_requirement)
+      }
 
       safe_call(
         server,
         {:claim_source_modules, source, Enum.sort(Enum.uniq(modules)), fingerprint,
-         source_fingerprint, trusted_application, exclusive_adoption?},
+         source_fingerprint, adoption},
         {:error, {:artifact_admission_unavailable, server}},
         :infinity
       )
@@ -209,6 +219,14 @@ defmodule Minga.Extension.ArtifactAdmission do
     safe_call(server, {:source_fingerprint, source}, :error)
   end
 
+  @doc "Returns the Mix SDK requirement captured when this source was admitted."
+  @spec mix_sdk_requirement(ContributionCleanup.contribution_source(), keyword()) ::
+          String.t() | nil
+  def mix_sdk_requirement(source, opts \\ []) do
+    server = Keyword.get(opts, :server, __MODULE__)
+    safe_call(server, {:mix_sdk_requirement, source}, nil)
+  end
+
   @impl true
   @spec init(keyword()) :: {:ok, state()} | {:stop, term()}
   def init(opts) do
@@ -225,8 +243,7 @@ defmodule Minga.Extension.ArtifactAdmission do
   @spec handle_call(term(), GenServer.from(), state()) ::
           {:reply, term(), state()} | {:noreply, state()}
   def handle_call(
-        {:claim_source_modules, source, _modules, _fingerprint, _source_fingerprint,
-         _trusted_application, _exclusive_adoption?},
+        {:claim_source_modules, source, _modules, _fingerprint, _source_fingerprint, _adoption},
         _from,
         %{failed?: true} = state
       ) do
@@ -234,8 +251,7 @@ defmodule Minga.Extension.ArtifactAdmission do
   end
 
   def handle_call(
-        {:claim_source_modules, source, modules, fingerprint, source_fingerprint,
-         trusted_application, exclusive_adoption?},
+        {:claim_source_modules, source, modules, fingerprint, source_fingerprint, adoption},
         from,
         state
       ) do
@@ -252,8 +268,7 @@ defmodule Minga.Extension.ArtifactAdmission do
             modules,
             fingerprint,
             source_fingerprint,
-            trusted_application,
-            exclusive_adoption?
+            adoption
           )
         else
           {:reply, {:error, {:generation_sealed, source}}, state}
@@ -267,8 +282,7 @@ defmodule Minga.Extension.ArtifactAdmission do
           modules,
           fingerprint,
           source_fingerprint,
-          trusted_application,
-          exclusive_adoption?
+          adoption
         )
     end
   end
@@ -345,6 +359,16 @@ defmodule Minga.Extension.ArtifactAdmission do
       end
 
     {:reply, reply, state}
+  end
+
+  def handle_call({:mix_sdk_requirement, source}, _from, state) do
+    requirement =
+      case Map.get(state.sources, source) do
+        %{status: :committed, mix_sdk_requirement: requirement} -> requirement
+        _ -> nil
+      end
+
+    {:reply, requirement, state}
   end
 
   @impl true
@@ -430,8 +454,7 @@ defmodule Minga.Extension.ArtifactAdmission do
           [module()],
           binary(),
           binary(),
-          atom() | nil,
-          boolean()
+          adoption()
         ) :: {:reply, term(), state()}
   defp begin_claim(
          state,
@@ -440,8 +463,7 @@ defmodule Minga.Extension.ArtifactAdmission do
          modules,
          fingerprint,
          source_fingerprint,
-         trusted_application,
-         exclusive_adoption?
+         adoption
        ) do
     case build_source_record(
            state,
@@ -450,8 +472,7 @@ defmodule Minga.Extension.ArtifactAdmission do
            modules,
            fingerprint,
            source_fingerprint,
-           trusted_application,
-           exclusive_adoption?
+           adoption
          ) do
       {:ok, record} ->
         sources = Map.put(state.sources, source, record)
@@ -474,8 +495,7 @@ defmodule Minga.Extension.ArtifactAdmission do
           [module()],
           binary(),
           binary(),
-          atom() | nil,
-          boolean()
+          adoption()
         ) :: {:ok, source_record()} | {:error, collision()}
   defp build_source_record(
          state,
@@ -484,21 +504,21 @@ defmodule Minga.Extension.ArtifactAdmission do
          modules,
          fingerprint,
          source_fingerprint,
-         trusted_application,
-         exclusive_adoption?
+         adoption
        ) do
-    with {:ok, trusted_modules} <- trusted_modules(trusted_application),
+    with {:ok, trusted_modules} <- trusted_modules(adoption.application),
          :ok <- validate_module_collisions(state, source, modules, trusted_modules) do
       {adopted_modules, load_modules} =
         Enum.split_with(modules, &MapSet.member?(trusted_modules, &1))
 
       owner = elem(from, 0)
-      owned_modules = if exclusive_adoption?, do: modules, else: load_modules
+      owned_modules = if adoption.exclusive?, do: modules, else: load_modules
 
       {:ok,
        %{
          fingerprint: fingerprint,
          source_fingerprint: source_fingerprint,
+         mix_sdk_requirement: adoption.mix_sdk_requirement,
          modules: modules,
          load_modules: load_modules,
          adopted_modules: adopted_modules,

@@ -186,7 +186,7 @@ package struct DriverKey: Equatable, Sendable {
 
 /// Keys that type no text, with their ANSI virtual key codes.
 package enum DriverNamedKey: String, CaseIterable, Equatable, Sendable {
-    case escape, enter, tab, backspace, delete, up, down, left, right, home, end, pageUp, pageDown
+    case escape, enter, tab, backspace, delete, up, down, left, right, home, end, pageUp, pageDown, f6
 
     package var keyCode: UInt16 {
         switch self {
@@ -203,6 +203,7 @@ package enum DriverNamedKey: String, CaseIterable, Equatable, Sendable {
         case .end: 119
         case .pageUp: 116
         case .pageDown: 121
+        case .f6: 97
         }
     }
 
@@ -222,6 +223,7 @@ package enum DriverNamedKey: String, CaseIterable, Equatable, Sendable {
         case .end: "\u{F72B}"
         case .pageUp: "\u{F72C}"
         case .pageDown: "\u{F72D}"
+        case .f6: "\u{F709}"
         }
     }
 
@@ -240,6 +242,7 @@ package enum DriverNamedKey: String, CaseIterable, Equatable, Sendable {
         case "end": self = .end
         case "pageup": self = .pageUp
         case "pagedown": self = .pageDown
+        case "f6": self = .f6
         default: return nil
         }
     }

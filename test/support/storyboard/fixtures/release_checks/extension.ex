@@ -23,6 +23,26 @@ defmodule StoryboardReleaseChecks do
   ]
   @row_ids Enum.map(@rows, & &1.id)
 
+  keybind({{:sidebar, @id}, :normal}, "j", :release_checks_next, "Next check",
+    sidebar_action: "select_next",
+    default: true
+  )
+
+  keybind({{:sidebar, @id}, :normal}, "k", :release_checks_previous, "Previous check",
+    sidebar_action: "select_prev",
+    default: true
+  )
+
+  keybind({{:sidebar, @id}, :normal}, "r", :release_checks_sort, "Sort checks",
+    sidebar_action: "sort_checks",
+    default: true
+  )
+
+  keybind({{:sidebar, @id}, :normal}, "q", :release_checks_close, "Close Release checks",
+    sidebar_action: "close",
+    default: true
+  )
+
   @typep presentation :: %{selected: String.t(), sorted?: boolean()}
 
   @impl true
@@ -59,7 +79,7 @@ defmodule StoryboardReleaseChecks do
     state
   end
 
-  def handle_action(state, action, _context) when action in ["close", "toggle"] do
+  def handle_action(state, "toggle", _context) do
     :ok = Sidebar.set_focused(@source, @id, false)
     :ok = Sidebar.set_visible(@source, @id, false)
     state
@@ -74,23 +94,17 @@ defmodule StoryboardReleaseChecks do
   def handle_action(state, "sort_checks", _context),
     do: update(state, %{presentation(state) | sorted?: true})
 
-  def handle_action(state, "key", %{codepoint: key, modifiers: 0}) when key in [?j, ?k] do
+  def handle_action(state, action, _context) when action in ["select_next", "select_prev"] do
     current = presentation(state)
     rows = ordered_rows(current)
     index = Enum.find_index(rows, &(&1.id == current.selected))
-    step = if key == ?j, do: 1, else: -1
+    step = if action == "select_next", do: 1, else: -1
     selected = Enum.at(rows, min(max(index + step, 0), length(rows) - 1)).id
 
     state
     |> update(%{current | selected: selected})
     |> EditorAPI.notice("Selected #{selected}")
   end
-
-  def handle_action(state, "key", %{codepoint: ?r, modifiers: 0}),
-    do: handle_action(state, "sort_checks", %{})
-
-  def handle_action(state, "key", %{codepoint: ?q, modifiers: 0}),
-    do: handle_action(state, "close", %{})
 
   def handle_action(state, _action, _context), do: state
 
@@ -118,7 +132,11 @@ defmodule StoryboardReleaseChecks do
       selected_id: presentation.selected,
       active_id: "test:unit",
       message: "3 checks",
-      controls: [%{action_id: "sort_checks", label: "Sort checks", key: "r"}]
+      controls: [
+        %{action_id: "sort_checks", label: "Sort checks", key: "r"},
+        %{action_id: "select_prev", label: "Previous check", key: "k"},
+        %{action_id: "select_next", label: "Next check", key: "j"}
+      ]
     })
   end
 

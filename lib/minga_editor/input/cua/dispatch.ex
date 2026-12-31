@@ -24,6 +24,7 @@ defmodule MingaEditor.Input.CUA.Dispatch do
   @behaviour MingaEditor.Input.Handler
 
   alias Minga.Buffer
+  alias Minga.Editing
   alias MingaEditor.Commands
   alias MingaEditor.FocusTree.Node, as: FocusNode
   alias MingaEditor.Input.Paste
@@ -35,12 +36,26 @@ defmodule MingaEditor.Input.CUA.Dispatch do
   @spec handle_key(EditorState.t(), non_neg_integer(), non_neg_integer()) ::
           MingaEditor.Input.Handler.result()
   def handle_key(state, codepoint, modifiers) do
-    if Minga.Editing.prompt_mode?(state) do
+    if Editing.owns_next_key?(state) do
       MingaEditor.Input.ModeFSM.handle_key(state, codepoint, modifiers)
     else
       case InFileReview.defer_key(state, codepoint, modifiers) do
         {:held, state} -> {:handled, state}
         :independent -> dispatch_document_key(state, codepoint, modifiers)
+      end
+    end
+  end
+
+  @doc "A raw Space from a reported rail may reach a mode prompt but cannot type in its hidden document."
+  @spec handle_reported_rail_space(EditorState.t(), non_neg_integer()) ::
+          MingaEditor.Input.Handler.result()
+  def handle_reported_rail_space(state, modifiers) do
+    if Editing.owns_next_key?(state) do
+      MingaEditor.Input.ModeFSM.handle_key(state, ?\s, modifiers)
+    else
+      case document_commands(state, {?\s, modifiers}) do
+        [{text, " "}] when text in [:insert_char, :replace_selection] -> {:handled, state}
+        _other -> handle_key(state, ?\s, modifiers)
       end
     end
   end

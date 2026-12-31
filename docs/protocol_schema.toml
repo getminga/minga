@@ -1814,6 +1814,7 @@ value = 0x88
 # Payloads with offer == 0, an empty action_id, or a mismatched row_id on a known action are malformed. Unknown non-empty action_id values (including invalid UTF-8) decode and are dropped by the BEAM handler unless the target surface handles them (such as extension panels).
 # The BEAM validates surface_id and offer against the displayed surface and drops stale or unknown actions. On snapshot_drawer (8), "finish_filter" and "clear_filter" use row_id 0 and must echo the exact filter_offer metadata value as u64. Drawer controls use row_id 0 and row actions use the offered positive row ID. Install Output (3) alone may honor a stale "close" with row_id 0. Hosts on surface 3 may honor a displayed Cancel or Disconnect receipt only with its original offer and row ID for the same visible grant. Other actions require the current row offer.
 # The blame column uses dedicated surface 197 with its actual published offer, never the constant 1 convention. "detail" and "activate" echo the positive group_id; "close" requires row_id == 0. All three require the exact current offer.
+# Native extension focus uses the host-only singleton extension_card_focus (199). The "enter" and "leave" observations name the exact nonzero committed extension_panel (131) offer; "rail_enter" and "rail_leave" name the exact nonzero committed extension-provider sidebar (7) offer, not Sessions. All require row_id == 0. No payload action is defined on 199.
 [[gui_actions]]
 name = "surface_action"
 value = 0x89

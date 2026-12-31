@@ -396,10 +396,43 @@ pub struct ExtensionPanelCardsView {
     floating: gtk::Box,
     fallback: Fallback,
     sink: IntentSink,
-    current_cards: RefCell<Vec<GuiPopoverCard>>,
+    current_cards: RefCell<Vec<MountedExtensionCard>>,
     current_roles: RefCell<RoleColors>,
     available_width: Cell<i32>,
     available_height: Cell<i32>,
+}
+
+struct MountedExtensionCard {
+    card: GuiPopoverCard,
+    widget: gtk::Box,
+}
+
+impl MountedExtensionCard {
+    fn focused_widget(&self) -> Option<gtk::Widget> {
+        self.widget
+            .root()?
+            .focus()
+            .filter(|focus| focus.is_ancestor(&self.widget))
+    }
+
+    fn footer_buttons(&self) -> impl Iterator<Item = gtk::Widget> {
+        let footer = std::iter::successors(self.widget.first_child(), gtk::Widget::next_sibling)
+            .find(|child| child.has_css_class("minga-popover-footer"));
+        std::iter::successors(
+            footer.and_then(|footer| footer.first_child()),
+            gtk::Widget::next_sibling,
+        )
+    }
+
+    fn restore_footer_focus(&self, index: Option<usize>) {
+        let button = index.and_then(|index| self.footer_buttons().nth(index));
+        if let Some(button) = button
+            .filter(gtk::Widget::is_sensitive)
+            .or_else(|| self.footer_buttons().find(gtk::Widget::is_sensitive))
+        {
+            button.grab_focus();
+        }
+    }
 }
 
 impl ExtensionPanelCardsView {
@@ -500,36 +533,84 @@ impl ExtensionPanelCardsView {
         self.available_height.set(height.max(0));
     }
 
-    fn rebuild(&self, cards: Vec<GuiPopoverCard>, show_fallback: bool) {
-        clear_children(&self.floating);
-        clear_children(&self.dock_right);
-        clear_children(&self.dock_bottom);
+    pub fn focus_stops(&self) -> Vec<(gtk::Widget, gtk::Widget)> {
+        let current = self.current_cards.borrow();
+        self.overlay_widgets()
+            .iter()
+            .flat_map(|dock| {
+                current
+                    .iter()
+                    .filter(move |mounted| mounted.widget.parent().as_ref() == Some(dock))
+            })
+            .filter_map(|mounted| {
+                let first = mounted.footer_buttons().find(gtk::Widget::is_sensitive)?;
+                Some((mounted.widget.clone().upcast(), first))
+            })
+            .collect()
+    }
+
+    /// The current local card root, rather than an individual button within it.
+    pub fn keyboard_focus(&self) -> Option<(u64, gtk::Widget)> {
+        self.current_cards
+            .borrow()
+            .iter()
+            .find(|mounted| mounted.card.offer != 0 && mounted.focused_widget().is_some())
+            .map(|mounted| (mounted.card.offer, mounted.widget.clone().upcast()))
+    }
+
+    fn rebuild(&self, cards: Vec<GuiPopoverCard>, show_fallback: bool, theme_changed: bool) {
+        let mut previous = self.current_cards.take();
+        let focused_card = previous.iter().find_map(|mounted| {
+            let focused = mounted.focused_widget()?;
+            let index = mounted
+                .footer_buttons()
+                .position(|button| button == focused);
+            Some((mounted.card.card_id, index))
+        });
 
         let mut has_floating = false;
         let mut has_right = false;
         let mut has_bottom = false;
         let roles = self.current_roles.borrow();
-        for card in &cards {
-            let (widget, _, _) = build_card_parts(
-                card,
-                &self.sink,
-                &roles,
-                self.available_width.get(),
-                self.available_height.get(),
-            );
-            match card.placement {
+        let mut dock_tails: [Option<gtk::Box>; 3] = Default::default();
+        let mut mounted_cards = Vec::with_capacity(cards.len());
+        for card in cards {
+            let (dock, tail) = match card.placement {
                 PopoverPlacement::DockBottom => {
-                    self.dock_bottom.append(&widget);
                     has_bottom = true;
+                    (&self.dock_bottom, &mut dock_tails[0])
                 }
                 PopoverPlacement::DockRight => {
-                    self.dock_right.append(&widget);
                     has_right = true;
+                    (&self.dock_right, &mut dock_tails[1])
                 }
                 _ => {
-                    self.floating.append(&widget);
                     has_floating = true;
+                    (&self.floating, &mut dock_tails[2])
                 }
+            };
+            let mounted = if !theme_changed
+                && let Some(index) = previous.iter().position(|mounted| mounted.card == card)
+            {
+                previous.remove(index)
+            } else {
+                let (widget, _, _) = build_card_parts(
+                    &card,
+                    &self.sink,
+                    &roles,
+                    self.available_width.get(),
+                    self.available_height.get(),
+                );
+                dock.append(&widget);
+                MountedExtensionCard { card, widget }
+            };
+            dock.reorder_child_after(&mounted.widget, tail.as_ref());
+            *tail = Some(mounted.widget.clone());
+            mounted_cards.push(mounted);
+        }
+        for mounted in previous {
+            if let Some(parent) = mounted.widget.parent().and_downcast::<gtk::Box>() {
+                parent.remove(&mounted.widget);
             }
         }
         drop(roles);
@@ -537,7 +618,15 @@ impl ExtensionPanelCardsView {
         self.dock_right.set_visible(has_right);
         self.dock_bottom.set_visible(has_bottom);
         self.fallback.set_open(show_fallback);
-        *self.current_cards.borrow_mut() = cards;
+        if let Some((card_id, control_index)) = focused_card
+            && let Some(mounted) = mounted_cards
+                .iter()
+                .find(|mounted| mounted.card.card_id == card_id)
+            && mounted.focused_widget().is_none()
+        {
+            mounted.restore_footer_focus(control_index);
+        }
+        *self.current_cards.borrow_mut() = mounted_cards;
     }
 }
 
@@ -560,12 +649,26 @@ impl Surface for ExtensionPanelCardsView {
             .map(|c| c.card.clone())
             .collect();
         let show_fallback = cards.is_empty() && model.chrome.is_open(SurfaceKind::Extension);
+        // This bit is an input result, not a style. It must not rebuild the
+        // responder whose Escape the frame settles.
+        for mounted in self.current_cards.borrow_mut().iter_mut() {
+            if let Some(card) = cards
+                .iter()
+                .find(|card| card.card_id == mounted.card.card_id)
+            {
+                mounted.card.focused = card.focused;
+            }
+        }
         if theme_changed
-            || cards != *self.current_cards.borrow()
+            || !cards.iter().eq(self
+                .current_cards
+                .borrow()
+                .iter()
+                .map(|mounted| &mounted.card))
             || self.fallback.widget().is_visible() != show_fallback
         {
             *self.current_roles.borrow_mut() = roles;
-            self.rebuild(cards, show_fallback);
+            self.rebuild(cards, show_fallback, theme_changed);
         }
     }
 }
@@ -622,7 +725,7 @@ fn build_card_parts(
     if card.flags & FLAG_NO_SHADOW != 0 {
         container.add_css_class("minga-popover-no-shadow");
     }
-    if card.focused != 0 {
+    if card.surface_id != PopoverCardSurface::ExtensionPanel && card.focused != 0 {
         container.add_css_class("minga-popover-focused");
     }
     if card.flags & FLAG_OCCLUDE_POINTER != 0 {

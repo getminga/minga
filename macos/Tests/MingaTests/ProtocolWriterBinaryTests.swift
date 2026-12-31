@@ -555,6 +555,25 @@ struct EncoderLogMessageTests {
 
 @Suite("Encoder Binary: GUI Actions")
 struct EncoderGUIActionTests {
+    @Test("Extension focus retains its typed edge and exact offer on the ordered writer",
+          arguments: ["enter", "leave", "rail_enter", "rail_leave"])
+    func extensionCardFocusOrder(verb: String) throws {
+        let focusSurface = Wire.SurfaceID.singleton(.extensionCardFocus)
+        let wire = captureWire { writer in
+            #expect(writer.send(.frameApplied(generation: 7, frameSequence: 8)).wasAccepted)
+            #expect(writer.send(.surfaceAction(surface: focusSurface, offer: 21, actionID: verb, rowID: 0)).wasAccepted)
+            #expect(writer.send(.keyPress(codepoint: 114, modifiers: 0, sequence: 9, composerOffer: 0)).wasAccepted)
+        }
+        let frameLength = Int(readU32(wire, 0))
+        let focusOffset = 4 + frameLength
+        let focusLength = Int(readU32(wire, focusOffset))
+        let focusEnd = focusOffset + 4 + focusLength
+        try #require(wire.count > focusEnd + 4)
+        #expect(wire[4] == OP_FRAME_APPLIED)
+        #expect(wire[(focusOffset + 4)..<focusEnd] == Data([OP_GUI_ACTION, GUI_ACTION_SURFACE_ACTION, 199, 0, 0, 0, 0, 0, 0, 0, 21, UInt8(verb.utf8.count)] + Array(verb.utf8) + [0, 0, 0, 0, 0, 0, 0, 0]))
+        #expect(wire[focusEnd + 4] == OP_KEY_PRESS)
+    }
+
     @Test("Sidebar close preserves both the host and the declared row target", arguments: [UInt64(0), 42])
     func sidebarCloseLayout(rowID: UInt64) throws {
         let payload = captureFrame {

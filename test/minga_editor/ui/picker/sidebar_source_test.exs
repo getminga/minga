@@ -82,13 +82,14 @@ defmodule MingaEditor.UI.Picker.SidebarSourceTest do
     assert_receive {:sidebar_action, ^source, "activate"}
     assert %{id: @id, focused?: true} = Sidebar.active_left(editor_state(ctx))
 
+    {line, _column} = buffer_cursor(ctx)
     send_keys_sync(ctx, "j")
-    assert_receive {:sidebar_key, ?j}
+    assert {next_line, _column} = buffer_cursor(ctx)
+    assert next_line == line + 1
 
     send_keys_sync(ctx, "<SPC>osoutline")
     assert %Item{active: true} = Picker.selected_item(picker_state(ctx))
     assert %{id: @id, focused?: true} = Sidebar.active_left(editor_state(ctx))
-    refute_received {:sidebar_key, _}
 
     send_keys_sync(ctx, "<CR>")
     assert_receive {:sidebar_action, ^source, "toggle"}
@@ -208,11 +209,6 @@ defmodule MingaEditor.UI.Picker.SidebarSourceTest do
     :ok = Sidebar.set_visible(source, @id, action == "activate")
     :ok = Sidebar.set_focused(source, @id, action == "activate")
     send(test_pid, {:sidebar_action, source, action})
-    state
-  end
-
-  def sidebar_action(state, "key", %{codepoint: codepoint}, _registry, test_pid) do
-    send(test_pid, {:sidebar_key, codepoint})
     state
   end
 end

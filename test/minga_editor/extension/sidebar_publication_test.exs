@@ -4,18 +4,21 @@ defmodule MingaEditor.Extension.SidebarPublicationTest do
 
   alias Minga.Config.Options
   alias Minga.Extension.{CodeLease, InvocationContext, Publication}
+  alias Minga.Keymap.{Active, Bindings, ExtensionShortcuts}
   alias Minga.Test.Call
   alias MingaEditor.Agent.PromptBuffer
   alias MingaEditor.EffectScheduler
   alias MingaEditor.Extension.{AsyncJob, PanelOffers, Sidebar}
-  alias MingaEditor.Extension.Sidebar.{Entry, View}
+  alias MingaEditor.Extension.Sidebar.{Entry, Offers, View}
   alias MingaEditor.FocusOwner
   alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.Input.Ordered
+  alias MingaEditor.Input.ExtensionShortcuts, as: ShortcutInput
   alias MingaEditor.RenderModel.UI.StructuredListBuilder
   alias MingaEditor.RenderPipeline.TestHelpers
   alias MingaEditor.Shell.Traditional.SidebarWorkflow
   alias MingaEditor.State.FileTree
+  alias MingaEditor.State.WhichKey
 
   @source {:extension, :sidebar_publication_test}
   @id "release_checks"
@@ -455,16 +458,18 @@ defmodule MingaEditor.Extension.SidebarPublicationTest do
 
   for focus <- [:sdk, :sdk_under_picker, :native_pointer] do
     @tag :tmp_dir
-    test "#{focus} gives the sidebar the next raw key and preserves the Agent draft", %{
+    test "#{focus} gives the sidebar the next declared key and preserves the Agent draft", %{
       tmp_dir: dir
     } do
       options = start_supervised!(Supervisor.child_spec({Options, name: nil}, id: make_ref()))
+      keymap = start_supervised!({Active, name: nil})
 
       ctx =
         start_editor("document",
           project_root: dir,
           shell: :traditional,
           options_server: options,
+          keymap_server: keymap,
           agent_provider_module: Minga.Test.StubProvider
         )
 
@@ -481,7 +486,8 @@ defmodule MingaEditor.Extension.SidebarPublicationTest do
 
       host = composer.extension_surfaces.panel_publication
       origin = activate(host, start_lease())
-      publish(origin, ["A"])
+      assert :ok = register_shortcuts(keymap)
+      publish(origin, ["A"], "A", refresh?: true)
       shown = await_sidebar(ctx, "A")
       {entry, _target} = View.frame(shown)
 
@@ -491,13 +497,14 @@ defmodule MingaEditor.Extension.SidebarPublicationTest do
 
       if unquote(focus) == :sdk_under_picker do
         assert %{surface: :picker} = FocusOwner.derive(selected)
-        send_key_sync(ctx, ?j)
-        refute_received {:sidebar_action, "key", _}
+        send_key_sync(ctx, ?r)
+        refute_received {:sidebar_action, _, _}
         send_key_sync(ctx, 27)
       end
 
-      after_key = send_key_sync(ctx, ?j)
-      assert_received {:sidebar_action, "key", %{codepoint: ?j, modifiers: 0}}
+      wait_until(ctx, &(Offers.keyboard_witness(&1) != nil))
+      after_key = send_key_sync(ctx, ?r)
+      assert_received {:sidebar_action, "refresh", %{sidebar_id: @id, control_value: "A"}}
       assert %{surface: :sessions_sidebar} = FocusOwner.derive(after_key)
       assert after_key.workspace.keymap_scope == :editor
       assert %{input_focused: false} = after_key.workspace.agent_ui.panel
@@ -591,6 +598,409 @@ defmodule MingaEditor.Extension.SidebarPublicationTest do
     assert Ordered.idle?(switched)
     assert_received {:wait_abandoned, :stale}
     refute_received {:key_routed, ?j}
+  end
+
+  test "a queued key cannot acquire an ACK or renew a focus lineage while admission drains" do
+    {host, origin} = start_publication()
+    keymap = start_supervised!({Active, name: nil})
+    assert :ok = register_shortcuts(keymap)
+    publish(origin, ["A"], "A", refresh?: true)
+    in_context(origin, fn -> assert :ok = Sidebar.focus(@source, @id) end)
+
+    staged =
+      TestHelpers.base_state(panel_publication: host, keymap_server: keymap) |> View.capture()
+
+    key = {:key_press, ?r, 0}
+    state = Ordered.enqueue_action(staged, &acknowledge/1)
+    shown = Ordered.admit(state, key, &dispatch_shortcut/2)
+    assert Offers.keyboard_witness(shown) != nil
+    refute_received {:sidebar_action, _, _}
+
+    shown = Ordered.admit(shown, key, &dispatch_shortcut/2)
+    assert_received {:sidebar_action, "refresh", %{control_value: "A"}}
+
+    held =
+      Ordered.enqueue_action(shown, fn state ->
+        state |> SidebarWorkflow.select(nil) |> SidebarWorkflow.select(@id)
+      end)
+
+    reselected = Ordered.admit(held, key, &dispatch_shortcut/2)
+    {before_entry, _} = View.frame(shown)
+    {after_entry, _} = View.frame(reselected)
+    assert before_entry.offer == after_entry.offer
+    refute_received {:sidebar_action, _, _}
+
+    _ = Ordered.admit(reselected, key, &dispatch_shortcut/2)
+    assert_received {:sidebar_action, "refresh", %{control_value: "A"}}
+    refute_received {:sidebar_action, _, _}
+  end
+
+  test "shortcuts and pointer actions select the same offered control on same-owner sidebars" do
+    keymap = start_supervised!({Active, name: nil})
+    ctx = start_editor("body", keymap_server: keymap)
+    state = editor_state(ctx)
+    origin = activate(state.extension_surfaces.panel_publication, start_lease())
+    assert :ok = register_shortcuts(keymap)
+    publish(origin, ["A"], "A", refresh?: true, notify_on_close?: true)
+
+    in_context(origin, fn ->
+      assert :ok =
+               Sidebar.register(@source, %{
+                 id: "second_rail",
+                 display_name: "Second rail",
+                 visible?: true,
+                 semantic_kind: "second_rail",
+                 action_handler: {__MODULE__, :report, [self()]},
+                 snapshot: %{controls: [%{action_id: "refresh", label: "Refresh", value: "B"}]}
+               })
+
+      assert :ok = Sidebar.focus(@source, @id)
+    end)
+
+    shown = wait_until(ctx, &(Offers.keyboard_witness(&1) != nil))
+    {first, _} = View.frame(shown)
+    send_key_sync(ctx, ?r)
+    assert_received {:sidebar_action, "refresh", %{sidebar_id: @id, control_value: "A"}}
+    send_gui_action_sync(ctx, {:surface_action, 7, first.offer, "refresh", 0})
+    assert_received {:sidebar_action, "refresh", %{sidebar_id: @id, control_value: "A"}}
+
+    send_key_sync(ctx, ?g)
+
+    in_context(origin, fn -> assert :ok = Sidebar.focus(@source, "second_rail") end)
+
+    switched =
+      wait_until(ctx, fn state ->
+        match?(%{id: "second_rail", focused?: true}, Sidebar.active_left(state)) and
+          Offers.keyboard_witness(state) != nil
+      end)
+
+    {second, _} = View.frame(switched)
+    send_key_sync(ctx, ?r)
+    refute_received {:sidebar_action, _, _}
+    send_key_sync(ctx, ?r)
+    assert_received {:sidebar_action, "refresh", %{sidebar_id: "second_rail", control_value: "B"}}
+    send_gui_action_sync(ctx, {:surface_action, 7, second.offer, "refresh", 0})
+    assert_received {:sidebar_action, "refresh", %{sidebar_id: "second_rail", control_value: "B"}}
+
+    # The user can select another action in this scope without shadowing the
+    # corresponding key in the first rail or in the document.
+    assert :ok =
+             Active.bind(
+               keymap,
+               {{:sidebar, "second_rail"}, :normal},
+               "r",
+               :rail_close,
+               "Close now"
+             )
+
+    {node, _, _} = ShortcutInput.help_context(editor_state(ctx))
+    assert {:command, :rail_close, "Close now"} = Bindings.lookup_sequence(node, [{?r, 0}])
+
+    send_key_sync(ctx, ?r)
+    assert %{visible?: false, focused?: false} = Sidebar.get(origin.host, "second_rail")
+    refute_received {:sidebar_action, _, _}
+  end
+
+  test "scoped overrides and unbind affect only the exact sequence in dispatch and Help" do
+    keymap = start_supervised!({Active, name: nil})
+    {ctx, _origin} = focused_shortcut_editor(keymap)
+    scope = {{:sidebar, @id}, :normal}
+    assert :ok = Active.bind(keymap, scope, "g r", :move_down, "Down in the document")
+
+    {node, _, _} = ShortcutInput.help_context(editor_state(ctx))
+
+    assert {:command, :move_down, "Down in the document"} =
+             Bindings.lookup_sequence(node, [{?g, 0}, {?r, 0}])
+
+    assert {:command, :rail_refresh, "Refresh"} =
+             Bindings.lookup_sequence(node, [{?g, 0}, {?q, 0}])
+
+    send_keys_sync(ctx, "gr")
+    assert buffer_cursor(ctx) == {1, 0}
+    refute_received {:sidebar_action, _, _}
+    send_keys_sync(ctx, "gq")
+    assert_received {:sidebar_action, "refresh", %{control_value: "A"}}
+
+    assert :ok = Active.unbind(keymap, scope, "g r")
+    {node, _, _} = ShortcutInput.help_context(editor_state(ctx))
+    assert :not_found = Bindings.lookup_sequence(node, [{?g, 0}, {?r, 0}])
+
+    assert {:command, :rail_refresh, "Refresh"} =
+             Bindings.lookup_sequence(node, [{?g, 0}, {?q, 0}])
+
+    send_keys_sync(ctx, "gr")
+    refute_received {:sidebar_action, _, _}
+    send_keys_sync(ctx, "gq")
+    assert_received {:sidebar_action, "refresh", %{control_value: "A"}}
+
+    send_keys_sync(ctx, "g<SPC>")
+    assert_received {:sidebar_action, "refresh", %{control_value: "A"}}
+    refute Minga.Editing.owns_next_key?(editor_state(ctx))
+
+    unclaimed_space = send_keys_sync(ctx, "z<SPC>")
+    assert Minga.Editing.owns_next_key?(unclaimed_space)
+    refute_received {:sidebar_action, _, _}
+  end
+
+  test "user prefixes shadow a shorter default and user leaves shadow longer defaults" do
+    keymap = start_supervised!({Active, name: nil})
+    scope = {{:sidebar, @id}, :normal}
+
+    rows = [
+      {scope, "g", :rail_close, "Close", [sidebar_action: "close"]},
+      {scope, "r", :rail_refresh, "Refresh", [sidebar_action: "refresh"]},
+      {scope, "z r", :rail_refresh, "Refresh", [sidebar_action: "refresh"]}
+    ]
+
+    {ctx, origin} = focused_shortcut_editor(keymap, focused_rows: rows)
+    assert :ok = Active.bind(keymap, scope, "g r", :rail_refresh, "Refresh with prefix")
+
+    {help, _, _} = ShortcutInput.help_context(editor_state(ctx))
+    assert {:prefix, _} = Bindings.lookup(help, {?g, 0})
+
+    assert {:command, :rail_refresh, "Refresh with prefix"} =
+             Bindings.lookup_sequence(help, [{?g, 0}, {?r, 0}])
+
+    send_key_sync(ctx, ?g)
+    refute_received {:sidebar_action, _, _}
+    send_key_sync(ctx, ?r)
+    assert_received {:sidebar_action, "refresh", %{control_value: "A"}}
+    assert %{visible?: true} = Sidebar.get(origin.host, @id)
+    refute_received {:sidebar_action, _, _}
+
+    assert :ok = Active.bind(keymap, scope, "z", :rail_refresh, "Refresh without suffix")
+    {help, _, _} = ShortcutInput.help_context(editor_state(ctx))
+    assert :not_found = Bindings.lookup_sequence(help, [{?z, 0}, {?r, 0}])
+    send_key_sync(ctx, ?z)
+    assert_received {:sidebar_action, "refresh", %{control_value: "A"}}
+
+    assert :ok = Active.unbind(keymap, scope, "z")
+    send_key_sync(ctx, ?z)
+    refute_received {:sidebar_action, _, _}
+    send_key_sync(ctx, ?r)
+    assert_received {:sidebar_action, "refresh", %{control_value: "A"}}
+  end
+
+  test "a read crossed by a rebind cannot promote old physical and Help data to the new revision" do
+    keymap = start_supervised!({Active, name: nil})
+    {ctx, origin} = focused_shortcut_editor(keymap)
+    state = editor_state(ctx)
+    scope = {{:sidebar, @id}, :normal}
+    key = {?r, 0}
+    observer = self()
+
+    reader =
+      Task.async(fn ->
+        Active.read_routing(keymap, fn ->
+          physical = ShortcutInput.capture_key(state, key)
+          {help, _, captured} = ShortcutInput.help_context(state)
+
+          send(
+            observer,
+            {:read_old, physical.binding, Bindings.lookup(help, key), captured.revision}
+          )
+
+          receive do
+            :rebind_finished -> {physical, help}
+          end
+        end)
+      end)
+
+    assert_receive {:read_old, {:command, :rail_refresh}, {:command, :rail_refresh}, old_revision}
+    assert :ok = Active.bind(keymap, scope, "r", :rail_close, "Close now")
+    send(reader.pid, :rebind_finished)
+    assert Task.await(reader) == :unavailable
+
+    assert %{binding: {:command, :rail_close}, revision: new_revision} =
+             ShortcutInput.capture_key(state, key)
+
+    refute new_revision == old_revision
+    {help, _, %{revision: ^new_revision}} = ShortcutInput.help_context(state)
+    assert Bindings.lookup(help, key) == {:command, :rail_close}
+
+    # A physical key already captured before a ready ordered predecessor cannot
+    # use the predecessor's new revision or fall through to the document.
+    assert :ok = Active.bind(keymap, scope, "r", :rail_refresh, "Refresh again")
+
+    staged =
+      Ordered.enqueue_action(state, fn previous ->
+        :ok = Active.bind(keymap, scope, "r", :rail_close, "Close now")
+        previous
+      end)
+
+    stale = Ordered.admit(staged, {:key_press, ?r, 0}, &dispatch_shortcut/2)
+    assert %{visible?: true} = Sidebar.get(origin.host, @id)
+    refute_received {:sidebar_action, _, _}
+
+    assert {:handled, _} =
+             ShortcutInput.handle_admitted_key(stale, key, ShortcutInput.capture_key(stale, key))
+
+    assert_received {:sidebar_action, "close", %{sidebar_id: @id}}
+    refute_received {:sidebar_action, _, _}
+  end
+
+  test "picker text, Vim leader, macro register, insert and Describe Key all precede the sidebar" do
+    keymap = start_supervised!({Active, name: nil})
+    {ctx, _origin} = focused_shortcut_editor(keymap)
+
+    send_gui_action_sync(ctx, {:execute_command, "sidebar_picker"})
+    assert picker_open?(ctx)
+    send_key_sync(ctx, ?r)
+    assert picker_state(ctx).query == "r"
+    refute_received {:sidebar_action, _, _}
+    send_key_sync(ctx, 27)
+    wait_until(ctx, &(Offers.keyboard_witness(&1) != nil))
+
+    missed = send_keys_sync(ctx, "<SPC>wr")
+    refute Minga.Editing.owns_next_key?(missed)
+    assert buffer_cursor(ctx) == {0, 0}
+    refute_received {:sidebar_action, _, _}
+    assert :ok = Active.bind(keymap, :normal, "SPC w r", :move_down, "Down from leader")
+    send_keys_sync(ctx, "<SPC>wr")
+    assert buffer_cursor(ctx) == {1, 0}
+    refute_received {:sidebar_action, _, _}
+
+    assert :ok = Active.unbind(keymap, {{:sidebar, @id}, :normal}, "q")
+    pending = send_key_sync(ctx, ?q)
+    assert Minga.Editing.owns_next_key?(pending)
+    recording = send_key_sync(ctx, ?r)
+    assert MingaEditor.Editing.macro_recording?(recording) == {true, "r"}
+    refute_received {:sidebar_action, _, _}
+    send_key_sync(ctx, ?q)
+
+    send_keys_sync(ctx, "ir<Esc>")
+    assert buffer_content(ctx) == "body\nrsecond"
+    refute_received {:sidebar_action, _, _}
+    send_key_sync(ctx, ?r)
+    assert_received {:sidebar_action, "refresh", %{control_value: "A"}}
+
+    send_keys_sync(ctx, "<SPC>hkr")
+    assert active_content(ctx) =~ "Command:     rail_refresh"
+    refute_received {:sidebar_action, _, _}
+  end
+
+  test "a CUA Space tap completes a declared suffix; leader misses preserve the next owner" do
+    keymap = start_supervised!({Active, name: nil})
+    {ctx, _origin} = focused_shortcut_editor(keymap, editing_model: :cua)
+
+    send_key_sync(ctx, ?g)
+    send_gui_action_sync(ctx, {:space_leader_gesture, :begin})
+    send_gui_action_sync(ctx, {:space_leader_gesture, :tap})
+    assert_received {:sidebar_action, "refresh", %{control_value: "A"}}
+    assert buffer_content(ctx) == "body\nsecond"
+
+    for key <- [?r, ?x] do
+      send_gui_action_sync(ctx, {:space_leader_gesture, :begin})
+      state = send_gui_action_sync(ctx, {:space_leader_gesture, {:chord, ?w, 0}})
+      assert WhichKey.path(%{state.shell_runtime.state.whichkey | show: true}) == "SPC w"
+      send_key_sync(ctx, key)
+    end
+
+    assert_received {:sidebar_action, "refresh", %{control_value: "A"}}
+    refute_received {:sidebar_action, _, _}
+    assert buffer_content(ctx) == "xbody\nsecond"
+  end
+
+  test "Which-key rejects a reopened path and cannot renew a same-offer focus lineage" do
+    keymap = start_supervised!({Active, name: nil})
+    {ctx, origin} = focused_shortcut_editor(keymap)
+
+    open = send_gui_action_sync(ctx, {:execute_command, "which_key_open"})
+    first = WhichKey.path(open.shell_runtime.state.whichkey)
+    assert "extension:" <> _ = first
+    send_key_sync(ctx, 27)
+
+    open = send_gui_action_sync(ctx, {:execute_command, "which_key_open"})
+    second = WhichKey.path(open.shell_runtime.state.whichkey)
+    refute second == first
+    still_open = send_gui_action_sync(ctx, {:which_key_press, first, ?r, 0})
+    assert WhichKey.path(still_open.shell_runtime.state.whichkey) == second
+    refute_received {:sidebar_action, _, _}
+    send_gui_action_sync(ctx, {:which_key_press, second, ?r, 0})
+    assert_received {:sidebar_action, "refresh", %{control_value: "A"}}
+
+    open = send_gui_action_sync(ctx, {:execute_command, "which_key_open"})
+    third = WhichKey.path(open.shell_runtime.state.whichkey)
+    {original, _} = View.frame(open)
+
+    Call.replace_state(ctx.editor, fn editor ->
+      editor |> SidebarWorkflow.select(nil) |> SidebarWorkflow.select(@id)
+    end)
+
+    reselected = editor_state(ctx)
+    {fresh, _} = View.frame(reselected)
+    assert original.offer == fresh.offer
+    assert WhichKey.path(reselected.shell_runtime.state.whichkey) == third
+
+    send_gui_action_sync(ctx, {:which_key_press, third, ?r, 0})
+    refute_received {:sidebar_action, _, _}
+    fresh_help = send_gui_action_sync(ctx, {:execute_command, "which_key_open"})
+
+    send_gui_action_sync(
+      ctx,
+      {:which_key_press, WhichKey.path(fresh_help.shell_runtime.state.whichkey), ?r, 0}
+    )
+
+    assert_received {:sidebar_action, "refresh", %{control_value: "A"}}
+    refute_received {:sidebar_action, _, _}
+
+    in_context(origin, fn -> assert :ok = Sidebar.set_focused(@source, @id, false) end)
+
+    unfocused =
+      wait_until(ctx, fn state ->
+        match?(%{id: @id, visible?: true, focused?: false}, Sidebar.active_in_editor(state))
+      end)
+
+    assert Offers.keyboard_witness(unfocused) == nil
+    {visible, _} = View.frame(unfocused)
+    send_gui_action_sync(ctx, {:surface_action, 7, visible.offer, "refresh", 0})
+    assert_received {:sidebar_action, "refresh", %{sidebar_id: @id, control_value: "A"}}
+    refute_received {:sidebar_action, _, _}
+  end
+
+  defp focused_shortcut_editor(keymap, opts \\ []) do
+    {rows, opts} = Keyword.pop(opts, :focused_rows)
+    ctx = start_editor("body\nsecond", Keyword.put(opts, :keymap_server, keymap))
+    state = editor_state(ctx)
+    origin = activate(state.extension_surfaces.panel_publication, start_lease())
+
+    assert :ok =
+             if(rows, do: register_shortcut_rows(keymap, rows), else: register_shortcuts(keymap))
+
+    publish(origin, ["A"], "A", refresh?: true, notify_on_close?: true)
+    in_context(origin, fn -> assert :ok = Sidebar.focus(@source, @id) end)
+    wait_until(ctx, &(Offers.keyboard_witness(&1) != nil))
+    {ctx, origin}
+  end
+
+  defp dispatch_shortcut({:admitted_extension_key, {:key_press, codepoint, mods}, capture}, state) do
+    assert {:handled, state} =
+             ShortcutInput.handle_admitted_key(state, {codepoint, mods}, capture)
+
+    state
+  end
+
+  defp register_shortcuts(keymap) do
+    rows =
+      Enum.flat_map([@id, "second_rail"], fn id ->
+        mode = {{:sidebar, id}, :normal}
+
+        [
+          {mode, "r", :rail_refresh, "Refresh", [sidebar_action: "refresh"]},
+          {mode, "g r", :rail_refresh, "Refresh", [sidebar_action: "refresh"]},
+          {mode, "g q", :rail_refresh, "Refresh", [sidebar_action: "refresh"]},
+          {mode, "g SPC", :rail_refresh, "Refresh", [sidebar_action: "refresh"]},
+          {mode, "z r", :rail_refresh, "Refresh", [sidebar_action: "refresh"]},
+          {mode, "q", :rail_close, "Close", [sidebar_action: "close"]}
+        ]
+      end)
+
+    register_shortcut_rows(keymap, rows)
+  end
+
+  defp register_shortcut_rows(keymap, rows) do
+    assert {:ok, regular, focused} = ExtensionShortcuts.compile(rows)
+    Active.register_extension_bindings(keymap, @source, regular, focused)
   end
 
   test "close notifies once and a hide, reopen or new activation cannot reuse an offer" do
@@ -927,11 +1337,14 @@ defmodule MingaEditor.Extension.SidebarPublicationTest do
         }
       end)
 
-    snapshot = %{
-      rows: rows,
-      selected_id: selected,
-      controls: [%{kind: :filter, action_id: "set_query", label: "Filter", active?: true}]
-    }
+    filter = %{kind: :filter, action_id: "set_query", label: "Filter", active?: true}
+
+    controls =
+      if Keyword.get(opts, :refresh?, false),
+        do: [filter, %{action_id: "refresh", label: "Refresh", value: selected}],
+        else: [filter]
+
+    snapshot = %{rows: rows, selected_id: selected, controls: controls}
 
     in_context(origin, fn ->
       if Publication.sidebar(origin.host, @id) do

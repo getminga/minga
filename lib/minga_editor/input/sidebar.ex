@@ -2,48 +2,25 @@ defmodule MingaEditor.Input.Sidebar do
   @moduledoc """
   Generic input handler for sidebars that do not provide a specialized input handler.
 
-  The focus tree routes mouse events with the sidebar id in the node ref. Keyboard and mouse actions then flow through `MingaEditor.Extension.Sidebar.dispatch_action/5`, which returns a new editor state synchronously and participates in the normal editor action pipeline.
+  The focus tree routes mouse events with the sidebar id in the node ref. A
+  declared key uses its captured binding and the same acknowledged action offers
+  as the native controls; there is no raw extension key callback.
   """
 
   @behaviour MingaEditor.Input.Handler
 
-  alias Minga.Editing
   alias MingaEditor.Extension.Sidebar
   alias MingaEditor.FocusTree.Node
+  alias MingaEditor.Input.ExtensionShortcuts
   alias MingaEditor.State, as: EditorState
 
   @impl true
   @spec handle_key(EditorState.t(), non_neg_integer(), non_neg_integer()) ::
           MingaEditor.Input.Handler.result()
   def handle_key(state, codepoint, modifiers) do
-    case active_sidebar(state) do
-      %{input_handler: handler} when handler not in [nil, __MODULE__] ->
-        {:passthrough, state}
-
-      %{id: sidebar_id} ->
-        if leader_key?(state, codepoint, modifiers) do
-          {:passthrough, state}
-        else
-          {:handled,
-           Sidebar.dispatch_action(
-             Sidebar.table_for(state),
-             state,
-             sidebar_id,
-             "key",
-             %{codepoint: codepoint, modifiers: modifiers}
-           )}
-        end
-
-      nil ->
-        {:passthrough, state}
-    end
+    key = {codepoint, modifiers}
+    ExtensionShortcuts.handle_admitted_key(state, key, ExtensionShortcuts.capture_key(state, key))
   end
-
-  @spec leader_key?(EditorState.t(), non_neg_integer(), non_neg_integer()) :: boolean()
-  defp leader_key?(state, ?\s, 0),
-    do: Editing.in_leader?(state) or Editing.binding_state(state) == :normal
-
-  defp leader_key?(state, _codepoint, _modifiers), do: Editing.in_leader?(state)
 
   @impl true
   @spec handle_paste(EditorState.t(), String.t()) :: MingaEditor.Input.Handler.result()

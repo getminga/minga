@@ -12,6 +12,7 @@ defmodule MingaEditor.Input.WhichKey do
   alias Minga.Keymap.Bindings
   alias MingaEditor.Commands
   alias MingaEditor.FocusOwner
+  alias MingaEditor.Input.ExtensionShortcuts
   alias MingaEditor.Input.Router
   alias MingaEditor.Shell.Traditional.WhichKeyWorkflow
   alias MingaEditor.State.ModalOverlay
@@ -59,40 +60,63 @@ defmodule MingaEditor.Input.WhichKey do
   @impl true
   @spec handle_key(state(), non_neg_integer(), non_neg_integer()) ::
           MingaEditor.Input.Handler.result()
-  def handle_key(
+  def handle_key(state, codepoint, modifiers),
+    do: handle_admitted_key(state, codepoint, modifiers, nil)
+
+  @doc "Routes a physical key through an open Which-key using the key's ingress capture."
+  @spec handle_admitted_key(
+          state(),
+          non_neg_integer(),
+          non_neg_integer(),
+          ExtensionShortcuts.captured() | nil
+        ) :: MingaEditor.Input.Handler.result()
+  def handle_admitted_key(
         %{shell_runtime: %{state: %{whichkey: %MingaEditor.State.WhichKey{owner: :mode_prefix}}}} =
           state,
         _codepoint,
-        _modifiers
+        _modifiers,
+        _captured
       ),
       do: {:passthrough, state}
 
-  def handle_key(
+  def handle_admitted_key(
         %{
           shell_runtime: %{state: %{whichkey: %MingaEditor.State.WhichKey{node: node} = whichkey}}
         } =
           state,
         codepoint,
-        modifiers
+        modifiers,
+        captured
       )
       when node != nil do
     if whichkey_blocked?(state, whichkey) do
       {:passthrough, state}
     else
-      handle_active_whichkey(state, whichkey, codepoint, modifiers)
+      handle_active_whichkey(state, whichkey, codepoint, modifiers, captured)
     end
   end
 
-  def handle_key(state, _codepoint, _modifiers), do: {:passthrough, state}
+  def handle_admitted_key(state, _codepoint, _modifiers, _captured), do: {:passthrough, state}
 
   @spec handle_active_whichkey(
           state(),
           MingaEditor.State.WhichKey.t(),
           non_neg_integer(),
-          non_neg_integer()
+          non_neg_integer(),
+          ExtensionShortcuts.captured() | nil
         ) :: MingaEditor.Input.Handler.result()
-  defp handle_active_whichkey(state, _whichkey, @key_escape, _modifiers),
+  defp handle_active_whichkey(state, _whichkey, @key_escape, _modifiers, _captured),
     do: {:handled, WhichKeyWorkflow.abandon_sequence(state)}
+
+  defp handle_active_whichkey(
+         state,
+         %WhichKey{extension_scope: scope} = whichkey,
+         cp,
+         mods,
+         captured
+       )
+       when scope != nil,
+       do: continue_scope(state, whichkey, {cp, mods}, captured)
 
   # A prompt or picker's own keys, opened by the mode pill, give every other key back to that prompt or picker
   # and close.
@@ -100,11 +124,12 @@ defmodule MingaEditor.Input.WhichKey do
          state,
          %MingaEditor.State.WhichKey{owner: :scope},
          _codepoint,
-         _modifiers
+         _modifiers,
+         _captured
        ),
        do: {:passthrough, WhichKeyWorkflow.dismiss(state)}
 
-  defp handle_active_whichkey(state, whichkey, codepoint, modifiers) do
+  defp handle_active_whichkey(state, whichkey, codepoint, modifiers, _captured) do
     if which_key_leader?(state),
       do: continue_leader(state, whichkey, {codepoint, modifiers}),
       else: {:passthrough, state}
@@ -174,16 +199,29 @@ defmodule MingaEditor.Input.WhichKey do
         end
 
       :none ->
-        if inline_overlay_active?(state) or visible_completion?(state, modal) or
-             Minga.Editing.mode(state) == :search do
-          state
-        else
-          open_leader(state)
-        end
+        open_without_modal(state, modal)
     end
   end
 
   def open(state), do: state
+
+  @spec open_without_modal(state(), ModalOverlay.t()) :: state()
+  defp open_without_modal(state, modal) do
+    if inline_overlay_active?(state) or visible_completion?(state, modal) or
+         Minga.Editing.mode(state) == :search do
+      state
+    else
+      case ExtensionShortcuts.help_context(state) do
+        {node, name, captured} ->
+          state
+          |> ExtensionShortcuts.clear_prefix()
+          |> WhichKeyWorkflow.open_scope(node, name, captured)
+
+        nil ->
+          open_leader(state)
+      end
+    end
+  end
 
   @spec visible_completion?(state(), ModalOverlay.t()) :: boolean()
   defp visible_completion?(state, modal) do
@@ -222,6 +260,22 @@ defmodule MingaEditor.Input.WhichKey do
   Presses a which-key row's key, as if typed, while the panel on `path` is still the open one. A click on a panel that has since changed or closed does nothing.
   """
   @spec press(state(), String.t(), non_neg_integer(), non_neg_integer()) :: state()
+  def press(
+        %{shell_runtime: %{state: %{whichkey: %WhichKey{extension_scope: captured} = whichkey}}} =
+          state,
+        path,
+        codepoint,
+        modifiers
+      )
+      when captured != nil do
+    if WhichKey.path(whichkey) == path do
+      {_result, next} = continue_scope(state, whichkey, {codepoint, modifiers}, captured)
+      next
+    else
+      state
+    end
+  end
+
   def press(state, path, codepoint, modifiers) do
     if open_path(state) == path,
       do: state |> close_scope_panel() |> Router.route_key(codepoint, modifiers),
@@ -243,6 +297,28 @@ defmodule MingaEditor.Input.WhichKey do
   Goes back up the breadcrumb to the crumb on `path`, one Backspace per level, while the open panel is below it.
   """
   @spec back(state(), String.t()) :: state()
+  def back(
+        %{shell_runtime: %{state: %{whichkey: %WhichKey{extension_scope: captured} = whichkey}}} =
+          state,
+        path
+      )
+      when captured != nil do
+    if ExtensionShortcuts.current?(state, captured) do
+      depth = length(whichkey.prefix_keys)
+
+      case Enum.find(1..depth, &(WhichKey.crumb_path(whichkey, &1) == path)) do
+        level when is_integer(level) and level < depth ->
+          parent = Enum.at(whichkey.parents, depth - level - 1)
+          WhichKeyWorkflow.progress(state, parent, Enum.take(whichkey.prefix_keys, level))
+
+        _no_parent ->
+          state
+      end
+    else
+      state
+    end
+  end
+
   def back(state, path) do
     target = String.split(path, " ", trim: true)
 
@@ -278,6 +354,55 @@ defmodule MingaEditor.Input.WhichKey do
        do: MingaEditor.State.WhichKey.path(whichkey)
 
   defp open_path(_state), do: nil
+
+  @spec continue_scope(state(), WhichKey.t(), Bindings.key(), ExtensionShortcuts.captured() | nil) ::
+          MingaEditor.Input.Handler.result()
+  defp continue_scope(state, whichkey, key, captured) do
+    binding = scope_binding(whichkey, key)
+    scope = whichkey.extension_scope
+
+    cond do
+      binding == :not_found or Minga.Editing.owns_next_key?(state) or
+          Minga.Editing.binding_state(state) not in [:normal, :cua] ->
+        {:passthrough, WhichKeyWorkflow.dismiss(state)}
+
+      not ExtensionShortcuts.current?(state, scope) ->
+        {:handled, WhichKeyWorkflow.dismiss(state)}
+
+      ExtensionShortcuts.same_scope?(captured, scope) ->
+        {:handled, apply_scope_binding(state, whichkey, key, binding)}
+
+      true ->
+        {:handled, state}
+    end
+  end
+
+  @spec scope_binding(WhichKey.t(), Bindings.key()) ::
+          :back | :not_found | {:prefix, Bindings.node_t()} | {:command, atom() | tuple()}
+  defp scope_binding(%WhichKey{parents: [_ | _]}, {@key_backspace, 0}), do: :back
+  defp scope_binding(whichkey, key), do: Bindings.lookup(whichkey.node, key)
+
+  @spec apply_scope_binding(
+          state(),
+          WhichKey.t(),
+          Bindings.key(),
+          :back | {:prefix, Bindings.node_t()} | {:command, atom() | tuple()}
+        ) :: state()
+  defp apply_scope_binding(state, whichkey, _key, :back) do
+    {:ok, parent, prefix_keys} = WhichKey.parent(whichkey)
+    WhichKeyWorkflow.progress(state, parent, prefix_keys)
+  end
+
+  defp apply_scope_binding(state, whichkey, key, {:prefix, node}) do
+    prefix_keys = List.insert_at(whichkey.prefix_keys, -1, Bindings.format_key(key))
+    WhichKeyWorkflow.progress(state, node, prefix_keys)
+  end
+
+  defp apply_scope_binding(state, whichkey, _key, {:command, command}),
+    do:
+      state
+      |> WhichKeyWorkflow.dismiss()
+      |> ExtensionShortcuts.press_help(command, whichkey.extension_scope)
 
   # Vim's SPC walks its leader in the Normal mode state. The CUA space leader and the mode pill keep the leader only
   # in which-key, so this handler walks it.

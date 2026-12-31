@@ -1,6 +1,7 @@
 defmodule Minga.Extension.Instance.StartTransition do
   @moduledoc "Extension Instance start transition logic."
 
+  alias Minga.Extension.CodeLease
   alias Minga.Extension.Instance.Artifact
   alias Minga.Extension.Instance.Contributions
   alias Minga.Extension.Instance.Projection
@@ -198,7 +199,8 @@ defmodule Minga.Extension.Instance.StartTransition do
   def perform_start(state), do: {:noreply, state}
 
   @spec start_workflow(State.t(), State.phase(), pid(), reference()) ::
-          {:ok, pid(), State.t()} | {:error, term(), State.t(), pid() | nil}
+          {:ok, pid(), State.t(), Contributions.setup_sidebars()}
+          | {:error, term(), State.t(), pid() | nil}
   def start_workflow(state, previous_phase, owner, transition_id) do
     lifecycle_span(state.name, :load, fn ->
       run_start_workflow(state, previous_phase, owner, transition_id)
@@ -206,21 +208,27 @@ defmodule Minga.Extension.Instance.StartTransition do
   end
 
   @spec run_start_workflow(State.t(), State.phase(), pid(), reference()) ::
-          {:ok, pid(), State.t()} | {:error, term(), State.t(), pid() | nil}
+          {:ok, pid(), State.t(), Contributions.setup_sidebars()}
+          | {:error, term(), State.t(), pid() | nil}
   def run_start_workflow(state, previous_phase, owner, transition_id) do
     with {:ok, artifact, prepared} <- prepare_artifact(state),
          :ok <- cleanup_stub_if_needed(previous_phase, state),
-         :ok <- prepare_runtime(state, artifact),
+         {:ok, sidebars} <- prepare_runtime(state, artifact),
          {:ok, pid} <- start_runtime_child(state, artifact) do
       send(owner, {Worker, :runtime_started, transition_id, pid})
-      register_runtime(state, artifact, prepared, pid)
+
+      case Contributions.register_runtime(state.name, artifact, state.collaborators) do
+        :ok -> {:ok, pid, prepared, sidebars}
+        {:error, reason} -> {:error, reason, prepared, pid}
+      end
     else
       {:error, reason, prepared} -> {:error, reason, prepared, nil}
       {:error, reason} -> {:error, reason, state, nil}
     end
   end
 
-  @spec prepare_runtime(State.t(), Artifact.t()) :: :ok | {:error, term()}
+  @spec prepare_runtime(State.t(), Artifact.t()) ::
+          {:ok, Contributions.setup_sidebars()} | {:error, term()}
   def prepare_runtime(state, artifact) do
     lifecycle_span(state.name, :init, fn ->
       Contributions.prepare_runtime(
@@ -261,15 +269,6 @@ defmodule Minga.Extension.Instance.StartTransition do
     end)
   end
 
-  @spec register_runtime(State.t(), Artifact.t(), State.t(), pid()) ::
-          {:ok, pid(), State.t()} | {:error, term(), State.t(), pid()}
-  def register_runtime(state, artifact, prepared, pid) do
-    case Contributions.register_runtime(state.name, artifact, state.collaborators) do
-      :ok -> {:ok, pid, prepared}
-      {:error, reason} -> {:error, reason, prepared, pid}
-    end
-  end
-
   @spec runtime_started(State.t(), reference(), pid()) :: {:noreply, State.t()}
   def runtime_started(
         %State{phase: {:starting, %StartContext{worker: %Worker{id: id}} = context}} = state,
@@ -286,14 +285,24 @@ defmodule Minga.Extension.Instance.StartTransition do
   end
 
   @spec start_workflow_done(State.t(), term()) :: {:noreply, State.t()}
-  def start_workflow_done(%State{phase: {:starting, context}} = state, {:ok, pid, prepared}) do
+  def start_workflow_done(state, {:ok, pid, prepared}),
+    do: start_workflow_done(state, {:ok, pid, prepared, {nil, nil, %{}}})
+
+  def start_workflow_done(
+        %State{phase: {:starting, context}} = state,
+        {:ok, pid, prepared, sidebars}
+      ) do
     runtime = Runtime.ensure(context.runtime, pid)
     running = State.running(prepared, runtime)
+    instance = self()
 
-    case Projection.publish(running) do
-      :ok ->
-        complete_started_workflow(state, context, running, pid)
-
+    with {:ok, startup} <- arm_started_runtime(running, context, sidebars),
+         :ok <-
+           Contributions.finish_setup(sidebars, startup, fn ->
+             Projection.publish_started(running, instance, startup)
+           end) do
+      complete_started_workflow(state, context, running, pid)
+    else
       {:error, reason} ->
         begin_start_rollback(running, context.waiters, context.stop_waiters, reason, pid)
     end
@@ -304,6 +313,20 @@ defmodule Minga.Extension.Instance.StartTransition do
         {:error, reason, prepared, runtime_pid}
       ) do
     begin_start_rollback(prepared, context.waiters, context.stop_waiters, reason, runtime_pid)
+  end
+
+  @spec arm_started_runtime(State.t(), StartContext.t(), Contributions.setup_sidebars()) ::
+          {:ok, CodeLease.startup() | nil} | {:error, term()}
+  defp arm_started_runtime(_state, %StartContext{replacement?: true}, _sidebars), do: {:ok, nil}
+
+  defp arm_started_runtime(
+         %State{phase: {:running, %Runtime{pid: pid}}} = state,
+         %StartContext{},
+         sidebars
+       ) do
+    with {:ok, artifact} <- State.artifact(state) do
+      Contributions.arm_runtime(artifact, sidebars, pid, state.collaborators)
+    end
   end
 
   @spec complete_started_workflow(State.t(), StartContext.t(), State.t(), pid()) ::

@@ -9,6 +9,7 @@ defmodule MingaEditor.Extension.PanelOffers do
   alias MingaEditor.Agent.SemanticUI.Registry
   alias MingaEditor.{Commands, State}
   alias MingaEditor.Extension.AsyncJob
+  alias MingaEditor.Extension.NativeFocus
   alias MingaEditor.Extension.Sidebar.Offers, as: SidebarOffers
 
   defstruct version: nil, slots: %{}, by_offer: %{}, cards: [], transcript: nil
@@ -23,9 +24,11 @@ defmodule MingaEditor.Extension.PanelOffers do
           revision: reference(),
           origin: Publication.origin(),
           handler: tuple() | nil,
-          actions: %{String.t() => offered_action()}
+          actions: %{String.t() => offered_action()},
+          title: String.t() | nil
         }
   @type card :: %{
+          optional(:focused?) => boolean(),
           card_id: pos_integer(),
           offer: pos_integer(),
           panel: PanelModel.t(),
@@ -110,7 +113,18 @@ defmodule MingaEditor.Extension.PanelOffers do
   def transcript(%State{extension_surfaces: %{panel_offers: offers}}), do: offers.transcript
 
   @spec cards(State.t()) :: [card()]
-  def cards(%State{extension_surfaces: surfaces}), do: surfaces.panel_offers.cards
+  def cards(%State{extension_surfaces: surfaces} = state) do
+    case NativeFocus.occurrence(state) do
+      {:card, offer, _} ->
+        Enum.map(surfaces.panel_offers.cards, fn
+          %{offer: ^offer} = card -> Map.put(card, :focused?, true)
+          card -> card
+        end)
+
+      _unfocused ->
+        surfaces.panel_offers.cards
+    end
+  end
 
   @typep panel_binding :: {Publication.version(), %{pos_integer() => target()}} | nil
   @type frame_binding ::
@@ -197,6 +211,51 @@ defmodule MingaEditor.Extension.PanelOffers do
       |> State.install_displayed_sidebar_offer(nil)
 
   def frame_applied(state, _retired), do: state
+
+  @type keyboard_witness :: {Publication.key(), reference(), pos_integer(), reference()}
+
+  @doc "Returns a scope for the exact displayed card; only a still-live publication grants a witness."
+  @spec keyboard_scope(State.t(), pos_integer(), reference()) ::
+          {NativeFocus.scope(), keyboard_witness() | nil} | nil
+  def keyboard_scope(%State{extension_surfaces: surfaces}, offer, lineage) do
+    with %{key: key, revision: revision, origin: origin} = target <-
+           Map.get(surfaces.displayed_panel_offers, offer),
+         scope when scope != nil <- shortcut_scope(target) do
+      witness =
+        if surfaces.panel_publication == origin.host and
+             Publication.current?(origin.host, key, revision),
+           do: {key, revision, offer, lineage}
+
+      {scope, witness}
+    else
+      _unoffered -> nil
+    end
+  end
+
+  @doc "Names a card's declared scope without granting action authority."
+  @spec shortcut_scope(target() | nil) :: NativeFocus.scope() | nil
+  def shortcut_scope(%{key: {{:extension, _} = source, _, kind, id}, title: title}) do
+    case keyboard_scope_id(kind, id) do
+      nil -> nil
+      scope -> {source, scope, title}
+    end
+  end
+
+  def shortcut_scope(_target), do: nil
+
+  @spec keyboard_scope_id(term(), term()) :: Minga.Keymap.ExtensionShortcuts.scope() | nil
+  defp keyboard_scope_id(:panel, id) when is_binary(id), do: {:panel, id}
+  defp keyboard_scope_id({:semantic, :panel}, id) when is_binary(id), do: {:semantic_panel, id}
+  defp keyboard_scope_id(_other, _id), do: nil
+
+  @doc "Invokes the same displayed plain action as a pointer, only while its focus is current."
+  @spec dispatch_key(State.t(), keyboard_witness(), String.t()) :: State.t()
+  def dispatch_key(state, {_key, _revision, offer, _lineage} = witness, action) do
+    case NativeFocus.keyboard_scope(state) do
+      {_, {:panel, ^witness}} -> dispatch(state, {:simple, offer, action, 0})
+      _stale -> state
+    end
+  end
 
   @spec offered?(State.t(), wire_action()) :: boolean()
   def offered?(state, event), do: match?({:ok, _, _, _, _}, displayed_action(state, event))
@@ -349,7 +408,7 @@ defmodule MingaEditor.Extension.PanelOffers do
       actions: presented
     }
 
-    {card, target(slot, offered)}
+    {card, target(slot, offered, panel.title)}
   end
 
   @spec bind_action(Action.t(), Publication.slot(), Command.Registry.server()) ::
@@ -387,14 +446,16 @@ defmodule MingaEditor.Extension.PanelOffers do
 
   defp bind_action(_action, _slot, _registry), do: nil
 
-  @spec target(Publication.slot(), %{String.t() => offered_action()}) :: target()
-  defp target(slot, actions) do
+  @spec target(Publication.slot(), %{String.t() => offered_action()}, String.t() | nil) ::
+          target()
+  defp target(slot, actions, title \\ nil) do
     %{
       key: slot.key,
       revision: slot.revision,
       origin: slot.origin,
       handler: slot.value.action_handler,
-      actions: actions
+      actions: actions,
+      title: title
     }
   end
 

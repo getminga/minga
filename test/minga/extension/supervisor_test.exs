@@ -196,6 +196,7 @@ defmodule Minga.Extension.SupervisorTest do
 
     test "records load_error when a hex application cannot start", ctx do
       package = "missing_hex_app_#{System.unique_integer([:positive])}"
+      stage_test_hex_build(:hex_start_fail, [], [:missing_hex_runtime_dependency])
 
       :ok = ExtRegistry.register_hex(ctx.registry, :hex_start_fail, package, app: :hex_start_fail)
       {:ok, entry} = ExtRegistry.get(ctx.registry, :hex_start_fail)
@@ -254,6 +255,8 @@ defmodule Minga.Extension.SupervisorTest do
       end
       """)
 
+      stage_test_hex_build(empty_app, [empty_root])
+      stage_test_hex_build(event_app, [event_root, event_handler])
       load_test_application(empty_app, [empty_root])
       load_test_application(event_app, [event_root, event_handler])
       empty_md5 = empty_root.module_info(:md5)
@@ -1463,6 +1466,40 @@ defmodule Minga.Extension.SupervisorTest do
   defp compile_runtime_module(source) do
     [{module, _beam}] = Code.compile_string(source, "runtime_inventory_test.ex")
     module
+  end
+
+  @spec stage_test_hex_build(atom(), [module()], [atom()]) :: :ok
+  defp stage_test_hex_build(application, modules, dependencies \\ []) do
+    project = Minga.Test.TempDir.create!()
+    name = Atom.to_string(application)
+    ebin = Path.join([project, "_build", "dev", "lib", name, "ebin"])
+    File.mkdir_p!(ebin)
+
+    spec =
+      {:application, application,
+       [
+         description: ~c"Runtime inventory test application",
+         vsn: ~c"1.0.0",
+         modules: modules,
+         registered: [],
+         applications: [:kernel, :stdlib | dependencies]
+       ]}
+
+    File.write!(Path.join(ebin, name <> ".app"), :io_lib.format("~tp.~n", [spec]))
+
+    File.write!(
+      Path.join(project, ".minga-admitted.json"),
+      JSON.encode!(%{
+        "ebins" => [ebin],
+        "sdk_requirements" => %{
+          name => %{"ebin" => ebin, "version" => "1.0.0", "requirement" => nil}
+        }
+      })
+    )
+
+    assert true = Code.append_path(ebin, cache: false)
+    on_exit(fn -> Code.delete_path(ebin) end)
+    :ok
   end
 
   @spec load_test_application(atom(), [module()]) :: :ok

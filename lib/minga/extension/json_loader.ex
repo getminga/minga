@@ -8,6 +8,7 @@ defmodule Minga.Extension.JsonLoader do
   """
 
   alias Minga.Extension.ArtifactAdmission
+  alias Minga.Extension.{Git, Sdk}
   alias Minga.SecureFile
 
   @placeholder "${MINGA_PLUGIN_ROOT}"
@@ -39,11 +40,26 @@ defmodule Minga.Extension.JsonLoader do
     module_creator = Keyword.get(opts, :module_creator, &Module.create/3)
 
     with {:ok, raw} <- read_file(json_path),
+         :ok <- verify_manifest_snapshot(json_path, raw, opts),
+         :ok <- Sdk.verify_mix_exs(plugin_dir, opts),
          {:ok, parsed} <- decode_json(raw),
          manifest = substitute_root(parsed, plugin_dir),
          {:ok, spec} <- prepare_module_spec(manifest, plugin_dir, extension_name),
-         {:ok, claim} <- claim_module(spec, artifact_admission) do
+         {:ok, claim} <- claim_module(spec, artifact_admission, opts) do
       activate_module(spec, claim, artifact_admission, module_creator)
+    end
+  end
+
+  @spec verify_manifest_snapshot(String.t(), binary(), keyword()) :: :ok | {:error, term()}
+  defp verify_manifest_snapshot(path, raw, opts) do
+    case Keyword.fetch(opts, :git_revision) do
+      {:ok, revision} ->
+        Git.verify_source_blob(revision, "plugin.json", raw)
+
+      :error ->
+        if Keyword.get(opts, :verify_path_snapshot, false) and read_file(path) != {:ok, raw},
+          do: {:error, {:extension_sources_changed_during_snapshot, path}},
+          else: :ok
     end
   end
 
@@ -146,14 +162,22 @@ defmodule Minga.Extension.JsonLoader do
     end
   end
 
-  @spec claim_module(module_spec(), GenServer.server()) ::
+  @spec claim_module(module_spec(), GenServer.server(), keyword()) ::
           {:ok, ArtifactAdmission.claim()} | {:error, String.t()}
-  defp claim_module(spec, artifact_admission) do
+  defp claim_module(spec, artifact_admission, opts) do
+    source_fingerprint =
+      case Keyword.get(opts, :captured_mix_exs) do
+        nil -> spec.fingerprint
+        _ -> :crypto.hash(:sha256, Sdk.fingerprint_mix_exs(spec.fingerprint, opts))
+      end
+
     case ArtifactAdmission.claim_source_modules(
            spec.source,
            [spec.module_name],
            spec.fingerprint,
-           server: artifact_admission
+           server: artifact_admission,
+           source_fingerprint: source_fingerprint,
+           mix_sdk_requirement: Keyword.get(opts, :mix_sdk_requirement)
          ) do
       {:ok, _claim} = success ->
         success

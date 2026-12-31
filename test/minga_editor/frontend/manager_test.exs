@@ -4,7 +4,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
 
   import ExUnit.CaptureLog
 
-  alias Minga.Config.Options
+  alias Minga.Config.{Advice, Options}
   alias Minga.Events
   alias Minga.Events.LogMessageEvent
   alias Minga.RenderModel.UI.StructuredList
@@ -12,20 +12,36 @@ defmodule MingaEditor.Frontend.ManagerTest do
   alias Minga.Test.Call
   alias Minga.Test.EditorCase
   alias Minga.Test.ProcessTreeSignal
+  alias MingaEditor.Frontend.Emit
+  alias MingaEditor.Frontend.Emit.Context
   alias MingaEditor.Frontend.Manager
   alias MingaEditor.Frontend.Protocol
   alias MingaEditor.Frontend.Protocol.GUI, as: ProtocolGUI
   alias MingaEditor.Frontend.TerminalOverrides
   alias MingaEditor.GenerationSupervisor
 
-  alias Minga.Extension.{CodeLease, InvocationContext, Publication}
-  alias Minga.Frontend.Adapter.GUI.{Caches, StructuredListEncoder}
-  alias MingaEditor.Extension.{PanelOffers, Sidebar}
-  alias MingaEditor.Extension.Sidebar.View
+  alias Minga.Extension.{CodeLease, InvocationContext, Panel, Publication}
+  alias Minga.Frontend.Adapter.GUI.{Caches, PopoverCardEncoder, StructuredListEncoder}
+  alias Minga.Keymap.{Active, ExtensionShortcuts}
+  alias Minga.RenderModel.Cursor
+  alias Minga.RenderModel.UI.ExtensionPanel.Content.Text
+  alias Minga.RenderModel.UI.ExtensionPanel.Panel, as: PanelModel
+  alias MingaEditor.Agent.SemanticUI.Registry, as: SemanticUI
+  alias MingaEditor.Extension.{NativeFocus, PanelOffers, Sidebar}
+  alias MingaEditor.Extension.Sidebar.{Offers, View}
   alias MingaEditor.Handlers.GuiActionHandler
+  alias MingaEditor.Input.ExtensionShortcuts, as: ShortcutInput
+  alias MingaEditor.Input.Ordered
   alias MingaEditor.Input.SnapshotDrawer.KeyBinding
-  alias MingaEditor.RenderModel.UI.{SessionsSidebarBuilder, StructuredListBuilder}
-  alias MingaEditor.RenderPipeline.{FrameIntent, TestHelpers}
+
+  alias MingaEditor.RenderModel.UI.{
+    PopoverCardBuilder,
+    SessionsSidebarBuilder,
+    StructuredListBuilder
+  }
+
+  alias MingaEditor.RenderPipeline.{ComposedFrame, FrameIntent, TestHelpers}
+  alias MingaEditor.Renderer.Caches, as: RenderCaches
   alias MingaEditor.Shell.Traditional.SessionsSidebarWorkflow, as: Sessions
 
   @moduletag timeout: 60_000
@@ -2447,6 +2463,889 @@ defmodule MingaEditor.Frontend.ManagerTest do
                |> SessionsSidebarBuilder.build_from_slice(saved_sessions: [])
     end
 
+    for {surface, other, focused_bits, other_bits} <-
+          [
+            {:rail, :card, {false, true}, {true, false}},
+            {:card, :rail, {true, false}, {false, true}}
+          ] do
+      @tag :native_focus_return
+      test "rapid native Escape on an acknowledged #{surface} retains focus while cancelling, then returns" do
+        {manager, port, ctx, origin} = start_native_focus_editor()
+        surface = unquote(surface)
+        other = unquote(other)
+        focused_bits = unquote(focused_bits)
+        other_bits = unquote(other_bits)
+        offer = publish_colliding_focus_surfaces(ctx.editor, origin)
+        write_native_focus_frame(manager, EditorCase.editor_state(ctx), {7, 41, 0})
+        send_port_data(manager, port, <<0x0A, 7::32, 41::32>>)
+        await_native_focus_ack(ctx, offer)
+
+        native_focus_packet(manager, port, surface, :enter, offer)
+        card_key(manager, port, ?", 1)
+        state = await_card_key(ctx, 1)
+        assert state.workspace.editing.mode_state.pending == :register
+        assert focus_frame(state, offer) == {1, focused_bits}
+
+        observer = self()
+        wait = park_card_input(ctx.editor)
+        card_key(manager, port, 27, 2)
+        await_parked_card_keys(ctx, wait, 1)
+
+        Call.replace_state(ctx.editor, fn state ->
+          Ordered.enqueue_action(state, fn intermediate ->
+            send(observer, {:first_escape, intermediate})
+
+            intermediate
+          end)
+        end)
+
+        card_key(manager, port, 27, 3)
+        await_parked_card_keys(ctx, wait, 3)
+
+        state = EditorCase.editor_state(ctx)
+        assert focus_frame(state, offer) == {1, focused_bits}
+
+        send(ctx.editor, {:ordered_input_timeout, wait})
+        assert_receive {:first_escape, intermediate}
+        assert intermediate.workspace.editing.mode_state.pending == nil
+        assert focus_frame(intermediate, offer) == {2, focused_bits}
+        emit_focus_result(intermediate, 42, 2)
+        send_port_data(manager, port, <<0x0A, 7::32, 42::32>>)
+
+        state = await_card_key(ctx, 3)
+        assert focus_frame(state, offer) == {3, {false, false}}
+        emit_focus_result(state, 43, 3)
+        send_port_data(manager, port, <<0x0A, 7::32, 43::32>>)
+        assert %{visible?: true} = Sidebar.get(origin.host, "outline")
+        refute_received {:sidebar_action, _, _}
+        refute_received {:card_action, _, _}
+
+        native_focus_packet(manager, port, surface, :leave, offer)
+        native_focus_packet(manager, port, surface, :enter, offer)
+        wait = park_card_input(ctx.editor)
+        card_key(manager, port, 27, 4)
+        await_parked_card_keys(ctx, wait, 1)
+
+        # Same number, different surface. A teardown of the previous class must
+        # not clear the current one, and its queued Escape cannot release it.
+        native_focus_packet(manager, port, other, :enter, offer)
+        native_focus_packet(manager, port, surface, :leave, offer)
+        send(ctx.editor, {:ordered_input_timeout, wait})
+        state = await_card_key(ctx, 4)
+        assert focus_frame(state, offer) == {4, other_bits}
+
+        card_key(manager, port, ?r, 5)
+        await_card_key(ctx, 5)
+
+        assert_native_refresh(other)
+
+        wait = park_card_input(ctx.editor)
+        card_key(manager, port, 27, 6)
+        await_parked_card_keys(ctx, wait, 1)
+        native_focus_packet(manager, port, other, :leave, offer)
+        native_focus_packet(manager, port, other, :enter, offer)
+        send(ctx.editor, {:ordered_input_timeout, wait})
+        assert focus_frame(await_card_key(ctx, 6), offer) == {6, other_bits}
+
+        card_key(manager, port, ?r, 7)
+        await_card_key(ctx, 7)
+        assert_native_refresh(other)
+      end
+
+      @tag :native_focus_return
+      test "native Escape clears a Normal count and named register on a focused #{surface}" do
+        {manager, port, ctx, origin} = start_native_focus_editor()
+        surface = unquote(surface)
+        focused_bits = unquote(focused_bits)
+        offer = publish_colliding_focus_surfaces(ctx.editor, origin)
+        write_native_focus_frame(manager, EditorCase.editor_state(ctx), {7, 41, 0})
+        send_port_data(manager, port, <<0x0A, 7::32, 41::32>>)
+        await_native_focus_ack(ctx, offer)
+
+        native_focus_packet(manager, port, surface, :enter, offer)
+        card_key(manager, port, ?3, 1)
+        state = await_card_key(ctx, 1)
+        buffer = state.workspace.buffers.active
+        assert state.workspace.editing.mode_state.count == 3
+        assert MingaEditor.Editing.active_register(state) == ""
+
+        card_key(manager, port, 27, 2)
+        state = await_card_key(ctx, 2)
+        assert state.workspace.editing.mode_state.count == nil
+        assert focus_frame(state, offer) == {2, focused_bits}
+        assert Minga.Buffer.content(buffer) == "document"
+
+        card_key(manager, port, 27, 3)
+        state = await_card_key(ctx, 3)
+        assert focus_frame(state, offer) == {3, {false, false}}
+        card_key(manager, port, ?x, 4)
+        await_card_key(ctx, 4)
+        assert Minga.Buffer.content(buffer) == "ocument"
+
+        native_focus_packet(manager, port, surface, :leave, offer)
+        native_focus_packet(manager, port, surface, :enter, offer)
+        card_key(manager, port, ?", 5)
+        card_key(manager, port, ?a, 6)
+        state = await_card_key(ctx, 6)
+        assert state.workspace.editing.mode_state.count == nil
+        assert state.workspace.editing.mode_state.pending == nil
+        assert MingaEditor.Editing.active_register(state) == "a"
+
+        card_key(manager, port, 27, 7)
+        state = await_card_key(ctx, 7)
+        assert MingaEditor.Editing.active_register(state) == ""
+        assert focus_frame(state, offer) == {7, focused_bits}
+        assert Minga.Buffer.content(buffer) == "ocument"
+
+        card_key(manager, port, 27, 8)
+        state = await_card_key(ctx, 8)
+        assert focus_frame(state, offer) == {8, {false, false}}
+        card_key(manager, port, ?x, 9)
+        state = await_card_key(ctx, 9)
+        assert Minga.Buffer.content(buffer) == "cument"
+        assert MingaEditor.State.Registers.get(state.workspace.editing.reg, "a") == nil
+        refute_received {:sidebar_action, _, _}
+        refute_received {:card_action, _, _}
+      end
+    end
+
+    for {model, leader_phase, first_key} <-
+          [{:vim, <<1>>, {?h, 2}}, {:cua, <<4, ?h::32, 0>>, nil}] do
+      @tag :native_focus_return
+      test "native Space on a rail uses the scoped keymap instead of typing behind it in #{model}" do
+        {manager, port, ctx, origin} = start_native_focus_editor(unquote(model))
+        offer = publish_colliding_focus_surfaces(ctx.editor, origin)
+        write_native_focus_frame(manager, EditorCase.editor_state(ctx), {7, 41, 0})
+        send_port_data(manager, port, <<0x0A, 7::32, 41::32>>)
+        state = await_native_focus_ack(ctx, offer)
+        buffer = state.workspace.buffers.active
+
+        native_focus_packet(manager, port, :rail, :enter, offer)
+        card_key(manager, port, ?g, 1)
+        native_rail_space(manager, port, <<0>>)
+        native_rail_space(manager, port, <<1>>)
+        assert_receive {:sidebar_action, "refresh", %{control_value: "Rail"}}
+        refute_received {:sidebar_action, _, _}
+        assert Minga.Buffer.content(buffer) == "document"
+
+        native_rail_space(manager, port, <<0>>)
+        native_rail_space(manager, port, unquote(leader_phase))
+
+        case unquote(first_key) do
+          {key, seq} -> card_key(manager, port, key, seq)
+          nil -> :ok
+        end
+
+        EditorCase.wait_until(ctx, fn state ->
+          state.shell_runtime.state.whichkey.prefix_keys == ["SPC", "h"]
+        end)
+
+        card_key(manager, port, ?k, 3)
+        state = await_card_key(ctx, 3)
+        assert state.workspace.editing.mode_state.describe_key != nil
+        card_key(manager, port, ?r, 4)
+        state = await_card_key(ctx, 4)
+        assert Minga.Buffer.content(state.workspace.buffers.active) =~ "Description: Refresh rail"
+        assert Minga.Buffer.content(buffer) == "document"
+        assert NativeFocus.focused?(state, :rail, offer)
+        refute_received {:sidebar_action, _, _}
+
+        card_key(manager, port, ?r, 5)
+        await_card_key(ctx, 5)
+        assert_receive {:sidebar_action, "refresh", %{control_value: "Rail"}}
+        refute_received {:sidebar_action, _, _}
+      end
+    end
+
+    @tag :native_focus_return
+    test "an entered rail retires card authority before ACK and cannot bind the Sessions provider" do
+      {manager, port, ctx, origin} = start_native_focus_editor()
+      offer = publish_colliding_focus_surfaces(ctx.editor, origin)
+
+      # Present the card alone before admitting the rail carrying the same number.
+      write_card_frame(manager, ctx.editor, {7, 41, 0})
+      send_port_data(manager, port, <<0x0A, 7::32, 41::32>>)
+      await_card_ack(ctx, offer)
+      native_focus_packet(manager, port, :card, :enter, offer)
+      card_key(manager, port, ?r, 1)
+      assert_receive {:card_action, "refresh", "A"}
+
+      wait = park_card_input(ctx.editor)
+      card_key(manager, port, ?r, 2)
+      await_parked_card_keys(ctx, wait, 1)
+
+      write_native_focus_frame(manager, EditorCase.editor_state(ctx), {7, 42, 41})
+      native_focus_packet(manager, port, :rail, :enter, offer)
+      card_key(manager, port, ?r, 3)
+      await_parked_card_keys(ctx, wait, 2)
+      send(ctx.editor, {:ordered_input_timeout, wait})
+      state = await_card_key(ctx, 3)
+      assert state.workspace.editing.mode_state.pending == nil
+      refute_received {:card_action, _, _}
+      refute_received {:sidebar_action, _, _}
+
+      send_port_data(manager, port, <<0x0A, 8::32, 42::32>>)
+      wait = park_card_input(ctx.editor)
+      card_key(manager, port, ?r, 4)
+      card_key(manager, port, 27, 5)
+      await_parked_card_keys(ctx, wait, 2)
+      send_port_data(manager, port, <<0x0A, 7::32, 42::32>>)
+      await_native_focus_ack(ctx, offer)
+      send(ctx.editor, {:ordered_input_timeout, wait})
+      state = await_card_key(ctx, 5)
+      assert focus_frame(state, offer) == {5, {false, true}}
+      refute_received {:sidebar_action, _, _}
+
+      card_key(manager, port, ?r, 6)
+      assert_receive {:sidebar_action, "refresh", %{control_value: "Rail"}}
+      await_card_key(ctx, 6)
+
+      InvocationContext.with_publication(origin.source, origin, fn ->
+        assert :ok = Sidebar.set_visible(origin.source, "outline", false)
+      end)
+
+      state =
+        Call.replace_state(ctx.editor, fn state ->
+          state |> View.capture() |> Sessions.open(saved_sessions: [])
+        end)
+
+      %{offer: sessions_offer} =
+        sessions =
+        state
+        |> FrameIntent.from_editor_state()
+        |> Map.fetch!(:sessions_sidebar_slice)
+        |> SessionsSidebarBuilder.build_from_slice(saved_sessions: [])
+
+      {bytes, _cache} = StructuredListEncoder.encode([sessions], %Caches{})
+
+      packets =
+        [Protocol.encode_begin_frame(43, 42, 7) | bytes] ++ [Protocol.encode_commit_frame(43)]
+
+      assert :accepted =
+               Manager.send_render_commands(
+                 manager,
+                 packets,
+                 PanelOffers.with_sessions_binding(PanelOffers.frame_binding(state), [sessions]),
+                 :unchanged
+               )
+
+      send_port_data(manager, port, <<0x0A, 7::32, 43::32>>)
+
+      EditorCase.wait_until(
+        ctx,
+        &match?(
+          %{provider: :sessions, offer: ^sessions_offer},
+          &1.extension_surfaces.displayed_sidebar_offer
+        )
+      )
+
+      assert :ok =
+               Active.bind(
+                 state.interaction.keymap_server,
+                 {:sessions_sidebar, :normal},
+                 "r",
+                 :find_file,
+                 "Find file from Sessions"
+               )
+
+      native_focus_packet(manager, port, :rail, :enter, sessions_offer)
+      card_key(manager, port, ?r, 7)
+      state = await_card_key(ctx, 7)
+      assert MingaEditor.FocusOwner.exclusive_modal(state) == :picker
+      refute match?({:rail, _, _}, NativeFocus.occurrence(state))
+      refute_received {:sidebar_action, _, _}
+      refute_received {:card_action, _, _}
+
+      card_key(manager, port, 27, 8)
+      state = await_card_key(ctx, 8)
+      assert Map.has_key?(state.extension_surfaces.displayed_panel_offers, offer)
+      assert MingaEditor.FocusOwner.exclusive_modal(state) == :none
+      native_focus_packet(manager, port, :card, :enter, offer)
+      card_key(manager, port, ?r, 9)
+      state = await_card_key(ctx, 9)
+      assert {{:card, ^offer, _}, _} = state.extension_surfaces.native_focus
+      assert MingaEditor.FocusOwner.exclusive_modal(state) == :none
+      assert_receive {:card_action, "refresh", "A"}
+
+      native_focus_packet(manager, port, :card, :leave, offer)
+      wait = park_card_input(ctx.editor)
+      publish_semantic_card(origin, "B2")
+      pending_offer = write_card_frame(manager, ctx.editor, {7, 44, 43})["B2"]
+      native_focus_packet(manager, port, :card, :enter, pending_offer)
+      card_key(manager, port, ?r, 10)
+      state = await_parked_card_keys(ctx, wait, 1)
+
+      assert %{scope: {:semantic_panel, "status"}, witness: nil} =
+               ShortcutInput.capture_key(state, {?r, 0})
+
+      native_focus_packet(manager, port, :card, :leave, pending_offer)
+
+      # A physical card observation without a known scope still cannot become a Sessions key.
+      unknown_offer = pending_offer + 10_000
+      native_focus_packet(manager, port, :card, :enter, unknown_offer)
+      card_key(manager, port, ?r, 11)
+      state = await_parked_card_keys(ctx, wait, 2)
+
+      assert {:unbound_card, {:card, ^unknown_offer, _}} =
+               ShortcutInput.capture_key(state, {?r, 0})
+
+      native_focus_packet(manager, port, :card, :leave, unknown_offer)
+      EditorCase.wait_until(ctx, &(NativeFocus.occurrence(&1) == nil))
+      send(ctx.editor, {:ordered_input_timeout, wait})
+
+      state = await_card_key(ctx, 11)
+      refute Map.has_key?(state.extension_surfaces.displayed_panel_offers, pending_offer)
+      assert state.workspace.editing.mode_state.pending == nil
+      assert MingaEditor.FocusOwner.exclusive_modal(state) == :none
+      refute_received {:card_action, _, _}
+      refute_received {:sidebar_action, _, _}
+
+      card_key(manager, port, ?r, 12)
+      assert MingaEditor.FocusOwner.exclusive_modal(await_card_key(ctx, 12)) == :picker
+    end
+
+    @tag :native_focus_return
+    test "native rail Escape restores document q and r even with a legacy-selected rail" do
+      {manager, port, ctx, origin} = start_native_focus_editor()
+      offer = publish_colliding_focus_surfaces(ctx.editor, origin, focus_rail?: true)
+      write_native_focus_frame(manager, EditorCase.editor_state(ctx), {7, 41, 0})
+      send_port_data(manager, port, <<0x0A, 7::32, 41::32>>)
+      state = await_native_focus_ack(ctx, offer)
+      assert %{focused?: true} = Sidebar.active_in_editor(state)
+
+      native_focus_packet(manager, port, :rail, :enter, offer)
+      card_key(manager, port, 27, 1)
+      card_key(manager, port, ?q, 2)
+      state = await_card_key(ctx, 2)
+      assert state.workspace.editing.mode_state.pending == :macro_register
+      assert focus_frame(state, offer) == {2, {false, false}}
+      refute_received {:sidebar_action, _, _}
+
+      card_key(manager, port, 27, 3)
+      card_key(manager, port, ?r, 4)
+      state = await_card_key(ctx, 4)
+      assert state.workspace.editing.mode_state.pending == :replace
+      card_key(manager, port, ?X, 5)
+      state = await_card_key(ctx, 5)
+      assert Minga.Buffer.content(state.workspace.buffers.active) == "Xocument"
+      refute_received {:sidebar_action, _, _}
+
+      InvocationContext.with_publication(origin.source, origin, fn ->
+        assert :ok = Sidebar.focus(origin.source, "outline")
+      end)
+
+      EditorCase.wait_until(ctx, &(Offers.keyboard_witness(&1) != nil))
+      card_key(manager, port, ?r, 6)
+      await_card_key(ctx, 6)
+      assert_received {:sidebar_action, "refresh", %{control_value: "Rail"}}
+      refute_received {:sidebar_action, _, _}
+    end
+
+    @tag :native_focus_return
+    test "old rail Space cannot edit the CUA document before native Escape return" do
+      {manager, port, ctx, origin} = start_native_focus_editor(:cua)
+      offer = publish_colliding_focus_surfaces(ctx.editor, origin)
+      write_native_focus_frame(manager, EditorCase.editor_state(ctx), {7, 41, 0})
+      send_port_data(manager, port, <<0x0A, 7::32, 41::32>>)
+      state = await_native_focus_ack(ctx, offer)
+      buffer = state.workspace.buffers.active
+
+      native_focus_packet(manager, port, :rail, :enter, offer)
+      send_native_space(manager, port, [<<0>>])
+      input_barrier(manager, port, 1)
+      assert await_card_key(ctx, 1).interaction.native_space.phase == :pending
+      assert Minga.Buffer.content(buffer) == "document"
+
+      card_key(manager, port, 27, 2)
+      # No frame for the Escape result has reached GTK. Its old physical press,
+      # a duplicate enter, and the other surface's same-number leave cannot hand off.
+      send_native_space(manager, port, [<<2>>, <<3>>, <<1>>])
+      native_focus_packet(manager, port, :card, :leave, offer)
+      native_focus_packet(manager, port, :rail, :enter, offer)
+      send_native_space(manager, port, [<<0>>, <<1>>, <<0>>, <<2>>, <<3>>, <<5>>])
+      input_barrier(manager, port, 3)
+      state = await_card_key(ctx, 3)
+      assert focus_frame(state, offer) == {3, {false, false}}
+      assert ShortcutInput.help_context(state) == nil
+      assert Minga.Buffer.content(buffer) == "document"
+
+      # Even if the exact leave arrives before Ordered drains, a Begin
+      # admitted during the gap is not a document press.
+      wait = park_card_input(ctx.editor)
+      send_native_space(manager, port, [<<0>>, <<1>>])
+      await_parked_card_keys(ctx, wait, 2)
+      native_focus_packet(manager, port, :rail, :leave, offer)
+      EditorCase.wait_until(ctx, &(NativeFocus.space_owner(&1) != :blocked))
+      send(ctx.editor, {:ordered_input_timeout, wait})
+      input_barrier(manager, port, 4)
+      await_card_key(ctx, 4)
+      assert Minga.Buffer.content(buffer) == "document"
+
+      send_native_space(manager, port, [<<0>>, <<1>>])
+      input_barrier(manager, port, 5)
+      await_card_key(ctx, 5)
+      assert Minga.Buffer.content(buffer) == " document"
+
+      # Ordered can also see both presses before Escape has released focus.
+      # The admitted rail Begin must still be rejected when it drains after Escape.
+      native_focus_packet(manager, port, :rail, :enter, offer)
+      EditorCase.wait_until(ctx, &NativeFocus.focused?(&1, :rail, offer))
+      wait = park_card_input(ctx.editor)
+      card_key(manager, port, 27, 6)
+      send_native_space(manager, port, [<<0>>, <<1>>])
+      await_parked_card_keys(ctx, wait, 3)
+      send(ctx.editor, {:ordered_input_timeout, wait})
+      input_barrier(manager, port, 7)
+      state = await_card_key(ctx, 7)
+      assert focus_frame(state, offer) == {7, {false, false}}
+      assert Minga.Buffer.content(buffer) == " document"
+      refute_received {:sidebar_action, _, _}
+    end
+
+    @tag :native_focus_return
+    test "focused CUA Space repeats stay off the document while fresh rail and document input work" do
+      {manager, port, ctx, origin} = start_native_focus_editor(:cua)
+      offer = publish_colliding_focus_surfaces(ctx.editor, origin)
+      write_native_focus_frame(manager, EditorCase.editor_state(ctx), {7, 41, 0})
+      send_port_data(manager, port, <<0x0A, 7::32, 41::32>>)
+      state = await_native_focus_ack(ctx, offer)
+      buffer = state.workspace.buffers.active
+
+      native_focus_packet(manager, port, :rail, :enter, offer)
+      send_native_space(manager, port, [<<0>>, <<2>>])
+      input_barrier(manager, port, 1)
+      assert await_card_key(ctx, 1).interaction.native_space.phase == :repeating
+      assert Minga.Buffer.content(buffer) == "document"
+
+      send_native_space(manager, port, [<<3>>, <<5>>])
+      input_barrier(manager, port, 2)
+      await_card_key(ctx, 2)
+      assert Minga.Buffer.content(buffer) == "document"
+
+      card_key(manager, port, ?r, 3)
+      await_card_key(ctx, 3)
+      assert_receive {:sidebar_action, "refresh", %{control_value: "Rail"}}
+      refute_received {:sidebar_action, _, _}
+
+      send_native_space(manager, port, [<<0>>, <<2>>])
+      card_key(manager, port, 27, 4)
+      send_native_space(manager, port, [<<3>>, <<5>>])
+      input_barrier(manager, port, 5)
+      state = await_card_key(ctx, 5)
+      assert focus_frame(state, offer) == {5, {false, false}}
+      assert Minga.Buffer.content(buffer) == "document"
+
+      native_focus_packet(manager, port, :rail, :leave, offer)
+      send_native_space(manager, port, [<<0>>, <<2>>, <<3>>, <<5>>])
+      input_barrier(manager, port, 6)
+      await_card_key(ctx, 6)
+      assert Minga.Buffer.content(buffer) == "   document"
+      refute_received {:sidebar_action, _, _}
+    end
+
+    @tag :native_focus_return
+    test "raw Shift-Space cannot type in CUA behind a reported rail but types after leave" do
+      {manager, port, ctx, origin} = start_native_focus_editor(:cua)
+      offer = publish_colliding_focus_surfaces(ctx.editor, origin)
+      write_native_focus_frame(manager, EditorCase.editor_state(ctx), {7, 41, 0})
+      send_port_data(manager, port, <<0x0A, 7::32, 41::32>>)
+      state = await_native_focus_ack(ctx, offer)
+      buffer = state.workspace.buffers.active
+
+      native_focus_packet(manager, port, :rail, :enter, offer)
+      card_key(manager, port, ?\s, 1, 1)
+      await_card_key(ctx, 1)
+      assert Minga.Buffer.content(buffer) == "document"
+
+      card_key(manager, port, ?g, 2)
+      send_native_space(manager, port, [<<0>>, <<1>>])
+      assert_receive {:sidebar_action, "refresh", %{control_value: "Rail"}}
+      refute_received {:sidebar_action, _, _}
+
+      card_key(manager, port, 27, 3)
+      await_card_key(ctx, 3)
+      card_key(manager, port, ?\s, 4, 1)
+      await_card_key(ctx, 4)
+      assert Minga.Buffer.content(buffer) == "document"
+
+      wait = park_card_input(ctx.editor)
+      card_key(manager, port, ?\s, 5, 1)
+      await_parked_card_keys(ctx, wait, 1)
+      native_focus_packet(manager, port, :rail, :leave, offer)
+      EditorCase.wait_until(ctx, &(NativeFocus.space_owner(&1) != :blocked))
+      send(ctx.editor, {:ordered_input_timeout, wait})
+      await_card_key(ctx, 5)
+      assert Minga.Buffer.content(buffer) == "document"
+
+      card_key(manager, port, ?\s, 6, 1)
+      await_card_key(ctx, 6)
+      assert Minga.Buffer.content(buffer) == " document"
+      refute_received {:sidebar_action, _, _}
+    end
+
+    @tag :native_focus_return
+    test "Space cannot reach a programmatically covered rail's picker until native leave" do
+      {manager, port, ctx, origin} = start_native_focus_editor(:cua)
+      offer = publish_colliding_focus_surfaces(ctx.editor, origin)
+      write_native_focus_frame(manager, EditorCase.editor_state(ctx), {7, 41, 0})
+      send_port_data(manager, port, <<0x0A, 7::32, 41::32>>)
+      state = await_native_focus_ack(ctx, offer)
+      buffer = state.workspace.buffers.active
+
+      native_focus_packet(manager, port, :rail, :enter, offer)
+      send_native_space(manager, port, [<<0>>])
+      input_barrier(manager, port, 1)
+      assert await_card_key(ctx, 1).interaction.native_space.phase == :pending
+
+      state = Call.replace_state(ctx.editor, &MingaEditor.Commands.execute(&1, :find_file))
+      assert MingaEditor.FocusOwner.exclusive_modal(state) == :picker
+      query = EditorCase.picker_state(ctx).query
+
+      send_native_space(manager, port, [<<1>>, <<0>>, <<4, ?a::32, 0>>, <<0>>, <<2>>, <<3>>])
+      input_barrier(manager, port, 2)
+      state = await_card_key(ctx, 2)
+      refute NativeFocus.focused?(state, :rail, offer)
+      assert ShortcutInput.help_context(state) == nil
+      assert EditorCase.picker_state(ctx).query == query
+      assert Minga.Buffer.content(buffer) == "document"
+
+      native_focus_packet(manager, port, :rail, :leave, offer)
+      send_native_space(manager, port, [<<0>>, <<4, ?a::32, 0>>])
+      card_key(manager, port, ?\s, 3)
+      await_card_key(ctx, 3)
+      assert EditorCase.picker_state(ctx).query == query <> " a "
+      assert Minga.Buffer.content(buffer) == "document"
+      refute_received {:sidebar_action, _, _}
+    end
+
+    @tag :native_focus_return
+    test "parked Space cannot move to a replacement rail or a refocus of the same offer" do
+      {manager, port, ctx, origin} = start_native_focus_editor(:cua)
+      offer = publish_colliding_focus_surfaces(ctx.editor, origin)
+      write_native_focus_frame(manager, EditorCase.editor_state(ctx), {7, 41, 0})
+      send_port_data(manager, port, <<0x0A, 7::32, 41::32>>)
+      state = await_native_focus_ack(ctx, offer)
+      buffer = state.workspace.buffers.active
+
+      native_focus_packet(manager, port, :rail, :enter, offer)
+      card_key(manager, port, 27, 1)
+      await_card_key(ctx, 1)
+      wait = park_card_input(ctx.editor)
+      send_native_space(manager, port, [<<0>>, <<4, ?r::32, 0>>])
+      await_parked_card_keys(ctx, wait, 2)
+
+      publish_sidebar(origin, ["Different row"], "New rail", notify_on_close?: true)
+      state = Call.replace_state(ctx.editor, &View.capture/1)
+      replacement = state.extension_surfaces.sidebar_view.offer
+      refute replacement == offer
+      write_native_focus_frame(manager, state, {7, 42, 41})
+      native_focus_packet(manager, port, :rail, :enter, replacement)
+      native_focus_packet(manager, port, :rail, :leave, offer)
+      send_port_data(manager, port, <<0x0A, 7::32, 42::32>>)
+
+      EditorCase.wait_until(ctx, fn state ->
+        match?({:rail, ^replacement, _}, NativeFocus.occurrence(state))
+      end)
+
+      send(ctx.editor, {:ordered_input_timeout, wait})
+      input_barrier(manager, port, 2)
+      await_card_key(ctx, 2)
+      refute_received {:sidebar_action, _, _}
+      assert Minga.Buffer.content(buffer) == "document"
+
+      native_focus_packet(manager, port, :rail, :enter, replacement)
+      send_native_space(manager, port, [<<0>>, <<4, ?r::32, 0>>])
+      assert_receive {:sidebar_action, "refresh", %{control_value: "New rail"}}
+      refute_received {:sidebar_action, _, _}
+
+      input_barrier(manager, port, 3)
+      state = await_card_key(ctx, 3)
+      old_occurrence = NativeFocus.occurrence(state)
+      wait = park_card_input(ctx.editor)
+      send_native_space(manager, port, [<<0>>, <<4, ?r::32, 0>>])
+      await_parked_card_keys(ctx, wait, 2)
+      native_focus_packet(manager, port, :rail, :leave, replacement)
+      native_focus_packet(manager, port, :rail, :enter, replacement)
+
+      EditorCase.wait_until(ctx, fn state ->
+        current = NativeFocus.occurrence(state)
+        match?({:rail, ^replacement, _}, current) and current != old_occurrence
+      end)
+
+      send(ctx.editor, {:ordered_input_timeout, wait})
+      input_barrier(manager, port, 4)
+      await_card_key(ctx, 4)
+      refute_received {:sidebar_action, _, _}
+      assert Minga.Buffer.content(buffer) == "document"
+
+      card_key(manager, port, ?g, 5)
+      send_native_space(manager, port, [<<0>>, <<1>>])
+      assert_receive {:sidebar_action, "refresh", %{control_value: "New rail"}}
+      refute_received {:sidebar_action, _, _}
+    end
+
+    test "physical sidebar input uses the exact Manager ACK and cannot acquire it while queued" do
+      {manager, port} = start_connected(unique_name())
+      mark_ready(manager, manager, port)
+      keymap = start_supervised!({Active, name: nil})
+
+      generation =
+        start_supervised!(
+          {MingaEditor,
+           name: nil,
+           backend: :headless,
+           port_manager: manager,
+           keymap_server: keymap,
+           rendering: :disabled,
+           redirect_console: false}
+        )
+
+      assert {:ok, editor} = GenerationSupervisor.editor_owner(generation)
+      ctx = %{editor: editor}
+      state = EditorCase.editor_state(ctx)
+      origin = publication_origin(state.extension_surfaces.panel_publication)
+      mode = {{:sidebar, "outline"}, :normal}
+
+      assert {:ok, regular, focused} =
+               ExtensionShortcuts.compile([
+                 {mode, "r", :outline_refresh, "Refresh outline", [sidebar_action: "refresh"]}
+               ])
+
+      assert :ok = Active.register_extension_bindings(keymap, origin.source, regular, focused)
+      publish_sidebar(origin, ["A"], "A")
+
+      assert :ok =
+               InvocationContext.with_publication(origin.source, origin, fn ->
+                 Sidebar.focus(origin.source, "outline")
+               end)
+
+      current = Call.replace_state(editor, &View.capture/1)
+      first_offer = write_sidebar_frame(manager, current, {7, 41, 0})
+      send_port_data(manager, port, <<0x0A, 7::32, 41::32>>)
+      EditorCase.wait_until(ctx, &(Offers.keyboard_witness(&1) != nil))
+
+      send_port_data(manager, port, <<0x01, ?r::32, 0::8, 1::32>>)
+      assert_receive {:sidebar_action, "refresh", %{sidebar_id: "outline", control_value: "A"}}
+
+      publish_sidebar(origin, ["B"], "B")
+      staged = Call.replace_state(editor, &View.capture/1)
+      replacement_offer = write_sidebar_frame(manager, staged, {7, 42, 41})
+      refute replacement_offer == first_offer
+
+      for {ack, seq} <- [{nil, 2}, {{8, 42}, 3}, {{7, 43}, 4}] do
+        case ack do
+          {generation, sequence} ->
+            send_port_data(manager, port, <<0x0A, generation::32, sequence::32>>)
+
+          nil ->
+            :ok
+        end
+
+        send_port_data(manager, port, <<0x01, ?r::32, 0::8, seq::32>>)
+        state = EditorCase.wait_until(ctx, &(&1.frontend.last_input_seq == seq))
+        assert %{offer: ^first_offer} = state.extension_surfaces.displayed_sidebar_offer
+        refute_received {:sidebar_action, _, _}
+      end
+
+      wait = {:navigation, make_ref()}
+
+      Call.replace_state(editor, fn state ->
+        Ordered.admit(state, {:input_barrier, 0}, fn _, ordered ->
+          Ordered.await(ordered, wait, 30_000, fn editor, _reason -> editor end)
+        end)
+      end)
+
+      send_port_data(manager, port, <<0x01, ?r::32, 0::8, 5::32>>)
+
+      EditorCase.wait_until(ctx, fn state ->
+        Ordered.waiting_for(state) == wait and
+          :queue.len(state.interaction.ordered_input.queue) == 1
+      end)
+
+      send_port_data(manager, port, <<0x0A, 7::32, 42::32>>)
+
+      EditorCase.wait_until(ctx, fn state ->
+        match?(%{offer: ^replacement_offer}, state.extension_surfaces.displayed_sidebar_offer)
+      end)
+
+      send(editor, {:ordered_input_timeout, wait})
+      EditorCase.wait_until(ctx, &(&1.frontend.last_input_seq == 5 and Ordered.idle?(&1)))
+      refute_received {:sidebar_action, _, _}
+
+      send_port_data(manager, port, <<0x01, ?r::32, 0::8, 6::32>>)
+      assert_receive {:sidebar_action, "refresh", %{sidebar_id: "outline", control_value: "B"}}
+      EditorCase.wait_until(ctx, &(&1.frontend.last_input_seq == 6))
+      refute_received {:sidebar_action, _, _}
+    end
+
+    test "card focus observed through Manager retires the previous card before its replacement ACK" do
+      {manager, port} = start_connected(unique_name())
+      mark_ready(manager, manager, port)
+      keymap = start_supervised!({Active, name: nil})
+      buffer = start_supervised!({Minga.Buffer.Process, content: "document"})
+      advice_table = unique_name()
+      start_supervised!({Advice, name: advice_table})
+      observer = self()
+
+      assert :ok =
+               Advice.register(advice_table, :before, :save, fn state ->
+                 send(observer, :saved_from_global_key)
+                 state
+               end)
+
+      generation =
+        start_supervised!(
+          {MingaEditor,
+           name: nil,
+           backend: :headless,
+           port_manager: manager,
+           keymap_server: keymap,
+           advice_table: advice_table,
+           buffer: buffer,
+           editing_model: :vim,
+           rendering: :disabled,
+           redirect_console: false}
+        )
+
+      assert {:ok, editor} = GenerationSupervisor.editor_owner(generation)
+      ctx = %{editor: editor}
+
+      origin =
+        publication_origin(EditorCase.editor_state(ctx).extension_surfaces.panel_publication)
+
+      declarations =
+        for {family, command} <- [panel: :ordinary_refresh, semantic_panel: :semantic_refresh],
+            key <- ["r", "g r"] do
+          {{{family, "status"}, :normal}, key, command, "Refresh card", [panel_action: "refresh"]}
+        end
+
+      assert {:ok, ordinary, focused} = ExtensionShortcuts.compile(declarations)
+      assert :ok = Active.register_extension_bindings(keymap, origin.source, ordinary, focused)
+      publish_card_pair(origin)
+
+      offers = write_card_frame(manager, editor, {7, 51, 0})
+      send_port_data(manager, port, <<0x0A, 7::32, 51::32>>)
+      await_card_ack(ctx, offers["A"])
+
+      card_focus_packet(manager, port, "enter", offers["A"])
+      card_key(manager, port, ?r, 1)
+      assert_receive {:card_action, "refresh", "A"}
+
+      wait = park_card_input(editor)
+      card_key(manager, port, ?r, 2)
+      await_parked_card_keys(ctx, wait, 1)
+
+      publish_semantic_card(origin, "B2")
+      updated = write_card_frame(manager, editor, {7, 52, 51})
+      assert updated["A"] == offers["A"]
+      refute updated["B2"] == offers["B1"]
+      card_focus_packet(manager, port, "enter", updated["B2"])
+      card_key(manager, port, ?r, 3)
+      await_parked_card_keys(ctx, wait, 2)
+
+      send(editor, {:ordered_input_timeout, wait})
+      await_card_key(ctx, 3)
+      # A remains live, and B2 did not receive its ACK. Neither may act.
+      refute_received {:card_action, _, _}
+
+      publish_semantic_card(origin, "B3")
+      projected = Call.replace_state(editor, &PanelOffers.capture/1) |> project_card_frame()
+      refute Map.has_key?(projected, "B2")
+      refute projected["B3"] == updated["B2"]
+
+      # B3 has neither entered the Port nor received an ACK. The exact entered
+      # B2 offer still reserves r even though latest projection no longer contains it.
+      for {{generation, sequence}, input} <- [{{8, 52}, 4}, {{7, 53}, 5}] do
+        send_port_data(manager, port, <<0x0A, generation::32, sequence::32>>)
+        card_key(manager, port, ?r, input)
+        state = await_card_key(ctx, input)
+        assert Map.has_key?(state.extension_surfaces.displayed_panel_offers, offers["B1"])
+        refute state.workspace.editing.mode_state.pending == :replace
+        refute_received {:card_action, _, _}
+      end
+
+      card_key(manager, port, ?s, 6, MingaEditor.Input.mod_ctrl())
+      state = await_card_key(ctx, 6)
+      assert_received :saved_from_global_key
+      assert ShortcutInput.help_context(state) == nil
+
+      wait = park_card_input(editor)
+      card_key(manager, port, ?r, 7)
+      await_parked_card_keys(ctx, wait, 1)
+      send_port_data(manager, port, <<0x0A, 7::32, 52::32>>)
+      await_card_ack(ctx, updated["B2"])
+      send(editor, {:ordered_input_timeout, wait})
+      state = await_card_key(ctx, 7)
+      refute state.workspace.editing.mode_state.pending == :replace
+      refute_received {:card_action, _, _}
+
+      # The exact B2 ACK establishes what displayed, not a lease on obsolete B2.
+      card_key(manager, port, ?r, 8)
+      state = await_card_key(ctx, 8)
+      refute state.workspace.editing.mode_state.pending == :replace
+      assert ShortcutInput.help_context(state) == nil
+      refute_received {:card_action, _, _}
+
+      card_key(manager, port, ?s, 9, MingaEditor.Input.mod_ctrl())
+      await_card_key(ctx, 9)
+      assert_received :saved_from_global_key
+
+      # Native focus stays within the semantic card; its newly committed offer
+      # still needs an enter and the exact ACK before fresh shortcuts can run.
+      renewed = write_card_frame(manager, editor, {7, 53, 52})
+      card_focus_packet(manager, port, "enter", renewed["B3"])
+      card_focus_packet(manager, port, "leave", updated["B2"])
+      card_key(manager, port, ?r, 10)
+      state = await_card_key(ctx, 10)
+      refute state.workspace.editing.mode_state.pending == :replace
+      refute_received {:card_action, _, _}
+
+      send_port_data(manager, port, <<0x0A, 7::32, 53::32>>)
+      await_card_ack(ctx, renewed["B3"])
+      card_key(manager, port, ?r, 11)
+      await_card_key(ctx, 11)
+      assert_received {:card_action, "refresh", "B3"}
+      refute_received {:card_action, _, _}
+
+      card_key(manager, port, ?g, 12)
+      await_card_key(ctx, 12)
+      publish_semantic_card(origin, "B4")
+      rejected = write_card_frame(manager, editor, {7, 54, 53})
+      card_focus_packet(manager, port, "enter", rejected["B4"])
+      card_key(manager, port, ?r, 13)
+      await_card_key(ctx, 13)
+      refute_received {:card_action, _, _}
+
+      # A rejection for a different flight cannot retire B4's classification.
+      send_port_data(manager, port, <<0x0B, 8::32, 54::32, 53::32, 15, 4>>)
+      card_key(manager, port, ?r, 14)
+      state = await_card_key(ctx, 14)
+      refute state.workspace.editing.mode_state.pending == :replace
+      refute_received {:card_action, _, _}
+
+      # Exact rejection retires the pending scope. A late ACK from that flight
+      # cannot install a displayed binding, even if the same offer is projected.
+      send_port_data(manager, port, <<0x0B, 7::32, 54::32, 53::32, 15, 4>>)
+      send_port_data(manager, port, <<0x0A, 7::32, 54::32>>)
+      card_key(manager, port, ?r, 15)
+      state = await_card_key(ctx, 15)
+      assert state.workspace.editing.mode_state.pending == :replace
+      refute Map.has_key?(state.extension_surfaces.displayed_panel_offers, rejected["B4"])
+      refute_received {:card_action, _, _}
+
+      card_key(manager, port, 27, 16)
+      await_card_key(ctx, 16)
+      card_focus_packet(manager, port, "leave", rejected["B4"])
+      admitted = write_card_frame(manager, editor, {8, 55, 0})
+      card_focus_packet(manager, port, "enter", admitted["B4"])
+      send_port_data(manager, port, <<0x0A, 8::32, 55::32>>)
+      await_card_ack(ctx, admitted["B4"])
+      card_key(manager, port, ?r, 17)
+      await_card_key(ctx, 17)
+      assert_received {:card_action, "refresh", "B4"}
+      refute_received {:card_action, _, _}
+    end
+
     test "a wrong frame result cannot replace the acknowledged provider in either switch direction" do
       {pid, port, state, origin} = sidebar_connection()
 
@@ -2726,28 +3625,331 @@ defmodule MingaEditor.Frontend.ManagerTest do
     assert_receive {:minga_input, {:ready, _, _, _, :new_connection}}
 
     {:ok, host} = Publication.host(start_supervised!({Publication, name: nil}))
+    {pid, port, TestHelpers.base_state(panel_publication: host), publication_origin(host)}
+  end
+
+  defp publication_origin(host) do
     admission = start_supervised!({CodeLease, name: nil})
     source = {:extension, :native_sidebar_admission_test}
     {:ok, origin} = CodeLease.prepare_publication(source, [__MODULE__], host, server: admission)
     :ok = CodeLease.activate_source(source, [__MODULE__], server: admission)
-
-    {pid, port, TestHelpers.base_state(panel_publication: host), origin}
+    origin
   end
 
-  defp publish_sidebar(origin, rows) do
+  @spec observe_card_action(MingaEditor.State.t(), String.t(), map(), pid()) ::
+          MingaEditor.State.t()
+  def observe_card_action(state, action, %{payload: %{marker: marker}}, observer) do
+    send(observer, {:card_action, action, marker})
+    state
+  end
+
+  defp publish_card_pair(origin) do
+    {:extension, name} = origin.source
+    observer = self()
+
+    InvocationContext.with_publication(origin.source, origin, fn ->
+      assert :ok =
+               Panel.set(name, "status", %{
+                 title: "A",
+                 position: :bottom,
+                 action_handler: {__MODULE__, :observe_card_action, [observer]},
+                 actions: [card_action("A")]
+               })
+
+      assert :ok =
+               SemanticUI.register(origin.source, %{
+                 id: "status",
+                 surface: :panel,
+                 payload: semantic_card("B1"),
+                 action_handler: {__MODULE__, :observe_card_action, [observer]},
+                 actions: [card_action("B1")]
+               })
+    end)
+  end
+
+  defp publish_semantic_card(origin, marker) do
+    InvocationContext.with_publication(origin.source, origin, fn ->
+      assert :ok =
+               SemanticUI.publish(origin.source, {:panel, "status"}, semantic_card(marker), [
+                 card_action(marker)
+               ])
+    end)
+  end
+
+  defp semantic_card(marker) do
+    %PanelModel{
+      extension: "Focus test",
+      panel_id: "status",
+      title: marker,
+      position: :right,
+      visible?: true,
+      size: {:percent, 24},
+      content: [%Text{text: marker}]
+    }
+  end
+
+  defp card_action(marker),
+    do: %{id: "refresh", label: "Refresh", payload: %{marker: marker}}
+
+  defp write_card_frame(manager, editor, {generation, sequence, base}) do
+    state = Call.replace_state(editor, &PanelOffers.capture/1)
+
+    cards = projected_card_models(state)
+
+    {encoded, _cache} = PopoverCardEncoder.encode(cards, %Caches{})
+
+    packets = [
+      Protocol.encode_begin_frame(sequence, base, generation)
+      | :lists.append([encoded, [Protocol.encode_commit_frame(sequence)]])
+    ]
+
+    assert :accepted =
+             Manager.send_render_commands(
+               manager,
+               packets,
+               PanelOffers.frame_binding(state),
+               no_snapshot_drawer(base)
+             )
+
+    Map.new(cards, &{&1.title, &1.offer})
+  end
+
+  defp project_card_frame(state),
+    do: state |> projected_card_models() |> Map.new(&{&1.title, &1.offer})
+
+  defp projected_card_models(state) do
+    state
+    |> Context.from_editor_state()
+    |> PopoverCardBuilder.build()
+    |> Enum.filter(&(&1.surface_id == :extension_panel))
+  end
+
+  defp start_native_focus_editor(editing_model \\ :vim) do
+    observer = self()
+
+    commander = fn _port, batch, [:nosuspend] ->
+      if match?(<<0x10, _::binary>>, batch), do: send(observer, {:native_focus_frame, batch})
+      true
+    end
+
+    {manager, port} = start_connected(unique_name(), port_commander: commander)
+    mark_ready(manager, manager, port)
+    keymap = start_supervised!({Active, name: nil})
+    buffer = start_supervised!({Minga.Buffer.Process, content: "document"})
+
+    generation =
+      start_supervised!(
+        {MingaEditor,
+         name: nil,
+         backend: :headless,
+         port_manager: manager,
+         keymap_server: keymap,
+         buffer: buffer,
+         editing_model: editing_model,
+         rendering: :disabled,
+         redirect_console: false}
+      )
+
+    assert {:ok, editor} = GenerationSupervisor.editor_owner(generation)
+    ctx = %{editor: editor}
+    origin = publication_origin(EditorCase.editor_state(ctx).extension_surfaces.panel_publication)
+
+    assert {:ok, regular, focused} =
+             ExtensionShortcuts.compile([
+               {{{:panel, "status"}, :normal}, "r", :ordinary_refresh, "Refresh card",
+                [panel_action: "refresh"]},
+               {{{:semantic_panel, "status"}, :normal}, "r", :semantic_refresh,
+                "Refresh semantic card", [panel_action: "refresh"]},
+               {{{:sidebar, "outline"}, :normal}, "r", :rail_refresh, "Refresh rail",
+                [sidebar_action: "refresh"]},
+               {{{:sidebar, "outline"}, :normal}, "q", :rail_close, "Close rail",
+                [sidebar_action: "close"]},
+               {{{:sidebar, "outline"}, :normal}, "g SPC", :rail_refresh, "Refresh rail",
+                [sidebar_action: "refresh"]}
+             ])
+
+    assert :ok = Active.register_extension_bindings(keymap, origin.source, regular, focused)
+    {manager, port, ctx, origin}
+  end
+
+  defp publish_colliding_focus_surfaces(editor, origin, opts \\ []) do
+    publish_card_pair(origin)
+    publish_sidebar(origin, ["Row"], "Rail", notify_on_close?: true)
+
+    if Keyword.get(opts, :focus_rail?) do
+      InvocationContext.with_publication(origin.source, origin, fn ->
+        assert :ok = Sidebar.focus(origin.source, "outline")
+      end)
+    end
+
+    state =
+      Call.replace_state(editor, fn state ->
+        state |> PanelOffers.capture() |> View.capture()
+      end)
+
+    offer = Enum.find(projected_card_models(state), &(&1.title == "A")).offer
+
+    Call.replace_state(editor, fn state ->
+      view = state.extension_surfaces.sidebar_view
+      target = %{view.offered | offer: offer}
+      MingaEditor.State.install_sidebar_view(state, %{view | offer: offer, offered: target})
+    end)
+
+    offer
+  end
+
+  defp write_native_focus_frame(manager, state, {generation, sequence, base}) do
+    ctx = Context.from_editor_state(state)
+    cards = PopoverCardBuilder.build(ctx)
+    lists = StructuredListBuilder.build_extension_sidebars(ctx)
+    {cards, _} = PopoverCardEncoder.encode(cards, %Caches{})
+    {lists, _} = StructuredListEncoder.encode(lists, %Caches{})
+
+    packets = [
+      Protocol.encode_begin_frame(sequence, base, generation)
+      | :lists.append([
+          cards,
+          lists,
+          [Protocol.encode_commit_frame(sequence, ctx.intent.frame.last_input_seq)]
+        ])
+    ]
+
+    assert :accepted =
+             Manager.send_render_commands(
+               manager,
+               packets,
+               ctx.intent.frame.extension_panel_binding,
+               no_snapshot_drawer(base)
+             )
+  end
+
+  # A keyframe clears resident drawers. A delta that omits surface 8 leaves them alone.
+  defp no_snapshot_drawer(0), do: :unowned
+  defp no_snapshot_drawer(_base), do: :unchanged
+
+  defp await_native_focus_ack(ctx, offer) do
+    EditorCase.wait_until(ctx, fn state ->
+      Map.has_key?(state.extension_surfaces.displayed_panel_offers, offer) and
+        match?(
+          %{provider: :extension, offer: ^offer},
+          state.extension_surfaces.displayed_sidebar_offer
+        )
+    end)
+  end
+
+  defp focus_frame(state, offer) do
+    ctx = Context.from_editor_state(state)
+
+    card =
+      Enum.find(
+        PopoverCardBuilder.build(ctx),
+        &(&1.offer == offer and &1.surface_id == :extension_panel)
+      )
+
+    [rail] = StructuredListBuilder.build_extension_sidebars(ctx)
+    assert rail.offer == offer
+    {ctx.intent.frame.last_input_seq, {card.focused?, rail.focused?}}
+  end
+
+  defp emit_focus_result(state, frame_seq, input_seq) do
+    ctx = %{Context.from_editor_state(state) | frame_seq: frame_seq}
+    frame = ComposedFrame.new([], Cursor.new(0, 0, :block))
+
+    assert {_caches, _font, :accepted} =
+             Emit.emit(frame, ctx, nil, %RenderCaches{recovery_generation: 7}, 0)
+
+    assert_receive {:native_focus_frame, <<0x10, ^frame_seq::32, _::binary>> = packet}
+
+    assert binary_part(packet, byte_size(packet) - 9, 9) ==
+             Protocol.encode_commit_frame(frame_seq, input_seq)
+  end
+
+  defp assert_native_refresh(surface) do
+    case surface do
+      :card -> assert_received {:card_action, "refresh", "A"}
+      :rail -> assert_received {:sidebar_action, "refresh", %{control_value: "Rail"}}
+    end
+
+    refute_received {:card_action, _, _}
+    refute_received {:sidebar_action, _, _}
+  end
+
+  defp native_focus_packet(manager, port, surface, edge, offer) do
+    verb = if surface == :rail, do: "rail_" <> Atom.to_string(edge), else: Atom.to_string(edge)
+
+    send_port_data(
+      manager,
+      port,
+      <<0x07, 0x89, 199, offer::64, byte_size(verb), verb::binary, 0::64>>
+    )
+  end
+
+  defp input_barrier(manager, port, seq),
+    do: send_port_data(manager, port, <<Minga.Protocol.Opcodes.input_barrier(), seq::32>>)
+
+  defp send_native_space(manager, port, phases),
+    do: Enum.each(phases, &native_rail_space(manager, port, &1))
+
+  defp native_rail_space(manager, port, phase),
+    do:
+      send_port_data(
+        manager,
+        port,
+        <<0x07, Minga.Protocol.Opcodes.gui_action_space_leader_gesture(), phase::binary>>
+      )
+
+  defp card_focus_packet(manager, port, verb, offer),
+    do: send_port_data(manager, port, <<0x07, 0x89, 199, offer::64, 5, verb::binary, 0::64>>)
+
+  defp card_key(manager, port, key, sequence, mods \\ 0),
+    do: send_port_data(manager, port, <<0x01, key::32, mods::8, sequence::32>>)
+
+  defp await_card_ack(ctx, offer) do
+    EditorCase.wait_until(ctx, &Map.has_key?(&1.extension_surfaces.displayed_panel_offers, offer))
+  end
+
+  defp await_card_key(ctx, input) do
+    EditorCase.wait_until(ctx, &(&1.frontend.last_input_seq == input and Ordered.idle?(&1)))
+  end
+
+  defp park_card_input(editor) do
+    wait = {:navigation, make_ref()}
+    abandon = fn editor, _reason -> editor end
+
+    Call.replace_state(editor, fn state ->
+      Ordered.admit(state, {:input_barrier, 0}, fn _, ordered ->
+        Ordered.await(ordered, wait, 30_000, abandon)
+      end)
+    end)
+
+    wait
+  end
+
+  defp await_parked_card_keys(ctx, wait, count) do
+    EditorCase.wait_until(ctx, fn state ->
+      Ordered.waiting_for(state) == wait and
+        :queue.len(state.interaction.ordered_input.queue) == count
+    end)
+  end
+
+  defp publish_sidebar(origin, rows, refresh \\ nil, opts \\ []) do
     actions = [
       %{kind: :row_action, action_id: "disabled", label: "Disabled", disabled?: true},
       %{kind: :row_action, action_id: "close", label: "Close row"},
       %{kind: :footer, action_id: "header_only", label: "Wrong placement"}
     ]
 
-    snapshot = %{
-      rows: Enum.map(rows, &%{id: &1, text: &1, actions: actions}),
-      controls: [
-        %{kind: :filter, action_id: "set_query", label: "Filter", active?: true},
-        %{kind: :row_action, action_id: "row_only", label: "Wrong placement"}
-      ]
-    }
+    controls = [
+      %{kind: :filter, action_id: "set_query", label: "Filter", active?: true},
+      %{kind: :row_action, action_id: "row_only", label: "Wrong placement"}
+    ]
+
+    controls =
+      if refresh,
+        do: [%{action_id: "refresh", label: "Refresh", value: refresh} | controls],
+        else: controls
+
+    snapshot = %{rows: Enum.map(rows, &%{id: &1, text: &1, actions: actions}), controls: controls}
 
     assert :ok =
              InvocationContext.with_publication(origin.source, origin, fn ->
@@ -2757,6 +3959,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
                      id: "outline",
                      display_name: "Outline",
                      visible?: true,
+                     notify_on_close?: Keyword.get(opts, :notify_on_close?, false),
                      action_handler: {__MODULE__, :observe_sidebar_action, [self()]},
                      snapshot: snapshot
                    })
@@ -2790,7 +3993,9 @@ defmodule MingaEditor.Frontend.ManagerTest do
       Protocol.encode_commit_frame(sequence)
     ]
 
-    assert :accepted = Manager.send_render_commands(pid, packets, binding)
+    assert :accepted =
+             Manager.send_render_commands(pid, packets, binding, no_snapshot_drawer(base))
+
     model.offer
   end
 

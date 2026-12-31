@@ -43,6 +43,7 @@ defmodule MingaEditor.State.Interaction do
           clipboard_paste: MingaEditor.Input.ClipboardPaste.t() | nil,
           parser_query: MingaEditor.Input.ParserQuery.t() | nil,
           ordered_input: Ordered.t(),
+          extension_shortcut_prefix: MingaEditor.Input.ExtensionShortcuts.prefix() | nil,
           native_space: MingaEditor.Input.CUA.SpaceLeader.held() | nil,
           generation: non_neg_integer(),
           keystroke_history: KeystrokeHistory.t(),
@@ -78,6 +79,7 @@ defmodule MingaEditor.State.Interaction do
             clipboard_paste: nil,
             parser_query: nil,
             ordered_input: Ordered.new(),
+            extension_shortcut_prefix: nil,
             native_space: nil,
             generation: 0,
             keystroke_history: KeystrokeHistory.new(),
@@ -91,6 +93,12 @@ defmodule MingaEditor.State.Interaction do
             quickfix: %Quickfix{},
             command_findings: nil,
             pending_onboarding_finish: nil
+
+  @doc "Records the first key and focus witness of a pending extension shortcut sequence."
+  @spec put_extension_shortcut_prefix(t(), MingaEditor.Input.ExtensionShortcuts.prefix() | nil) ::
+          t()
+  def put_extension_shortcut_prefix(%__MODULE__{} = interaction, prefix),
+    do: %{interaction | extension_shortcut_prefix: prefix}
 
   @doc "Creates interaction state from startup configuration."
   @spec new(keyword()) :: t()

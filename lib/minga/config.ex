@@ -405,7 +405,7 @@ defmodule Minga.Config do
       bind {:agent, :normal}, "y", :my_agent_copy, "Custom copy"
   """
   @doc minga_help: :config, minga_search: ["assign a key to a command", "set a keyboard shortcut"]
-  @spec bind(atom() | {atom(), atom()}, String.t(), atom(), String.t()) :: :ok
+  @spec bind(Minga.Keymap.Active.binding_mode(), String.t(), atom(), String.t()) :: :ok
   def bind(mode, key_str, command_name, description)
       when is_binary(key_str) and is_atom(command_name) and is_binary(description) do
     # If we're inside a `keymap :filetype do ... end` block, automatically

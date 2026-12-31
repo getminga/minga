@@ -692,7 +692,7 @@ defmodule MingaEditor do
   @spec handle_call(term(), GenServer.from(), state()) :: {:reply, term(), state()}
   def handle_call({:sidebar_focused?, key}, _from, state) do
     state = MingaEditor.Extension.Sidebar.View.capture(state)
-    {:reply, state.extension_surfaces.sidebar_view.selected == key, state}
+    {:reply, MingaEditor.Extension.NativeFocus.selected_rail_key(state) == key, state}
   end
 
   def handle_call(
@@ -1481,6 +1481,13 @@ defmodule MingaEditor do
     {:noreply, admit_sidebar_input(state, event, {:payload, offer, id, row, aux, payload})}
   end
 
+  # Focus is an observation at ingress, not an effect in the durable input queue.
+  def handle_info({:minga_input, {:extension_focus_enter, surface, offer, pending}}, state),
+    do: {:noreply, observe_native_extension_focus(state, surface, :enter, offer, pending)}
+
+  def handle_info({:minga_input, {:gui_action, {:extension_focus, surface, edge, offer}}}, state),
+    do: {:noreply, observe_native_extension_focus(state, surface, edge, offer, nil)}
+
   def handle_info(
         {:minga_input, {:gui_action, {:surface_action, 131, offer, id, row}} = event},
         %{interaction: %{ordered_input: %{dispatching?: false}}} = state
@@ -1544,9 +1551,13 @@ defmodule MingaEditor do
     state = Input.CUA.SpaceLeader.clear_held_space(state)
 
     state =
-      if origin == :new_connection,
-        do: MingaEditor.Extension.PanelOffers.frame_applied(state, nil),
-        else: state
+      if origin == :new_connection do
+        state
+        |> MingaEditor.Extension.NativeFocus.reset()
+        |> MingaEditor.Extension.PanelOffers.frame_applied(nil)
+      else
+        MingaEditor.Extension.NativeFocus.retire_in_flight(state, :reset)
+      end
 
     # Query capabilities from the frontend (may have been sent in extended ready).
     caps =
@@ -1647,45 +1658,17 @@ defmodule MingaEditor do
   # Key presses dispatch through the active shell's overlay handlers, then
   # surface handlers, via Input.Router. The router runs centralized post-key
   # housekeeping (highlight sync, reparse, completion, render) exactly once.
-  def handle_info({:minga_input, {:key_press, codepoint, modifiers, seq, offer}}, state) do
-    next =
-      MingaEditor.Agent.PromptInput.with_offer(state, offer, fn scoped ->
-        {:noreply, updated} =
-          handle_info({:minga_input, {:key_press, codepoint, modifiers, seq}}, scoped)
+  def handle_info({:minga_input, {:admitted_extension_key, key, shortcut}}, state),
+    do: {:noreply, dispatch_physical_key(state, key, shortcut)}
 
-        updated
-      end)
-
-    {:noreply, next}
-  end
-
-  def handle_info({:minga_input, {:key_press, codepoint, modifiers, seq}}, state) do
-    {:noreply, dispatch_raw_key(state, codepoint, modifiers, seq, :legacy)}
-  end
-
-  def handle_info({:minga_input, {:key_press, codepoint, modifiers, seq, nil, witness}}, state) do
-    {:noreply, dispatch_raw_key(state, codepoint, modifiers, seq, witness)}
-  end
-
-  def handle_info({:minga_input, {:key_press, codepoint, modifiers, seq, offer, witness}}, state) do
-    next =
-      MingaEditor.Agent.PromptInput.with_offer(state, offer, fn scoped ->
-        dispatch_raw_key(scoped, codepoint, modifiers, seq, witness)
-      end)
-
-    {:noreply, next}
-  end
+  def handle_info({:minga_input, key}, state) when elem(key, 0) == :key_press,
+    do: {:noreply, dispatch_physical_key(state, key, nil)}
 
   # An input barrier (#4656) arrives after every event the frontend sent before it. Correlating its sequence and
   # rendering commits a frame that echoes it, which tells the frontend that its earlier input is drained.
   def handle_info({:minga_input, {:input_barrier, seq}}, state) do
     state = %{state | frontend: MingaEditor.State.Frontend.correlate_input(state.frontend, seq)}
     {:noreply, Renderer.render_or_async(state)}
-  end
-
-  # Legacy 3-tuple key_press (frontends that predate the correlation sequence).
-  def handle_info({:minga_input, {:key_press, codepoint, modifiers}}, state) do
-    handle_info({:minga_input, {:key_press, codepoint, modifiers, 0}}, state)
   end
 
   # ── Payload-bearing paste event (terminal bracketed paste and IME) ──
@@ -1814,35 +1797,23 @@ defmodule MingaEditor do
     {:noreply, Renderer.render_or_async(new_state)}
   end
 
-  def handle_info({:extension_panel_frame_applied, binding}, state),
-    do: {:noreply, MingaEditor.Extension.PanelOffers.frame_applied(state, binding)}
+  def handle_info({:extension_panel_frame_applied, binding}, state) do
+    next =
+      state
+      |> MingaEditor.Extension.PanelOffers.frame_applied(binding)
+      |> MingaEditor.Extension.NativeFocus.retire_removed_rail()
 
-  def handle_info(
-        {:minga_input, {kind, _, _} = status},
-        %{render: %{renderer: renderer}} = state
-      )
-      when kind == :frame_applied and is_pid(renderer) do
-    MingaEditor.Renderer.Server.frame_status(renderer, status)
-    {:noreply, state}
+    {:noreply, next}
   end
 
-  def handle_info(
-        {:minga_input, {:frame_rejected, _, _, _, _, _} = status},
-        %{render: %{renderer: renderer}} = state
-      )
-      when is_pid(renderer) do
-    MingaEditor.Renderer.Server.frame_status(renderer, status)
-    {:noreply, state}
-  end
+  def handle_info({:minga_input, {:frame_applied, generation, seq} = status}, state),
+    do: {:noreply, settle_display_status(state, status, {generation, seq})}
 
-  def handle_info(
-        {:minga_input, {:window_ref_miss, _, _, _, _} = status},
-        %{render: %{renderer: renderer}} = state
-      )
-      when is_pid(renderer) do
-    MingaEditor.Renderer.Server.frame_status(renderer, status)
-    {:noreply, state}
-  end
+  def handle_info({:minga_input, {:frame_rejected, generation, seq, _, _, _} = status}, state),
+    do: {:noreply, settle_display_status(state, status, {generation, seq})}
+
+  def handle_info({:minga_input, {:window_ref_miss, generation, seq, _, _} = status}, state),
+    do: {:noreply, settle_display_status(state, status, {generation, seq})}
 
   def handle_info(
         {:minga_input, {:frame_port_admitted, generation, seq}},
@@ -2924,6 +2895,88 @@ defmodule MingaEditor do
       else: state
   end
 
+  @spec observe_native_extension_focus(
+          state(),
+          MingaEditor.Extension.NativeFocus.surface(),
+          :enter | :leave,
+          pos_integer(),
+          MingaEditor.Extension.NativeFocus.in_flight() | nil
+        ) :: state()
+  defp observe_native_extension_focus(state, surface, edge, offer, pending) do
+    case MingaEditor.Extension.NativeFocus.observe(state, surface, edge, offer, pending) do
+      ^state -> state
+      next -> schedule_render(next, 0)
+    end
+  end
+
+  @spec settle_display_status(state(), term(), {non_neg_integer(), non_neg_integer()}) :: state()
+  defp settle_display_status(%{render: %{renderer: renderer}} = state, status, frame_id) do
+    if is_pid(renderer), do: MingaEditor.Renderer.Server.frame_status(renderer, status)
+    MingaEditor.Extension.NativeFocus.retire_in_flight(state, frame_id)
+  end
+
+  @spec dispatch_physical_key(state(), tuple(), Input.Router.key_capture()) :: state()
+  defp dispatch_physical_key(
+         state,
+         {:key_press, codepoint, modifiers, seq, nil, drawer},
+         shortcut
+       ),
+       do: dispatch_physical_key(state, codepoint, modifiers, seq, shortcut, drawer)
+
+  defp dispatch_physical_key(
+         state,
+         {:key_press, codepoint, modifiers, seq, offer, drawer},
+         shortcut
+       ) do
+    MingaEditor.Agent.PromptInput.with_offer(state, offer, fn scoped ->
+      dispatch_physical_key(scoped, codepoint, modifiers, seq, shortcut, drawer)
+    end)
+  end
+
+  defp dispatch_physical_key(state, {:key_press, codepoint, modifiers, seq, offer}, shortcut),
+    do:
+      dispatch_physical_key(
+        state,
+        {:key_press, codepoint, modifiers, seq, offer, :legacy},
+        shortcut
+      )
+
+  defp dispatch_physical_key(state, {:key_press, codepoint, modifiers}, shortcut),
+    do: dispatch_physical_key(state, codepoint, modifiers, 0, shortcut, :legacy)
+
+  defp dispatch_physical_key(state, {:key_press, codepoint, modifiers, seq}, shortcut),
+    do: dispatch_physical_key(state, codepoint, modifiers, seq, shortcut, :legacy)
+
+  @spec dispatch_physical_key(
+          state(),
+          non_neg_integer(),
+          non_neg_integer(),
+          non_neg_integer(),
+          Input.Router.key_capture(),
+          Input.SnapshotDrawer.KeyBinding.displayed()
+        ) :: state()
+  defp dispatch_physical_key(state, codepoint, modifiers, seq, shortcut, drawer) do
+    state = admit_interaction(state)
+    state = MingaEditor.Shell.Traditional.FlashesWorkflow.cancel_nav(state)
+    state = MingaEditor.Shell.Traditional.FlashesWorkflow.cancel_yank(state)
+    state = Input.CUA.SpaceLeader.clear_held_space(state)
+
+    Minga.Telemetry.span([:minga, :input, :dispatch], %{input_seq: seq}, fn ->
+      case shortcut do
+        {:native_escape, focus} ->
+          Input.Router.dispatch_native_escape(state, focus, seq, drawer)
+
+        _key ->
+          state = %{
+            state
+            | frontend: MingaEditor.State.Frontend.correlate_input(state.frontend, seq)
+          }
+
+          Input.Router.dispatch(state, codepoint, modifiers, shortcut, drawer)
+      end
+    end)
+  end
+
   @spec dispatch_gui_input(state(), term()) :: state()
   defp dispatch_gui_input(state, action) do
     tag = gui_action_tag(action)
@@ -3003,26 +3056,6 @@ defmodule MingaEditor do
       ^state -> state
       next -> next |> Input.Ordered.track_focus() |> Renderer.render_or_async()
     end
-  end
-
-  @spec dispatch_raw_key(
-          state(),
-          non_neg_integer(),
-          non_neg_integer(),
-          non_neg_integer(),
-          MingaEditor.Input.SnapshotDrawer.KeyBinding.displayed()
-        ) :: state()
-  defp dispatch_raw_key(state, codepoint, modifiers, seq, witness) do
-    state = admit_interaction(state)
-    state = MingaEditor.Shell.Traditional.FlashesWorkflow.cancel_nav(state)
-    state = MingaEditor.Shell.Traditional.FlashesWorkflow.cancel_yank(state)
-    # The commit echoes the existing input correlation sequence, not the drawer witness.
-    state = %{state | frontend: MingaEditor.State.Frontend.correlate_input(state.frontend, seq)}
-    state = Input.CUA.SpaceLeader.clear_held_space(state)
-
-    Minga.Telemetry.span([:minga, :input, :dispatch], %{input_seq: seq}, fn ->
-      Input.Router.dispatch(state, codepoint, modifiers, witness)
-    end)
   end
 
   @spec dispatch_admitted_input(tuple(), state()) :: state()

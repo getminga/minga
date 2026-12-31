@@ -490,7 +490,7 @@ public enum Wire {
         case snapshotDrawer = 8
     }
 
-    /// Disjoint surface ID carried on `surface_action` (`0x89`) and `surface_action_payload` (`0x8A`): `0..127` structured lists, `128..191` popover cards, `192..194` singleton semantic surfaces.
+    /// Disjoint surface ID carried on `surface_action` (`0x89`) and `surface_action_payload` (`0x8A`): `0..127` structured lists, `128..191` popover cards, `192..255` dedicated surfaces.
     public enum SurfaceID: Equatable, Hashable, Sendable {
         /// Singleton offer id carried by singleton semantic surfaces (`192`, `193`, `194`).
         public static let singletonOffer: UInt64 = 1
@@ -516,6 +516,7 @@ public enum Wire {
         case messageImages = 195
         case remoteConversation = 196
         case agentErrorRecovery = 198
+        case extensionCardFocus = 199
     }
 
     /// Identifies which shared popover card surface a `gui_popover_card` command or `surface_action` targets.

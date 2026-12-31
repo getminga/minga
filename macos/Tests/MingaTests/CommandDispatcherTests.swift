@@ -4709,7 +4709,7 @@ struct CommandDispatcherStagingTests {
         )
         dispatcher.onTransactionResult = { _ in events.append("transaction") }
         dispatcher.onFirstRender = { events.append("first-render") }
-        dispatcher.onFramePresented = { events.append("presented") }
+        dispatcher.onFramePresented = { _ in events.append("presented") }
         dispatcher.onFrameReady = { events.append("ready") }
 
         let reset = GUIScrollPresentation(

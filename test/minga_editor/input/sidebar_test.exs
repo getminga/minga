@@ -21,10 +21,10 @@ defmodule MingaEditor.Input.SidebarTest do
     Sidebar.View.capture(state)
   end
 
-  test "a visible, focused left sidebar without its own handler takes the key", context do
+  test "a visible, focused left sidebar without a binding leaves the key unclaimed", context do
     state = register(context, %{visible?: true, focused?: true})
 
-    assert {:handled, _state} = SidebarInput.handle_key(state, @enter, 0)
+    assert {:passthrough, ^state} = SidebarInput.handle_key(state, @enter, 0)
     assert {:handled, _state} = SidebarInput.handle_paste(state, "text")
   end
 

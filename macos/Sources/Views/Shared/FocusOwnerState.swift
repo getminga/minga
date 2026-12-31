@@ -39,8 +39,16 @@ public enum NativePanelFocusKind: Equatable, Sendable {
 @MainActor
 public protocol NativePanelFocusResponder: NSResponder {
     var hasFocusableControls: Bool { get }
+    /// The committed offer represented by a focused extension card responder.
+    var extensionCardFocusOffer: UInt64? { get }
+    var extensionRailFocusOffer: UInt64? { get }
     func enterPanelFocus(fromEnd: Bool)
     func exitPanelFocus()
+}
+
+public extension NativePanelFocusResponder {
+    var extensionCardFocusOffer: UInt64? { nil }
+    var extensionRailFocusOffer: UInt64? { nil }
 }
 
 /// Narrow focus-policy access shared by native fields and SwiftUI chrome leaves.
@@ -61,6 +69,7 @@ public protocol EditorFocusControlling: AnyObject, Sendable {
     func unregisterNativePanel(_ responder: any NativePanelFocusResponder, kind: NativePanelFocusKind)
     func cycleNativePanelFocus(reverse: Bool) -> Bool
     func returnFocusFromNativePanel()
+    func routeExtensionCardKey(_ event: NSEvent, from responder: any NativePanelFocusResponder) -> Bool
 }
 
 public extension EditorFocusControlling {
@@ -68,6 +77,7 @@ public extension EditorFocusControlling {
     func unregisterNativePanel(_ responder: any NativePanelFocusResponder, kind: NativePanelFocusKind) {}
     func cycleNativePanelFocus(reverse: Bool) -> Bool { false }
     func returnFocusFromNativePanel() {}
+    func routeExtensionCardKey(_ event: NSEvent, from responder: any NativePanelFocusResponder) -> Bool { false }
 }
 
 /// Native fields may initialize their field editor after policy focus succeeds.

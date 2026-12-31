@@ -3,6 +3,7 @@ defmodule MingaEditor.Extension.Sidebar.Offers do
 
   alias Minga.Extension.{Publication, PublicationValidation}
   alias Minga.RenderModel.UI.StructuredList
+  alias MingaEditor.Extension.NativeFocus
   alias MingaEditor.Extension.Sidebar
   alias MingaEditor.Extension.Sidebar.{Dispatch, Entry, View}
   alias MingaEditor.FocusOwner
@@ -214,16 +215,87 @@ defmodule MingaEditor.Extension.Sidebar.Offers do
     end
   end
 
+  @type keyboard_witness :: {Publication.key(), reference(), reference(), pos_integer()}
+
+  @doc "Names the scope of an extension provider, independently of focus and ACK authority."
+  @spec shortcut_scope(target() | nil) :: NativeFocus.scope() | nil
+  def shortcut_scope(%{
+        provider: :extension,
+        slot: %{
+          value: %{
+            source: {:extension, _} = source,
+            id: id,
+            display_name: title,
+            input_handler: handler
+          }
+        }
+      })
+      when handler in [nil, MingaEditor.Input.Sidebar],
+      do: {source, {:sidebar, id}, title}
+
+  def shortcut_scope(_other), do: nil
+
+  @doc "Recognizes an acknowledged extension rail without trusting Sessions or an alias."
+  @spec extension_offer?(State.t(), pos_integer()) :: boolean()
+  def extension_offer?(%{extension_surfaces: %{displayed_sidebar_offer: target}}, offer),
+    do: match?(%{provider: :extension, offer: ^offer}, target)
+
+  @doc "Binds a native focus lineage to a live, exact acknowledged extension rail."
+  @spec native_keyboard_witness(State.t(), pos_integer(), reference()) :: keyboard_witness() | nil
+  def native_keyboard_witness(%{extension_surfaces: surfaces} = state, offer, lineage) do
+    with %{provider: :extension, offer: ^offer, slot: slot, advice_slot: advice_slot} <-
+           surfaces.displayed_sidebar_offer,
+         %{offer: ^offer} <- surfaces.sidebar_view do
+      if current_extension_offer?(surfaces.panel_publication, slot, advice_slot) and
+           FocusOwner.exclusive_modal(state) == :none,
+         do: {slot.key, slot.revision, lineage, offer}
+    else
+      _unfocused -> nil
+    end
+  end
+
+  @doc "Captures the currently acknowledged offer only when its exact rail owns keyboard focus."
+  @spec keyboard_witness(State.t()) :: keyboard_witness() | nil
+  def keyboard_witness(%State{} = state) do
+    case NativeFocus.occurrence(state) do
+      {:rail, offer, lineage} -> native_keyboard_witness(state, offer, lineage)
+      _not_native_rail -> if NativeFocus.legacy_rail?(state), do: legacy_keyboard_witness(state)
+    end
+  end
+
+  @spec legacy_keyboard_witness(State.t()) :: keyboard_witness() | nil
+  defp legacy_keyboard_witness(%State{extension_surfaces: surfaces} = state) do
+    with %{selected: key, slot: %{revision: revision}, offer: offer, focus_lineage: lineage}
+         when is_integer(offer) and is_reference(lineage) <- surfaces.sidebar_view,
+         %{provider: :extension, offer: ^offer, slot: %{key: ^key, revision: ^revision}} <-
+           surfaces.displayed_sidebar_offer,
+         %{surface: :sessions_sidebar} <- FocusOwner.derive(state) do
+      {key, revision, lineage, offer}
+    else
+      _unfocused -> nil
+    end
+  end
+
+  @doc "Dispatches a plain focused action without acquiring or replacing keyboard focus."
+  @spec dispatch_key(State.t(), keyboard_witness(), String.t()) :: State.t()
+  def dispatch_key(state, {_key, _revision, _lineage, offer} = witness, action),
+    do: dispatch(state, {:simple, offer, action, 0}, {:keyboard, witness})
+
+  @typep origin :: :pointer | {:keyboard, keyboard_witness()}
+
   @doc "Dispatches an admitted native action using only the acknowledged row mapping."
   @spec dispatch(State.t(), wire_action()) :: State.t()
-  def dispatch(state, event) do
-    case resolve(state, event) do
+  def dispatch(state, event), do: dispatch(state, event, :pointer)
+
+  @spec dispatch(State.t(), wire_action(), origin()) :: State.t()
+  defp dispatch(state, event, origin) do
+    case resolve_origin(state, event, origin) do
       {:extension, target, action, context} ->
         id = target.slot.value.id
         slot = target.advice_slot
 
         Dispatch.run(state, slot, action, context, fn editor ->
-          dispatch_extension(editor, event, action, id)
+          dispatch_extension(editor, event, action, id, origin)
         end)
 
       {:sessions, _action, _target, _context} ->
@@ -234,24 +306,35 @@ defmodule MingaEditor.Extension.Sidebar.Offers do
     end
   end
 
-  @spec dispatch_extension(State.t(), wire_action(), String.t(), String.t()) :: State.t()
-  defp dispatch_extension(state, event, action, id) do
-    case resolve(state, event) do
+  @spec dispatch_extension(State.t(), wire_action(), String.t(), String.t(), origin()) ::
+          State.t()
+  defp dispatch_extension(state, event, action, id, origin) do
+    case resolve_origin(state, event, origin) do
       {:extension, exact, "close", %{row_id: 0} = context} ->
         close(state, exact, context)
 
       {:extension, exact, ^action, context} ->
-        state |> Sidebar.pointer_focus(id) |> invoke(exact.slot, action, context)
+        state = if origin == :pointer, do: Sidebar.pointer_focus(state, id), else: state
+        invoke(state, exact.slot, action, context)
 
       _stale ->
         state
     end
   end
 
-  @spec resolve(State.t(), wire_action()) ::
-          {:extension, extension_target(), String.t(), map()}
-          | {:sessions, String.t(), stock_action(), map()}
-          | :error
+  @typep resolved ::
+           {:extension, extension_target(), String.t(), map()}
+           | {:sessions, String.t(), stock_action(), map()}
+           | :error
+
+  @spec resolve_origin(State.t(), wire_action(), origin()) :: resolved()
+  defp resolve_origin(state, event, :pointer), do: resolve(state, event)
+
+  defp resolve_origin(state, event, {:keyboard, witness}) do
+    if keyboard_witness(state) == witness, do: resolve(state, event), else: :error
+  end
+
+  @spec resolve(State.t(), wire_action()) :: resolved()
   defp resolve(state, event) do
     if FocusOwner.exclusive_modal(state) == :none do
       case state.extension_surfaces.displayed_sidebar_offer do
@@ -298,16 +381,17 @@ defmodule MingaEditor.Extension.Sidebar.Offers do
         ) ::
           :ok | :error
   defp admit_extension(host, slot, advice_slot, action, row) do
-    if host == slot.origin.host and
-         Publication.sidebar_action_current?(
-           slot.origin.host,
-           slot.key,
-           slot.revision,
-           advice_slot
-         ) and
+    if current_extension_offer?(host, slot, advice_slot) and
          ((action == "close" and row == 0) or slot.value.action_handler != nil),
        do: :ok,
        else: :error
+  end
+
+  @spec current_extension_offer?(Publication.t() | nil, Publication.slot(), String.t()) ::
+          boolean()
+  defp current_extension_offer?(host, slot, advice_slot) do
+    host == slot.origin.host and
+      Publication.sidebar_action_current?(host, slot.key, slot.revision, advice_slot)
   end
 
   @doc "Resolves an acknowledged stock action again immediately before a Sessions advice continuation."

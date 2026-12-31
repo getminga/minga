@@ -7,11 +7,12 @@ defmodule MingaEditor.Extension.Sidebar.View do
   alias MingaEditor.Shell.Traditional.{SessionsSidebarWorkflow, SidebarWorkflow}
   alias MingaEditor.State
 
-  defstruct [:head, :selected, :selection_marker, :slot, :entry, :offer, :offered]
+  defstruct [:head, :selected, :focus_lineage, :selection_marker, :slot, :entry, :offer, :offered]
 
   @type t :: %__MODULE__{
           head: Publication.sidebar_head() | nil,
           selected: Publication.key() | nil,
+          focus_lineage: reference() | nil,
           selection_marker: {pos_integer(), boolean()} | nil,
           slot: Publication.slot() | nil,
           entry: Entry.t() | nil,
@@ -134,6 +135,7 @@ defmodule MingaEditor.Extension.Sidebar.View do
     view = %__MODULE__{
       head: head,
       selected: if(selected, do: selected.key),
+      focus_lineage: focus_lineage(prior, selected),
       selection_marker: if(selected, do: selected.value.focus_request),
       slot: slot,
       entry: entry
@@ -159,6 +161,25 @@ defmodule MingaEditor.Extension.Sidebar.View do
     end
   end
 
+  @spec focus_lineage(t(), Publication.slot() | nil) :: reference() | nil
+  defp focus_lineage(_prior, nil), do: nil
+
+  defp focus_lineage(
+         %{selected: key, slot: %{card_id: card_id}, focus_lineage: lineage},
+         %{key: key, card_id: card_id}
+       ),
+       do: lineage
+
+  defp focus_lineage(_prior, _selected), do: make_ref()
+
+  @doc "Retires shortcut focus across exclusive cover without dropping the selected rail."
+  @spec interrupt_focus(State.t()) :: State.t()
+  def interrupt_focus(%State{extension_surfaces: %{sidebar_view: %{selected: nil}}} = state),
+    do: state
+
+  def interrupt_focus(%State{extension_surfaces: %{sidebar_view: view}} = state),
+    do: State.install_sidebar_view(state, %{view | focus_lineage: make_ref()})
+
   @spec install_selection(
           State.t(),
           Publication.slot() | nil,
@@ -170,6 +191,7 @@ defmodule MingaEditor.Extension.Sidebar.View do
     cond do
       requested && selected ->
         state
+        |> MingaEditor.Extension.NativeFocus.select_legacy_rail()
         |> SidebarWorkflow.apply_selection(id)
         |> SessionsSidebarWorkflow.sidebar_focused(id)
 
@@ -203,7 +225,12 @@ defmodule MingaEditor.Extension.Sidebar.View do
   def frame(%State{extension_surfaces: %{sidebar_view: view}} = state) do
     case Sidebar.active_in_editor(state) do
       %Entry{source: source} = entry when source != :builtin and view.offer != nil ->
-        {%{entry | offer: view.offer}, view.offered}
+        focused? =
+          if MingaEditor.Extension.NativeFocus.legacy_rail?(state),
+            do: entry.focused?,
+            else: MingaEditor.Extension.NativeFocus.focused?(state, :rail, view.offer)
+
+        {%{entry | offer: view.offer, focused?: focused?}, view.offered}
 
       other ->
         {other, nil}

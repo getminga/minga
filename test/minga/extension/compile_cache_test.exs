@@ -740,6 +740,39 @@ defmodule Minga.Extension.CompileCacheTest do
     assert Path.wildcard(Path.join(context.cache, "**/*.beam")) == prior_beams
   end
 
+  test "cache hits reject a changed SDK manifest before artifact admission", context do
+    module = unique_module("SdkSnapshot")
+    source_file = write_module(context.root, module, ":old")
+    mix_file = Path.join(context.root, "mix.exs")
+    original = ~s(deps: [{:minga_sdk, ">= 0.2.0"}])
+    File.write!(mix_file, original)
+
+    assert {:ok, %{modules: [^module]}} =
+             load(context, [source_file], :sdk_manifest, captured_mix_exs: original)
+
+    File.write!(mix_file, ~s(deps: [{:minga_sdk, "~> 0.3.0"}]))
+
+    assert {:error, message} =
+             load(context, [source_file], :sdk_manifest, captured_mix_exs: original)
+
+    assert message =~ "extension_mix_exs_changed_during_snapshot"
+    assert module.marker() == :old
+  end
+
+  test "an added path source invalidates a cache lookup after file selection", context do
+    module = unique_module("PathSnapshot")
+    source_file = write_module(context.root, module, ":selected")
+    opts = [captured_mix_exs: nil, verify_path_snapshot: true]
+
+    assert {:ok, %{modules: [^module]}} = load(context, [source_file], :stable_path, opts)
+
+    File.write!(Path.join(context.root, "added.ex"), "# Added after file selection\n")
+
+    assert {:error, message} = load(context, [source_file], :stable_path, opts)
+    assert message =~ "extension_sources_changed_during_snapshot"
+    assert module.marker() == :selected
+  end
+
   test "source snapshots are removed when isolated compilation exits on timeout", context do
     module = unique_module("SnapshotTimeout")
     file = write_module(context.root, module, ":timeout")

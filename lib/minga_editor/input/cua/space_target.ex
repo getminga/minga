@@ -7,10 +7,10 @@ defmodule MingaEditor.Input.CUA.SpaceTarget do
   - `{:buffer, pid}`: the focused file window takes the space as text.
   - `{:composer, pid}`: the focused Agent composer takes the space into that prompt buffer (nil before the composer has one).
   - `:overlay`: a picker, prompt, search, completion or other overlay owns the key and its text.
-  - `:no_text`: the focused surface takes no text (Agent chat navigation, a focused drawer, a focused sidebar such as the BEAM Observatory, the file tree, Git status, the empty state).
+  - `:no_text`: the focused surface takes no text (a native extension card, Agent chat navigation, a focused drawer or sidebar, the file tree, or the empty state).
   """
 
-  alias MingaEditor.Extension.Sidebar
+  alias MingaEditor.Extension.{NativeFocus, Sidebar}
   alias MingaEditor.FocusOwner
   alias MingaEditor.State, as: EditorState
 
@@ -38,9 +38,15 @@ defmodule MingaEditor.Input.CUA.SpaceTarget do
   """
   @spec resolve(EditorState.t()) :: t()
   def resolve(%EditorState{} = state) do
-    if Minga.Editing.prompt_mode?(state),
-      do: :overlay,
-      else: resolve_surface(state, FocusOwner.derive(state).surface)
+    if Minga.Editing.prompt_mode?(state) do
+      :overlay
+    else
+      target = resolve_surface(state, FocusOwner.derive(state).surface)
+
+      if target != :overlay and NativeFocus.occurrence(state) != nil,
+        do: :no_text,
+        else: target
+    end
   end
 
   @spec resolve_surface(EditorState.t(), atom()) :: t()
@@ -98,13 +104,16 @@ defmodule MingaEditor.Input.CUA.SpaceTarget do
   defp side_panel_composer?(%{keymap_scope: scope, agent_ui: %{panel: panel}}),
     do: scope not in [:file_tree, :subagent_peek] and panel.visible and panel.input_focused
 
-  # Input.Sidebar (priority 45) claims every key for a focused left sidebar without its own input handler,
-  # such as the BEAM Observatory, and hands it to the sidebar's action handler.
+  # A generic sidebar has no Space text target. A native tap may still complete
+  # one of its declared shortcuts, and an unclaimed chord may start the leader.
   @spec generic_sidebar_focused?(EditorState.t()) :: boolean()
   defp generic_sidebar_focused?(%EditorState{} = state) do
     case Sidebar.active_in_editor(state) do
-      %{focused?: true, input_handler: handler} -> handler in [nil, MingaEditor.Input.Sidebar]
-      _no_focused_sidebar -> false
+      %{focused?: true, input_handler: handler} ->
+        NativeFocus.legacy_rail?(state) and handler in [nil, MingaEditor.Input.Sidebar]
+
+      _no_focused_sidebar ->
+        false
     end
   end
 

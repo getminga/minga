@@ -130,7 +130,7 @@ defmodule Minga.Mode.Normal do
   def handle_key(
         key,
         %ModeState{
-          describe_key: %DescribeKey{leader_node: node, root_trie: root_trie, keys: dk_keys}
+          describe_key: %DescribeKey{leader_node: node, keys: dk_keys} = describe
         } = state
       )
       when is_map(node) do
@@ -150,16 +150,35 @@ defmodule Minga.Mode.Normal do
         {:continue,
          %{
            state
-           | describe_key: %DescribeKey{
-               leader_node: sub_node,
-               root_trie: root_trie,
-               keys: keys_so_far
-             }
+           | describe_key: %{describe | leader_node: sub_node, keys: keys_so_far}
          }}
 
       :not_found ->
         key_str = keys_so_far |> Enum.reverse() |> Enum.join(" ")
         {:execute, {:describe_key_not_found, key_str}, %{state | describe_key: nil, count: nil}}
+    end
+  end
+
+  def handle_key(
+        key,
+        %ModeState{describe_key: %DescribeKey{scoped_trie: %Bindings.Node{} = trie} = describe} =
+          state
+      ) do
+    formatted = Bindings.format_key(key)
+
+    case Bindings.lookup_sequence(trie, [key]) do
+      {:command, command, description} ->
+        {:execute, {:describe_key_result, formatted, command, description},
+         %{state | describe_key: nil, count: nil}}
+
+      {:prefix, node} ->
+        {:continue, %{state | describe_key: %{describe | leader_node: node, keys: [formatted]}}}
+
+      :not_found ->
+        handle_key(key, %{
+          state
+          | describe_key: %{describe | scoped_trie: nil, scoped_context: nil}
+        })
     end
   end
 

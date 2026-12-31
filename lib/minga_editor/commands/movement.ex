@@ -615,6 +615,12 @@ defmodule MingaEditor.Commands.Movement do
     base_leader = MingaEditor.KeyDispatch.leader_trie(state)
     prefixes = MingaEditor.KeyDispatch.normal_prefix_trie(state)
 
+    {scoped_trie, scoped_context} =
+      case MingaEditor.Input.ExtensionShortcuts.help_context(state) do
+        {node, _title, captured} -> {node, captured}
+        nil -> {nil, nil}
+      end
+
     resolved_leader =
       Minga.Keymap.Bindings.with_filetype_group(base_leader, mode_trie, mode_label)
 
@@ -622,7 +628,11 @@ defmodule MingaEditor.Commands.Movement do
       MingaEditor.Editing.update_mode_state(state, fn ms ->
         %{
           ms
-          | describe_key: %Minga.Mode.DescribeKey{root_trie: resolved_leader},
+          | describe_key: %Minga.Mode.DescribeKey{
+              root_trie: resolved_leader,
+              scoped_trie: scoped_trie,
+              scoped_context: scoped_context
+            },
             mode_trie: prefixes
         }
       end)

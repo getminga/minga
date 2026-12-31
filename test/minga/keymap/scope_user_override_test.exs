@@ -3,6 +3,7 @@ defmodule Minga.Keymap.Scope.UserOverrideTest do
   use ExUnit.Case, async: true
 
   alias Minga.Keymap.Active, as: KeymapActive
+  alias Minga.Keymap.ExtensionShortcuts
   alias Minga.Keymap.Scope
 
   setup do
@@ -22,6 +23,26 @@ defmodule Minga.Keymap.Scope.UserOverrideTest do
 
   @spec test_keymap_server() :: GenServer.server()
   defp test_keymap_server, do: Process.get(:minga_config_keymap, KeymapActive)
+
+  test "focused extension declarations and overrides reject native control keys anywhere in a sequence" do
+    for {kind, option} <- [
+          sidebar: :sidebar_action,
+          panel: :panel_action,
+          semantic_panel: :panel_action
+        ],
+        {key, reserved} <- [{"TAB", "TAB"}, {"r RET", "RET"}, {"g ESC", "ESC"}] do
+      mode = {{kind, "outline"}, :normal}
+      reason = "#{reserved} is reserved for native focus and controls"
+
+      assert {:error, {:keybind_registration_failed, ^key, ^reason}} =
+               ExtensionShortcuts.compile([
+                 {mode, key, :outline_refresh, "Refresh", [{option, "refresh"}]}
+               ])
+
+      assert {:error, ^reason} =
+               KeymapActive.bind(test_keymap_server(), mode, key, :outline_refresh, "Refresh")
+    end
+  end
 
   describe "scope overrides take priority over scope defaults" do
     test "user override for agent scope normal mode wins" do
