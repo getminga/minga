@@ -439,6 +439,64 @@ defmodule MingaAgent.Providers.NativeStreamTimeoutRecoveryTest do
         assert Enum.any?(events, &match?(%Event.Error{}, &1))
       end
     end
+
+    test "an idle stream timeout is not auto-retried and reports :timeout with :continue when partial text arrived",
+         %{tmp_dir: dir} do
+      test_pid = self()
+      calls = :counters.new(1, [:atomics])
+      clock = :atomics.new(1, [])
+
+      client = fn _model, _messages, _opts ->
+        :counters.add(calls, 1, 1)
+
+        stream =
+          Stream.resource(
+            fn -> :emit end,
+            fn
+              :emit ->
+                {[StreamChunk.text("Partial text")], :block}
+
+              :block ->
+                send(test_pid, {:stream_blocked, self()})
+
+                receive do
+                  :never -> {:halt, :block}
+                end
+            end,
+            fn _ -> :ok end
+          )
+
+        NativeProviderFixture.build_stream_response(stream)
+      end
+
+      {:ok, pid} =
+        start_provider(
+          tmp_dir: dir,
+          llm_client: client,
+          max_retries: 3,
+          retry_base_delay_ms: 1,
+          stream_idle_timeout_ms: 1_000,
+          stream_idle_clock: {test_pid, clock}
+        )
+
+      assert :ok = send_prompt(pid, "Hello")
+      assert_receive {^clock, :stream_clock_ready, turn}
+      assert_receive {:stream_blocked, _pump}
+
+      :atomics.put(clock, 1, 1_000)
+      ack = make_ref()
+      send(turn, {:advance_stream_clock, self(), 1_000, ack})
+      assert_receive {^ack, :stream_clock_advanced, :expired}
+
+      events = collect_run_events()
+      assert :counters.get(calls, 1) == 1
+      refute Enum.any?(events, &match?(%Event.RetryScheduled{}, &1))
+
+      assert %Event.Error{kind: :timeout, recovery: :continue, message: msg} =
+               Enum.find(events, &match?(%Event.Error{}, &1))
+
+      assert msg =~ "stalled"
+    end
   end
 
   describe "Session timeout recovery offers" do

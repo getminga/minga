@@ -203,4 +203,118 @@ defmodule MingaAgent.Providers.Native.InferenceRouteStreamTest do
     assert_receive {:fixture_route_cancelled, ^model_id}
     assert leases(ctx.source) == []
   end
+
+  test "idle stream timeout cancels a stalled route once and releases its code lease",
+       %{source: source} = ctx do
+    model_id = ctx.model_id
+    test_pid = self()
+    clock = :atomics.new(1, [])
+
+    {:ok, _script} =
+      FixtureInferenceRoute.script(ctx.model_id, [{:block_after, [{:text, "partial"}]}])
+
+    drain_ref = make_ref()
+    assert :ok = CodeLease.notify_when_drained(source, self(), drain_ref)
+    assert_receive {CodeLease, :drained, ^source, ^drain_ref}
+
+    consumer =
+      Task.async(fn ->
+        {:ok, response} = start(ctx)
+
+        ReqLLMAdapter.process_stream(response,
+          idle_timeout_ms: 1_000,
+          idle_clock: {test_pid, clock}
+        )
+      end)
+
+    consumer_pid = consumer.pid
+    assert_receive {^clock, :stream_clock_ready, ^consumer_pid}
+    assert_receive {:fixture_route_blocked, ^model_id}
+    assert [%{owner: ^consumer_pid}] = leases(source)
+
+    drain_after = make_ref()
+    assert :ok = CodeLease.notify_when_drained(source, self(), drain_after)
+
+    :atomics.put(clock, 1, 1_000)
+    ack = make_ref()
+    send(consumer_pid, {:advance_stream_clock, self(), 1_000, ack})
+    assert_receive {^ack, :stream_clock_advanced, :expired}
+
+    assert {:error, {:stream_idle_timeout, 1_000}, "partial"} = Task.await(consumer)
+    assert_receive {:fixture_route_cancelled, ^model_id}
+    assert_receive {CodeLease, :drained, ^source, ^drain_after}
+    assert leases(source) == []
+    refute_receive {:fixture_route_cancelled, ^model_id}, 200
+  end
+
+  test "slow-but-live contributed events including usage reset the stream idle window",
+       %{source: source} = ctx do
+    test_pid = self()
+    clock = :atomics.new(1, [])
+
+    gated_events =
+      Stream.resource(
+        fn -> 0 end,
+        fn step ->
+          send(test_pid, {:route_step_ready, step, self()})
+
+          receive do
+            {:emit_route_step, ^step, event} -> {[event], step + 1}
+            {:finish_route_step, ^step} -> {:halt, :done}
+          end
+        end,
+        fn _state -> :ok end
+      )
+
+    {:ok, _script} =
+      FixtureInferenceRoute.script(ctx.model_id, [{:events, gated_events}])
+
+    consumer =
+      Task.async(fn ->
+        {:ok, response} = start(ctx)
+
+        ReqLLMAdapter.process_stream(response,
+          idle_timeout_ms: 1_000,
+          idle_clock: {test_pid, clock}
+        )
+      end)
+
+    consumer_pid = consumer.pid
+    assert_receive {^clock, :stream_clock_ready, ^consumer_pid}
+
+    assert_receive {:route_step_ready, 0, pump}
+    assert advance_route_clock(consumer_pid, clock, 800) == 200
+    send(pump, {:emit_route_step, 0, {:thinking, "thinking"}})
+
+    assert_receive {:route_step_ready, 1, ^pump}
+    assert advance_route_clock(consumer_pid, clock, 1_600) == 200
+
+    send(
+      pump,
+      {:emit_route_step, 1,
+       {:usage, %MingaAgent.InferenceRoute.Usage{input_tokens: 5, output_tokens: 2}}}
+    )
+
+    assert_receive {:route_step_ready, 2, ^pump}
+    assert advance_route_clock(consumer_pid, clock, 2_400) == 200
+    send(pump, {:emit_route_step, 2, {:text, "live reply"}})
+
+    assert_receive {:route_step_ready, 3, ^pump}
+    send(pump, {:emit_route_step, 3, {:finish, :stop}})
+
+    assert_receive {:route_step_ready, 4, ^pump}
+    send(pump, {:finish_route_step, 4})
+
+    assert {:ok, result} = Task.await(consumer)
+    assert [%{text: "thinking"}, %{text: "live reply"}] = result.message.content
+    assert leases(source) == []
+  end
+
+  defp advance_route_clock(consumer, clock, now) do
+    :atomics.put(clock, 1, now)
+    ack = make_ref()
+    send(consumer, {:advance_stream_clock, self(), now, ack})
+    assert_receive {^ack, :stream_clock_advanced, next}
+    next
+  end
 end

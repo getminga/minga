@@ -137,6 +137,8 @@ defmodule MingaAgent.Providers.Native do
           selection: ModelSelection.t(),
           session_manager: pid() | nil,
           tool_deadline_clock: tool_deadline_clock(),
+          stream_idle_clock: ReqLLMAdapter.stream_idle_clock(),
+          stream_idle_timeout_ms: ReqLLMAdapter.stream_idle_timeout(),
           execution: ExecutionState.t(),
           tools: [term()],
           project_root: String.t(),
@@ -479,6 +481,9 @@ defmodule MingaAgent.Providers.Native do
       mcp_registry: mcp_registry,
       session_manager: Keyword.get(opts, :session_manager),
       tool_deadline_clock: Keyword.get(opts, :tool_deadline_clock),
+      stream_idle_clock: Keyword.get(opts, :stream_idle_clock),
+      stream_idle_timeout_ms:
+        Keyword.get(opts, :stream_idle_timeout_ms, config.stream_idle_timeout_ms),
       read_only?: read_only?,
       tool_allowlist: tool_allowlist,
       tool_metadata: tool_metadata
@@ -1329,6 +1334,8 @@ defmodule MingaAgent.Providers.Native do
       max_cost: state.max_cost,
       session_cost: state.session_cost,
       tool_deadline_clock: state.tool_deadline_clock,
+      stream_idle_clock: state.stream_idle_clock,
+      stream_idle_timeout_ms: state.stream_idle_timeout_ms,
       inference_routes: state.inference_routes
     }
 
@@ -2265,7 +2272,9 @@ defmodule MingaAgent.Providers.Native do
       end,
       on_thinking: fn text ->
         emit(lctx, %Event.ThinkingDelta{delta: text})
-      end
+      end,
+      idle_timeout_ms: lctx.stream_idle_timeout_ms,
+      idle_clock: lctx.stream_idle_clock
     ]
 
     case ReqLLMAdapter.process_stream(stream_response, callbacks) do
@@ -2285,6 +2294,8 @@ defmodule MingaAgent.Providers.Native do
 
   @spec retryable_stream_failure?(term()) :: boolean()
   defp retryable_stream_failure?({:incomplete_response, _finish_reason}), do: false
+  defp retryable_stream_failure?({:stream_idle_timeout, _timeout_ms}), do: false
+  defp retryable_stream_failure?(:stream_idle_timeout), do: false
 
   defp retryable_stream_failure?(%ReqLLM.Error.API.Stream{
          cause: {:request_admission_refused, _reason}
@@ -4893,7 +4904,10 @@ defmodule MingaAgent.Providers.Native do
       {%Event.Error{kind: :overloaded}, _} ->
         %{event | provider: route_id}
 
-      {%Event.Error{kind: :timeout}, :timeout} ->
+      {%Event.Error{kind: :timeout}, route_reason}
+      when route_reason in [:timeout, :stream_idle_timeout] or
+             (is_tuple(route_reason) and tuple_size(route_reason) == 2 and
+                elem(route_reason, 0) == :stream_idle_timeout) ->
         %{event | provider: route_id}
 
       _route_failure ->
@@ -5010,6 +5024,11 @@ defmodule MingaAgent.Providers.Native do
   defp error_event_message(:overloaded, _message, _provider, _reason),
     do: Event.Error.overload_message()
 
+  defp error_event_message(:timeout, _message, _provider, {:stream_idle_timeout, timeout_ms})
+       when is_integer(timeout_ms) do
+    "The model stream stalled without progress for #{format_idle_duration(timeout_ms)}."
+  end
+
   defp error_event_message(:timeout, _message, _provider, _reason) do
     "The model response timed out. Try again when you're ready."
   end
@@ -5035,6 +5054,12 @@ defmodule MingaAgent.Providers.Native do
 
   defp error_event_message(:invalid_model, message, _provider, _reason), do: message
 
+  @spec format_idle_duration(pos_integer()) :: String.t()
+  defp format_idle_duration(timeout_ms) when rem(timeout_ms, 1_000) == 0 and timeout_ms >= 1_000,
+    do: "#{div(timeout_ms, 1_000)}s"
+
+  defp format_idle_duration(timeout_ms), do: "#{timeout_ms}ms"
+
   @spec classify_error_reason(term()) :: Event.Error.kind()
   defp classify_error_reason(:invalid_format), do: :invalid_model
 
@@ -5054,6 +5079,8 @@ defmodule MingaAgent.Providers.Native do
     do: classify_error_reason(cause)
 
   defp classify_error_reason(%ReqLLM.Error.API.Timeout{}), do: :timeout
+  defp classify_error_reason({:stream_idle_timeout, _timeout_ms}), do: :timeout
+  defp classify_error_reason(:stream_idle_timeout), do: :timeout
 
   defp classify_error_reason(reason) when is_map(reason), do: classify_map_error_reason(reason)
 

@@ -19140,8 +19140,35 @@ defmodule MingaAgent.Session do
            }
          },
          message
-       ),
-       do: "#{label || id}: #{message}"
+       ) do
+    if is_binary(label) and label != "" and label != id do
+      "#{label}: #{message} (route: #{id})"
+    else
+      "#{id}: #{message}"
+    end
+  end
+
+  defp name_timeout_route(
+         %{
+           model_selection: %ModelSelection{
+             route: %{id: route_id, model_provider: provider, provider_label: label}
+           }
+         },
+         message
+       ) do
+    prefix = label || provider
+
+    cond do
+      is_binary(prefix) and prefix != "" and prefix != route_id ->
+        "#{prefix}: #{message} (route: #{route_id})"
+
+      is_binary(route_id) and route_id != "" ->
+        "#{route_id}: #{message}"
+
+      true ->
+        message
+    end
+  end
 
   defp name_timeout_route(_state, message), do: message
 

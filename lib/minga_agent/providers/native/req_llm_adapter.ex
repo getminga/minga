@@ -51,12 +51,32 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapter do
           optional(:cost) => number()
         }
 
-  @typedoc "Callbacks used while streaming a provider response."
+  @default_stream_idle_timeout_ms 300_000
+
+  @typedoc "Idle stream timeout in milliseconds, or `:infinity` to disable."
+  @type stream_idle_timeout :: pos_integer() | :infinity
+
+  @typedoc "Deterministic clock handle `{owner_pid, atomics_ref}` used in tests."
+  @type stream_idle_clock :: {pid(), :atomics.atomics_ref()} | nil
+
+  @typedoc "Callbacks and stream timeout options used while streaming a provider response."
   @type stream_callbacks :: [
           on_text: (String.t() -> term()),
           on_thinking: (String.t() -> term()),
-          on_tool_call: (tool_call() -> term())
+          on_tool_call: (tool_call() -> term()),
+          idle_timeout_ms: stream_idle_timeout(),
+          idle_clock: stream_idle_clock()
         ]
+
+  @typep pump_state :: %{
+           pump: pid(),
+           monitor: reference(),
+           tag: reference(),
+           settled: :atomics.atomics_ref(),
+           idle_timeout_ms: stream_idle_timeout(),
+           idle_clock: stream_idle_clock(),
+           closed?: boolean()
+         }
 
   @typep content_event ::
            {:text | :thinking, [String.t()], map()} | {:content_part, ContentPart.t()}
@@ -298,11 +318,14 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapter do
   @spec process_stream(StreamResponse.t(), stream_callbacks()) ::
           {:ok, turn_result()} | {:error, term(), String.t()}
   def process_stream(%StreamResponse{} = stream_response, callbacks \\ []) do
+    idle_timeout_ms = Keyword.get(callbacks, :idle_timeout_ms, @default_stream_idle_timeout_ms)
+    idle_clock = Keyword.get(callbacks, :idle_clock)
+    guarded_response = wrap_idle_stream(stream_response, idle_timeout_ms, idle_clock)
     {:ok, accumulator} = Agent.start_link(fn -> [] end)
 
     try do
       result =
-        StreamResponse.process_stream(stream_response,
+        StreamResponse.process_stream(guarded_response,
           on_chunk: fn
             %ReqLLM.StreamChunk{metadata: %{stream_only?: true}} ->
               :ok
@@ -343,6 +366,253 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapter do
       end
     end
   end
+
+  @spec wrap_idle_stream(StreamResponse.t(), stream_idle_timeout(), stream_idle_clock()) ::
+          StreamResponse.t()
+  defp wrap_idle_stream(stream_response, :infinity, nil), do: stream_response
+
+  defp wrap_idle_stream(%StreamResponse{stream: stream} = stream_response, timeout_ms, clock) do
+    %{stream_response | stream: idle_guarded_stream(stream, timeout_ms, clock)}
+  end
+
+  @spec idle_guarded_stream(Enumerable.t(), stream_idle_timeout(), stream_idle_clock()) ::
+          Enumerable.t()
+  defp idle_guarded_stream(stream, timeout_ms, clock) do
+    consumer = self()
+    tag = make_ref()
+    settled = :atomics.new(1, [])
+
+    Stream.resource(
+      fn -> start_stream_pump(stream, consumer, tag, timeout_ms, clock, settled) end,
+      &next_pumped_chunk/1,
+      &stop_stream_pump/1
+    )
+  end
+
+  @spec start_stream_pump(
+          Enumerable.t(),
+          pid(),
+          reference(),
+          stream_idle_timeout(),
+          stream_idle_clock(),
+          :atomics.atomics_ref()
+        ) :: pump_state()
+  defp start_stream_pump(stream, consumer, tag, timeout_ms, clock, settled) do
+    pump = spawn(fn -> pump_stream(stream, consumer, tag) end)
+    monitor = Process.monitor(pump)
+
+    spawn(fn ->
+      consumer_ref = Process.monitor(consumer)
+      pump_ref = Process.monitor(pump)
+
+      receive do
+        {:DOWN, ^consumer_ref, :process, ^consumer, _reason} ->
+          Process.exit(pump, :kill)
+
+        {:DOWN, ^pump_ref, :process, ^pump, _reason} ->
+          :ok
+      end
+    end)
+
+    if is_tuple(clock) do
+      {owner, clock_ref} = clock
+      send(owner, {clock_ref, :stream_clock_ready, consumer})
+    end
+
+    %{
+      pump: pump,
+      monitor: monitor,
+      tag: tag,
+      settled: settled,
+      idle_timeout_ms: timeout_ms,
+      idle_clock: clock,
+      closed?: false
+    }
+  end
+
+  @spec next_pumped_chunk(pump_state()) :: {[term()], pump_state()} | {:halt, pump_state()}
+  defp next_pumped_chunk(
+         %{pump: pump, tag: tag, idle_timeout_ms: timeout_ms, idle_clock: clock} = state
+       ) do
+    deadline = stream_deadline(timeout_ms, clock)
+    send(pump, {tag, :next})
+    await_pumped_chunk(state, deadline)
+  end
+
+  @spec await_pumped_chunk(pump_state(), integer() | :infinity) ::
+          {[term()], pump_state()} | {:halt, pump_state()}
+  defp await_pumped_chunk(
+         %{tag: tag, monitor: monitor, pump: pump, idle_clock: clock, settled: settled} = state,
+         deadline
+       ) do
+    timeout = stream_receive_timeout(deadline, clock)
+
+    receive do
+      {^tag, :chunk, chunk} ->
+        {[chunk], state}
+
+      {^tag, :done} ->
+        {:halt, %{state | closed?: true}}
+
+      {^tag, :stream_raise, exception, stacktrace} ->
+        :atomics.put(settled, 1, 1)
+        Process.demonitor(monitor, [:flush])
+        reraise exception, stacktrace
+
+      {^tag, :stream_catch, :exit, reason} ->
+        :atomics.put(settled, 1, 1)
+        Process.demonitor(monitor, [:flush])
+        exit(reason)
+
+      {^tag, :stream_catch, :throw, value} ->
+        :atomics.put(settled, 1, 1)
+        Process.demonitor(monitor, [:flush])
+        throw(value)
+
+      {:advance_stream_clock, owner, now, ack}
+      when is_tuple(clock) and owner == elem(clock, 0) ->
+        handle_stream_clock_advance(state, owner, now, ack, deadline)
+
+      {:DOWN, ^monitor, :process, ^pump, :normal} ->
+        {:halt, %{state | closed?: true}}
+
+      {:DOWN, ^monitor, :process, ^pump, reason} ->
+        :atomics.put(settled, 1, 1)
+        exit(reason)
+    after
+      timeout ->
+        expire_idle_stream(state)
+    end
+  end
+
+  @spec handle_stream_clock_advance(
+          pump_state(),
+          pid(),
+          integer(),
+          reference(),
+          integer() | :infinity
+        ) :: {[term()], pump_state()} | {:halt, pump_state()}
+  defp handle_stream_clock_advance(state, owner, now, ack, deadline) do
+    if deadline != :infinity and now >= deadline do
+      send(owner, {ack, :stream_clock_advanced, :expired})
+      expire_idle_stream(state)
+    else
+      remaining = if deadline == :infinity, do: :infinity, else: deadline - now
+      send(owner, {ack, :stream_clock_advanced, remaining})
+      await_pumped_chunk(state, deadline)
+    end
+  end
+
+  @spec expire_idle_stream(pump_state()) :: no_return()
+  defp expire_idle_stream(%{
+         settled: settled,
+         pump: pump,
+         monitor: monitor,
+         idle_timeout_ms: timeout_ms
+       }) do
+    :atomics.put(settled, 1, 1)
+    Process.exit(pump, :kill)
+
+    receive do
+      {:DOWN, ^monitor, :process, ^pump, _reason} -> :ok
+    end
+
+    exit({:stream_idle_timeout, timeout_ms})
+  end
+
+  @spec stop_stream_pump(pump_state()) :: :ok
+  defp stop_stream_pump(%{settled: settled, monitor: monitor, closed?: true}) do
+    :atomics.put(settled, 1, 1)
+    Process.demonitor(monitor, [:flush])
+    :ok
+  end
+
+  defp stop_stream_pump(%{settled: settled, pump: pump, monitor: monitor, tag: tag}) do
+    case :atomics.compare_exchange(settled, 1, 0, 1) do
+      :ok ->
+        send(pump, {tag, :halt})
+
+        receive do
+          {:DOWN, ^monitor, :process, ^pump, _reason} -> :ok
+        after
+          150 ->
+            Process.exit(pump, :kill)
+
+            receive do
+              {:DOWN, ^monitor, :process, ^pump, _reason} -> :ok
+            end
+        end
+
+      _already_settled ->
+        Process.demonitor(monitor, [:flush])
+        :ok
+    end
+  end
+
+  @spec pump_stream(Enumerable.t(), pid(), reference()) :: :ok
+  defp pump_stream(stream, consumer, tag) do
+    continuation = &Enumerable.reduce(stream, &1, fn chunk, _acc -> {:suspend, chunk} end)
+    pump_loop(continuation, consumer, tag)
+  rescue
+    exception ->
+      send(consumer, {tag, :stream_raise, exception, __STACKTRACE__})
+      :ok
+  catch
+    kind, reason ->
+      send(consumer, {tag, :stream_catch, kind, reason})
+      :ok
+  end
+
+  @spec pump_loop(term(), pid(), reference()) :: :ok
+  defp pump_loop(continuation, consumer, tag) do
+    receive do
+      {^tag, :next} ->
+        case continuation.({:cont, nil}) do
+          {:suspended, chunk, next} ->
+            send(consumer, {tag, :chunk, chunk})
+            pump_loop(next, consumer, tag)
+
+          {:done, _acc} ->
+            send(consumer, {tag, :done})
+            :ok
+
+          {:halted, _acc} ->
+            send(consumer, {tag, :done})
+            :ok
+        end
+
+      {^tag, :halt} ->
+        close_pump_continuation(continuation)
+        :ok
+    end
+  end
+
+  @spec close_pump_continuation(term()) :: :ok
+  defp close_pump_continuation(continuation) do
+    continuation.({:halt, nil})
+    :ok
+  rescue
+    _exception -> :ok
+  catch
+    _kind, _reason -> :ok
+  end
+
+  @spec stream_deadline(stream_idle_timeout(), stream_idle_clock()) :: integer() | :infinity
+  defp stream_deadline(:infinity, _clock), do: :infinity
+
+  defp stream_deadline(timeout_ms, clock) when is_integer(timeout_ms),
+    do: stream_clock_now(clock) + timeout_ms
+
+  @spec stream_clock_now(stream_idle_clock()) :: integer()
+  defp stream_clock_now(nil), do: System.monotonic_time(:millisecond)
+  defp stream_clock_now({_owner, clock}), do: :atomics.get(clock, 1)
+
+  @spec stream_receive_timeout(integer() | :infinity, stream_idle_clock()) :: timeout()
+  defp stream_receive_timeout(:infinity, _clock), do: :infinity
+  defp stream_receive_timeout(_deadline, {_owner, _clock}), do: :infinity
+
+  defp stream_receive_timeout(deadline, nil),
+    do: max(deadline - System.monotonic_time(:millisecond), 0)
 
   @spec accumulate_content_chunk(stream_accumulator(), ReqLLM.StreamChunk.t()) ::
           stream_accumulator()
