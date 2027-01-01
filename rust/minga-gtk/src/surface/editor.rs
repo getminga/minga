@@ -276,6 +276,26 @@ impl EditorSurface {
         self.state.borrow().link_cursor
     }
 
+    /// Re-evaluates pointer hover on mapped editor panes when a modifier key changes.
+    pub fn handle_modifier_key_event(
+        &self,
+        keyval: gdk::Key,
+        state: gdk::ModifierType,
+        pressed: bool,
+    ) {
+        let views: Vec<EditorView> = self
+            .state
+            .borrow()
+            .panes
+            .values()
+            .filter(|pane| pane.view.is_visible() && pane.view.is_mapped())
+            .map(|pane| pane.view.clone())
+            .collect();
+        for view in views {
+            view.handle_modifier_key_event(keyval, state, pressed);
+        }
+    }
+
     /// The active window's source: where the input method commits and whose selection is the primary selection.
     pub fn active_source(&self) -> Option<Rc<ModelSource>> {
         let state = self.state.borrow();

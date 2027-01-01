@@ -872,6 +872,52 @@ defmodule MingaEditor.ProjectHomeTest do
     assert [_, _] = editor_state(editor).workspace.launchpad.composer_images
   end
 
+  test "Home refuses an oversized PNG file drop with a *Messages* warning while preserving typed prompt",
+       ctx do
+    Minga.Events.subscribe(:log_message)
+    on_exit(fn -> Minga.Events.unsubscribe(:log_message) end)
+
+    editor =
+      open_home(ctx,
+        editing_model: :cua,
+        capabilities: MingaEditor.Frontend.Capabilities.for_backend(:gtk),
+        record_packets: true
+      )
+
+    send(
+      editor.editor,
+      {:minga_input,
+       {:gui_action, {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Keep my prompt"}}}
+    )
+
+    wait_until(editor, fn state ->
+      state.workspace.launchpad.composer_text == "Keep my prompt"
+    end)
+
+    dir = Minga.Test.TempDir.create!()
+    huge_path = Path.join(dir, "huge.png")
+    huge_png = <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A>> <> :binary.copy(<<0>>, 6 * 1024 * 1024)
+    File.write!(huge_path, huge_png)
+
+    offer = editor_state(editor).workspace.launchpad.composer_image_offer
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:drop_files, 41, {:home, offer}, [huge_path]}}}
+    )
+
+    wait_until(editor, fn _state ->
+      Enum.any?(home_drop_results(editor.port), fn
+        {41, :refused, msg} -> String.contains?(msg, "the limit is 5 MB")
+        _ -> false
+      end)
+    end)
+
+    assert_home_logged(:warning, "Not attached: the dropped file is 6.1 MB, the limit is 5 MB")
+    assert editor_state(editor).workspace.launchpad.composer_text == "Keep my prompt"
+    assert editor_state(editor).workspace.launchpad.composer_images == []
+  end
+
   test "Home raw image drop against a stale offer logs only the stale refusal, not a validation error" do
     Minga.Events.subscribe(:log_message)
     on_exit(fn -> Minga.Events.unsubscribe(:log_message) end)

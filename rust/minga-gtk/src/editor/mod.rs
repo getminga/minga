@@ -106,6 +106,13 @@ pub enum PointerEvent {
         button: u32,
         modifiers: gdk::ModifierType,
     },
+    /// The pointer moved over the widget without an active drag.
+    Motion {
+        cell: PointerCell,
+        modifiers: gdk::ModifierType,
+    },
+    /// The pointer left the widget.
+    Leave,
     /// The pointer moved with the primary button held. `cell` is the cell under the pointer clamped into the widget, as macOS clamps the point into the pane, so a drag past an edge keeps naming the nearest drawn cell.
     Drag {
         cell: PointerCell,

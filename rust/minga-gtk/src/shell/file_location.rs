@@ -159,8 +159,11 @@ fn build_terminal_argv(program: &Path, extra_args: &[String], dir: &Path) -> Vec
     }
 
     match basename {
-        "ptyxis" | "gnome-terminal" | "kgx" | "xfce4-terminal" | "ghostty" | "alacritty"
-        | "foot" | "tilix" | "terminator" => {
+        "ghostty" => {
+            argv.push(format!("--working-directory={dir_str}"));
+        }
+        "ptyxis" | "gnome-terminal" | "kgx" | "xfce4-terminal" | "alacritty" | "foot" | "tilix"
+        | "terminator" => {
             argv.push("--working-directory".to_string());
             argv.push(dir_str);
         }
@@ -410,6 +413,15 @@ mod tests {
                 "--working-directory",
                 "/home/user/proj"
             ]
+        );
+
+        let ghostty = resolve_terminal_command(dir, None, |name| {
+            (name == "ghostty").then(|| PathBuf::from("/usr/bin/ghostty"))
+        })
+        .unwrap();
+        assert_eq!(
+            ghostty,
+            vec!["/usr/bin/ghostty", "--working-directory=/home/user/proj"]
         );
 
         let none_found = resolve_terminal_command(dir, None, |_| None);

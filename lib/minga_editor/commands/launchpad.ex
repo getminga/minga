@@ -366,9 +366,11 @@ defmodule MingaEditor.Commands.Launchpad do
     answer_image_drop(state, drop_id, :refused, notice)
   end
 
-  defp refuse_stale_drop(state, drop_id, :files),
-    do:
-      answer_image_drop(state, drop_id, :refused, "The Home draft changed. Drop the files again.")
+  defp refuse_stale_drop(state, drop_id, :files) do
+    notice = "The Home draft changed. Drop the files again."
+    log_home_data_refusal(:files, notice)
+    answer_image_drop(state, drop_id, :refused, notice)
+  end
 
   @spec report_image_drop(
           state(),
@@ -413,14 +415,11 @@ defmodule MingaEditor.Commands.Launchpad do
     answer_image_drop(state, drop_id, :refused, ImageInput.refusal_message(display_name, reason))
   end
 
-  defp report_image_drop(state, drop_id, {:error, {:refusal, reason}}, :files, _count),
-    do:
-      answer_image_drop(
-        state,
-        drop_id,
-        :refused,
-        ImageInput.refusal_message("the dropped file", reason)
-      )
+  defp report_image_drop(state, drop_id, {:error, {:refusal, reason}}, :files, _count) do
+    message = ImageInput.refusal_message("the dropped file", reason)
+    Minga.Log.message(:warning, :agent, message)
+    answer_image_drop(state, drop_id, :refused, message)
+  end
 
   defp report_image_drop(state, drop_id, {:error, message}, provenance, _count)
        when is_binary(message) do
@@ -441,7 +440,14 @@ defmodule MingaEditor.Commands.Launchpad do
     Minga.Log.message(:warning, :agent, "Not attached: #{provenance_name}, because #{why}")
   end
 
-  defp log_home_data_refusal(:files, _reason), do: :ok
+  defp log_home_data_refusal(:files, "Not attached:" <> _ = reason) do
+    Minga.Log.message(:warning, :agent, reason)
+  end
+
+  defp log_home_data_refusal(:files, reason) do
+    why = format_home_reason(reason)
+    Minga.Log.message(:warning, :agent, "Not attached: dropped files, because #{why}")
+  end
 
   @spec format_home_reason(String.t()) :: String.t()
   defp format_home_reason("The " <> rest), do: "the " <> String.trim_trailing(rest, ".")

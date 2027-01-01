@@ -1633,18 +1633,27 @@ impl Shell {
                         },
                     );
                 }
-                KeyRoute::Ignore => return glib::Propagation::Proceed,
+                KeyRoute::Ignore => {
+                    if matches!(shell.commit_owner(), CommitOwner::Document { .. }) {
+                        shell.editor.handle_modifier_key_event(keyval, state, true);
+                    }
+                    return glib::Propagation::Proceed;
+                }
             }
             glib::Propagation::Stop
         });
         let weak = Rc::downgrade(self);
-        keys.connect_key_released(move |controller, _, _, _| {
-            if let Some(shell) = weak.upgrade()
-                && keys::should_forward_key_release_to_ime(&shell.window_capture_context())
-                && !shell.extension_focus.borrow().has_local_focus()
-                && let Some(event) = controller.current_event()
-            {
-                shell.ime().key_released(&event);
+        keys.connect_key_released(move |controller, keyval, _, state| {
+            if let Some(shell) = weak.upgrade() {
+                if matches!(shell.commit_owner(), CommitOwner::Document { .. }) {
+                    shell.editor.handle_modifier_key_event(keyval, state, false);
+                }
+                if keys::should_forward_key_release_to_ime(&shell.window_capture_context())
+                    && !shell.extension_focus.borrow().has_local_focus()
+                    && let Some(event) = controller.current_event()
+                {
+                    shell.ime().key_released(&event);
+                }
             }
         });
         #[cfg(feature = "visible-response")]
