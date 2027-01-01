@@ -227,6 +227,11 @@ elif mode == "focused":
     ok = any(state_has(n, pyatspi.STATE_SHOWING) and focused_within(n) for n in nodes)
 elif mode == "unfocused":
     ok = all(not (state_has(n, pyatspi.STATE_SHOWING) and focused_within(n)) for n in nodes)
+elif mode == "text_equals":
+    ok = any(
+        state_has(n, pyatspi.STATE_SHOWING) and n.queryText().getText(0, -1) == extra
+        for n in nodes
+    )
 elif mode == "dump":
     print(f"AT-SPI dump for pid={pid} name={name!r}: {len(nodes)} matches", file=sys.stderr)
     for n in nodes:
@@ -238,6 +243,10 @@ elif mode == "dump":
             f"  role={role!r} showing={state_has(n, pyatspi.STATE_SHOWING)} focused_within={focused_within(n)}",
             file=sys.stderr,
         )
+        try:
+            print(f"  text={n.queryText().getText(0, -1)!r}", file=sys.stderr)
+        except (GLib.Error, NotImplementedError):
+            pass
     ok = True
 elif mode == "text_contains":
     expected = chr(int(extra, 16))
@@ -353,9 +362,57 @@ xdotool key Escape
 poll_atspi unfocused "$gtk_pid" "Prompt"
 xdotool key --clearmodifiers ctrl+q
 wait "$editor"
+
+# Start a Vim session with two files. Right-clicking the second file during a
+# rename must give the committed Act Menu the keyboard, not the native entry.
+cd "$cua_workspace"
+cp "$scripts_dir/../test/drive/fixtures/mix.exs.fixture" mix.exs
+printf 'rename source\n' > a.txt
+printf 'menu target\n' > b.txt
+python3 "$scripts_dir/dev_profile.py" fresh minga --safe --editor "$PWD/a.txt" >> "$cua_log" 2>&1 &
+editor=$!
+window=$(xdotool search --sync --onlyvisible --name 'a[.]txt')
+gtk_pid=$(xdotool getwindowpid "$window")
+test "$(readlink "/proc/$gtk_pid/exe")" = "$renderer"
+xdotool windowsize --sync "$window" 800 600
+xdotool windowfocus --sync "$window"
+xdotool key --clearmodifiers --delay 100 space o p
+poll_atspi showing "$gtk_pid" "File: b.txt"
+# The undecorated test window has a 32 px File Tree header and 26 px rows at scale 1.
+open_file_tree_row_menu() {
+  xdotool mousemove --window "$window" 90 75 click 3
+  poll_atspi showing "$gtk_pid" "Copy path"
+}
+xdotool key --clearmodifiers shift+r
+poll_atspi focused "$gtk_pid" "Item name"
+xdotool key --clearmodifiers ctrl+a
+xdotool type --clearmodifiers "draft.txt"
+poll_atspi text_equals "$gtk_pid" "Item name" draft.txt
+echo 'Prepared the File Tree rename draft.'
+
+open_file_tree_row_menu
+xdotool key --clearmodifiers Escape
+poll_atspi hidden "$gtk_pid" "Copy path"
+poll_atspi text_equals "$gtk_pid" "Item name" draft.txt
+echo 'Escape dismissed the Act Menu without changing the draft.'
+
+open_file_tree_row_menu
+xdotool key --clearmodifiers p
+poll_atspi hidden "$gtk_pid" "Copy path"
+poll_atspi text_equals "$gtk_pid" "Item name" draft.txt
+test -f a.txt
+test -f b.txt
+test ! -e draft.txt
+
+xdotool key --clearmodifiers Escape
+poll_atspi hidden "$gtk_pid" "Item name"
+xdotool key --clearmodifiers q
+poll_atspi hidden "$gtk_pid" "File: b.txt"
+xdotool key --clearmodifiers --delay 150 colon q a Return
+wait "$editor"
 SMOKE
 
-  if ! timeout 120 xvfb-run -a dbus-run-session -- bash -euo pipefail -c "$inner_script" bash \
+  if ! GDK_SCALE=1 timeout 120 xvfb-run -a dbus-run-session -- bash -euo pipefail -c "$inner_script" bash \
     "$(dirname "$profile_launcher")" "$renderer" "$cua_profile" "$cua_workspace" "$target_project" "$cua_log"; then
     if [[ -f "$cua_log" ]]; then cat "$cua_log" >&2; fi
     exit 1
@@ -372,7 +429,8 @@ SMOKE
       exit 1
     fi
   done < <(find "$cua_profile" -name 'minga.log' -print0)
-  echo 'The Rust GTK app kept CUA Home composition from submitting, opened and closed Find a File via Ctrl+P, created a project via Ctrl+Shift+N and Return, cancelled New Project via Escape, rejected zero frames, and quit.'
+  echo 'The Rust GTK app kept CUA Home composition from submitting, opened and closed Find a File, and created and cancelled a project.'
+  echo 'The File Tree Act Menu handled Escape and Copy path without changing the rename draft or renaming either file.'
 }
 
 smoke_cua_home_new_project

@@ -1403,14 +1403,16 @@ impl Shell {
             ) {
                 return propagation;
             }
-            if shell.file_tree.editing_entry_focused() {
+            // A committed menu can open without moving GTK focus out of the rename entry.
+            if !shell.act_menu.is_open() && shell.file_tree.editing_entry_focused() {
                 if keyval == gdk::Key::Escape && !state.contains(gdk::ModifierType::SHIFT_MASK) {
                     shell.sink.action(GuiAction::FileTreeEditCancel);
                     return glib::Propagation::Stop;
                 }
                 return glib::Propagation::Proceed;
             }
-            if !shell.committed_owner_blocks_panel_focus() && shell.file_tree.focus_inside() {
+            let panel_keys_allowed = !shell.committed_owner_blocks_panel_focus();
+            if panel_keys_allowed && shell.file_tree.focus_inside() {
                 let has_chord = state.intersects(
                     gdk::ModifierType::CONTROL_MASK
                         | gdk::ModifierType::ALT_MASK
@@ -1450,7 +1452,7 @@ impl Shell {
                     }
                 }
             }
-            if !shell.committed_owner_blocks_panel_focus()
+            if panel_keys_allowed
                 && let Some(propagation) = drawers::route_query_entry_key_press(
                     &shell.list_drawers,
                     || {
@@ -1527,7 +1529,7 @@ impl Shell {
                 || shell.restore_focus_from_panel(),
                 keyval,
                 state,
-                extension_focused || !shell.committed_owner_blocks_panel_focus(),
+                extension_focused || panel_keys_allowed,
             ) {
                 return propagation;
             }
@@ -1537,7 +1539,7 @@ impl Shell {
                         | gdk::ModifierType::ALT_MASK
                         | gdk::ModifierType::SUPER_MASK,
                 )
-                && !shell.committed_owner_blocks_panel_focus()
+                && panel_keys_allowed
                 && shell.file_tree.has_focusable_control()
                 && shell.file_tree.focus_first_control()
             {
