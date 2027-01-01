@@ -12,6 +12,9 @@ defmodule MingaEditor.Agent.TranscriptNav do
   """
 
   alias MingaAgent.Markdown
+  alias MingaAgent.Tool.Output
+  alias MingaAgent.Tool.Output.Reference
+  alias MingaAgent.ToolCall
   alias MingaEditor.Agent.UIState.TranscriptProjection
 
   @typedoc "Navigable transcript item kind."
@@ -305,6 +308,93 @@ defmodule MingaEditor.Agent.TranscriptNav do
       end
     end)
   end
+
+  @doc "Returns the ordered entry ids belonging to the activity rail containing `entry_id`, or `[]` when `entry_id` is not in a rail."
+  @spec rail_entry_ids(TranscriptProjection.t() | [raw_entry()], pos_integer()) :: [pos_integer()]
+  def rail_entry_ids(%TranscriptProjection{} = projection, entry_id)
+      when is_integer(entry_id) and entry_id > 0 do
+    projection |> TranscriptProjection.presentation() |> rail_entry_ids(entry_id)
+  end
+
+  def rail_entry_ids(entries, entry_id)
+      when is_list(entries) and is_integer(entry_id) and entry_id > 0 do
+    entries
+    |> collect_rail_groups([], [])
+    |> Enum.find([], &(entry_id in &1))
+  end
+
+  @doc "Collects completed tool calls with retained output for the focused rail, or across the transcript when not focused on a rail."
+  @spec retained_outputs(TranscriptProjection.t() | [raw_entry()], target() | nil) ::
+          {:rail | :transcript, [{pos_integer(), ToolCall.t()}]}
+  def retained_outputs(%TranscriptProjection{} = projection, target) do
+    projection |> TranscriptProjection.presentation() |> retained_outputs(target)
+  end
+
+  def retained_outputs(entries, {entry_id, _block_index})
+      when is_list(entries) and is_integer(entry_id) and entry_id > 0 do
+    case rail_entry_ids(entries, entry_id) do
+      [] -> {:transcript, collect_retained_outputs(entries, nil)}
+      rail_ids -> {:rail, collect_retained_outputs(entries, MapSet.new(rail_ids))}
+    end
+  end
+
+  def retained_outputs(entries, _target) when is_list(entries) do
+    {:transcript, collect_retained_outputs(entries, nil)}
+  end
+
+  @spec collect_rail_groups([raw_entry()], [pos_integer()], [[pos_integer()]]) :: [
+          [pos_integer()]
+        ]
+  defp collect_rail_groups([], current, groups) do
+    groups = if current == [], do: groups, else: [Enum.reverse(current) | groups]
+    Enum.reverse(groups)
+  end
+
+  defp collect_rail_groups([entry | rest], current, groups) do
+    {id, msg} = unwrap_entry(entry)
+
+    if rail_activity?(msg) do
+      collect_rail_groups(rest, [id | current], groups)
+    else
+      groups = if current == [], do: groups, else: [Enum.reverse(current) | groups]
+      collect_rail_groups(rest, [], groups)
+    end
+  end
+
+  @spec collect_retained_outputs([raw_entry()], MapSet.t(pos_integer()) | nil) ::
+          [{pos_integer(), ToolCall.t()}]
+  defp collect_retained_outputs(entries, allowed_ids) do
+    Enum.flat_map(entries, fn entry ->
+      {id, msg} = unwrap_entry(entry)
+      maybe_retained_tool_pair(id, msg, allowed_ids)
+    end)
+  end
+
+  @spec maybe_retained_tool_pair(pos_integer(), term(), MapSet.t(pos_integer()) | nil) ::
+          [{pos_integer(), ToolCall.t()}]
+  defp maybe_retained_tool_pair(id, msg, nil), do: retained_tool_pair(id, msg)
+
+  defp maybe_retained_tool_pair(id, msg, allowed_ids) do
+    if MapSet.member?(allowed_ids, id), do: retained_tool_pair(id, msg), else: []
+  end
+
+  @spec retained_tool_pair(pos_integer(), term()) :: [{pos_integer(), ToolCall.t()}]
+  defp retained_tool_pair(
+         id,
+         {:tool_call, %ToolCall{status: status, output: %Output{reference: %Reference{}}} = tool}
+       )
+       when status != :running,
+       do: [{id, tool}]
+
+  defp retained_tool_pair(
+         id,
+         {:styled_tool_call,
+          %ToolCall{status: status, output: %Output{reference: %Reference{}}} = tool, _lines}
+       )
+       when status != :running,
+       do: [{id, tool}]
+
+  defp retained_tool_pair(_id, _msg), do: []
 
   @spec unwrap_entry(raw_entry()) :: {pos_integer(), term()}
   defp unwrap_entry({id, msg, _style}), do: {id, msg}

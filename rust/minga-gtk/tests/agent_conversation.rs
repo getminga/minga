@@ -907,6 +907,20 @@ fn child() {
         &streaming_frappe_png,
     );
 
+    // Re-fold the live thinking rail before the incremental append converts it to Thought.
+    let expanded_thinking_toggle: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
+        b.css_classes()
+            .iter()
+            .any(|c| c == "minga-agent-rail-toggle-btn")
+            && find_descendant(b.upcast_ref(), |l: &gtk::Label| {
+                l.text() == "Working\u{2026}"
+            })
+            .is_some()
+    })
+    .expect("expanded live thinking rail toggle button exists");
+    expanded_thinking_toggle.emit_clicked();
+    settle(&window);
+
     // Collapse the failed activity rail via its header toggle, then re-expand it so the
     // remaining recovery/approval interactions below stay in their expected layout.
     let rail_toggle_btn: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
@@ -2536,6 +2550,300 @@ fn child() {
             &[Outbound::GuiAction(GuiAction::AgentStartRemedy {
                 remedy: StartRemedy::Retry,
             })]
+        );
+    }
+
+    // ── 10. Streaming stability: trim_front, in-place streaming selection, and user-expanded rails (#3451) ──
+    {
+        use minga_wire::hand::agent_conversation::{
+            MarkdownBlock, MarkdownContent, StyledLine, StyledRun,
+        };
+
+        let make_md_para = |block_id: u32, text: &str| MarkdownBlock {
+            block_id,
+            flags: 0x01,
+            content: MarkdownContent::Paragraph {
+                lines: vec![StyledLine {
+                    runs: vec![StyledRun {
+                        text: text.as_bytes().to_vec(),
+                        fg: 0,
+                        bg: 0,
+                        flags: 0,
+                        url: None,
+                    }],
+                }],
+            },
+        };
+
+        // 10a. User-expanded working rail stays expanded when its turn completes cleanly.
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            24,
+            &frappe.roles,
+            vec![
+                Command::GuiAgentChat(GuiAgentChat {
+                    sections: vec![AgentChatSection::Header(GuiAgentChatHeader {
+                        visible: 1,
+                        status: 1,
+                    })],
+                }),
+                Command::GuiAgentTranscript(Transcript {
+                    epoch: 7,
+                    truncated: false,
+                    update: TranscriptUpdate::FullReplace,
+                    messages: vec![
+                        TranscriptMessage {
+                            id: 601,
+                            body: MessageBody::User {
+                                text: b"Check streaming stability".to_vec(),
+                            },
+                        },
+                        tool_call(
+                            602,
+                            "read_file",
+                            "Reading lib/stable.ex",
+                            ToolStatus::Running,
+                            0,
+                            "",
+                            vec![],
+                        ),
+                    ],
+                }),
+            ],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+
+        let working_toggle: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
+            b.css_classes()
+                .iter()
+                .any(|c| c == "minga-agent-rail-toggle-btn")
+        })
+        .expect("working rail toggle exists");
+        working_toggle.emit_clicked();
+        settle(&window);
+        assert!(
+            find_descendant(widget.upcast_ref(), |l: &gtk::Label| {
+                l.text() == "lib/stable.ex"
+            })
+            .is_some(),
+            "explicitly expanded rail shows step while working"
+        );
+
+        // Turn finishes cleanly with completed tool call + prose + markdown reply.
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            25,
+            &frappe.roles,
+            vec![
+                Command::GuiAgentChat(GuiAgentChat {
+                    sections: vec![AgentChatSection::Header(GuiAgentChatHeader {
+                        visible: 1,
+                        status: 1,
+                    })],
+                }),
+                Command::GuiAgentTranscript(Transcript {
+                    epoch: 7,
+                    truncated: false,
+                    update: TranscriptUpdate::Append {
+                        trim_front: 0,
+                        base_count: 1,
+                    },
+                    messages: vec![
+                        tool_call(
+                            602,
+                            "read_file",
+                            "Read lib/stable.ex",
+                            ToolStatus::Complete,
+                            40,
+                            "ok",
+                            vec![],
+                        ),
+                        TranscriptMessage {
+                            id: 603,
+                            body: MessageBody::Assistant {
+                                text: b"Plain reply text for selection".to_vec(),
+                            },
+                        },
+                        TranscriptMessage {
+                            id: 604,
+                            body: MessageBody::AssistantMarkdown {
+                                blocks: vec![
+                                    make_md_para(1, "First paragraph stays untouched."),
+                                    make_md_para(2, "Second paragraph streams"),
+                                ],
+                            },
+                        },
+                    ],
+                }),
+            ],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+
+        assert!(
+            find_descendant(widget.upcast_ref(), |l: &gtk::Label| {
+                l.text() == "lib/stable.ex"
+            })
+            .is_some(),
+            "user-expanded rail must remain expanded after turn completes cleanly"
+        );
+
+        // 10b. Select text inside streaming paragraph 2 of AssistantMarkdown 604, stream an
+        // append onto 604, and verify both paragraphs' widgets and the active selection survive.
+        let plain_lbl_before: gtk::Label = find_descendant(&widget, |l: &gtk::Label| {
+            l.has_css_class("minga-agent-prose") && l.text() == "Plain reply text for selection"
+        })
+        .expect("plain assistant label exists");
+
+        let md_p0_before: gtk::Label = find_descendant(&widget, |l: &gtk::Label| {
+            l.has_css_class("minga-agent-prose-line")
+                && l.text() == "First paragraph stays untouched."
+        })
+        .expect("markdown paragraph 0 label exists");
+
+        let md_p1_before: gtk::Label = find_descendant(&widget, |l: &gtk::Label| {
+            l.has_css_class("minga-agent-prose-line") && l.text() == "Second paragraph streams"
+        })
+        .expect("markdown paragraph 1 label exists");
+        md_p1_before.select_region(0, 6);
+        assert_eq!(md_p1_before.selection_bounds(), Some((0, 6)));
+
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            26,
+            &frappe.roles,
+            vec![Command::GuiAgentTranscript(Transcript {
+                epoch: 7,
+                truncated: false,
+                update: TranscriptUpdate::Append {
+                    trim_front: 0,
+                    base_count: 3,
+                },
+                messages: vec![TranscriptMessage {
+                    id: 604,
+                    body: MessageBody::AssistantMarkdown {
+                        blocks: vec![
+                            make_md_para(1, "First paragraph stays untouched."),
+                            make_md_para(2, "Second paragraph streams more tokens cleanly."),
+                        ],
+                    },
+                }],
+            })],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+
+        let md_p0_after: gtk::Label = find_descendant(&widget, |l: &gtk::Label| {
+            l.has_css_class("minga-agent-prose-line")
+                && l.text() == "First paragraph stays untouched."
+        })
+        .expect("markdown paragraph 0 label after stream");
+        assert_eq!(
+            md_p0_before, md_p0_after,
+            "unchanged markdown paragraph widget must be reused in place"
+        );
+
+        let md_p1_after: gtk::Label = find_descendant(&widget, |l: &gtk::Label| {
+            l.has_css_class("minga-agent-prose-line")
+                && l.text() == "Second paragraph streams more tokens cleanly."
+        })
+        .expect("markdown paragraph 1 label after stream");
+        assert_eq!(
+            md_p1_before, md_p1_after,
+            "streaming markdown paragraph label must update in place without replacement"
+        );
+        assert_eq!(md_p1_after.selection_bounds(), Some((0, 6)));
+
+        // Also verify in-place streaming update on plain Assistant 603 preserves selection, and
+        // resident-cap trim_front > 0 evicts only leading turn 601 without rebuilding surviving
+        // Minga turn (602, 603, 604) or wiping active selection on 603.
+        plain_lbl_before.select_region(2, 10);
+        assert_eq!(plain_lbl_before.selection_bounds(), Some((2, 10)));
+        let minga_turn_before = plain_lbl_before
+            .parent()
+            .expect("plain label has turn container");
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            27,
+            &frappe.roles,
+            vec![Command::GuiAgentTranscript(Transcript {
+                epoch: 7,
+                truncated: true,
+                update: TranscriptUpdate::Append {
+                    trim_front: 1,
+                    base_count: 2,
+                },
+                messages: vec![
+                    TranscriptMessage {
+                        id: 604,
+                        body: MessageBody::AssistantMarkdown {
+                            blocks: vec![
+                                make_md_para(1, "First paragraph stays untouched."),
+                                make_md_para(
+                                    2,
+                                    "Second paragraph streams more tokens cleanly after trim.",
+                                ),
+                            ],
+                        },
+                    },
+                    TranscriptMessage {
+                        id: 605,
+                        body: MessageBody::User {
+                            text: b"Next prompt after trim".to_vec(),
+                        },
+                    },
+                ],
+            })],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+
+        assert!(
+            find_descendant(widget.upcast_ref(), |l: &gtk::Label| {
+                l.text() == "Check streaming stability"
+            })
+            .is_none(),
+            "evicted leading turn 601 must be removed"
+        );
+        let minga_turn_after = plain_lbl_before
+            .parent()
+            .expect("surviving plain label still mounted in turn container");
+        assert_eq!(
+            minga_turn_before, minga_turn_after,
+            "trim_front > 0 must keep surviving turn container intact"
+        );
+        assert_eq!(
+            plain_lbl_before.selection_bounds(),
+            Some((2, 10)),
+            "trim_front > 0 must preserve active selection in surviving turn"
+        );
+        assert_eq!(
+            md_p1_after.text(),
+            "Second paragraph streams more tokens cleanly after trim."
+        );
+        assert!(
+            find_descendant(widget.upcast_ref(), |l: &gtk::Label| {
+                l.text() == "Next prompt after trim"
+            })
+            .is_some(),
+            "new trailing turn 605 must render after trim_front"
         );
     }
 

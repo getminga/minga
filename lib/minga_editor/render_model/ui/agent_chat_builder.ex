@@ -1273,6 +1273,10 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   defp tool_call_preview(%ToolCall{name: name, args: args}),
     do: ToolApproval.build_transcript_preview(name, args)
 
+  @doc "Formats the human-readable step sentence for a tool call."
+  @spec tool_step_label(ToolCall.t()) :: String.t()
+  def tool_step_label(%ToolCall{} = tc), do: tool_call_step(tc, tool_call_status(tc))
+
   @spec tool_call_step(ToolCall.t(), ToolCallView.status()) :: String.t()
   defp tool_call_step(
          %ToolCall{terminal_reason: :no_working_folder, name: name, result: result},

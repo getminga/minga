@@ -1,5 +1,8 @@
 //! Markdown block and styled-run rendering (`AgentStyledLine.swift`, `AgentChatView.assistantMarkdownBlock`).
 
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
 use gtk::prelude::*;
 use gtk::{gio, glib};
 use gtk4 as gtk;
@@ -222,6 +225,228 @@ fn render_styled_line_with_softening(
     }
 }
 
+/// Updates a `gtk::Label`'s text or markup while preserving any active text selection
+/// within the updated character bounds.
+///
+/// On X11, GTK4's `gtk_label_set_text_internal` releases `PRIMARY` before we can call
+/// `select_region`, and the resulting asynchronous `SelectionClear` event arrives on a later
+/// main-loop iteration and clears the re-applied selection. When `lbl` held an active selection,
+/// we also restore it once if that stale `SelectionClear` clears `PRIMARY` immediately afterward.
+pub fn update_label_preserving_selection(lbl: &gtk::Label, update: impl FnOnce(&gtk::Label)) {
+    let sel = lbl.selection_bounds();
+    update(lbl);
+    if let Some((start, end)) = sel {
+        let len = i32::try_from(lbl.text().chars().count()).unwrap_or(i32::MAX);
+        let new_start = start.clamp(0, len);
+        let new_end = end.clamp(0, len);
+        if new_start != new_end {
+            lbl.select_region(new_start, new_end);
+
+            // Guard against the asynchronous X11 `SelectionClear` emitted by `update(lbl)`'s
+            // internal `select_region(0, 0)` arriving on the next event-loop turn.
+            let pc = lbl.primary_clipboard();
+            let lbl_w = lbl.downgrade();
+            let handler_id: Rc<RefCell<Option<glib::SignalHandlerId>>> =
+                Rc::new(RefCell::new(None));
+            let timer_id: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+            let seen_clear = Rc::new(Cell::new(false));
+
+            let handler_slot = Rc::clone(&handler_id);
+            let timer_slot = Rc::clone(&timer_id);
+            let pc_clone = pc.clone();
+            let sig = pc.connect_changed(move |c| {
+                let Some(label) = lbl_w.upgrade() else {
+                    if let Some(id) = handler_slot.borrow_mut().take() {
+                        c.disconnect(id);
+                    }
+                    if let Some(tid) = timer_slot.borrow_mut().take() {
+                        tid.remove();
+                    }
+                    return;
+                };
+                if c.is_local() && c.content().is_some() {
+                    if seen_clear.get() {
+                        // A different widget in the app took selection after our restore; stop watching.
+                        if let Some(id) = handler_slot.borrow_mut().take() {
+                            c.disconnect(id);
+                        }
+                        if let Some(tid) = timer_slot.borrow_mut().take() {
+                            tid.remove();
+                        }
+                    }
+                    return;
+                }
+                if !c.is_local() && c.content().is_none() && label.selection_bounds().is_none() {
+                    seen_clear.set(true);
+                    let lbl_idle = label.downgrade();
+                    glib::idle_add_local_once(move || {
+                        if let Some(l) = lbl_idle.upgrade()
+                            && l.selection_bounds().is_none()
+                        {
+                            let cur_len =
+                                i32::try_from(l.text().chars().count()).unwrap_or(i32::MAX);
+                            let s = new_start.clamp(0, cur_len);
+                            let e = new_end.clamp(0, cur_len);
+                            if s != e {
+                                l.select_region(s, e);
+                            }
+                        }
+                    });
+                }
+            });
+            *handler_id.borrow_mut() = Some(sig);
+
+            let timer_id_timeout = Rc::clone(&timer_id);
+            let tid =
+                glib::timeout_add_local_once(std::time::Duration::from_millis(100), move || {
+                    *timer_id_timeout.borrow_mut() = None;
+                    if let Some(id) = handler_id.borrow_mut().take() {
+                        pc_clone.disconnect(id);
+                    }
+                });
+            *timer_id.borrow_mut() = Some(tid);
+        }
+    }
+}
+
+fn try_update_styled_line_widget(
+    widget: &gtk::Widget,
+    old_line: &StyledLine,
+    new_line: &StyledLine,
+    monospaced: bool,
+    allow_horizontal_scroll: bool,
+    soften_prose: bool,
+    code_bg: Option<Rgb>,
+) -> bool {
+    let old_empty = old_line.runs.is_empty() || old_line.runs.iter().all(|r| r.text.is_empty());
+    let new_empty = new_line.runs.is_empty() || new_line.runs.iter().all(|r| r.text.is_empty());
+    if old_empty || new_empty {
+        return false;
+    }
+
+    let old_hscroll = allow_horizontal_scroll && should_scroll_horizontally(&old_line.runs);
+    let new_hscroll = allow_horizontal_scroll && should_scroll_horizontally(&new_line.runs);
+    if old_hscroll != new_hscroll {
+        return false;
+    }
+
+    let (_, old_has_links) =
+        styled_line_markup_with_softening(&old_line.runs, monospaced, soften_prose, code_bg);
+    let (new_markup, new_has_links) =
+        styled_line_markup_with_softening(&new_line.runs, monospaced, soften_prose, code_bg);
+    if old_has_links || new_has_links {
+        return false;
+    }
+
+    let label = if new_hscroll {
+        widget
+            .downcast_ref::<gtk::ScrolledWindow>()
+            .and_then(|s| s.child())
+            .and_then(|c| c.downcast::<gtk::Label>().ok())
+    } else {
+        widget.clone().downcast::<gtk::Label>().ok()
+    };
+    let Some(lbl) = label else {
+        return false;
+    };
+
+    update_label_preserving_selection(&lbl, |l| l.set_markup(&new_markup));
+    true
+}
+
+fn collect_box_children(vbox: &gtk::Box) -> Vec<gtk::Widget> {
+    let mut children = Vec::new();
+    let mut cur = vbox.first_child();
+    while let Some(child) = cur {
+        cur = child.next_sibling();
+        children.push(child);
+    }
+    children
+}
+
+/// Reconciles a vertical `gtk::Box` of `StyledLine` widgets in place, keeping unchanged leading
+/// lines untouched and updating streaming line labels in place while preserving active selection.
+#[allow(clippy::too_many_arguments)]
+pub fn reconcile_styled_lines_box(
+    vbox: &gtk::Box,
+    old_lines: &[StyledLine],
+    new_lines: &[StyledLine],
+    step: TypeStep,
+    monospaced: bool,
+    allow_horizontal_scroll: bool,
+    soften_prose: bool,
+    code_bg: Option<Rgb>,
+) {
+    let mut children = collect_box_children(vbox);
+    if children.len() != old_lines.len() {
+        for child in children {
+            vbox.remove(&child);
+        }
+        for line in new_lines {
+            vbox.append(&render_styled_line_with_softening(
+                line,
+                step,
+                monospaced,
+                allow_horizontal_scroll,
+                soften_prose,
+                code_bg,
+            ));
+        }
+        return;
+    }
+
+    while children.len() > new_lines.len() {
+        if let Some(removed) = children.pop() {
+            vbox.remove(&removed);
+        }
+    }
+
+    for (idx, new_line) in new_lines.iter().enumerate() {
+        if idx < children.len() {
+            if &old_lines[idx] == new_line {
+                continue;
+            }
+            if try_update_styled_line_widget(
+                &children[idx],
+                &old_lines[idx],
+                new_line,
+                monospaced,
+                allow_horizontal_scroll,
+                soften_prose,
+                code_bg,
+            ) {
+                continue;
+            }
+            let replacement = render_styled_line_with_softening(
+                new_line,
+                step,
+                monospaced,
+                allow_horizontal_scroll,
+                soften_prose,
+                code_bg,
+            );
+            if idx == 0 {
+                vbox.prepend(&replacement);
+            } else {
+                replacement.insert_after(vbox, Some(&children[idx - 1]));
+            }
+            vbox.remove(&children[idx]);
+            children[idx] = replacement;
+        } else {
+            let added = render_styled_line_with_softening(
+                new_line,
+                step,
+                monospaced,
+                allow_horizontal_scroll,
+                soften_prose,
+                code_bg,
+            );
+            vbox.append(&added);
+            children.push(added);
+        }
+    }
+}
+
 /// Renders a vertical stack of `StyledLine`s (`AgentChatView.markdownLines`).
 pub fn render_styled_lines(
     lines: &[StyledLine],
@@ -338,141 +563,366 @@ pub fn render_markdown_blocks(blocks: &[MarkdownBlock], code_bg: Option<Rgb>) ->
         .hexpand(true)
         .build();
 
+    for (block, top_spacing) in visible_markdown_blocks(blocks) {
+        vbox.append(&render_visible_markdown_block(block, top_spacing, code_bg));
+    }
+
+    vbox
+}
+
+/// Reconciles a `gtk::Box` built by `render_markdown_blocks` in place without rebuilding
+/// unchanged leading blocks or wiping active text selection inside streaming prose/code blocks.
+pub fn reconcile_markdown_blocks_box(
+    vbox: &gtk::Box,
+    old_blocks: &[MarkdownBlock],
+    new_blocks: &[MarkdownBlock],
+    code_bg: Option<Rgb>,
+) {
+    let old_visible = visible_markdown_blocks(old_blocks);
+    let new_visible = visible_markdown_blocks(new_blocks);
+    let mut children = collect_box_children(vbox);
+
+    if children.len() != old_visible.len() {
+        for child in children {
+            vbox.remove(&child);
+        }
+        for (block, top_spacing) in new_visible {
+            vbox.append(&render_visible_markdown_block(block, top_spacing, code_bg));
+        }
+        return;
+    }
+
+    while children.len() > new_visible.len() {
+        if let Some(removed) = children.pop() {
+            vbox.remove(&removed);
+        }
+    }
+
+    for (idx, (new_block, new_spacing)) in new_visible.iter().enumerate() {
+        if idx < children.len() {
+            let (old_block, old_spacing) = old_visible[idx];
+            if old_block == *new_block && old_spacing == *new_spacing {
+                continue;
+            }
+            if try_update_markdown_block_widget(
+                &children[idx],
+                old_block,
+                new_block,
+                *new_spacing,
+                code_bg,
+            ) {
+                continue;
+            }
+            let replacement = render_visible_markdown_block(new_block, *new_spacing, code_bg);
+            if idx == 0 {
+                vbox.prepend(&replacement);
+            } else {
+                replacement.insert_after(vbox, Some(&children[idx - 1]));
+            }
+            vbox.remove(&children[idx]);
+            children[idx] = replacement;
+        } else {
+            let added = render_visible_markdown_block(new_block, *new_spacing, code_bg);
+            vbox.append(&added);
+            children.push(added);
+        }
+    }
+}
+
+fn visible_markdown_blocks(blocks: &[MarkdownBlock]) -> Vec<(&MarkdownBlock, i32)> {
+    let mut out = Vec::with_capacity(blocks.len());
     let mut previous: Option<&MarkdownContent> = None;
     for block in blocks {
         if let MarkdownContent::Spacer { height } = &block.content {
             if *height > 1 {
-                let px = i32::from(*height - 1) * metrics::spacing::SM as i32;
-                vbox.append(
-                    &gtk::Box::builder()
-                        .orientation(gtk::Orientation::Vertical)
-                        .height_request(px)
-                        .build(),
-                );
+                out.push((block, 0));
             }
             continue;
         }
-
         let top_spacing = markdown_block_top_spacing(previous, &block.content);
-        let widget: gtk::Widget = match &block.content {
-            MarkdownContent::Paragraph { lines } => render_styled_lines_with_softening(
+        out.push((block, top_spacing));
+        previous = Some(&block.content);
+    }
+    out
+}
+
+fn try_update_markdown_block_widget(
+    widget: &gtk::Widget,
+    old_block: &MarkdownBlock,
+    new_block: &MarkdownBlock,
+    new_spacing: i32,
+    code_bg: Option<Rgb>,
+) -> bool {
+    let updated = match (&old_block.content, &new_block.content) {
+        (
+            MarkdownContent::Paragraph { lines: old_lines },
+            MarkdownContent::Paragraph { lines: new_lines },
+        ) => {
+            if let Some(b) = widget.downcast_ref::<gtk::Box>() {
+                reconcile_styled_lines_box(
+                    b,
+                    old_lines,
+                    new_lines,
+                    TypeStep::Title,
+                    false,
+                    true,
+                    true,
+                    code_bg,
+                );
+                true
+            } else {
+                false
+            }
+        }
+        (
+            MarkdownContent::Heading {
+                level: l1,
+                lines: old_lines,
+            },
+            MarkdownContent::Heading {
+                level: l2,
+                lines: new_lines,
+            },
+        ) if l1 == l2 => {
+            if let Some(b) = widget.downcast_ref::<gtk::Box>() {
+                let step = match *l2 {
+                    0 | 1 => TypeStep::Heading,
+                    2 => TypeStep::Toolbar,
+                    _ => TypeStep::Title,
+                };
+                reconcile_styled_lines_box(
+                    b, old_lines, new_lines, step, false, true, false, code_bg,
+                );
+                true
+            } else {
+                false
+            }
+        }
+        (
+            MarkdownContent::Blockquote { lines: old_lines },
+            MarkdownContent::Blockquote { lines: new_lines },
+        ) => {
+            if let Some(b) = widget.downcast_ref::<gtk::Box>() {
+                reconcile_styled_lines_box(
+                    b,
+                    old_lines,
+                    new_lines,
+                    TypeStep::Title,
+                    false,
+                    true,
+                    true,
+                    code_bg,
+                );
+                true
+            } else {
+                false
+            }
+        }
+        (
+            MarkdownContent::CodeBlock {
+                language: l1,
+                label: lb1,
+                target_path: p1,
+                lines: old_lines,
+                ..
+            },
+            MarkdownContent::CodeBlock {
+                language: l2,
+                label: lb2,
+                target_path: p2,
+                lines: new_lines,
+                ..
+            },
+        ) if l1 == l2 && lb1 == lb2 && p1 == p2 && old_block.flags == new_block.flags => {
+            try_update_code_card(
+                widget,
+                l2,
+                lb2,
+                new_block.flags & BLOCK_FLAG_COMPLETE != 0,
+                old_lines,
+                new_lines,
+            )
+        }
+        _ => false,
+    };
+    if updated {
+        widget.set_margin_top(new_spacing);
+    }
+    updated
+}
+
+fn try_update_code_card(
+    widget: &gtk::Widget,
+    language: &[u8],
+    label: &[u8],
+    is_complete: bool,
+    old_lines: &[StyledLine],
+    new_lines: &[StyledLine],
+) -> bool {
+    let Some(card) = widget.downcast_ref::<gtk::Box>() else {
+        return false;
+    };
+    let children = collect_box_children(card);
+    let Some(scroller) = children
+        .iter()
+        .find_map(|c| c.downcast_ref::<gtk::ScrolledWindow>())
+    else {
+        return false;
+    };
+    let Some(code_lines) = scroller.child().and_then(|c| c.downcast::<gtk::Box>().ok()) else {
+        return false;
+    };
+    reconcile_styled_lines_box(
+        &code_lines,
+        old_lines,
+        new_lines,
+        TypeStep::Body,
+        true,
+        false,
+        false,
+        None,
+    );
+    let label_str = checked_text(label);
+    let lang_str = checked_text(language);
+    let title_str = if !label_str.is_empty() {
+        label_str.as_ref()
+    } else if !lang_str.is_empty() {
+        lang_str.as_ref()
+    } else {
+        "Code"
+    };
+    let accessible = format!(
+        "Code block, {title_str}, {} lines, {}",
+        new_lines.len(),
+        if is_complete { "complete" } else { "streaming" }
+    );
+    card.update_property(&[gtk::accessible::Property::Label(&accessible)]);
+    true
+}
+
+fn render_visible_markdown_block(
+    block: &MarkdownBlock,
+    top_spacing: i32,
+    code_bg: Option<Rgb>,
+) -> gtk::Widget {
+    if let MarkdownContent::Spacer { height } = &block.content {
+        let px = i32::from(height.saturating_sub(1)) * metrics::spacing::SM as i32;
+        return gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .height_request(px)
+            .build()
+            .upcast();
+    }
+
+    let widget: gtk::Widget = match &block.content {
+        MarkdownContent::Paragraph { lines } => {
+            render_styled_lines_with_softening(lines, TypeStep::Title, false, true, true, code_bg)
+                .upcast()
+        }
+        MarkdownContent::Heading { level, lines } => {
+            let step = match *level {
+                0 | 1 => TypeStep::Heading,
+                2 => TypeStep::Toolbar,
+                _ => TypeStep::Title,
+            };
+            render_styled_lines_with_softening(lines, step, false, true, false, code_bg).upcast()
+        }
+        MarkdownContent::ListItem {
+            indent,
+            ordered,
+            ordinal,
+            lines,
+        } => {
+            let fallback = if *ordered {
+                format!("{ordinal}.")
+            } else {
+                "\u{2022}".to_string()
+            };
+            let (marker, body_lines) = if let Some(first) = lines.first() {
+                let (m, stripped) = extract_list_marker(first, &fallback);
+                let mut rest = Vec::with_capacity(lines.len());
+                rest.push(stripped);
+                rest.extend(lines.iter().skip(1).cloned());
+                (m, rest)
+            } else {
+                (fallback, Vec::new())
+            };
+            let row = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(0)
+                .hexpand(true)
+                .margin_start(
+                    i32::from(*indent) * metrics::conversation::LIST_INDENT_STEP_PX as i32,
+                )
+                .build();
+            let marker_lbl = gtk::Label::builder()
+                .label(&marker)
+                .xalign(0.0)
+                .yalign(0.0)
+                .valign(gtk::Align::Start)
+                .width_request(metrics::conversation::LIST_INDENT_STEP_PX as i32)
+                .margin_end(if *ordered {
+                    metrics::spacing::XS as i32
+                } else {
+                    0
+                })
+                .css_classes(["minga-agent-list-marker"])
+                .build();
+            row.append(&marker_lbl);
+            let body = render_styled_lines_with_softening(
+                &body_lines,
+                TypeStep::Title,
+                false,
+                true,
+                true,
+                code_bg,
+            );
+            row.append(&body);
+            row.upcast()
+        }
+        MarkdownContent::Blockquote { lines } => {
+            let quote = render_styled_lines_with_softening(
                 lines,
                 TypeStep::Title,
                 false,
                 true,
                 true,
                 code_bg,
-            )
-            .upcast(),
-            MarkdownContent::Heading { level, lines } => {
-                let step = match *level {
-                    0 | 1 => TypeStep::Heading,
-                    2 => TypeStep::Toolbar,
-                    _ => TypeStep::Title,
-                };
-                render_styled_lines_with_softening(lines, step, false, true, false, code_bg)
-                    .upcast()
-            }
-            MarkdownContent::ListItem {
-                indent,
-                ordered,
-                ordinal,
-                lines,
-            } => {
-                let fallback = if *ordered {
-                    format!("{ordinal}.")
-                } else {
-                    "\u{2022}".to_string()
-                };
-                let (marker, body_lines) = if let Some(first) = lines.first() {
-                    let (m, stripped) = extract_list_marker(first, &fallback);
-                    let mut rest = Vec::with_capacity(lines.len());
-                    rest.push(stripped);
-                    rest.extend(lines.iter().skip(1).cloned());
-                    (m, rest)
-                } else {
-                    (fallback, Vec::new())
-                };
-                let row = gtk::Box::builder()
-                    .orientation(gtk::Orientation::Horizontal)
-                    .spacing(0)
-                    .hexpand(true)
-                    .margin_start(
-                        i32::from(*indent) * metrics::conversation::LIST_INDENT_STEP_PX as i32,
-                    )
-                    .build();
-                let marker_lbl = gtk::Label::builder()
-                    .label(&marker)
-                    .xalign(0.0)
-                    .yalign(0.0)
-                    .valign(gtk::Align::Start)
-                    .width_request(metrics::conversation::LIST_INDENT_STEP_PX as i32)
-                    .margin_end(if *ordered {
-                        metrics::spacing::XS as i32
-                    } else {
-                        0
-                    })
-                    .css_classes(["minga-agent-list-marker"])
-                    .build();
-                row.append(&marker_lbl);
-                let body = render_styled_lines_with_softening(
-                    &body_lines,
-                    TypeStep::Title,
-                    false,
-                    true,
-                    true,
-                    code_bg,
-                );
-                row.append(&body);
-                row.upcast()
-            }
-            MarkdownContent::Blockquote { lines } => {
-                let quote = render_styled_lines_with_softening(
-                    lines,
-                    TypeStep::Title,
-                    false,
-                    true,
-                    true,
-                    code_bg,
-                );
-                quote.add_css_class("minga-agent-md-blockquote");
-                quote.upcast()
-            }
-            MarkdownContent::Rule => gtk::Box::builder()
-                .orientation(gtk::Orientation::Horizontal)
-                .hexpand(true)
-                .css_classes(["minga-agent-md-rule"])
-                .build()
-                .upcast(),
-            MarkdownContent::Spacer { .. } => unreachable!("handled above"),
-            MarkdownContent::CodeBlock {
-                language,
-                label,
-                target_path,
-                lines,
-                ..
-            } => render_code_card(
-                language,
-                label,
-                target_path,
-                block.flags & BLOCK_FLAG_COMPLETE != 0,
-                lines,
-            )
-            .upcast(),
-            MarkdownContent::Table {
-                alignments,
-                header,
-                rows,
-            } => render_markdown_table(alignments, header, rows, code_bg).upcast(),
-        };
-        if top_spacing > 0 {
-            widget.set_margin_top(top_spacing);
+            );
+            quote.add_css_class("minga-agent-md-blockquote");
+            quote.upcast()
         }
-        vbox.append(&widget);
-        previous = Some(&block.content);
+        MarkdownContent::Rule => gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .hexpand(true)
+            .css_classes(["minga-agent-md-rule"])
+            .build()
+            .upcast(),
+        MarkdownContent::Spacer { .. } => unreachable!("handled above"),
+        MarkdownContent::CodeBlock {
+            language,
+            label,
+            target_path,
+            lines,
+            ..
+        } => render_code_card(
+            language,
+            label,
+            target_path,
+            block.flags & BLOCK_FLAG_COMPLETE != 0,
+            lines,
+        )
+        .upcast(),
+        MarkdownContent::Table {
+            alignments,
+            header,
+            rows,
+        } => render_markdown_table(alignments, header, rows, code_bg).upcast(),
+    };
+    if top_spacing > 0 {
+        widget.set_margin_top(top_spacing);
     }
-
-    vbox
+    widget
 }
 
 fn table_alignment_xalign(alignment: TableAlignment) -> f32 {

@@ -108,12 +108,23 @@ defmodule MingaEditor.UI.Picker.AgentHistorySource do
       {:error, reason} when reason in [:unauthorized, :not_found] ->
         {:error, "Retained history is not available for this session. Reconnect and try again."}
 
+      {:error, {:remote_unavailable, :timeout}} ->
+        {:error, "The remote Agent did not respond in time. Try again."}
+
+      {:error, {:remote_unavailable, _reason}} ->
+        {:error, "The original Agent session disconnected. Reconnect and try again."}
+
       _rejected ->
         {:error, "This conversation changed. Reopen retained history."}
     end
   catch
     :exit, _reason -> {:error, "The original Agent session is unavailable."}
   end
+
+  @doc "Checks whether a pending history read still belongs to the displayed conversation."
+  @spec current_fetch?(EditorState.t(), term()) :: boolean()
+  def current_fetch?(state, %{origin: origin}), do: current?(state, origin)
+  def current_fetch?(_state, _context), do: false
 
   @spec read_page(ConnectionTarget.t(), source(), pos_integer() | :tail) ::
           MingaAgent.Session.Transcript.history_result() | {:error, term()}
@@ -127,9 +138,25 @@ defmodule MingaEditor.UI.Picker.AgentHistorySource do
   end
 
   @impl true
+  @spec selection_disposition(Item.t(), term()) ::
+          MingaEditor.UI.Picker.Source.selection_disposition()
+  def selection_disposition(%Item{meta: %{intent: {:older, _cursor, _id}}} = item, _context),
+    do: {:stay_open, item}
+
+  def selection_disposition(%Item{}, _context), do: :accept
+
+  @impl true
   @spec on_select(Item.t(), EditorState.t()) :: EditorState.t()
-  def on_select(%Item{meta: %{origin: origin, intent: {:older, cursor, id}}}, state),
-    do: open_page(state, origin, cursor, id)
+  def on_select(%Item{meta: %{origin: origin, intent: {:older, cursor, id}}}, state) do
+    if current?(state, origin) do
+      PickerUI.reload_history_page(state, %{origin: origin, source: cursor, anchor: id})
+    else
+      NoticeWorkflow.publish(
+        state,
+        "The original Agent conversation changed. Reopen retained history."
+      )
+    end
+  end
 
   def on_select(%Item{meta: %{origin: origin, intent: {:copy, text}}}, state) do
     if current?(state, origin) do

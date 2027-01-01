@@ -1042,6 +1042,38 @@ impl ItemSnapshot {
             _ => false,
         }
     }
+
+    fn key(&self) -> ItemKey {
+        match &self.item {
+            DisplayItem::Single { msg, .. } => ItemKey::Single(msg.id),
+            DisplayItem::ActivityRail { id, .. } => ItemKey::ActivityRail(*id),
+            DisplayItem::MilestoneGroup { first_id, .. } => ItemKey::MilestoneGroup(*first_id),
+            DisplayItem::TimeDivider { anchor_id, .. } => ItemKey::TimeDivider(*anchor_id),
+            DisplayItem::WorkingPlaceholder => ItemKey::WorkingPlaceholder,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ItemKey {
+    Single(u32),
+    ActivityRail(u32),
+    MilestoneGroup(u32),
+    TimeDivider(u32),
+    WorkingPlaceholder,
+}
+
+impl ItemKey {
+    fn has_nonzero_id(self) -> bool {
+        matches!(
+            self,
+            Self::Single(id)
+                | Self::ActivityRail(id)
+                | Self::MilestoneGroup(id)
+                | Self::TimeDivider(id)
+                if id > 0
+        )
+    }
 }
 
 mod turn_box_imp {
@@ -2418,13 +2450,6 @@ impl TranscriptView {
                         acknowledged_attention_ids: std::collections::BTreeSet::new(),
                         was_working: analysis.is_working,
                     });
-                    if st.was_working
-                        && !analysis.is_working
-                        && !analysis.keeps_open_when_finished()
-                    {
-                        // Turn/phase finished cleanly: clear manual overrides before resolving fold state.
-                        st.user_fold_override = None;
-                    }
                     let (folded, attn_id) = analysis.resolve_folded(st, !entries.is_empty());
                     if attn_id.is_some() {
                         st.user_fold_override = None;
@@ -2533,77 +2558,79 @@ impl TranscriptView {
             .collect();
         drop(rail_states);
 
-        // Find longest unchanged prefix of turns.
-        let mut prefix_turns = 0usize;
-        while prefix_turns < rendered.len() && prefix_turns < new_snapshots.len() {
-            let old_turn = &rendered[prefix_turns];
-            let new_turn = &new_snapshots[prefix_turns];
-            let matches = old_turn.speaker == new_turn.speaker
-                && old_turn.top_gap == new_turn.top_gap
-                && old_turn.user_entry_id == new_turn.user_entry_id
-                && old_turn.occurred_at_unix_ms == new_turn.occurred_at_unix_ms
-                && old_turn.usage == new_turn.usage
-                && old_turn.items.len() == new_turn.items.len()
-                && old_turn
-                    .items
-                    .iter()
-                    .zip(new_turn.items.iter())
-                    .all(|(old_i, new_i)| old_i.snapshot.same_content(new_i));
-            if !matches {
-                break;
-            }
-            prefix_turns += 1;
-        }
+        // Reconcile turns by stable turn/message identity so `trim_front > 0` evicts only
+        // leading widgets without tearing down surviving turn widgets or wiping text selection.
+        let mut old_turns: Vec<Option<RenderedTurn>> = rendered.drain(..).map(Some).collect();
+        let mut search_from = 0usize;
+        let mut next_rendered: Vec<RenderedTurn> = Vec::with_capacity(new_snapshots.len());
 
-        // Drop turns past `new_snapshots.len()`.
-        while rendered.len() > new_snapshots.len() {
-            if let Some(removed) = rendered.pop() {
-                self.list_box.remove(&removed.wrapper);
+        let turns_match_identity = |old: &RenderedTurn, new: &TurnSnapshot| -> bool {
+            if old.speaker != new.speaker {
+                return false;
             }
-        }
+            if old.user_entry_id.is_some() && old.user_entry_id == new.user_entry_id {
+                return true;
+            }
+            let has_shared_id = new.items.iter().any(|ni| {
+                let nk = ni.key();
+                nk.has_nonzero_id() && old.items.iter().any(|oi| oi.snapshot.key() == nk)
+            });
+            if has_shared_id {
+                return true;
+            }
+            old.items.len() == 1
+                && new.items.len() == 1
+                && old.items[0].snapshot.key() == ItemKey::WorkingPlaceholder
+                && new.items[0].key() == ItemKey::WorkingPlaceholder
+        };
 
-        // Update or replace turns from `prefix_turns` onwards.
-        // Keep structural reuse keyed on speaker, gap, and user entry identity so
-        // timestamp/usage updates mutate the hover pill and accessible description in place
-        // without rebuilding live child widgets.
-        for (turn_idx, new_turn) in new_snapshots.into_iter().enumerate().skip(prefix_turns) {
-            if turn_idx < rendered.len()
-                && rendered[turn_idx].speaker == new_turn.speaker
-                && rendered[turn_idx].top_gap == new_turn.top_gap
-                && rendered[turn_idx].user_entry_id == new_turn.user_entry_id
-            {
-                let turn = &mut rendered[turn_idx];
-                if turn.occurred_at_unix_ms != new_turn.occurred_at_unix_ms
-                    || turn.usage != new_turn.usage
-                {
-                    turn.occurred_at_unix_ms = new_turn.occurred_at_unix_ms;
-                    turn.usage = new_turn.usage;
-                    if turn.speaker != Speaker::System {
-                        let hover_usage = if turn.speaker == Speaker::Minga {
-                            turn.usage
-                        } else {
-                            None
-                        };
-                        let next_text =
-                            format_hover_metadata(turn.occurred_at_unix_ms, hover_usage)
-                                .unwrap_or_default();
-                        *turn.hover_meta_text.borrow_mut() = next_text.clone();
-                        if let Some(ref pill) = turn.hover_pill {
-                            pill.set_label(&next_text);
-                            pill.set_visible(turn.hover_active.get() && !next_text.is_empty());
-                        }
-                        turn.container
-                            .update_property(&[gtk::accessible::Property::Description(&next_text)]);
-                    }
-                }
-                self.reconcile_turn_items(turn, new_turn.items);
-            } else {
-                // Remove old turn from `turn_idx` onwards if speaker/gap/user identity changed.
-                while rendered.len() > turn_idx {
-                    if let Some(removed) = rendered.pop() {
+        for new_turn in new_snapshots {
+            let match_idx = (search_from..old_turns.len()).find(|&idx| {
+                old_turns[idx]
+                    .as_ref()
+                    .is_some_and(|old| turns_match_identity(old, &new_turn))
+            });
+
+            if let Some(idx) = match_idx {
+                for slot in &mut old_turns[search_from..idx] {
+                    if let Some(removed) = slot.take() {
                         self.list_box.remove(&removed.wrapper);
                     }
                 }
+                if let Some(mut turn) = old_turns[idx].take() {
+                    if turn.top_gap != new_turn.top_gap {
+                        turn.top_gap = new_turn.top_gap;
+                        turn.wrapper.set_margin_top(new_turn.top_gap);
+                    }
+                    if turn.occurred_at_unix_ms != new_turn.occurred_at_unix_ms
+                        || turn.usage != new_turn.usage
+                    {
+                        turn.occurred_at_unix_ms = new_turn.occurred_at_unix_ms;
+                        turn.usage = new_turn.usage;
+                        if turn.speaker != Speaker::System {
+                            let hover_usage = if turn.speaker == Speaker::Minga {
+                                turn.usage
+                            } else {
+                                None
+                            };
+                            let next_text =
+                                format_hover_metadata(turn.occurred_at_unix_ms, hover_usage)
+                                    .unwrap_or_default();
+                            *turn.hover_meta_text.borrow_mut() = next_text.clone();
+                            if let Some(ref pill) = turn.hover_pill {
+                                pill.set_label(&next_text);
+                                pill.set_visible(turn.hover_active.get() && !next_text.is_empty());
+                            }
+                            turn.container.update_property(&[
+                                gtk::accessible::Property::Description(&next_text),
+                            ]);
+                        }
+                    }
+                    self.reconcile_turn_items(&mut turn, new_turn.items);
+                    next_rendered.push(turn);
+                }
+                search_from = idx + 1;
+            } else {
                 let turn = self.build_turn_widget(
                     new_turn.speaker,
                     new_turn.top_gap,
@@ -2612,10 +2639,22 @@ impl TranscriptView {
                     new_turn.usage,
                     new_turn.items,
                 );
-                self.list_box.append(&turn.wrapper);
-                rendered.push(turn);
+                let after_widget = next_rendered
+                    .last()
+                    .map(|t| t.wrapper.clone())
+                    .unwrap_or_else(|| self.earlier_btn.clone().upcast());
+                turn.wrapper
+                    .insert_after(&self.list_box, Some(&after_widget));
+                next_rendered.push(turn);
             }
         }
+
+        for slot in &mut old_turns[search_from..] {
+            if let Some(removed) = slot.take() {
+                self.list_box.remove(&removed.wrapper);
+            }
+        }
+        *rendered = next_rendered;
         drop(rendered);
         self.apply_focus_in_place(self.focus_state.get());
         self.update_sticky_bar();
@@ -3007,55 +3046,146 @@ impl TranscriptView {
         turn: &mut RenderedTurn,
         new_items: Vec<ItemSnapshot>,
     ) {
-        let mut prefix = 0usize;
-        while prefix < turn.items.len() && prefix < new_items.len() {
-            if !turn.items[prefix].snapshot.same_content(&new_items[prefix]) {
-                break;
-            }
-            prefix += 1;
-        }
+        let mut old_items: Vec<Option<RenderedItem>> = turn.items.drain(..).map(Some).collect();
+        let mut search_from = 0usize;
+        let mut next_items: Vec<RenderedItem> = Vec::with_capacity(new_items.len());
 
-        while turn.items.len() > new_items.len() {
-            if let Some(removed) = turn.items.pop() {
-                turn.container.remove(&removed.widget);
-            }
-        }
+        for snap in new_items {
+            let new_key = snap.key();
+            let match_idx = (search_from..old_items.len()).find(|&idx| {
+                old_items[idx]
+                    .as_ref()
+                    .is_some_and(|old| old.snapshot.key() == new_key)
+            });
 
-        for (idx, snap) in new_items.into_iter().enumerate().skip(prefix) {
-            let restore_rail_focus = idx < turn.items.len()
-                && matches!(snap.item, DisplayItem::ActivityRail { .. })
-                && find_rail_toggle_button(&turn.items[idx].widget)
-                    .is_some_and(|btn| btn.has_focus() || btn.is_focus());
-            let new_widget = self.build_item_widget(&snap);
-            if idx < turn.items.len() {
-                if idx == 0 {
-                    if let Some(ref header) = turn.header_widget {
-                        new_widget.insert_after(&turn.container, Some(header));
-                    } else {
-                        turn.container.prepend(&new_widget);
+            if let Some(idx) = match_idx {
+                for slot in &mut old_items[search_from..idx] {
+                    if let Some(removed) = slot.take() {
+                        turn.container.remove(&removed.widget);
                     }
-                } else {
-                    new_widget.insert_after(&turn.container, Some(&turn.items[idx - 1].widget));
                 }
-                turn.container.remove(&turn.items[idx].widget);
-                if restore_rail_focus && let Some(new_btn) = find_rail_toggle_button(&new_widget) {
-                    new_btn.grab_focus();
+                if let Some(mut rendered_item) = old_items[idx].take() {
+                    if !rendered_item.snapshot.same_content(&snap) {
+                        if self.update_item_widget_in_place(
+                            &rendered_item.widget,
+                            &rendered_item.snapshot,
+                            &snap,
+                        ) {
+                            rendered_item.snapshot = snap;
+                        } else {
+                            let restore_rail_focus =
+                                matches!(snap.item, DisplayItem::ActivityRail { .. })
+                                    && find_rail_toggle_button(&rendered_item.widget)
+                                        .is_some_and(|btn| btn.has_focus() || btn.is_focus());
+                            let new_widget = self.build_item_widget(&snap);
+                            new_widget.insert_after(&turn.container, Some(&rendered_item.widget));
+                            turn.container.remove(&rendered_item.widget);
+                            if restore_rail_focus
+                                && let Some(new_btn) = find_rail_toggle_button(&new_widget)
+                            {
+                                new_btn.grab_focus();
+                            }
+                            rendered_item = RenderedItem {
+                                snapshot: snap,
+                                widget: new_widget,
+                            };
+                        }
+                    }
+                    next_items.push(rendered_item);
                 }
-                turn.items[idx] = RenderedItem {
-                    snapshot: snap,
-                    widget: new_widget,
-                };
+                search_from = idx + 1;
             } else {
-                if let Some(ref meta) = turn.focus_meta_label {
-                    new_widget.insert_before(&turn.container, Some(meta));
+                let new_widget = self.build_item_widget(&snap);
+                if let Some(prev) = next_items.last() {
+                    new_widget.insert_after(&turn.container, Some(&prev.widget));
+                } else if let Some(ref header) = turn.header_widget {
+                    new_widget.insert_after(&turn.container, Some(header));
                 } else {
-                    turn.container.append(&new_widget);
+                    turn.container.prepend(&new_widget);
                 }
-                turn.items.push(RenderedItem {
+                next_items.push(RenderedItem {
                     snapshot: snap,
                     widget: new_widget,
                 });
             }
+        }
+
+        for slot in &mut old_items[search_from..] {
+            if let Some(removed) = slot.take() {
+                turn.container.remove(&removed.widget);
+            }
+        }
+        turn.items = next_items;
+    }
+
+    fn update_item_widget_in_place(
+        &self,
+        widget: &gtk::Widget,
+        old_snap: &ItemSnapshot,
+        new_snap: &ItemSnapshot,
+    ) -> bool {
+        if old_snap.theme_generation != new_snap.theme_generation
+            || old_snap.actions_enabled != new_snap.actions_enabled
+            || old_snap.peek_step != new_snap.peek_step
+            || old_snap.error_recovery != new_snap.error_recovery
+            || old_snap.message_images_sig != new_snap.message_images_sig
+        {
+            return false;
+        }
+        let (DisplayItem::Single { msg: old_msg, .. }, DisplayItem::Single { msg: new_msg, .. }) =
+            (&old_snap.item, &new_snap.item)
+        else {
+            return false;
+        };
+        match (&old_msg.body, &new_msg.body) {
+            (MessageBody::Assistant { .. }, MessageBody::Assistant { text }) => {
+                let Some(lbl) = widget.downcast_ref::<gtk::Label>() else {
+                    return false;
+                };
+                let s = checked_text(text);
+                markdown::update_label_preserving_selection(lbl, |l| l.set_label(s.as_ref()));
+                true
+            }
+            (
+                MessageBody::StyledAssistant { lines: old_lines },
+                MessageBody::StyledAssistant { lines: new_lines },
+            ) => {
+                let Some(vbox) = widget.downcast_ref::<gtk::Box>() else {
+                    return false;
+                };
+                let code_bg = Some(
+                    self.roles
+                        .borrow()
+                        .get(minga_model::design_tokens::ColorRole::SurfaceBar),
+                );
+                markdown::reconcile_styled_lines_box(
+                    vbox,
+                    old_lines,
+                    new_lines,
+                    metrics::TypeStep::Title,
+                    false,
+                    true,
+                    true,
+                    code_bg,
+                );
+                true
+            }
+            (
+                MessageBody::AssistantMarkdown { blocks: old_blocks },
+                MessageBody::AssistantMarkdown { blocks: new_blocks },
+            ) => {
+                let Some(vbox) = widget.downcast_ref::<gtk::Box>() else {
+                    return false;
+                };
+                let code_bg = Some(
+                    self.roles
+                        .borrow()
+                        .get(minga_model::design_tokens::ColorRole::SurfaceBar),
+                );
+                markdown::reconcile_markdown_blocks_box(vbox, old_blocks, new_blocks, code_bg);
+                true
+            }
+            _ => false,
         }
     }
 

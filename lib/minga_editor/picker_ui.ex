@@ -40,6 +40,7 @@ defmodule MingaEditor.PickerUI do
   alias MingaEditor.UI.Picker
   alias MingaEditor.UI.Picker.BufferSource
   alias MingaEditor.UI.Picker.Candidate
+  alias MingaEditor.UI.Picker.AgentHistorySource
   alias MingaEditor.UI.Picker.AgentRetainedOutputSource
   alias MingaEditor.UI.Picker.AproposSource
   alias MingaEditor.UI.Picker.CommandHelpSource
@@ -551,6 +552,14 @@ defmodule MingaEditor.PickerUI do
          _meta
        ),
        do: AgentRetainedOutputSource.current_fetch?(state, context)
+
+  defp current_source_fetch?(
+         state,
+         %{source: AgentHistorySource, context: context},
+         _identity,
+         _meta
+       ),
+       do: AgentHistorySource.current_fetch?(state, context)
 
   defp current_source_fetch?(
          state,
@@ -2097,6 +2106,9 @@ defmodule MingaEditor.PickerUI do
   defp stay_open_selection(state, AgentRetainedOutputSource, %Item{} = item),
     do: AgentRetainedOutputSource.on_select(item, state)
 
+  defp stay_open_selection(state, AgentHistorySource, %Item{} = item),
+    do: AgentHistorySource.on_select(item, state)
+
   defp stay_open_selection(state, _source, {:nested, child_source, child_context})
        when is_atom(child_source),
        do: open_nested(state, child_source, child_context)
@@ -2127,7 +2139,16 @@ defmodule MingaEditor.PickerUI do
 
   @doc "Reads another retained range without replacing the committed page until it succeeds."
   @spec reload_retained_output(state(), map()) :: state()
-  def reload_retained_output(state, context) do
+  def reload_retained_output(state, context),
+    do: reload_in_place(state, AgentRetainedOutputSource, context)
+
+  @doc "Reads an earlier retained history page without replacing the committed page until it succeeds."
+  @spec reload_history_page(state(), map()) :: state()
+  def reload_history_page(state, context),
+    do: reload_in_place(state, AgentHistorySource, context)
+
+  @spec reload_in_place(state(), module(), map()) :: state()
+  defp reload_in_place(state, source_module, context) do
     state = cancel_current_fetch(state)
     picker_state = picker_state(state)
     picker = picker_state.picker |> Picker.filter("") |> Picker.select_index(0)
@@ -2140,7 +2161,7 @@ defmodule MingaEditor.PickerUI do
 
     state
     |> update_picker(fn _current -> loading end)
-    |> schedule_current_fetch(AgentRetainedOutputSource, revision)
+    |> schedule_current_fetch(source_module, revision)
   end
 
   @spec run_select_and_close(
