@@ -226,16 +226,14 @@ defmodule MingaEditor.Agent.ConversationWorkflow do
       when is_pid(session) and lifecycle != {:conversation, session} ->
         install_and_arrive(state, id, session, ui, remote, driver, arrival)
 
-      {:fetch, _, nil,
-       {:ok,
-        %Conversation{
-          session: session,
-          ui: ui,
-          remote_session: nil,
-          remote_driver: driver
-        }}}
+      {:fetch, {:conversation, session}, nil,
+       {:ok, %Conversation{session: session, remote_session: nil}}}
       when is_pid(session) and state.workspace.agent_ui.panel.transcript.index == nil ->
-        install_and_arrive(state, id, session, ui, nil, driver, arrival)
+        state
+        |> AgentLifecycle.sync_transcript()
+        |> ProjectMove.retire_confirm_prompt()
+        |> ProjectMove.resync_pending_folder(id)
+        |> ProjectMove.resume_pending_confirm(notify_if_blocked?: true)
 
       # A source-only tab keeps last_conversation, but an attachment that
       # recovered behind it has not presented its ordered replay yet.
