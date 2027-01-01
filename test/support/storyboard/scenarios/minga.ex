@@ -4,6 +4,11 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
   import ExUnit.Assertions
   import Minga.Test.Storyboard.Assertions
 
+  alias MingaAgent.ArtifactStore
+  alias MingaAgent.ArtifactStore.CaptureSpec
+  alias MingaAgent.ArtifactStores
+  alias MingaAgent.Session.JobLedger.Record, as: JobRecord
+  alias MingaAgent.Session.JobNotice
   alias Minga.Buffer.EditSource
   alias Minga.Test.Storyboard.Check
   alias Minga.Test.Storyboard.Entry
@@ -141,6 +146,92 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
   @spec tool_result(:complete | :error) :: String.t()
   defp tool_result(:complete), do: "ok"
   defp tool_result(:error), do: "1 failure"
+
+  @spec background_job_scene() :: keyword()
+  defp background_job_scene do
+    now = ~U[2026-11-24 12:00:00Z]
+
+    store_artifact = fn session, key_suffix, bytes ->
+      %{artifact_runtime: runtime, session_id: session_id} = :sys.get_state(session)
+      {:ok, store} = ArtifactStores.ensure_record(session_id, runtime)
+
+      {:ok, spec} =
+        CaptureSpec.new(
+          media_type: "text/plain",
+          mode: :bytes,
+          owner_pid: session,
+          delivery_key: {:delivery, session_id, key_suffix}
+        )
+
+      {:ok, capture} = ArtifactStore.begin(store, spec)
+      {:ok, _progress} = ArtifactStore.append(store, capture, bytes)
+      {:ok, %{reference: ref}} = ArtifactStore.finish(store, capture, :complete)
+      ref
+    end
+
+    messages_fn = fn session ->
+      passed_bytes = "0 issues found\n"
+
+      failed_bytes =
+        "1) test updates originating row\n  Assertion failed at line 151\n"
+
+      passed_ref = store_artifact.(session, "job-1", passed_bytes)
+      failed_ref = store_artifact.(session, "job-2", failed_bytes)
+
+      passed_job =
+        "job-1"
+        |> JobRecord.admit(
+          1,
+          %{command: "mix credo --strict", cwd: "/tmp", background?: true, timeout_secs: 60},
+          now
+        )
+        |> JobRecord.settle(
+          :completed,
+          0,
+          %{reference: passed_ref, preview: "0 issues found"},
+          now
+        )
+        |> JobNotice.tool_call()
+
+      failed_job =
+        "job-2"
+        |> JobRecord.admit(
+          1,
+          %{
+            command: "mix test test/minga_agent/session_job_notice_test.exs",
+            cwd: "/tmp",
+            background?: true,
+            timeout_secs: 60
+          },
+          now
+        )
+        |> JobRecord.settle(
+          :failed,
+          1,
+          %{
+            reference: failed_ref,
+            preview: "1) test updates originating row\n  Assertion failed at line 151"
+          },
+          now
+        )
+        |> JobNotice.tool_call()
+
+      [
+        {:user, "Run the session tests and credo checks in the background."},
+        {:assistant,
+         "Both background jobs are running; I'll pick up their results when they finish."},
+        {:tool_call, passed_job},
+        {:tool_call, failed_job},
+        {:assistant, "Credo passed, and the session job notice test failed with exit 1."}
+      ]
+    end
+
+    [
+      messages: messages_fn,
+      open?: true,
+      turn: :idle
+    ]
+  end
 
   @spec conversation?(Model.t(), :working | :stopped) :: boolean()
   # Routing into an idle or not-yet-connected composer also reaches this scene.
@@ -1690,6 +1781,93 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
             model
           end)
+        ]
+      ),
+      Entry.built("minga.conversation.background_job",
+        start: [conversation: background_job_scene()],
+        reach: "esc esc",
+        recognize: fn
+          %Model{
+            focus: %{surface: :agent},
+            mode: :normal,
+            conversation: %{blocks: blocks}
+          } = model ->
+            not Model.open?(model, :picker) and
+              {:step, :done, "Checks passed"} in blocks and
+              {:step, :failed, "Tests failed · exit 1"} in blocks
+
+          %Model{} ->
+            false
+        end,
+        checks: [
+          Check.new(
+            "failed background job shows compact outcome, full command in details, View output offer, and zero tool metadata",
+            fn model ->
+              cards =
+                for entry <- model.ui.agent_chat.resident_messages,
+                    view =
+                      (case entry do
+                         {_id, {:tool_call, %{name: "background_job"} = v}} ->
+                           v
+
+                         {_id, {:tool_call, %{name: "background_job"} = v}, _pres} ->
+                           v
+
+                         {_id, {:styled_tool_call, %{name: "background_job"} = v, _lines}} ->
+                           v
+
+                         {_id, {:styled_tool_call, %{name: "background_job"} = v, _lines}, _pres} ->
+                           v
+
+                         _other ->
+                           nil
+                       end),
+                    view != nil do
+                  view
+                end
+
+              assert [
+                       %{
+                         step: "Checks passed",
+                         collapsed: true,
+                         retained_output_offer: <<_::128>>
+                       },
+                       %{
+                         step: "Tests failed · exit 1",
+                         summary: "",
+                         collapsed: false,
+                         state: :failed,
+                         preview_lines: [
+                           "$ mix test test/minga_agent/session_job_notice_test.exs"
+                         ],
+                         retained_output_offer: <<_::128>>,
+                         result: failed_result
+                       }
+                     ] = cards
+
+              refute String.contains?(failed_result, "fetch_output")
+              refute String.contains?(failed_result, "job_output")
+              assert_mode(model, :normal)
+            end
+          )
+        ]
+      ),
+      Entry.built("minga.conversation.background_job.output_picker",
+        start: [conversation: background_job_scene()],
+        reach: "esc esc go",
+        recognize: fn model ->
+          Model.open?(model, :picker) and
+            model.picker_title == "View output from completed step"
+        end,
+        checks: [
+          Check.new(
+            "the retained output picker lists each finished background job with its command details",
+            fn model ->
+              assert model.picker_title == "View output from completed step"
+              assert Model.open?(model, :picker)
+              model
+            end
+          )
         ]
       ),
       # Before minga.conversation: the same conversation with the @ popup open.

@@ -492,6 +492,76 @@ defmodule Minga.Storyboard.RegistryTest do
     end
   end
 
+  @tag scenario: "minga.conversation.background_job"
+  test "the background job retained output picker and View output button open the exact finished run" do
+    entry = Registry.fetch!("minga.conversation.background_job")
+
+    for fe <- [:macos, :gtk4] do
+      Explorer.with_session(
+        fn -> Registry.drive(entry, capabilities: Render.capabilities(fe)) end,
+        fn session ->
+          model = Session.model(session)
+          assert model.mode == :normal
+          refute model.ui.agent_chat.input_focused
+
+          choosing = Session.press(session, "go")
+          picker = Session.model(choosing)
+          assert picker.focus.surface == :picker
+          assert picker.picker_title == "View output from completed step"
+
+          assert [
+                   %{label: "Checks passed", description: "mix credo --strict · step " <> _},
+                   %{
+                     label: "Tests failed · exit 1",
+                     description:
+                       "mix test test/minga_agent/session_job_notice_test.exs · step " <> _
+                   }
+                 ] = picker.ui.picker.items
+
+          # Clicking View output on the failed job row opens that exact run's retained output directly.
+          [{failed_id, failed_offer}] =
+            Enum.flat_map(model.ui.agent_chat.resident_messages, fn
+              {id, {:tool_call, %{step: "Tests failed · exit 1", retained_output_offer: offer}},
+               _}
+              when is_binary(offer) ->
+                [{id, offer}]
+
+              {id, {:tool_call, %{step: "Tests failed · exit 1", retained_output_offer: offer}}}
+              when is_binary(offer) ->
+                [{id, offer}]
+
+              {id,
+               {:styled_tool_call, %{step: "Tests failed · exit 1", retained_output_offer: offer},
+                _}, _}
+              when is_binary(offer) ->
+                [{id, offer}]
+
+              {id,
+               {:styled_tool_call, %{step: "Tests failed · exit 1", retained_output_offer: offer},
+                _}}
+              when is_binary(offer) ->
+                [{id, offer}]
+
+              _other ->
+                []
+            end)
+
+          target = MingaEditor.Agent.RetainedOutputTarget.new(failed_offer, failed_id)
+
+          detail =
+            choosing
+            |> Session.press("esc")
+            |> Session.click({:gui_action, {:agent_read_retained_output, target}})
+            |> Session.settle()
+
+          detail_model = Session.model(detail)
+          assert detail_model.focus.surface == :picker
+          assert detail_model.picker_title == "Retained tool output"
+        end
+      )
+    end
+  end
+
   @tag scenario: "minga.conversation.source_link"
   test "the source picker and filename open the same completed edit and return to the draft" do
     entry = Registry.fetch!("minga.conversation.source_link")
@@ -969,14 +1039,31 @@ defmodule Minga.Storyboard.RegistryTest do
 
   defp review_offers_action?(%Model{}), do: false
 
-  # Source links in the committed conversation are offers, not filenames guessed from tool text.
+  # Source links and retained output buttons in the committed conversation are explicit offers.
   defp transcript_offers_action?(%Model{
          focus: %{surface: :agent},
          mode: :normal,
-         ui: %{agent_chat: %{input_focused: false}},
+         ui: %{agent_chat: %{input_focused: false, resident_messages: messages}},
          conversation: %{blocks: blocks}
-       }),
-       do: Enum.any?(blocks, &match?({:source_link, _, _}, &1))
+       }) do
+    Enum.any?(blocks, &match?({:source_link, _, _}, &1)) or
+      Enum.any?(messages, fn
+        {_id, {:tool_call, %{retained_output_offer: offer}}} ->
+          is_binary(offer)
+
+        {_id, {:tool_call, %{retained_output_offer: offer}}, _pres} ->
+          is_binary(offer)
+
+        {_id, {:styled_tool_call, %{retained_output_offer: offer}, _lines}} ->
+          is_binary(offer)
+
+        {_id, {:styled_tool_call, %{retained_output_offer: offer}, _lines}, _pres} ->
+          is_binary(offer)
+
+        _other ->
+          false
+      end)
+  end
 
   defp transcript_offers_action?(%Model{}), do: false
 

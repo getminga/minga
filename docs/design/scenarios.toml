@@ -2737,6 +2737,38 @@ exits = [
 notes = "The real conditional edit is still waiting for approval. Its header shows the target filename and the exact number of lines added and removed, independently of how many lines the preview shows. The approval card stands on its own without a duplicate footer strip."
 
 [[scenario]]
+id = "minga.conversation.background_job"
+journey = "minga"
+title = "Completed background shell jobs show compact outcomes and View output"
+surfaces = ["editor", "split:conversation", "composer", "modeline"]
+states = ["done"]
+frontends = ["macos", "gtk"]
+status = "designed"
+boards = { macos = "V41Talk.dc.html", gtk = "V41Talk.dc.html" }
+reached_by = "Background shell commands finish in the conversation"
+exits = [
+  { key = "g o", click = "View output", to = "minga.conversation.background_job.output_picker" },
+  { key = "q", click = "close split", to = "edit.plain" },
+]
+notes = "Successful background jobs stay quiet inside the activity rail while a failed background job stays expanded with its short outcome label (Tests failed · exit 1), full command in expanded details, and a visible View output button. Visible chat never exposes raw fetch_output JSON, checksums, tokens, or job_output instructions."
+
+[[scenario]]
+id = "minga.conversation.background_job.output_picker"
+journey = "minga"
+title = "Retained output picker lists finished background job runs"
+surfaces = ["editor", "split:conversation", "picker", "modeline"]
+states = ["ready"]
+frontends = ["macos", "gtk"]
+status = "designed"
+boards = { macos = "V41Talk.dc.html", gtk = "V41Talk.dc.html" }
+transient = true
+reached_by = "Pressing g o in transcript Normal mode or clicking View output on a background job card"
+exits = [
+  { key = "esc", click = "click outside picker", to = "minga.conversation.background_job", back = true },
+]
+notes = "Populated picker opened with g o from the background job conversation, showing each finished run by its compact outcome label and command details."
+
+[[scenario]]
 id = "minga.queue"
 journey = "minga"
 title = "*minga-queue* with two queued messages"

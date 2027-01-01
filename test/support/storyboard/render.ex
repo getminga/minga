@@ -118,6 +118,7 @@ defmodule Minga.Test.Storyboard.Render do
     do:
       String.starts_with?(id, "start.onboarding.") or
         String.starts_with?(id, "minga.conversation.working_folder") or
+        String.starts_with?(id, "minga.conversation.background_job") or
         id in ["settings.extension_sidebar", "settings.extension_sidebar.reordered"]
 
   @doc "The supported desktop frontends for `id`: `:macos`, plus `:gtk4` when `id` is platform-dependent."

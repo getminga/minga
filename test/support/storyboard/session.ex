@@ -862,7 +862,7 @@ defmodule Minga.Test.Storyboard.Session do
 
   @typedoc "The `:conversation` start option."
   @type conversation :: [
-          messages: [MingaAgent.Message.t()],
+          messages: [MingaAgent.Message.t()] | (pid() -> [MingaAgent.Message.t()]),
           notices: [{String.t(), :info | :warning | :error}],
           prompt: String.t(),
           turn: :idle | :working | :stopped | :completed | {:provider_failure, String.t()},
@@ -1360,8 +1360,14 @@ defmodule Minga.Test.Storyboard.Session do
     if is_boolean(conversation[:images?]),
       do: set_image_input!(ctx, session, conversation[:images?])
 
-    if conversation[:messages] != [] do
-      :ok = MingaAgent.Session.seed_messages(session, conversation[:messages])
+    messages =
+      case conversation[:messages] do
+        fun when is_function(fun, 1) -> fun.(session)
+        list when is_list(list) -> list
+      end
+
+    if messages != [] do
+      :ok = MingaAgent.Session.seed_messages(session, messages)
       await_transcript!(ctx, session)
     end
 
