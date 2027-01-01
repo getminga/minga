@@ -9,6 +9,11 @@ struct TranscriptScrollGeometry: Equatable, Sendable {
 
     /// How far the bottom of the conversation is below the bottom of the view.
     var distanceFromBottom: CGFloat { contentHeight - (offsetY + visibleHeight) }
+
+    /// How far `offsetY` sits past the maximum valid scroll offset (`max(0, contentHeight - visibleHeight)`), positive when the viewport extends into blank space past the end of the conversation.
+    var bottomOvershoot: CGFloat {
+        offsetY - max(0, contentHeight - visibleHeight)
+    }
 }
 
 /// Decides whether the transcript keeps following the newest output.
@@ -29,23 +34,37 @@ enum TranscriptFollow {
     /// The smallest upward move that counts. Offsets arrive rounded to whole points, so a slow scroll reports steps of exactly one point: each of them is a move, not rounding.
     static let scrollEpsilon: CGFloat = 1
 
+    /// Overshoot past the maximum valid offset above this distance triggers a non-animated snap back when not rubber-banding, ignoring subpixel rounding jitter.
+    static let overshootThreshold: CGFloat = 4
+
+    /// Returns true when the viewport extends past the end of the conversation beyond `overshootThreshold` while not rubber-banding.
+    static func isBottomOvershoot(
+        _ geometry: TranscriptScrollGeometry,
+        isRubberBanding: Bool = false
+    ) -> Bool {
+        guard !isRubberBanding else { return false }
+        return geometry.bottomOvershoot > overshootThreshold
+    }
+
     /// - Parameters:
     ///   - following: whether the view followed before this change.
     ///   - turnActive: whether Minga is working, so growth of the conversation is output.
     ///   - jumpingToBottom: whether an explicit resume-follow jump is materializing skipped lazy rows toward the bottom.
     ///   - allowUpwardHold: whether an upward offset change represents deliberate user scroll input rather than a layout-driven adjustment.
     ///   - holdingForNavigation: whether a deliberate programmatic jump away from the bottom (such as Jump to prompt) is still settling and must hold even while crossing bottom slack.
+    ///   - isRubberBanding: whether the user is actively scrolling or decelerating in an elastic rubber-band bounce.
     static func decide(
         following: Bool,
         turnActive: Bool,
         jumpingToBottom: Bool = false,
         allowUpwardHold: Bool = true,
         holdingForNavigation: Bool = false,
+        isRubberBanding: Bool = false,
         from old: TranscriptScrollGeometry,
         to new: TranscriptScrollGeometry
     ) -> Decision {
         if holdingForNavigation { return .holding }
-        if following && new.contentHeight > new.visibleHeight && new.distanceFromBottom < -bottomSlack {
+        if isBottomOvershoot(new, isRubberBanding: isRubberBanding) {
             return .following(catchUp: true)
         }
         if following && (new.visibleHeight < old.visibleHeight || new.rowCount > old.rowCount) && new.distanceFromBottom > 0 && (!allowUpwardHold || old.offsetY - new.offsetY < scrollEpsilon) {
