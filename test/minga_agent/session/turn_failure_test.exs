@@ -13,10 +13,11 @@ defmodule MingaAgent.Session.TurnFailureTest do
   alias MingaAgent.ToolCall
   alias ReqLLM.Message.ContentPart
 
-  setup do
+  setup context do
     unique = System.unique_integer([:positive])
     events = Module.concat(__MODULE__, "Events#{unique}")
     registry = Module.concat(__MODULE__, "Providers#{unique}")
+    provider_id = Map.get(context, :provider_id, "turn_recovery_fixture")
 
     start_supervised!({Registry, keys: :duplicate, name: events})
     start_supervised!({ProviderRegistry, name: registry, events: events})
@@ -24,7 +25,7 @@ defmodule MingaAgent.Session.TurnFailureTest do
 
     {:ok, reporter} =
       ProviderRegistry.register_with_reporter(registry,
-        id: "turn_recovery_fixture",
+        id: provider_id,
         source: :config,
         module: TurnRecoveryProvider,
         display_name: "Turn recovery fixture"
@@ -474,6 +475,55 @@ defmodule MingaAgent.Session.TurnFailureTest do
     assert :ok = Session.send_prompt(session, "Now check the result")
     assert_receive {:provider_call, :send_prompt, %{request_id: new}}
     refute new == request.request_id
+  end
+
+  for provider_id <- ["turn_recovery_fixture", "test", "explicit"] do
+    @tag provider_id: provider_id
+    test "registered provider #{provider_id} overload offers Open Messages after AgentEnd even without tool events",
+         %{provider_id: provider_id} = context do
+      session =
+        new_session(context,
+          provider_id: provider_id,
+          model_name: "test-model",
+          external_turn_end_ms: Call.timeout()
+        )
+
+      assert :ok = Session.subscribe(session)
+      provider = Session.get_provider(session)
+      assert :ok = Call.call(provider, {:observe, self(), %{}})
+      assert %{connection: %{provider_id: ^provider_id}} = Session.editor_snapshot(session)
+      assert :ok = Session.send_prompt(session, "Explain this change")
+      assert_receive {:provider_call, :send_prompt, request}
+
+      emit(provider, request.request_id, %Event.Error{
+        kind: :overloaded,
+        message: "The remote inference queue has too many requests."
+      })
+
+      message = "The model provider is overloaded. Try again shortly."
+      assert_receive {:agent_event, ^session, {:error, ^message}}
+      assert Session.editor_snapshot(session).send_error_recovery == nil
+
+      assert [id] =
+               for(
+                 {id, {:system, ^message, :error}} <- Session.messages_with_ids(session),
+                 do: id
+               )
+
+      emit(provider, request.request_id, %Event.AgentEnd{})
+
+      assert_receive {:agent_event, ^session,
+                      {:send_error_recovery_changed,
+                       %SendErrorRecovery{
+                         kind: :open_messages,
+                         action_label: "Open Messages",
+                         offer: offer,
+                         message_id: ^id
+                       }}}
+
+      assert {:error, :stale_offer} = Session.retry_send_error(session, offer, id)
+      refute_received {:provider_call, :send_prompt, _retry}
+    end
   end
 
   test "a provider error without AgentEnd fails on its own deadline and rejects late new tools",

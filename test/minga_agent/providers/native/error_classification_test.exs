@@ -33,6 +33,16 @@ defmodule MingaAgent.Providers.Native.ErrorClassificationTest do
     refute message =~ "/auth openai_codex"
   end
 
+  test "an explicit overload has its own classification" do
+    for reason <- [%{status: 529}, %{"provider_code" => "overloaded_error"}] do
+      assert %Event.Error{kind: :overloaded} =
+               Native.classified_error_event("Provider failed", reason, "anthropic")
+    end
+
+    assert %Event.Error{kind: :provider_error} =
+             Native.classified_error_event("Gateway failure", %{status: 503}, "anthropic")
+  end
+
   test "a Codex model the ChatGPT account cannot use points to available routes" do
     reason = %{
       reason: "HTTP 400",

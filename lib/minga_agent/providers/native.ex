@@ -2330,21 +2330,27 @@ defmodule MingaAgent.Providers.Native do
        do: handle_stream_error(lctx, partial_text, refusal, already_published?)
 
   defp handle_stream_error(lctx, partial_text, reason, already_published?) do
+    message = format_error(reason)
+    event = loop_error_event(lctx, message, reason)
+
     cond do
+      event.kind == :overloaded ->
+        report_classified_error(event, reason)
+
       already_published? and classify_error_reason(reason) == :timeout ->
-        reported_error(lctx, format_error(reason), reason, :continue)
+        report_classified_error(event, reason, :continue)
 
       partial_text != "" and String.length(partial_text) > 10 ->
         emit(lctx, %Event.TextDelta{
           delta:
-            "\n\n⚠️ Stream interrupted: #{format_error(reason)}. " <>
+            "\n\n⚠️ Stream interrupted: #{message}. " <>
               "Partial response preserved. Send a follow-up to try again."
         })
 
         {:interrupted, %Event.AgentEnd{usage: nil}}
 
       true ->
-        reported_error(lctx, format_error(reason), reason)
+        report_classified_error(event, reason)
     end
   end
 
@@ -4661,11 +4667,15 @@ defmodule MingaAgent.Providers.Native do
     end
   end
 
+  @spec reported_error(loop_ctx(), String.t(), term()) :: turn_result()
+  defp reported_error(lctx, message, reason),
+    do: report_classified_error(loop_error_event(lctx, message, reason), reason)
+
   # Logs the diagnostic from the worker and hands the user-facing error to the process that settles the worker.
-  @spec reported_error(loop_ctx(), String.t(), term(), Event.Error.recovery()) :: turn_result()
-  defp reported_error(lctx, message, reason, recovery \\ nil) do
+  @spec report_classified_error(Event.Error.t(), term(), Event.Error.recovery()) :: turn_result()
+  defp report_classified_error(event, reason, recovery \\ nil) do
     event =
-      case {loop_error_event(lctx, message, reason), recovery} do
+      case {event, recovery} do
         {%Event.Error{kind: :timeout, recovery: nil} = ev, :continue} ->
           %{ev | recovery: :continue}
 
@@ -4811,6 +4821,9 @@ defmodule MingaAgent.Providers.Native do
       {%Event.Error{kind: kind}, _} when kind in [:tool_error, :request_admission_refused] ->
         event
 
+      {%Event.Error{kind: :overloaded}, _} ->
+        %{event | provider: route_id}
+
       {%Event.Error{kind: :timeout}, :timeout} ->
         %{event | provider: route_id}
 
@@ -4925,6 +4938,9 @@ defmodule MingaAgent.Providers.Native do
     "The model provider is rate limiting requests. Wait a moment, then try again."
   end
 
+  defp error_event_message(:overloaded, _message, _provider, _reason),
+    do: Event.Error.overload_message()
+
   defp error_event_message(:timeout, _message, _provider, _reason) do
     "The model response timed out. Try again when you're ready."
   end
@@ -4999,6 +5015,13 @@ defmodule MingaAgent.Providers.Native do
     do: :auth_failed
 
   defp classify_map_error_reason(%{"status" => 429}, false), do: :rate_limited
+  defp classify_map_error_reason(%{status: 529}, false), do: :overloaded
+  defp classify_map_error_reason(%{"status" => 529}, false), do: :overloaded
+  defp classify_map_error_reason(%{provider_code: "overloaded_error"}, false), do: :overloaded
+
+  defp classify_map_error_reason(%{"provider_code" => "overloaded_error"}, false),
+    do: :overloaded
+
   defp classify_map_error_reason(%{reason: reason}, false), do: classify_error_reason(reason)
   defp classify_map_error_reason(%{"reason" => reason}, false), do: classify_error_reason(reason)
   defp classify_map_error_reason(_reason, false), do: :provider_error
@@ -5040,6 +5063,7 @@ defmodule MingaAgent.Providers.Native do
       {:rate_limited,
        String.match?(normalized, ~r/\b429\b/) or
          String.contains?(normalized, ["api rate limited", "rate limited", "rate limit"])},
+      {:overloaded, String.contains?(normalized, "our servers are currently overloaded")},
       {:timeout, String.contains?(normalized, ["timeout", "timed out"])},
       {:unreachable, String.contains?(normalized, ["nxdomain", "econnrefused"])}
     ])

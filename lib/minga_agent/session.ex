@@ -281,7 +281,8 @@ defmodule MingaAgent.Session do
           last_turn_origin: map() | nil,
           round_retry_origin: map() | nil,
           round_recovery: map() | nil,
-          pending_timeout_recovery: map() | nil,
+          pending_error_recovery:
+            map() | {:overloaded, pos_integer() | nil, :retry | :open_messages} | nil,
           send_error_recovery: SendErrorRecovery.t() | nil,
           admission: admission() | nil,
           task_turn: TaskTurn.t() | nil,
@@ -2823,7 +2824,7 @@ defmodule MingaAgent.Session do
       last_turn_origin: nil,
       round_retry_origin: nil,
       round_recovery: nil,
-      pending_timeout_recovery: nil,
+      pending_error_recovery: nil,
       send_error_recovery: nil,
       admission: nil,
       task_turn: nil,
@@ -8091,7 +8092,7 @@ defmodule MingaAgent.Session do
         last_turn_origin: nil,
         round_retry_origin: nil,
         round_recovery: nil,
-        pending_timeout_recovery: nil,
+        pending_error_recovery: nil,
         send_error_recovery: nil,
         reply_facts: nil,
         route_rollback_failure: nil,
@@ -8177,7 +8178,7 @@ defmodule MingaAgent.Session do
         last_turn_origin: nil,
         round_retry_origin: nil,
         round_recovery: nil,
-        pending_timeout_recovery: nil,
+        pending_error_recovery: nil,
         send_error_recovery: nil,
         queued_model_selection: nil,
         route_rollback_failure: nil,
@@ -9537,7 +9538,7 @@ defmodule MingaAgent.Session do
     case outcome_result do
       {:reported, message} ->
         state
-        |> resolve_timeout_recovery()
+        |> resolve_reported_error_recovery()
         |> settle_task_turn(source_request, :failed, message)
         |> settle_reported_failure(source_execution, message)
         |> recover_trusted_overflow()
@@ -12698,6 +12699,9 @@ defmodule MingaAgent.Session do
     case effective_error_kind(event) do
       :timeout ->
         handle_timeout_provider_error(state, event)
+
+      :overloaded ->
+        handle_overload_provider_error(state, event)
 
       kind ->
         message = humanize_error(event, state)
@@ -16451,7 +16455,7 @@ defmodule MingaAgent.Session do
             last_turn_origin: nil,
             round_retry_origin: nil,
             round_recovery: nil,
-            pending_timeout_recovery: nil,
+            pending_error_recovery: nil,
             send_error_recovery: nil
         }
 
@@ -18465,6 +18469,22 @@ defmodule MingaAgent.Session do
 
   @timeout_continue_prompt "Your previous response was interrupted mid-stream. Please continue from where you left off. Do not repeat what you already said."
 
+  @spec handle_overload_provider_error(state(), Event.Error.t()) :: state()
+  defp handle_overload_provider_error(state, event) do
+    kind = overload_recovery_kind(state)
+    state = report_turn_error(state, humanize_error(event, state))
+    message_id = Transcript.last_entry_id(state.transcript)
+    %{state | pending_error_recovery: {:overloaded, message_id, kind}}
+  end
+
+  @spec overload_recovery_kind(state()) :: :retry | :open_messages
+  # An external agent can run tools without reporting any effects to Session.
+  defp overload_recovery_kind(%{provider: %{module: MingaAgent.Providers.Native}} = state) do
+    if safe_to_retry_turn?(state), do: :retry, else: :open_messages
+  end
+
+  defp overload_recovery_kind(_state), do: :open_messages
+
   @spec handle_timeout_provider_error(state(), Event.Error.t()) :: state()
   defp handle_timeout_provider_error(state, event) do
     {mode, checkpoint_safety} = classify_timeout_recovery(state, event)
@@ -18485,7 +18505,7 @@ defmodule MingaAgent.Session do
       partial_text: partial_text
     }
 
-    state = %{state | pending_timeout_recovery: pending}
+    state = %{state | pending_error_recovery: pending}
 
     state =
       case {checkpoint_safety, mode} do
@@ -18601,12 +18621,17 @@ defmodule MingaAgent.Session do
   defp timeout_error_message(:retry_round, :no_checkpoint),
     do: "The model response timed out. Try again when you're ready."
 
-  @spec resolve_timeout_recovery(state()) :: state()
-  defp resolve_timeout_recovery(%{pending_timeout_recovery: nil} = state),
+  @spec resolve_reported_error_recovery(state()) :: state()
+  defp resolve_reported_error_recovery(%{pending_error_recovery: nil} = state),
     do: ensure_send_error_recovery_safe(state)
 
-  defp resolve_timeout_recovery(%{pending_timeout_recovery: pending} = state) do
-    state = %{state | pending_timeout_recovery: nil}
+  defp resolve_reported_error_recovery(%{pending_error_recovery: {:overloaded, id, kind}} = state) do
+    kind = if kind == :retry, do: overload_recovery_kind(state), else: kind
+    install_recovery_at(%{state | pending_error_recovery: nil}, id, kind)
+  end
+
+  defp resolve_reported_error_recovery(%{pending_error_recovery: pending} = state) do
+    state = %{state | pending_error_recovery: nil}
 
     case {pending.checkpoint_safety, pending.mode} do
       {safety, _mode}
@@ -18902,12 +18927,12 @@ defmodule MingaAgent.Session do
 
   @spec clear_send_error_recovery(state()) :: state()
   defp clear_send_error_recovery(
-         %{send_error_recovery: nil, round_recovery: nil, pending_timeout_recovery: nil} = state
+         %{send_error_recovery: nil, round_recovery: nil, pending_error_recovery: nil} = state
        ),
        do: state
 
   defp clear_send_error_recovery(state) do
-    %{state | send_error_recovery: nil, round_recovery: nil, pending_timeout_recovery: nil}
+    %{state | send_error_recovery: nil, round_recovery: nil, pending_error_recovery: nil}
     |> broadcast({:send_error_recovery_changed, nil})
   end
 
@@ -18991,6 +19016,8 @@ defmodule MingaAgent.Session do
   defp classify_dispatch_failure_kind(_other), do: :provider_error
 
   @spec humanize_error(Event.Error.t(), state()) :: String.t()
+  defp humanize_error(%Event.Error{kind: :overloaded}, _state), do: Event.Error.overload_message()
+
   # A contributed route already turned its failure into one actionable sentence.
   defp humanize_error(%Event.Error{kind: kind, message: message}, %{
          model_selection: %ModelSelection{route: %{request_provider: :contributed}}
@@ -19031,6 +19058,8 @@ defmodule MingaAgent.Session do
 
   defp humanize_error_kind(:rate_limited, _message, _provider),
     do: "The model provider is rate limiting requests. Wait a moment, then try again."
+
+  defp humanize_error_kind(:overloaded, _message, _provider), do: Event.Error.overload_message()
 
   # The provider already named the plan and its local reset time.
   defp humanize_error_kind(:usage_limit_reached, message, _provider), do: message
@@ -21508,7 +21537,7 @@ defmodule MingaAgent.Session do
         last_turn_origin: nil,
         round_retry_origin: nil,
         round_recovery: nil,
-        pending_timeout_recovery: nil,
+        pending_error_recovery: nil,
         send_error_recovery: nil,
         queued_model_selection: nil,
         route_rollback_failure: nil,

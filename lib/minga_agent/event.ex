@@ -345,6 +345,7 @@ defmodule MingaAgent.Event do
             :auth_failed
             | :rate_limited
             | :usage_limit_reached
+            | :overloaded
             | :timeout
             | :unreachable
             | :invalid_model
@@ -382,6 +383,10 @@ defmodule MingaAgent.Event do
         usage_limit: limit
       }
     end
+
+    @doc "Returns the chat message for a temporary provider overload."
+    @spec overload_message() :: String.t()
+    def overload_message, do: "The model provider is overloaded. Try again shortly."
 
     @doc "Returns safe next actions when retained native context cannot continue."
     @spec context_transition_message() :: String.t()
