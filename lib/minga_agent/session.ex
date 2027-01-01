@@ -9058,7 +9058,7 @@ defmodule MingaAgent.Session do
 
   @spec finish_continue(state(), TurnExecution.t()) :: state()
   defp finish_continue(state, %TurnExecution{} = execution) do
-    state = announce_display_status(state, execution)
+    state = announce_turn_status(state, execution)
     %{state | turn_execution: execution}
   end
 
@@ -11904,11 +11904,7 @@ defmodule MingaAgent.Session do
 
       case send_admitted_prompt(admitted, request, started_execution) do
         {:ok, started} ->
-          started =
-            %{started | stopped_request_id: nil}
-            |> announce_turn_status(started_execution)
-
-          {:reply, :ok, started}
+          {:reply, :ok, %{started | stopped_request_id: nil}}
 
         {:error, reason, failed} ->
           failed =
@@ -12337,7 +12333,7 @@ defmodule MingaAgent.Session do
   defp send_admitted_prompt(state, request, execution) do
     case invoke_provider_turn(state, :send_prompt, request) do
       :ok ->
-        state = announce_display_status(state, execution)
+        state = announce_turn_status(state, execution)
 
         {:ok,
          watch_admitted_external_turn(%{state | turn_execution: execution}, request.request_id)}

@@ -27,7 +27,7 @@ defmodule Minga.Test.Storyboard.Session do
   alias MingaEditor.Agent.TaskWorkflow
   alias MingaEditor.Agent.Tasks
   alias MingaEditor.Agent.Tasks.Entry, as: TaskEntry
-  alias MingaAgent.Session.{ConnectionSnapshot, ConnectionTarget}
+  alias MingaAgent.Session.{ConnectionSnapshot, ConnectionTarget, TurnExecution}
   alias MingaAgent.ToolApproval.{Public, Target}
   alias MingaEditor.EffectScheduler
   alias MingaEditor.Effects.ActMenuReviewDiff
@@ -865,7 +865,8 @@ defmodule Minga.Test.Storyboard.Session do
           messages: [MingaAgent.Message.t()],
           notices: [{String.t(), :info | :warning | :error}],
           prompt: String.t(),
-          turn: :idle | :working | :stopped | :completed | {:provider_failure, String.t()},
+          turn:
+            :idle | :starting | :working | :stopped | :completed | {:provider_failure, String.t()},
           turn_events: [MingaAgent.Event.t()],
           reply: String.t() | nil,
           queue: [String.t()],
@@ -925,8 +926,13 @@ defmodule Minga.Test.Storyboard.Session do
       true ->
         {manager, store, children} = isolated_session_manager([])
 
+        provider =
+          if conversation[:turn] == :starting,
+            do: Minga.Test.SessionDeferredMockProvider,
+            else: Minga.Test.SessionSlowMockProvider
+
         {[
-           agent_provider_module: Minga.Test.SessionSlowMockProvider,
+           agent_provider_module: provider,
            agent_session_manager: manager,
            fixture_session_store: store,
            agent_arrival_budget_ms: 4_000
@@ -3004,6 +3010,11 @@ defmodule Minga.Test.Storyboard.Session do
       :idle ->
         :ok
 
+      :starting ->
+        :ok = MingaAgent.Session.send_prompt(session, conversation[:prompt])
+        await_working!(ctx)
+        :ok
+
       {:provider_failure, _reason} ->
         :ok = MingaAgent.Session.send_prompt(session, conversation[:prompt])
 
@@ -3017,6 +3028,12 @@ defmodule Minga.Test.Storyboard.Session do
       turn when turn in [:working, :stopped, :completed] ->
         :ok = MingaAgent.Session.send_prompt(session, conversation[:prompt] || "Keep going")
         await_working!(ctx)
+
+        # The editor shows working before the provider can accept tool and completion events.
+        HandledObserver.await(session, &(TurnExecution.phase(&1.turn_execution) == :thinking),
+          message: "expected the provider to confirm the storyboard turn's start"
+        )
+
         %{stop_target: {_, request}} = MingaAgent.Session.editor_snapshot(session)
 
         for event <- conversation[:turn_events] do

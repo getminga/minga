@@ -1624,8 +1624,7 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
     end
 
     test "stops a turn the runtime status does not report as working" do
-      # A turn in plan mode reports :plan, a starting turn :idle, and a turn that
-      # reported an error and kept running :error. The composer hints Stop for all three.
+      # A current Stop target can accompany plan or error status, or arrive before the editor receives a busy status.
       session = start_supervised!({StoppableSession, {self(), :ok}})
 
       for status <- [:plan, :idle, :error] do

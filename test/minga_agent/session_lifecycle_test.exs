@@ -248,7 +248,7 @@ defmodule MingaAgent.SessionLifecycleTest do
       assert_receive {:deferred_provider_prompt_received, ^provider, "keep working"}
 
       send(session, {:timeout, timer_ref, :idle_gc})
-      assert Session.status(session) == :idle
+      assert Session.status(session) == :thinking
       refute_received {:DOWN, ^ref, :process, ^session, :normal}
 
       assert :ok = SessionDeferredMockProvider.release_start(provider)
@@ -687,22 +687,34 @@ defmodule MingaAgent.SessionLifecycleTest do
       assert :ok = Session.stop_turn(session, target)
     end
 
-    test "a subscriber that arrives during a turn learns what the turn is doing" do
+    test "an admitted prompt reports busy with the same request ID before and after AgentStart" do
       session =
-        start_test_session(provider: Minga.Test.SessionSlowMockProvider, provider_opts: [])
+        start_test_session(
+          provider: SessionDeferredMockProvider,
+          provider_opts: [test_pid: self()]
+        )
 
-      :ok = Session.send_prompt(session, "Work on this")
+      assert %{status: :idle, active_request_id: nil} = Session.metadata(session)
+      assert :ok = Session.subscribe(session, self())
 
-      # The turn leaves :idle once the session handles AgentStart, which comes after send_prompt returns.
-      assert HandledObserver.await_any([session], fn -> Session.status(session) != :idle end,
-               message: "the turn never left :idle"
-             )
+      assert :ok = Session.send_prompt(session, "Work on this")
+      provider = Session.get_provider(session)
+      assert_receive {:deferred_provider_prompt_received, ^provider, "Work on this"}
+      assert_receive {:agent_event, ^session, {:status_changed, :thinking}}
 
-      :ok = Session.subscribe(session, self())
+      assert %{status: :thinking, active_request_id: request_id} = Session.metadata(session)
+      assert is_binary(request_id)
+      assert Session.status(session) == :thinking
 
-      # The session sends it while subscribing, so it is already here when subscribe returns.
-      assert_received {:agent_event, ^session, {:status_changed, status}}
-      assert status != :idle
+      assert :ok = Session.unsubscribe(session)
+      assert :ok = Session.subscribe(session, self())
+      assert_received {:agent_event, ^session, {:status_changed, :thinking}}
+
+      assert :ok = SessionDeferredMockProvider.release_start(provider)
+      assert %{status: :thinking, active_request_id: ^request_id} = Session.metadata(session)
+
+      assert :ok = SessionDeferredMockProvider.release_end(provider)
+      assert %{status: :idle, active_request_id: nil} = Session.metadata(session)
     end
 
     test "a subscriber that arrives at an idle session is told of no turn to stop" do
