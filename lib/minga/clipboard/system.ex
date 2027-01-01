@@ -286,34 +286,27 @@ defmodule Minga.Clipboard.System do
   end
 
   @spec parse_macos_image_output(binary()) :: image_read_result()
+  defp parse_macos_image_output("TOO_LARGE:" <> len_str) do
+    len_line = len_str |> :binary.split("\n") |> hd() |> String.trim()
+
+    case Integer.parse(len_line) do
+      {size, _} -> {:too_large, size}
+      :error -> :none
+    end
+  end
+
   defp parse_macos_image_output(output) do
-    case :binary.split(output, "\n", [:global]) do
-      ["TOO_LARGE:" <> len_str | _] ->
-        case Integer.parse(String.trim(len_str)) do
-          {size, _} -> {:too_large, size}
-          :error -> :none
-        end
-
-      _other ->
-        case :binary.split(output, "\n") do
-          [media_type, rest] ->
-            case :binary.split(rest, "\n") do
-              [suggested_name, data] when byte_size(data) > 0 ->
-                {:ok,
-                 %{
-                   media_type: media_type,
-                   suggested_name: suggested_name,
-                   source_label: "",
-                   data: data
-                 }}
-
-              _ ->
-                :none
-            end
-
-          _ ->
-            :none
-        end
+    with [media_type, rest] <- :binary.split(output, "\n"),
+         [suggested_name, data] when byte_size(data) > 0 <- :binary.split(rest, "\n") do
+      {:ok,
+       %{
+         media_type: media_type,
+         suggested_name: suggested_name,
+         source_label: "",
+         data: data
+       }}
+    else
+      _ -> :none
     end
   end
 
