@@ -17,6 +17,7 @@ defmodule Minga.Test.FakeTaskSession do
   @typedoc "The state a fake task starts in."
   @type seed ::
           :needs_you
+          | :question
           | :waiting_for_save
           | :working
           | :waiting
@@ -155,6 +156,21 @@ defmodule Minga.Test.FakeTaskSession do
       {:status_changed, :tool_executing},
       {:approval_pending, approval(pid)}
     ]
+
+  defp events(_pid, title, :question) do
+    {:ok, question} =
+      MingaAgent.Question.new(
+        "Should the countdown stay visible in All projects view?",
+        ["Yes, keep visible", "Current project only"]
+      )
+
+    [
+      {:title_changed, title},
+      {:status_changed, :thinking},
+      {:stop_target_changed, {"fake", "request-1"}},
+      {:question_requested, {"fake", "q-1"}, question}
+    ]
+  end
 
   defp events(_pid, title, :waiting_for_save),
     do: [
@@ -295,6 +311,11 @@ defmodule Minga.Test.FakeTaskSession do
   def handle_call({:cancel_job, job_id}, _from, state) do
     send(state.editor, {:agent_event, self(), {:jobs_changed, []}})
     if state.observer, do: send(state.observer, {:fake_job_cancelled, self(), job_id})
+    {:reply, :ok, state}
+  end
+
+  def handle_call({:stop_child, child_id}, _from, state) do
+    if state.observer, do: send(state.observer, {:fake_child_stopped, self(), child_id})
     {:reply, :ok, state}
   end
 

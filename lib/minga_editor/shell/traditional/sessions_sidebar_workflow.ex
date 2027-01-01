@@ -19,8 +19,10 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   alias MingaEditor.Agent.ConversationRestore
   alias MingaEditor.Agent.ConversationWorkflow
   alias MingaEditor.Agent.DraftWorkflow
+  alias MingaEditor.Agent.ErrorWords
   alias MingaEditor.Agent.SessionFollowUp
   alias MingaEditor.Agent.SessionOrganization
+  alias MingaEditor.Agent.StartFailure
   alias MingaEditor.Agent.Tasks
   alias MingaEditor.Agent.Tasks.Entry
   alias MingaEditor.Agent.TaskWorkflow
@@ -30,6 +32,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   alias MingaEditor.AgentLifecycle
   alias MingaEditor.BufferActivation
   alias MingaEditor.Commands.Agent, as: AgentCommands
+  alias MingaEditor.Commands.AgentSession, as: AgentSessionCommands
   alias MingaEditor.Extension.Sidebar
   alias MingaEditor.Extension.Sidebar.{Dispatch, Offers}
   alias MingaEditor.FileTree.Freshness, as: FileTreeFreshness
@@ -51,7 +54,13 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.{Buffers, Conversation, Conversations, SessionsSidebar, Windows}
-  alias MingaEditor.UI.Prompt.{AgentSessionDeleteConfirm, AgentSessionRename}
+
+  alias MingaEditor.UI.Prompt.{
+    AgentSessionDeleteConfirm,
+    AgentSessionRename,
+    AgentSessionStopConfirm
+  }
+
   alias MingaEditor.Window
   alias MingaEditor.WindowFocus
 
@@ -72,6 +81,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     sessions_new: "new_session",
     sessions_rename: "rename",
     sessions_toggle_archive: "toggle_archive",
+    sessions_stop: "stop_session",
     sessions_review: "review",
     sessions_approve: "approve_once",
     sessions_approve_session: "approve_session",
@@ -103,6 +113,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
           | :sessions_new
           | :sessions_rename
           | :sessions_toggle_archive
+          | :sessions_stop
           | :sessions_review
           | :sessions_approve
           | :sessions_approve_session
@@ -128,6 +139,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
                               :sessions_new,
                               :sessions_rename,
                               :sessions_toggle_archive,
+                              :sessions_stop,
                               :sessions_review,
                               :sessions_peek,
                               :sessions_open,
@@ -1363,6 +1375,9 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   defp dispatch_session_action(editor, entry, :delete, opts),
     do: start_delete(editor, entry, opts)
 
+  defp dispatch_session_action(editor, entry, :stop, opts),
+    do: ask_stop(editor, entry, opts)
+
   defp dispatch_session_action(editor, entry, :switch_project, opts),
     do: switch_project_for_entry(editor, entry, opts)
 
@@ -1434,6 +1449,9 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
   defp dispatch_command(editor, sidebar, :sessions_toggle_archive, opts),
     do: with_selected(editor, sidebar, opts, &toggle_archive_entry(&1, &2, opts))
+
+  defp dispatch_command(editor, sidebar, :sessions_stop, opts),
+    do: with_selected(editor, sidebar, opts, &ask_stop(&1, &2, opts))
 
   defp dispatch_command(editor, sidebar, :sessions_act_menu, opts),
     do: open_act_menu(editor, resolved_selected_key(sidebar, current_index(editor, opts)), opts)
@@ -1585,8 +1603,26 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   defp dispatch_surface_action(editor, _sidebar, "approve_once", %{} = entry, _idx, _opts),
     do: answer_approval(editor, entry, "y")
 
+  defp dispatch_surface_action(editor, _sidebar, "approve_session", %{} = entry, _idx, _opts),
+    do: answer_approval(editor, entry, "a")
+
+  defp dispatch_surface_action(editor, _sidebar, "approve_turn", %{} = entry, _idx, _opts),
+    do: answer_approval(editor, entry, "t")
+
+  defp dispatch_surface_action(editor, _sidebar, "approve_rule", %{} = entry, _idx, _opts),
+    do: answer_approval(editor, entry, "l")
+
   defp dispatch_surface_action(editor, _sidebar, "deny_once", %{} = entry, _idx, _opts),
     do: answer_approval(editor, entry, "n")
+
+  defp dispatch_surface_action(editor, _sidebar, "open_session", %{} = entry, _idx, opts),
+    do: commit_entry(editor, entry, opts)
+
+  defp dispatch_surface_action(editor, _sidebar, "stop_session", %{} = entry, _idx, opts),
+    do: ask_stop(editor, entry, opts)
+
+  defp dispatch_surface_action(editor, _sidebar, "retry", %{} = entry, _idx, opts),
+    do: retry_entry(editor, entry, opts)
 
   defp dispatch_surface_action(editor, _sidebar, _unknown, _entry, _idx, _opts), do: editor
 
@@ -3038,6 +3074,154 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   defp start_delete(editor, _entry, _opts),
     do: NoticeWorkflow.publish(editor, "Open a saved session to delete it.")
 
+  @spec ask_stop(EditorState.t(), SessionsSidebarBuilder.row_entry(), keyword()) ::
+          EditorState.t()
+  defp ask_stop(editor, %{pid: pid, key: key, title: title} = entry, _opts) when is_pid(pid) do
+    case Tasks.fetch(editor.agent_connection.tasks, pid) do
+      {:ok, %Entry{stop_target: {_, _} = target} = task_entry} when node(pid) == node() ->
+        if is_nil(entry.session_id) or entry.session_id == task_entry.task_id do
+          PromptUI.open(editor, AgentSessionStopConfirm,
+            kind: :confirm,
+            label: AgentSessionStopConfirm.label(title),
+            context: %{
+              key: key,
+              title: title,
+              target: {:turn, pid, task_entry.task_id, target}
+            }
+          )
+        else
+          NoticeWorkflow.publish(editor, "That agent is no longer running")
+        end
+
+      {:ok, %Entry{parent: parent, spawn: %{child_id: child_id}} = task_entry}
+      when is_pid(parent) and node(parent) == node() and is_binary(child_id) ->
+        if Entry.state(task_entry) in [:working, :needs_you, :waiting] do
+          PromptUI.open(editor, AgentSessionStopConfirm,
+            kind: :confirm,
+            label: AgentSessionStopConfirm.label(title),
+            context: %{
+              key: key,
+              title: title,
+              target: {:child, pid, parent, child_id}
+            }
+          )
+        else
+          NoticeWorkflow.publish(editor, "This agent is not running")
+        end
+
+      {:ok, %Entry{}} when node(pid) != node() ->
+        NoticeWorkflow.publish(editor, "Stop a remote agent from its own view")
+
+      _not_running ->
+        NoticeWorkflow.publish(editor, "This agent is not running")
+    end
+  end
+
+  defp ask_stop(editor, _entry, _opts),
+    do: NoticeWorkflow.publish(editor, "This agent is not running")
+
+  @doc "Stops the exact session turn or child subagent captured when the stop prompt opened."
+  @spec confirm_stop(EditorState.t(), AgentSessionStopConfirm.context()) :: EditorState.t()
+  def confirm_stop(%EditorState{} = editor, %{target: {:turn, pid, task_id, target}})
+      when is_pid(pid) do
+    case Tasks.fetch(editor.agent_connection.tasks, pid) do
+      {:ok, %Entry{task_id: ^task_id, stop_target: ^target}} when node(pid) == node() ->
+        stop_verified_turn(editor, pid, target)
+
+      _stale_or_gone ->
+        NoticeWorkflow.publish(editor, "That agent is no longer running")
+    end
+  end
+
+  def confirm_stop(%EditorState{} = editor, %{target: {:child, pid, parent, child_id}})
+      when is_pid(pid) and is_pid(parent) do
+    case Tasks.fetch(editor.agent_connection.tasks, pid) do
+      {:ok, %Entry{parent: ^parent, spawn: %{child_id: ^child_id}} = task_entry}
+      when node(parent) == node() ->
+        if Entry.state(task_entry) in [:working, :needs_you, :waiting] do
+          stop_verified_child(editor, parent, child_id)
+        else
+          NoticeWorkflow.publish(editor, "That agent is no longer running")
+        end
+
+      _stale_or_gone ->
+        NoticeWorkflow.publish(editor, "That agent is no longer running")
+    end
+  end
+
+  def confirm_stop(%EditorState{} = editor, _context),
+    do: NoticeWorkflow.publish(editor, "That agent is no longer running")
+
+  @spec stop_verified_turn(EditorState.t(), pid(), {String.t(), String.t()}) :: EditorState.t()
+  defp stop_verified_turn(editor, pid, target) do
+    if Conversations.session(editor) == pid do
+      AgentCommands.stop_displayed_turn(editor, target)
+    else
+      stopped_notice(editor, Session.stop_turn(pid, target))
+    end
+  catch
+    :exit, _reason -> NoticeWorkflow.publish(editor, "That agent's session is not running")
+  end
+
+  @spec stop_verified_child(EditorState.t(), pid(), String.t()) :: EditorState.t()
+  defp stop_verified_child(editor, parent, child_id) do
+    case Session.stop_child(parent, child_id) do
+      :ok -> NoticeWorkflow.publish(editor, "Stopping #{child_id}...")
+      {:error, _reason} -> NoticeWorkflow.publish(editor, "That agent is no longer running")
+    end
+  catch
+    :exit, _reason -> NoticeWorkflow.publish(editor, "That agent's session is not running")
+  end
+
+  @spec stopped_notice(
+          EditorState.t(),
+          :ok | {:error, :stale_turn | :stop_unconfirmed | :effect_reconciliation_failed}
+        ) :: EditorState.t()
+  defp stopped_notice(editor, :ok),
+    do: NoticeWorkflow.publish(editor, "Stopped. Queued messages stay queued.")
+
+  defp stopped_notice(editor, {:error, :stale_turn}),
+    do: NoticeWorkflow.publish(editor, "That agent is no longer running")
+
+  defp stopped_notice(editor, {:error, reason}),
+    do: NoticeWorkflow.publish(editor, ErrorWords.describe(reason))
+
+  @spec retry_entry(EditorState.t(), SessionsSidebarBuilder.row_entry(), keyword()) ::
+          EditorState.t()
+  defp retry_entry(editor, %{pid: pid, session_id: id} = entry, opts)
+       when is_pid(pid) and node(pid) == node() do
+    case SessionFollowUp.retry_attached_task(editor, pid, id) do
+      {:handled, retried} -> retried
+      :unrelated -> retry_failed_conversation(editor, entry, opts)
+    end
+  end
+
+  defp retry_entry(editor, entry, opts), do: retry_failed_conversation(editor, entry, opts)
+
+  @spec retry_failed_conversation(
+          EditorState.t(),
+          SessionsSidebarBuilder.row_entry(),
+          keyword()
+        ) :: EditorState.t()
+  defp retry_failed_conversation(editor, %{session_id: id}, opts) when is_binary(id) do
+    case Conversations.fetch(editor, id) do
+      {:ok, %Conversation{ui: %UIState{chat_lifecycle: {:failed, %StartFailure{}}} = ui}} ->
+        if UIState.start_remedy(ui) == :retry do
+          editor
+          |> AgentCommands.open_session(id)
+          |> do_release(opts)
+          |> AgentSessionCommands.retry_start()
+        else
+          editor
+        end
+
+      _not_retryable ->
+        editor
+    end
+  end
+
+  defp retry_failed_conversation(editor, _entry, _opts), do: editor
+
   @doc """
   Deletes a saved conversation after confirmation.
 
@@ -3343,6 +3527,13 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
       Map.get(entry, :remote?, false) or
         (not is_nil(editor) and remote_conversation?(editor, entry.session_id, entry.pid))
 
+    stop_choice =
+      if stoppable_for_menu?(editor, entry) and not remote?,
+        do: [
+          {"This session", "x", "Stop", "x", "Stops the running turn", true, {action_tag, :stop}}
+        ],
+        else: []
+
     delete_choice =
       if remote?,
         do: [],
@@ -3357,10 +3548,28 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
         review ++
         [
           {"This session", "r", "Rename", "r", "", false, {action_tag, :rename}}
-        ] ++ archive_choice ++ delete_choice
+        ] ++ archive_choice ++ stop_choice ++ delete_choice
 
     {lead, choices}
   end
+
+  @spec stoppable_for_menu?(EditorState.t() | nil, SessionsSidebarBuilder.row_entry()) ::
+          boolean()
+  defp stoppable_for_menu?(%EditorState{} = editor, %{pid: pid}) when is_pid(pid) do
+    case Tasks.fetch(editor.agent_connection.tasks, pid) do
+      {:ok, %Entry{stop_target: {_, _}}} when node(pid) == node() ->
+        true
+
+      {:ok, %Entry{parent: parent, spawn: %{child_id: child_id}} = task_entry}
+      when is_pid(parent) and node(parent) == node() and is_binary(child_id) ->
+        Entry.state(task_entry) in [:working, :needs_you, :waiting]
+
+      _not_stoppable ->
+        false
+    end
+  end
+
+  defp stoppable_for_menu?(_editor, entry), do: Map.get(entry, :stoppable?, false)
 
   @spec entry_meta(SessionsSidebarBuilder.row_entry()) :: map()
   defp entry_meta(entry) do
@@ -3612,7 +3821,16 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   defp resolve_offered_entry(_sidebar, idx, row_id), do: Map.get(idx.by_id, row_id)
 
   @spec approval_action?(String.t()) :: boolean()
-  defp approval_action?(action_id), do: action_id in ["approve_once", "deny_once", "view_diff"]
+  defp approval_action?(action_id) do
+    action_id in [
+      "approve_once",
+      "approve_session",
+      "approve_turn",
+      "approve_rule",
+      "deny_once",
+      "view_diff"
+    ]
+  end
 
   @spec offered_approval_matches?(
           SessionsSidebar.t(),

@@ -47,6 +47,7 @@ defmodule Minga.Keymap.Scope.SessionsSidebar do
          {"c", "New session"},
          {"r", "Rename session"},
          {"A", "Archive / restore session"},
+         {"x", "Stop running session, after asking"},
          {"R", "Review changes"},
          {"y / a / t / l / = / n", "Answer approval when a Needs you row is selected"},
          {"⌃. / g.", "Open Actions menu"},
@@ -76,6 +77,7 @@ defmodule Minga.Keymap.Scope.SessionsSidebar do
     |> Bindings.bind(~k(c), :sessions_new, "New session")
     |> Bindings.bind(~k(r), :sessions_rename, "Rename session")
     |> Bindings.bind(~k(A), :sessions_toggle_archive, "Archive or restore session")
+    |> Bindings.bind(~k(x), :sessions_stop, "Stop running session")
     |> Bindings.bind(~k(R), :sessions_review, "Review changes")
     |> Bindings.bind(~k(y), :sessions_approve, "Allow once")
     |> Bindings.bind(~k(a), :sessions_approve_session, "Always allow")

@@ -433,7 +433,12 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       sessions_sidebar_slice:
         if(match?(%{id: "sessions"}, active_sidebar),
           do:
-            sessions_sidebar_slice(state, focus_owner.surface == :sessions_sidebar, minute_bucket)
+            sessions_sidebar_slice(
+              state,
+              focus_owner.surface == :sessions_sidebar,
+              minute_bucket,
+              resolved_now_ms
+            )
         ),
       quit_prompt: state.session.pending_quit,
       chat_enter_sends: Options.get(state.interaction.options_server, :chat_enter_sends) != false,
@@ -532,24 +537,38 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
 
   defp tasks_drawer_slice(%EditorState{}, _focused?, _now_ms), do: nil
 
-  @spec sessions_sidebar_slice(EditorState.t(), boolean(), non_neg_integer()) :: map() | nil
+  @spec sessions_sidebar_slice(
+          EditorState.t(),
+          boolean(),
+          non_neg_integer(),
+          integer() | nil
+        ) :: map() | nil
   defp sessions_sidebar_slice(
          %EditorState{shell_runtime: %Runtime{state: %ShellState{} = shell}} = state,
          focused?,
-         minute_bucket
+         minute_bucket,
+         now_ms
        ) do
     sidebar = ShellState.sessions_sidebar(shell)
 
     if sidebar.visible? do
       tasks = MingaEditor.Agent.WorkspaceStatus.tasks_for_drawer(state)
       project_root = MingaEditor.Agent.WorkspaceStatus.active_project_root(state) || ""
+      retryable_starts = MingaEditor.Agent.SessionFollowUp.retryable_attached_tasks(state)
+
+      retry_ticking? =
+        Enum.any?(tasks.entries, fn {_pid, e} -> match?({:retry, _, _}, e.waiting) end)
+
+      retry_second_bucket =
+        if retry_ticking? and is_integer(now_ms), do: div(now_ms, 1_000), else: nil
 
       tasks_sig =
         {map_size(tasks.entries), map_size(tasks.starting),
          Enum.map(tasks.entries, fn {pid, e} ->
            {pid, e.seq, e.task_id, e.title, e.status, e.changed_at, e.last_message_at, e.turns,
-            e.model, e.host, e.failure, e.worked?, e.parent,
-            e.activity && e.activity.active_action, e.approval && e.approval.offer}
+            e.model, e.host, e.failure, e.worked?, e.parent, e.waiting, e.save_waits,
+            e.question != nil, e.stop_target != nil, e.activity && e.activity.active_action,
+            e.approval && e.approval.offer}
          end),
          Enum.map(tasks.starting, fn {k, s} ->
            {k, s.seq, s.id, s.title, s.failure, s.started_at}
@@ -558,7 +577,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       conversations_sig =
         Enum.map(state.conversations, fn {id, conv} ->
           gen = edit_timeline_generation(conv)
-          {id, conv.project_root, conv.launch_folder, gen}
+          {id, conv.project_root, conv.launch_folder, gen, conversation_lifecycle_sig(conv)}
         end)
 
       %{
@@ -569,9 +588,11 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
         last_conversation: state.last_conversation,
         tasks: tasks,
         conversations: state.conversations,
+        retryable_starts: retryable_starts,
         tasks_sig: tasks_sig,
         conversations_sig: conversations_sig,
         minute_bucket: sidebar.offer_minute_bucket || minute_bucket,
+        second_bucket: retry_second_bucket,
         catalog_version: sidebar.catalog_version
       }
     else
@@ -579,7 +600,15 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
     end
   end
 
-  defp sessions_sidebar_slice(%EditorState{}, _focused?, _minute_bucket), do: nil
+  defp sessions_sidebar_slice(%EditorState{}, _focused?, _minute_bucket, _now_ms), do: nil
+
+  @spec conversation_lifecycle_sig(term()) :: term()
+  defp conversation_lifecycle_sig(%{ui: %{chat_lifecycle: {:failed, %{message: msg, remedy: r}}}}) do
+    {:failed, msg, r != nil}
+  end
+
+  defp conversation_lifecycle_sig(%{ui: %{chat_lifecycle: lifecycle}}), do: lifecycle
+  defp conversation_lifecycle_sig(_conv), do: nil
 
   @spec edit_timeline_generation(term()) :: non_neg_integer()
   defp edit_timeline_generation(%{ui: %{edit_timeline: %{generation: g}}}), do: g

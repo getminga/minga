@@ -726,9 +726,11 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
   @new_task_start [tasks: @settled_tasks, new_task?: true]
   @new_task_reach "1 v l l SPC a t f i x"
 
-  # The settled tasks, one fanned out into subagents, and one asking to create a file.
+  # The settled tasks, non-approval needs-you tasks (question, save-wait), and one fanned out into subagents.
   @asking_tasks @settled_tasks ++
                   [
+                    {"Clarify session scope rule", :question},
+                    {"Keep ledger save guardrails", :waiting_for_save},
                     {"Show the plan limit instead of \"rate limited\"",
                      {:working,
                       subagents: ["Fact-check the reset times", "Read the usage-limit fixtures"]}},
@@ -1257,7 +1259,13 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
             assert sidebar.surface_id == :extension_sidebar
             assert sidebar.placement == :sidebar
             assert sidebar.subtitle == "· Sessions"
-            assert Enum.any?(sidebar.rows, &(&1.title == @waiting_goal))
+            today_idx = Enum.find_index(sidebar.rows, &(&1.title == "Today"))
+            wait_idx = Enum.find_index(sidebar.rows, &(&1.title == @waiting_goal))
+            assert wait_idx != nil and (today_idx == nil or wait_idx < today_idx)
+            wait_row = Enum.at(sidebar.rows, wait_idx)
+            assert wait_row.glyph == :waiting
+            assert wait_row.tone == :muted
+            assert wait_row.subtitle =~ "Waiting · rate limited, retry in"
             model
           end)
         ]
@@ -1268,7 +1276,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         recognize: &sessions_sidebar_needs_you?/1,
         checks: [
           Check.new(
-            "the selected Needs you row expands its command and inline Allow once / Diff / Deny actions",
+            "the selected Needs you row expands its command and BEAM-authored approval actions, while question, save-wait, and waiting rows show honest reasons",
             fn model ->
               sidebar = Model.sessions_sidebar(model)
               assert sidebar != nil and sidebar.focused?
@@ -1280,9 +1288,31 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
               assert Enum.map(selected.actions, &{&1.label, &1.key, &1.tone}) == [
                        {"Allow once", "y", :success},
+                       {"Always", "a", :none},
+                       {"This turn", "t", :none},
                        {"Diff", "=", :none},
                        {"Deny", "n", :error}
                      ]
+
+              question_row = Enum.find(sidebar.rows, &(&1.title == "Clarify session scope rule"))
+              assert question_row != nil
+              assert question_row.glyph == :waiting
+              assert question_row.tone == :warning
+              assert question_row.subtitle =~ "Should the countdown stay visible"
+              assert question_row.actions == []
+
+              save_row = Enum.find(sidebar.rows, &(&1.title == "Keep ledger save guardrails"))
+              assert save_row != nil
+              assert save_row.glyph == :waiting
+              assert save_row.tone == :warning
+              assert save_row.subtitle =~ "Waiting for you to save lib/ledger.ex"
+              assert save_row.actions == []
+
+              wait_row = Enum.find(sidebar.rows, &(&1.title == @waiting_goal))
+              assert wait_row != nil
+              assert wait_row.glyph == :waiting
+              assert wait_row.tone == :muted
+              assert wait_row.subtitle =~ "Waiting · rate limited, retry in"
 
               model
             end
