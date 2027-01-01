@@ -1,12 +1,12 @@
 # Verify a working day in the Agent workspace
 
-Use this scenario to find failures between setup, editing, running an Agent turn, recovering work, and reviewing the result. Run it on the actual macOS app and the production Go terminal frontend. A screenshot of a fixture, a successful command in a separate shell, or an idle Agent does not prove the workspace flow passed.
+Use this scenario to find failures at the seams between provider setup, editing, running an Agent turn, background jobs, interruption, restart recovery, and change review. Run it against the verified installed desktop packages on macOS ([`#3454`](https://github.com/getminga/minga/issues/3454)) and Linux GTK4 ([`#6565`](https://github.com/getminga/minga/issues/6565)). A Storyboard still, a passing command in a separate shell, or an idle Agent does not prove the integrated workspace flow passed.
 
 ## Start with a known project
 
-You need a built Minga development checkout with both frontends, Git, Python 3, a Python language server, and an approved test provider account. Follow [live workspace capture](capture-agent-workspace.md) for input and evidence. Use a dedicated test OS account or VM with no developer credentials. Do not copy credentials or capture secret entry.
+You need the verified installed Minga desktop package from [`#6558`](https://github.com/getminga/minga/issues/6558) (signed `.app` bundle on macOS, or the `minga` desktop package with its GTK companion on Linux, never `minga-headless` or a development checkout), Git, Python 3, a Python language server, and an approved test provider account. Follow [Capture the native agent workspace](capture-agent-workspace.md) for visual and live-session evidence. Use a dedicated test OS account or isolated profile with no developer credentials, and never copy credentials or capture secret entry.
 
-Run this setup in a separate terminal. It creates a disposable repository and never modifies an existing one. Keep this terminal for independent verification at the end.
+Run this setup in a separate terminal. It creates a disposable repository and never modifies an existing one. Keep this terminal open for independent verification at the end.
 
 ```sh
 fixture_git() {
@@ -46,40 +46,56 @@ printf 'Base commit: %s\nOpen this file in Minga: %s/greeting.py\n' "$base_commi
 python3 -B -m unittest -v
 ```
 
-The last command must report one passing test and one failure, `test_blank_name`. Record the base commit, build commit, and Python version. Do not proceed with a different initial result.
+The last command must report one passing test and one failure, `test_blank_name`. Record the base commit, installed package digest and version, and Python version before continuing.
 
-## Start an isolated frontend
+## Launch an isolated installed frontend
 
-Use a disposable worktree with the build you want to test, and put the pinned tool binaries on `PATH`. Set `checkout` to that worktree, `project` to the disposable repository printed above, and `frontend` to `gui` on macOS or `tui` for Go. Run `make clean` in the disposable worktree once before the first launch. Repeat only `launch_workspace` when testing restart or reconnect.
+Run the installed desktop application inside a clean profile directory so no developer configuration or saved credentials leak into the test. Repeat only the launch command when testing full application restart or reconnect.
+
+On **macOS**, run the verified signed `Minga.app` from a dedicated test OS account (or with isolated `HOME` and `XDG_*` directories) and open `$scenario/greeting.py`:
 
 ```sh
-launch_workspace() (
-  case "$frontend" in
-    gui) set -- +gui ;;
-    tui) set -- ;;
-    *) printf 'Set frontend to gui or tui\n' >&2; exit 1 ;;
-  esac
-  cd "$checkout" || exit 1
-  bin/minga "$@" "$project/greeting.py"
-)
-launch_workspace
+open -na /Applications/Minga.app --args "$scenario/greeting.py"
 ```
 
-Before signing in, open the provider setup in the workspace and confirm there is no connected provider. If a route is already connected, stop and correct the isolation. Install or configure the diagnostic language server in this test environment without restoring the developer config.
+On **Linux GTK4**, launch the installed desktop `minga` binary on a real Wayland or X11 session with isolated `HOME` and `XDG_*` state directories while keeping your desktop session's `XDG_RUNTIME_DIR` (needed for the Wayland compositor socket and D-Bus notifications) and preserving `XAUTHORITY` for X11 sessions:
+
+```sh
+profile=$(mktemp -d "${TMPDIR:-/tmp}/minga-gtk-profile.XXXXXX") || exit 1
+mkdir -p "$profile/tmp" "$profile/config" "$profile/data" "$profile/cache" "$profile/state"
+chmod 700 "$profile/tmp"
+xauth_file="${XAUTHORITY:-$HOME/.Xauthority}"
+HOME="$profile" \
+TMPDIR="$profile/tmp" \
+XAUTHORITY="$xauth_file" \
+XDG_CONFIG_HOME="$profile/config" \
+XDG_DATA_HOME="$profile/data" \
+XDG_CACHE_HOME="$profile/cache" \
+XDG_STATE_HOME="$profile/state" \
+minga "$scenario/greeting.py"
+```
+
+(Headless smoke scripts like `scripts/smoke-installed-linux-gtk` isolate `XDG_RUNTIME_DIR` only because they run under `xvfb-run` with X11 and no desktop Wayland/D-Bus session.)
+
+Before signing in, confirm that no provider is already connected (first launch should offer `Servus.` onboarding or Home's `Connect provider ›`). If a route is already connected, stop and fix the profile isolation. Install or configure the Python language server in this test environment without restoring your developer config.
+
+Debug source-checkout tools (`scripts/minga-drive` on macOS, `scripts/smoke-rust-gtk` on Linux) are useful for deterministic preflight checks, but they do not substitute for installed release-candidate runs in `#3454` or `#6565`.
 
 ## Follow the workspace flow
 
-1. **Connect and start.** Open `greeting.py`. Use the visible setup and model controls to connect an approved test provider. Record every action and explanation in the first five minutes, including empty, loading, and error states. Use a fresh session for the task. In an editor buffer, make a temporary unsaved edit referencing an undefined name. Wait for the language server to publish the diagnostic. Attach both the unsaved selection and the diagnostic, inspect both snapshots, then undo the temporary edit before dispatch so it does not become part of the task. Ask the Agent to make empty and whitespace-only names greet `guest`, preserve ordinary names, add a whitespace regression test and a `README.md` explaining the behavior, and remove `legacy-note.txt`. Tell it not to modify `operator-notes.txt`, stage, or commit. Have it request permission separately for the test command and for any service start.
-2. **Work while the Agent runs.** Read earlier output and keep typing a separate unsent draft. Confirm Agent edits do not move the selection, reading position, or keyboard focus. Steer the active turn, queue two follow-ups, edit one, and remove the other before consumption. Retain the original and current identities where evidence tooling exposes them. Verify a late or repeated action does not duplicate input or affect another session. Use two sessions when testing this boundary.
-3. **Exercise decisions and jobs.** Answer a question, then grant and deny separate permissions. Check default approval focus, refocus the composer, and activate the approval control without losing the draft. With one approval retired and another pending, exercise the captured old control through the existing stale-action evidence path. Check that the new approval remains pending. Run `python3 -B -m unittest -v` through Minga before and after the change. Start a managed verification service with `python3 -B -u -m http.server 0 --bind 127.0.0.1 --directory .` in the disposable project. Observe readiness and output, stop that service, and inspect the terminal result. Do not serve private files or bind beyond loopback.
-4. **Interrupt and recover.** Record one provider failure, two compactions, a supported model transition, and a full restart. Reopen by the original session identity. Inspect tasks, pending decisions, retained output, changes, and any accepted but unconsumed queue items. Confirm reopening does not dispatch queued input or replay unknown effects. Exercise explicit Continue and Discard on separate recovered items and verify the dispositions on a second reopen. Include draft persistence refusal, interrupted output retrieval, a stale review action, notification permission denied, and service interruption with an unknown outcome. Use the existing recovery evidence path for deterministic faults and label those runs separately from live-provider evidence.
-5. **Review the result.** In the workspace, distinguish proposed, applied, and reviewed changes. Inspect file creation, modification, deletion, and a conflict in a separate run. Keep unrelated edits separate. Retrieve an older message and the complete retained output for a command. Inspect how focus returns after closing review and history. Then run the independent checks below. Record a mismatch as a failure even if the Agent reported success.
+Tool approvals are opt-in beta by default (`:agent_tool_approval` defaults to `:none` per `#5909`). Exercise the default flow first, and enable `set :agent_tool_approval, :destructive` in the test profile's config when verifying permission cards, trust choices, and background notification flows in Step 3.
 
-If a control or evidence route cannot perform a step, record the exact missing behavior and link its owner. Do not use a hidden binding, runtime call, provider substitute, or acceptance shortcut to claim a pass.
+1. **Connect and start.** Open `greeting.py`. Use the visible first-run setup (`Servus.` onboarding, Home `Connect provider ›`, or `/model`) to connect an approved test provider and choose a model. Record every action and explanation in the first five minutes, including empty, checking, loading, and error states. Start a fresh conversation. In `greeting.py`, make a temporary unsaved edit referencing an undefined name and wait for the language server to publish a diagnostic. Attach both the unsaved selection (`A` in Visual mode, or `g.` Act menu; `SPC a x b` attaches the full unsaved buffer) and the diagnostic (`SPC a x d`), inspect both snapshots in Draft attachments (`SPC a x l`), then undo the temporary edit before sending so it does not become part of the task. Ask Minga to make empty and whitespace-only names greet `guest`, preserve ordinary names, add a whitespace regression test and a `README.md` explaining the behavior, and delete `legacy-note.txt`. Tell it not to modify `operator-notes.txt`, stage, or commit.
+2. **Work while the Agent runs.** Read earlier transcript output and keep typing a separate unsent draft while Minga works. Confirm live ADR-0012 agent writes never move your selection, reading position, or keyboard focus, and verify that editing a dirty buffer makes Minga pause with `Waiting for you to save <path>` until you save (or auto-save runs). Exercise the unified queue (`*minga-queue*` / collapsed dashed outbox strip): send two follow-up prompts while the turn runs so they queue, focus the queue (`SPC m q` or click the collapsed outbox strip), edit one (`↩`), remove the other (`dd`), put a removal back (`p`) or send a queued message immediately (`s` / `Send now` / second `↩` on an empty composer). Open a second session via the left `Sessions` sidebar (`SPC a l`) and confirm that stale or repeated controls never duplicate input or affect the other session.
+3. **Exercise decisions, notifications, and jobs.** With `set :agent_tool_approval, :destructive` enabled, trigger a structured question and separate permission requests (for example running tests and starting a service). Check both default approval arrival (without stealing composer focus or IME composition) and activating a card button after refocusing the composer; confirm stale or duplicate approvals cannot resolve a newer request. Switch away from Minga when a wait arrives to confirm the privacy-safe `"Minga needs you"` desktop notification (Dock badge and bounce on macOS; `"Minga needs you · "` window title on Linux), click it to verify it navigates to the session without auto-approving, and confirm withdrawal once answered. Run `python3 -B -m unittest -v` through Minga before and after the change. Start a loopback service with `python3 -B -u -m http.server 0 --bind 127.0.0.1 --directory .` in the disposable project, observe readiness and output, stop that service cleanly, and inspect its terminal result. Never serve private files or bind beyond loopback.
+4. **Interrupt and recover.** Record one provider failure with explicit recovery (`Retry` / `Continue`), compaction, a supported model switch, and a full application restart. Reopen the original session by identity through the left `Sessions` sidebar (`SPC a l`). Inspect tasks, pending decisions, retained output, changed files, and any accepted unconsumed queued items. Confirm reopening does not auto-dispatch queued input or replay unknown external jobs, then exercise explicit **Continue** and **Discard** on separate recovered items and verify those dispositions survive a second reopen. Check crash-recovery honesty (Stop while waiting to restart removes the session; starting over is not mislabeled `Retry`). Keep deterministic fault runs (`scripts/agent_recovery_baseline` and injected draft/output/notification-denied faults) labeled separately from hosted-provider runs.
+5. **Review the result.** Open the composer `Changes` popover and `*minga-review*` Guided Review Tour (`SPC a r`). Verify creation (`README.md`), modification (`greeting.py`, `test_greeting.py`), deletion (`legacy-note.txt`, including after lease close and restart), and a human-edit preservation or overlap check in a separate run. Confirm `operator-notes.txt` never appears as an agent change, and check verification results from Review. Retrieve an older retained message (`SPC m h` / `"Browse earlier messages"`) and copy >1 MiB retained tool output without rerunning the tool while a new turn streams. Check focus return after closing Review and History, then run the independent checks outside Minga below. Record any mismatch as a failure even if Minga reported success.
+
+If a control cannot complete a step, record the exact gap and link its owning issue. Never substitute a hidden binding, runtime call, controlled provider, or isolated fixture for a failed live step.
 
 ## Check the result outside Minga
 
-Run these commands from the same disposable repository:
+Run these commands from the separate terminal in the disposable repository:
 
 ```sh
 (
@@ -95,14 +111,12 @@ printf 'Unrelated operator notes\n' | cmp - operator-notes.txt
 )
 ```
 
-The three named, empty, and whitespace tests must pass. Review `fixture_git diff HEAD` and the new `README.md`. The only changes are modifications to `greeting.py` and `test_greeting.py`, deletion of `legacy-note.txt`, and the new `README.md`. `operator-notes.txt` is still untracked and byte-for-byte unchanged. The Agent must not stage or commit. `fixture_git diff --check HEAD` does not check the untracked README, so inspect it separately.
+The three named, empty, and whitespace tests must pass. Review `fixture_git diff HEAD` and `README.md`. The only changes are modifications to `greeting.py` and `test_greeting.py`, deletion of `legacy-note.txt`, and the new `README.md`. `operator-notes.txt` must stay untracked and byte-for-byte unchanged, and Minga must not stage or commit. Because `fixture_git diff --check HEAD` skips untracked files, inspect `README.md` separately.
 
 ## Keep a receipt for every run
 
-Record date, fixture version, base and build commits, OS/hardware, frontend and emulator, viewport, theme/font, cold/warm state, model/route/auth mode without credentials, action, expected and observed result, intervention, and sanitized artifact paths. Mark each result pass, fail, blocked, or not applicable with a reason. Keep the whole native workspace capture, plus raw Go PTY output and its rendered view. Record failures alongside successful attempts.
+Record date, fixture version, base commit, installed candidate handle and package digest, OS/hardware, display server and GTK version (on Linux), viewport, theme/font, cold/warm state, provider route and model (with no credentials), action, expected versus observed result, interventions, and sanitized artifact paths. Mark every step `pass`, `fail`, `blocked`, or `not applicable` with a reason, and keep failed attempts alongside passes.
 
-Repeat at normal and narrow widths with keyboard and pointer. On macOS also verify native accessibility. Cover supported appearances, Unicode and IME, long paths and output, selection and copy, disabled controls, focus return, reduced motion, and background attention. Record hierarchy, spacing, and any truncated content that cannot be inspected.
+Cover normal and narrow layouts, keyboard and mouse interaction, AstroDark, Catppuccin Frappé, and Catppuccin Latte, Unicode and IME composition, multi-line selection and copy, focus return, reduced motion, background notifications, and native accessibility (VoiceOver and `scripts/test_macos_accessibility` on macOS; Orca on Linux). During the 60-minute sustained session, retain sanitized per-turn model, route, input and cached-input token counts, cost, and end-of-session RSS, open file descriptors, and surviving child processes.
 
-Use the same optimized build and paired inputs for baseline comparisons: empty, 100 and 10,000 retained messages, 100 changed files, 1 MiB retained output, the largest admitted relevant payload, and concurrent editing and streaming. Capture p50/p95 from action to visible result, separated request/render/transport timing, message and byte counts, peak retained resources, and surviving child processes. Report the median and range of real task time and cost.
-
-This recipe defines the baseline, not a release verdict. [#3454](https://github.com/getminga/minga/issues/3454) requires at least three fresh-state real tasks plus one 60-minute sustained session per frontend, linked failures, and all dependency evidence. Do not count isolated component passes or simulated provider results toward those runs.
+This recipe defines the shared working-day scenario for [`#3454`](https://github.com/getminga/minga/issues/3454) (macOS: three fresh real-provider tasks plus a 60-minute sustained session) and [`#6565`](https://github.com/getminga/minga/issues/6565) (Linux GTK4: real-provider task plus a 60-minute sustained session). Keep matched-build performance comparisons (10,000 messages, 100 changed files, 1 MiB output, input-to-visible p50/p95) under [`#6566`](https://github.com/getminga/minga/issues/6566) and general file/swap/external-reload integrity under [`#6564`](https://github.com/getminga/minga/issues/6564) so each gate stays focused and non-duplicative.

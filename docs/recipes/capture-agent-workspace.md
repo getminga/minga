@@ -1,78 +1,63 @@
 # Capture the native agent workspace
 
-Use fixture stills to inspect layout, and a real native session to prove input and state ownership. Neither replaces the other. A readable PreviewHost image cannot prove that keyboard or mouse input reached the BEAM, and a headless session cannot prove what the native window displayed.
+Use Storyboard stills to inspect layout across themes, and a real native session to prove keyboard, mouse, and BEAM state ownership. Neither replaces the other: a Storyboard frame cannot prove that physical input reached the BEAM, and a headless Elixir test cannot prove what the native macOS or Linux GTK4 window actually drew.
 
-Both channels gate acceptance of macOS agent-workspace UI work, not the start of focused repairs. The [Go renderer capture track](https://github.com/getminga/minga/issues/3445) proves terminal output separately; it does not replace either native channel.
+To exercise setup, live work, recovery, and review end to end in a disposable repository on installed desktop packages, use the [Agent working-day scenario](agent-working-day.md).
 
-To exercise setup, live work, recovery, and review in one disposable project on both frontends, use the [Agent working-day scenario](agent-working-day.md).
+## Repeatable Storyboard renders (primary visual gate)
 
-## Repeatable production-view stills
+For any visible change to the agent workspace, capture Storyboard frames and compare them side by side with the target design board across AstroDark, Catppuccin Frappé, and Catppuccin Latte before opening or marking a PR ready. See [Storyboard](../design/storyboard.md) and [Visual review](visual-review.md) for the full procedure.
 
-From a development checkout with the pinned editor tools and normal macOS build prerequisites installed, run:
+From a development checkout on macOS, run:
 
 ```bash
-capture_dir=$(mktemp -d "${TMPDIR:-/tmp}/minga-agent-stills.XXXXXX")
-PREVIEW_OUTPUT_DIR="$capture_dir" scripts/preview.sh --agent-workspace --wall-timeout 600
+scripts/check_storyboard --only minga.conversation
+python3 design/tools/storyboard/review.py board Chrome_Chat
 ```
 
-This uses the existing PreviewHost, production `ContentView` and editor renderer with an immutable completed transcript. It freezes motion and captures one supported theme, Doom One, at these widths:
+Replace `minga.conversation` and `Chrome_Chat` with the scenarios and boards relevant to your change (for example `minga.sessions_sidebar` against `Chrome_Sessions_Sidebar`, or `minga.review.buffer` against `Chrome_Guided_Review`). Run `scripts/check_storyboard` without `--only` whenever shared chrome, tokens, themes, or the render pipeline change.
 
-| Width in points | PNG |
-|---:|---|
-| 420 | `AgentWorkspaceChromeView-420-doom-one.png` |
-| 420 | `AgentChromeView-420-doom-one.png` |
-| 800 | `AgentChromeView-800-doom-one.png` |
-| 1200 | `AgentChromeView-1200-doom-one.png` |
+Inspect the full shell, transcript, activity rail, composer, popovers, and modeline across all three themes at normal and narrow widths. Never treat exit code 0 or `audit.py` bounds checks alone as visual proof, and never commit Storyboard PNG baselines (CI on `main` records accepted renders after merge).
 
-The 420 point capture shows the narrow Agent workspace without a sidebar. Check the conversation controls and All Changes row. Every control must stay inside the window: titles truncate with an ellipsis, the Agent header drops its labels and then moves its commands into the More Agent actions menu, and composer buttons drop titles they cannot fit.
+On Linux GTK4, run the real window/widget tests (`cargo test --manifest-path rust/Cargo.toml --locked -p minga-gtk`) alongside live visual inspection on Wayland or X11.
 
-The 420 point `AgentChromeView` capture is the same narrow window with the file-tree sidebar open. The sidebar is presented narrower so the Agent pane keeps at least 280 points; the BEAM still decides that the sidebar is open, and the sidebar returns to its chosen width when the window widens. The sidebar header drops the branch, then the project name, and moves New File into its More file tree actions menu.
+For legacy width-sweep captures of the frozen single-theme Doom One fixture on macOS, `scripts/preview.sh --agent-workspace --wall-timeout 600` remains available (`PREVIEW_OUTPUT_DIR` selects output and `PREVIEW_DERIVED_DATA` isolates cold/warm builds; `PREVIEW_AGENT_WIDTH` applies only when invoking `PreviewHost` directly), but Storyboard is the canonical three-theme visual acceptance path.
 
-`PREVIEW_AGENT_WIDTH` also accepts 600 and 900 for manual before and after comparisons around the point where the sidebar starts to narrow.
+## Scripted live driving on macOS Debug builds
 
-The deadline includes protocol generation, project generation, compilation and capture. An unavailable renderer, failed command, unstable image or expired deadline is a failure, not a successful screenshot of an error panel. The command removes stale images for the selected captures before starting.
+To reproduce interactive bugs or verify focus, scrolling, and keyboard/mouse flows deterministically against a live BEAM and Debug macOS app, use `scripts/minga-drive` (see the `minga-snapshot` skill) and the JSONL scripts under `test/drive/`:
 
-Agent fixtures wait up to five seconds for the canonical prompt to reach the production Metal surface.
-A readiness timeout reports placement, presentation and native host state instead of capturing an unready frame.
+```bash
+scripts/minga-drive run test/drive/agent_prompt_insert_mode.jsonl
+```
 
-Keep `preview-run.json`, each PNG and its adjacent JSON together. They record actual source and executable hashes, generated protocol inputs, build command, OS, Xcode, Swift, SDK, fonts, backing scale and window/image dimensions. Git revision alone does not identify uncommitted source changes. The source hashes bind those changes to the build.
+For launched-app macOS accessibility checks (`#3321`), run:
 
-Inspect the full shell, transcript, tool cards, composer and footer. Do not accept a blank strip or clipped footer because the process returned zero. A short bottom-anchored transcript can leave space above it. The metadata explicitly reports when production chat hides the editor renderer; that image does not prove visible editor pixels.
+```bash
+scripts/test_macos_accessibility
+```
 
-For cold/warm measurements, set `PREVIEW_DERIVED_DATA` to a new private directory for the first run and reuse it for the second. Retain both receipts and report the actual build configuration and toolchain. Do not present Debug captures as installed-release qualification.
+Driver runs on Debug builds prove deterministic interaction regressions cleanly, but they do not substitute for installed release-candidate qualification in [`#3454`](https://github.com/getminga/minga/issues/3454).
 
-## Compare the base without replacing its production views
+## Live BEAM session identity observation (IEx)
 
-The existing `scripts/chrome_preview_evidence.py prepare-base` command installs the same preview-only fixtures and capture transport in a separate base checkout. Its manifest records original and installed hashes. The base keeps its own production views and wire types. A fixture that needs a retired wire argument on the base keeps it there without adding it back to the proposed protocol.
-
-The agent-workspace comparison uses the repaired complete Doom One palette and frozen fixture on both sides. It does not compare against the old unreadable neutral-gray fixture. Keep that limit with the images; equal pixels under a shared fixture do not prove live-session behavior. Use the existing before/after pipeline rather than creating a second screenshot framework.
-
-## Real keyboard and mouse proof
-
-Use the actual native frontend and BEAM, not PreviewHost, EditorCase, a mock provider or an installed app from another revision. Build normal runtime support and the native frontend first:
+When you need to correlate what a live native window displays with authoritative BEAM session identity and render acknowledgements on macOS, build runtime support and launch the native frontend from IEx (on Linux GTK4, build with `cargo build --manifest-path rust/Cargo.toml --locked -p minga-gtk` and use `Application.put_env(:minga, :backend, :gtk)`):
 
 ```bash
 mix native.build.support
 mix swift.build
-```
-
-For a source-session inspection console, launch the same application from IEx:
-
-```bash
 iex -S mix run --no-start -e 'Minga.SafeMode.put(true); Application.put_env(:minga, :start_editor, true); Application.put_env(:minga, :backend, :gui); Mix.Task.run("app.start"); Minga.CLI.main(["--safe"])'
 ```
 
-Safe mode avoids user extensions. Use the approved credential owner and normal supported authentication flow. Do not copy credentials or user configuration into an evidence directory. Missing authentication, a missing parser, a blank window or an early startup sample is not qualified live proof.
+Safe mode skips user extensions. Authenticate through the normal supported setup flow and never copy credentials or private transcripts into an evidence directory.
 
-Wait for the native window, then create two distinct fresh agent sessions through the native UI. Type a unique visible marker and a normal question into each session using the actual native composer. Keep both transcripts distinguishable. Do not load a saved session into the same process for this A/B identity proof.
-
-Define this read-only observation in IEx after a real session is active:
+Wait for the native window, create two distinct fresh agent sessions through the native UI, and type a unique visible marker into each composer. Then define this read-only observer in IEx once a conversation is active:
 
 ```elixir
 observe = fn ->
   started = DateTime.utc_now()
   state = :sys.get_state(MingaEditor)
-  session = MingaEditor.Shell.Runtime.active_session(state.shell_runtime)
+  session = MingaEditor.State.Conversations.session(state)
   true = is_pid(session)
   session_id = MingaAgent.Session.session_id(session)
   {:ok, ^session_id} = MingaAgent.SessionManager.session_id_for_pid(session)
@@ -100,23 +85,19 @@ File.chmod!(evidence, 0o700)
 File.write!(Path.join(evidence, "a-before.term"), inspect(observe.(), pretty: true))
 ```
 
-Record observations before and after each physical interaction. Use a different filename for each observation. Keep the corresponding native-window image and a short ledger with the action, actual input method, visible marker, authoritative session ID and observation interval. Record the actual source/binary provenance, OS, build, font and backing scale. Do not include credentials or complete private transcripts.
+Record observations before and after each physical interaction, using a distinct filename for each snapshot. Pair each file with the corresponding window capture and a short ledger listing the action, physical input method, visible marker, authoritative `session_id`, observation interval, build/source provenance, OS, font, and display scale.
 
-A session PID is not a business identity. A tab title or opaque transcript epoch is not a session ID. Check the visible transcript marker against the recorded authoritative ID, not only the currently active PID. The observations above are separate queries, not an atomic snapshot.
-
-The render receipt and frontend acknowledgement bound transport progress. They do not attest to compositor presentation, and a Metal editor observation does not prove that the SwiftUI agent transcript was visible. Human inspection of the actual window is required. If the IDs, process episode, bounds or visible marker disagree, record a failed attempt instead of assigning the image to a guessed session.
+A session PID is not a durable business identity, and a tab title or transcript epoch is not a `session_id`. Check the visible transcript marker against the recorded `session_id`, and treat render receipts and frontend acknowledgements as transport bounds rather than proof of compositor pixels: human visual inspection of the window is still required.
 
 Cover each case independently:
 
 | Case | Required observation |
 |---|---|
-| Keyboard | Native typing/submission changes the real session and its visible transcript. |
-| Mouse | Selecting the other real session through its native session UI changes the BEAM identity and visible marker. |
-| Session switch during capture | The result has the correct visible marker and observation bounds, or an explicit temporal failure. |
-| Streaming during capture | The visible partial transcript is correctly identified, or the unsettled attempt fails explicitly. |
-| Disconnect | No stale image or unavailable query becomes a successful evidence row. |
-| Restart and reconnect | Record the new process/generation episode and restored real identity, or the explicit failure. |
+| Keyboard | Native typing and submission update the active session and its visible transcript. |
+| Mouse | Selecting the other session in the `Sessions` sidebar (`SPC a l`) switches the BEAM `session_id` and visible marker. |
+| Session switch during capture | The capture shows the expected visible marker and observation bounds, or records an explicit temporal failure. |
+| Streaming during capture | The partial streaming transcript matches the active session, or the unsettled attempt is recorded as failed. |
+| Disconnect | No stale frame or unavailable query is recorded as a passing evidence row. |
+| Restart and reconnect | Record the new process/generation episode and restored `session_id`, or the explicit failure. |
 
-Do not infer success from a launch, a protocol acknowledgement, a fixture or an unexecuted procedure. Drive the keyboard and mouse cases with `scripts/minga-drive` against a debug instance (see the `minga-snapshot` skill); use computer use or a human only for what the driver cannot prove, such as real activation between apps. If neither route is available, have a human execute this procedure. Do not change permissions or substitute an automation bypass. Keep live acceptance open until the actual keyboard, mouse and temporal attempts are recorded.
-
-For terminal-only screen baselines, use [Update screen snapshots](update-snapshots.md). The ownership boundary behind these checks is documented in [Architecture](../ARCHITECTURE.md).
+The ownership boundary behind these checks is documented in [Architecture](../ARCHITECTURE.md) and [Rendering ownership](../agents/rendering-ownership.md).
