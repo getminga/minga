@@ -677,27 +677,29 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       assert minibuffer(ctx) =~ "Attached diagram.png as Image 1"
     end
 
-    test "refuses raw image data over 5 MB with provenance in Messages", %{editor_ctx: ctx} do
-      oversized_7_2 = @png <> :binary.copy(<<0>>, round(7.2 * 1024 * 1024) - byte_size(@png))
+    test "refuses raw image data over 25 MB with provenance in Messages", %{editor_ctx: ctx} do
+      oversized_26 = @png <> :binary.copy(<<0>>, round(26.2 * 1024 * 1024) - byte_size(@png))
 
       drop_data(ctx, 23, :transcript, %{
         media_type: "image/png",
         suggested_name: "big.png",
         source_label: "Firefox",
-        data: oversized_7_2
+        data: oversized_26
       })
 
-      assert_logged(:warning, "Not attached: big.png from Firefox is 7.2 MB, the limit is 5 MB")
+      assert_logged(:warning, "Not attached: big.png from Firefox is 26.2 MB, the limit is 25 MB")
 
       wait_until(ctx, fn _state ->
-        {23, :refused, "Not attached: big.png is 7.2 MB, the limit is 5 MB"} in drop_results(ctx)
+        {23, :refused, "Not attached: big.png is 26.2 MB, the limit is 25 MB"} in drop_results(
+          ctx
+        )
       end)
 
       assert DraftImages.empty?(draft_images(ctx))
-      assert minibuffer(ctx) == "Not attached: big.png is 7.2 MB, the limit is 5 MB"
+      assert minibuffer(ctx) == "Not attached: big.png is 26.2 MB, the limit is 25 MB"
 
       just_over =
-        @png <> :binary.copy(<<0>>, MingaAgent.ImageInput.max_bytes() - byte_size(@png) + 1)
+        @png <> :binary.copy(<<0>>, MingaAgent.ImageInput.max_raw_bytes() - byte_size(@png) + 1)
 
       drop_data(ctx, 24, :transcript, %{
         media_type: "image/png",
@@ -708,16 +710,57 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
 
       assert_logged(
         :warning,
-        "Not attached: image.png (dropped image data) is 5.1 MB, the limit is 5 MB"
+        "Not attached: image.png (dropped image data) is 25.1 MB, the limit is 25 MB"
       )
 
       wait_until(ctx, fn _state ->
-        {24, :refused, "Not attached: image.png is 5.1 MB, the limit is 5 MB"} in drop_results(
+        {24, :refused, "Not attached: image.png is 25.1 MB, the limit is 25 MB"} in drop_results(
           ctx
         )
       end)
 
       assert DraftImages.empty?(draft_images(ctx))
+    end
+
+    test "attaching a resized image logs prepared format, prepared size, and original dimensions/size in Messages",
+         %{editor_ctx: ctx, dir: dir} do
+      shot = write_png(dir, "retina.png")
+      origin_id = MingaEditor.State.Conversations.focused_id(editor_state(ctx))
+      buf = editor_state(ctx).workspace.agent_ui.panel.prompt_buffer
+      :ok = Minga.Buffer.set_local_mark_at(buf, "image-attach:resized", {0, 0})
+
+      resized_image = %{
+        path: shot,
+        bytes: @png,
+        media_type: "image/jpeg",
+        byte_size: round(1.2 * 1024 * 1024),
+        sha256: :crypto.hash(:sha256, @png) |> Base.encode16(case: :lower),
+        original_byte_size: round(8.4 * 1024 * 1024),
+        original_dimensions: {5120, 2880},
+        prepared_dimensions: {1568, 882},
+        resized?: true
+      }
+
+      attempt = %{
+        owner: origin_id,
+        buffer: buf,
+        mark: "image-attach:resized",
+        text: "",
+        paths: [shot],
+        mode: :insert,
+        drop: %{id: 99, skipped: [], source: :files}
+      }
+
+      send(ctx.editor, {:composer_images_read, attempt, [{shot, {:ok, resized_image}}]})
+
+      wait_until(ctx, fn _state ->
+        Enum.any?(drop_results(ctx), &match?({99, :attached, _}, &1))
+      end)
+
+      assert_logged(
+        :info,
+        "Attached #{shot} as Image 1 · JPEG · 1.2 MB (resized from 5120×2880, 8.4 MB)"
+      )
     end
 
     test "refuses unsupported magic bytes with and without source_label", %{editor_ctx: ctx} do

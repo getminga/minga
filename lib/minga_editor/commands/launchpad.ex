@@ -391,14 +391,37 @@ defmodule MingaEditor.Commands.Launchpad do
     Minga.Log.message(
       :info,
       :agent,
-      "Attached #{provenance_name} as Image #{number} · #{ImageInput.format_name(image.media_type)} · #{ImageInput.format_size(image.byte_size)}"
+      "Attached #{provenance_name} as Image #{number} · #{ImageInput.attachment_details(image)}"
     )
 
     answer_image_drop(state, drop_id, :attached, "Attached #{Path.basename(image.path)}")
   end
 
-  defp report_image_drop(state, drop_id, {:ok, [image]}, :files, _count),
-    do: answer_image_drop(state, drop_id, :attached, "Attached #{Path.basename(image.path)}")
+  defp report_image_drop(state, drop_id, {:ok, [image]}, :files, number) do
+    Minga.Log.message(
+      :info,
+      :agent,
+      "Attached #{image.path} as Image #{number} · #{ImageInput.attachment_details(image)}"
+    )
+
+    answer_image_drop(state, drop_id, :attached, "Attached #{Path.basename(image.path)}")
+  end
+
+  defp report_image_drop(state, drop_id, {:ok, images}, :files, total) do
+    start_number = total - length(images) + 1
+
+    images
+    |> Enum.with_index(start_number)
+    |> Enum.each(fn {image, number} ->
+      Minga.Log.message(
+        :info,
+        :agent,
+        "Attached #{image.path} as Image #{number} · #{ImageInput.attachment_details(image)}"
+      )
+    end)
+
+    answer_image_drop(state, drop_id, :attached, "Attached #{length(images)} images")
+  end
 
   defp report_image_drop(state, drop_id, {:ok, images}, _provenance, _count),
     do: answer_image_drop(state, drop_id, :attached, "Attached #{length(images)} images")

@@ -568,7 +568,7 @@ def check(release, target, app=None, *, rolling_version=None, source=None, help_
         helpers.extend(["minga-lsp-guard", "minga-run"])
         # Require helpers introduced after the crate only in source revisions that build them.
         bins = tomllib.loads(source.read_bytes(rust_helpers).decode()).get("bin", [])
-        for name in ("minga-atomic-save", "minga-read-file"):
+        for name in ("minga-atomic-save", "minga-read-file", "minga-prepare-image"):
             if any(binary.get("name") == name for binary in bins):
                 helpers.append(name)
     for name in helpers:

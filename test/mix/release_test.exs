@@ -8,7 +8,7 @@ defmodule Minga.ReleaseTest do
   alias Minga.Help.Reference
 
   @moduletag :tmp_dir
-  @native_artifacts ~w(minga-mcp minga-parser minga-hook-runner minga-shell-output-reader minga-lsp-guard minga-run minga-atomic-save minga-read-file)
+  @native_artifacts ~w(minga-mcp minga-parser minga-hook-runner minga-shell-output-reader minga-lsp-guard minga-run minga-atomic-save minga-read-file minga-prepare-image)
   @resources ~w(queries/elixir/highlights.scm tree_sitter/parser.h tutor.txt)
 
   setup %{tmp_dir: external_dir} do

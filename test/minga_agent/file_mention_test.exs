@@ -324,9 +324,15 @@ defmodule MingaAgent.FileMentionTest do
     end
 
     test "rejects oversized images", %{tmp_dir: dir, root: root, selection: selection} do
-      # Create a file that exceeds the 5MB limit
+      # Create a sparse file that exceeds the 25 MB raw input limit
       path = Path.join(dir, "huge.png")
-      File.write!(path, :binary.copy(<<0>>, 6 * 1024 * 1024))
+
+      :ok =
+        File.open!(path, [:write, :binary], fn file ->
+          :ok = IO.binwrite(file, create_minimal_png())
+          {:ok, _offset} = :file.position(file, MingaAgent.ImageInput.max_raw_bytes())
+          IO.binwrite(file, <<0>>)
+        end)
 
       assert {:error, msg} =
                FileMention.resolve_prompt("@huge.png look", root, model_selection: selection)
@@ -390,6 +396,36 @@ defmodule MingaAgent.FileMentionTest do
       {:ok, result} = FileMention.resolve_prompt("@test.ex explain", root)
       assert is_binary(result)
     end
+
+    test "downscales oversized image mentions locally and logs resize provenance", %{
+      tmp_dir: dir,
+      root: root,
+      selection: selection
+    } do
+      Minga.Events.subscribe(:log_message)
+      on_exit(fn -> Minga.Events.unsubscribe(:log_message) end)
+
+      raw_png = solid_png(3136, 1568)
+      File.write!(Path.join(dir, "retina_mention_6522.png"), raw_png)
+
+      {:ok, [text_part, image_part]} =
+        FileMention.resolve_prompt("@retina_mention_6522.png inspect", root,
+          model_selection: selection
+        )
+
+      assert text_part.text == "inspect"
+      assert image_part.type == :image
+      assert image_part.media_type == "image/png"
+      assert MingaAgent.ImageInput.dimensions(image_part.data) == {:ok, {1568, 784}}
+
+      assert_receive {:minga_event, :log_message,
+                      %Minga.Events.LogMessageEvent{
+                        level: :info,
+                        text: "[agent/info] Attached @retina_mention_6522.png · PNG · " <> details
+                      }}
+
+      assert details =~ "(resized from 3136×1568"
+    end
   end
 
   describe "code span block boundaries" do
@@ -411,5 +447,21 @@ defmodule MingaAgent.FileMentionTest do
     <<137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2,
       0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 8, 215, 99, 248, 207, 192, 0, 0, 0,
       3, 0, 1, 24, 216, 141, 110, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130>>
+  end
+
+  defp solid_png(width, height) do
+    row = <<0>> <> :binary.copy(<<40, 120, 200>>, width)
+    ihdr = <<width::32, height::32, 8, 2, 0, 0, 0>>
+    idat = :zlib.compress(:binary.copy(row, height))
+
+    <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A>> <>
+      png_chunk("IHDR", ihdr) <>
+      png_chunk("IDAT", idat) <>
+      png_chunk("IEND", <<>>)
+  end
+
+  defp png_chunk(type, data) do
+    crc = :erlang.crc32([type, data])
+    <<byte_size(data)::32, type::binary-size(4), data::binary, crc::32>>
   end
 end

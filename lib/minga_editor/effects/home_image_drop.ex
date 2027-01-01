@@ -30,7 +30,7 @@ defmodule MingaEditor.Effects.HomeImageDrop do
       %__MODULE__{offer: offer, drop_id: drop_id, source: {:paths, paths}},
       :home_image_drop,
       Policy.fifo(0),
-      timeout_ms: 15_000
+      timeout_ms: 20_000
     )
   end
 
@@ -45,7 +45,7 @@ defmodule MingaEditor.Effects.HomeImageDrop do
       %__MODULE__{offer: offer, drop_id: drop_id, source: {:data, image_data}},
       :home_image_drop,
       Policy.fifo(0),
-      timeout_ms: 15_000
+      timeout_ms: 20_000
     )
   end
 

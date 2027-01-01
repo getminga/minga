@@ -51,11 +51,15 @@ defmodule MingaEditor.Agent.ImageAttach do
 
   @typedoc "One file the session is storing, with the number it gets if the store succeeds."
   @type file :: %{
-          object_id: DraftImages.object_id(),
-          number: pos_integer(),
-          path: String.t(),
-          media_type: String.t(),
-          byte_size: non_neg_integer()
+          required(:object_id) => DraftImages.object_id(),
+          required(:number) => pos_integer(),
+          required(:path) => String.t(),
+          required(:media_type) => String.t(),
+          required(:byte_size) => non_neg_integer(),
+          optional(:original_byte_size) => non_neg_integer(),
+          optional(:original_dimensions) => ImageInput.dimensions(),
+          optional(:prepared_dimensions) => ImageInput.dimensions(),
+          optional(:resized?) => boolean()
         }
 
   @typedoc "An attach waiting for the session's answer."
@@ -163,7 +167,7 @@ defmodule MingaEditor.Agent.ImageAttach do
   @doc """
   Starts attaching raw image bytes dropped from another application at a composer position, or at the composer's cursor.
 
-  The bytes are checked off the Editor process against the 5 MB limit and PNG, JPEG, GIF, or WebP magic bytes. Read-only views and rejected drops leave focus and mode as they are.
+  The bytes are checked and prepared off the Editor process against the 25 MB raw input limit, 1568 px / 3.5 MB prepared ceiling, and PNG, JPEG, GIF, or WebP magic bytes. Read-only views and rejected drops leave focus and mode as they are.
   """
   @spec drop_data(
           State.t(),
@@ -811,7 +815,7 @@ defmodule MingaEditor.Agent.ImageAttach do
       Minga.Log.message(
         :info,
         :agent,
-        "Attached #{log_name(file.path, drop)} as Image #{file.number} · #{ImageInput.format_name(file.media_type)} · #{ImageInput.format_size(file.byte_size)}"
+        "Attached #{log_name(file.path, drop)} as Image #{file.number} · #{ImageInput.attachment_details(file)}"
       )
     end)
 

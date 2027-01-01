@@ -69,13 +69,16 @@ defmodule MingaEditor.Agent.PromptInputTest do
       %{scheduler: scheduler}
     end
 
-    test "a file over 5 MB inserts nothing and says why", %{scheduler: scheduler, tmp_dir: dir} do
+    test "a file over 25 MB inserts nothing and says why", %{scheduler: scheduler, tmp_dir: dir} do
       path = oversized_image(dir)
       state = paste_image_paths(image_input_state(scheduler), path)
 
       refute MinibufferData.from_state(state).visible
-      assert NoticeWorkflow.message(state) == "Not attached: big.png is 5.1 MB, the limit is 5 MB"
-      message = "[agent/warning] Not attached: #{path} is 5.1 MB, the limit is 5 MB"
+
+      assert NoticeWorkflow.message(state) ==
+               "Not attached: big.png is 25.1 MB, the limit is 25 MB"
+
+      message = "[agent/warning] Not attached: #{path} is 25.1 MB, the limit is 25 MB"
 
       assert_received {:minga_event, :log_message,
                        %LogMessageEvent{level: :warning, text: ^message}}
@@ -140,7 +143,7 @@ defmodule MingaEditor.Agent.PromptInputTest do
       assert_receive {:composer_images_read, %{paths: [^fine, ^big]}, _result} = reply
       assert {:noreply, state} = MingaEditor.handle_info(reply, state)
 
-      notice = "Not attached: big.png is 5.1 MB, the limit is 5 MB"
+      notice = "Not attached: big.png is 25.1 MB, the limit is 25 MB"
       assert_drop_reply(port, 5, 1, notice)
       refute MinibufferData.from_state(state).visible
       assert NoticeWorkflow.message(state) == notice
@@ -149,7 +152,7 @@ defmodule MingaEditor.Agent.PromptInputTest do
         "[agent/warning] Not attached: #{fine}, because another file in the same drop could not be attached"
       )
 
-      assert_drop_warning("[agent/warning] Not attached: #{big} is 5.1 MB, the limit is 5 MB")
+      assert_drop_warning("[agent/warning] Not attached: #{big} is 25.1 MB, the limit is 25 MB")
       assert composer_text(state) == ""
       assert DraftImages.empty?(state.workspace.agent_ui.panel.draft_images)
     end
@@ -502,7 +505,7 @@ defmodule MingaEditor.Agent.PromptInputTest do
     :ok =
       File.open!(path, [:write, :binary], fn file ->
         :ok = IO.binwrite(file, @png)
-        {:ok, _offset} = :file.position(file, ImageInput.max_bytes() + byte_size(@png) - 1)
+        {:ok, _offset} = :file.position(file, ImageInput.max_raw_bytes() + byte_size(@png) - 1)
         IO.binwrite(file, <<0>>)
       end)
 

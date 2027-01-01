@@ -41,19 +41,70 @@ defmodule MingaAgent.ImageInputTest do
       assert ImageInput.read(path) == {:error, :unsupported}
     end
 
-    test "refuses an image over 5 MB", %{dir: dir} do
+    test "refuses an image over 25 MB", %{dir: dir} do
       path = Path.join(dir, "big.png")
-      File.write!(path, @png <> :binary.copy(<<0>>, ImageInput.max_bytes()))
-      size = ImageInput.max_bytes() + byte_size(@png)
-      assert ImageInput.read(path) == {:error, {:too_large, size}}
+      File.write!(path, @png <> :binary.copy(<<0>>, ImageInput.max_raw_bytes()))
+      size = ImageInput.max_raw_bytes() + byte_size(@png)
+      max_raw = ImageInput.max_raw_bytes()
+      assert ImageInput.read(path) == {:error, {:too_large, size, max_raw}}
     end
 
-    test "accepts exactly the 5 MB limit", %{dir: dir} do
+    test "accepts small magic-byte stubs up to the 3.5 MB prepared limit", %{dir: dir} do
       path = Path.join(dir, "limit.png")
       size = ImageInput.max_bytes()
       File.write!(path, [@png, :binary.copy(<<0>>, size - byte_size(@png))])
 
-      assert {:ok, %{byte_size: ^size}} = ImageInput.capture_snapshot(path)
+      assert {:ok, %{byte_size: ^size, resized?: false}} = ImageInput.capture_snapshot(path)
+    end
+
+    test "keeps small valid PNGs byte-for-byte unchanged", %{dir: dir} do
+      raw = solid_png(240, 120)
+      path = Path.join(dir, "small.png")
+      File.write!(path, raw)
+
+      assert {:ok,
+              %{
+                path: ^path,
+                bytes: ^raw,
+                media_type: "image/png",
+                original_dimensions: {240, 120},
+                prepared_dimensions: {240, 120},
+                resized?: false
+              }} = ImageInput.read(path)
+    end
+
+    test "downscales a 5120x2880 Retina PNG locally via read/1 and capture_snapshot/1", %{
+      dir: dir
+    } do
+      raw = solid_png(5120, 2880)
+      path = Path.join(dir, "retina.png")
+      File.write!(path, raw)
+      raw_size = byte_size(raw)
+
+      for result <- [ImageInput.read(path), ImageInput.capture_snapshot(path)] do
+        assert {:ok,
+                %{
+                  path: ^path,
+                  media_type: "image/png",
+                  byte_size: prep_size,
+                  original_byte_size: ^raw_size,
+                  original_dimensions: {5120, 2880},
+                  prepared_dimensions: {1568, 882},
+                  resized?: true
+                } = image} = result
+
+        assert prep_size <= ImageInput.max_bytes()
+        assert ImageInput.dimensions(image.bytes) == {:ok, {1568, 882}}
+      end
+    end
+
+    test "rejects a PNG decompression bomb via header dimension limits", %{dir: dir} do
+      bomb = png_bomb(100_000, 100_000)
+      path = Path.join(dir, "bomb.png")
+      File.write!(path, bomb)
+
+      assert {:error, {:unreadable, reason}} = ImageInput.read(path)
+      assert reason =~ "limits"
     end
 
     test "refuses a directory with an image extension", %{dir: dir} do
@@ -136,14 +187,54 @@ defmodule MingaAgent.ImageInputTest do
                ImageInput.from_bytes(@jpeg, suggested_name: "photo.png", media_type: "image/png")
     end
 
-    test "accepts exactly 5 MB and refuses 5 MB + 1 byte" do
-      max = ImageInput.max_bytes()
-      at_limit = @png <> :binary.copy(<<0>>, max - byte_size(@png))
-      assert {:ok, %{byte_size: ^max, media_type: "image/png"}} = ImageInput.from_bytes(at_limit)
+    test "accepts exactly 25 MB raw stub when within dimension limit, and refuses 25 MB + 1 byte" do
+      max_raw = ImageInput.max_raw_bytes()
+      over = @png <> :binary.copy(<<0>>, max_raw - byte_size(@png) + 1)
+      over_size = max_raw + 1
+      assert ImageInput.from_bytes(over) == {:error, {:too_large, over_size, max_raw}}
 
-      over = at_limit <> <<0>>
-      over_size = max + 1
-      assert ImageInput.from_bytes(over) == {:error, {:too_large, over_size}}
+      max_prepared = ImageInput.max_bytes()
+      at_limit = @png <> :binary.copy(<<0>>, max_prepared - byte_size(@png))
+
+      assert {:ok, %{byte_size: ^max_prepared, media_type: "image/png", resized?: false}} =
+               ImageInput.from_bytes(at_limit)
+    end
+
+    test "downscales oversized raw PNG bytes and falls back to JPEG when PNG exceeds budget" do
+      retina = solid_png(3456, 2234)
+
+      assert {:ok,
+              %{
+                media_type: "image/png",
+                original_dimensions: {3456, 2234},
+                prepared_dimensions: {1568, 1014},
+                resized?: true
+              } = prepared_png} = ImageInput.from_bytes(retina, suggested_name: "retina.png")
+
+      assert prepared_png.byte_size <= ImageInput.max_bytes()
+
+      noisy = noisy_png(400, 300)
+
+      assert {:ok,
+              %{
+                media_type: "image/jpeg",
+                original_dimensions: {400, 300},
+                prepared_dimensions: {400, 300},
+                resized?: true
+              } = prepared_jpg} =
+               ImageInput.from_bytes(noisy, suggested_name: "photo.png", max_bytes: 200_000)
+
+      assert prepared_jpg.byte_size <= 200_000
+      assert {:ok, "image/jpeg"} = ImageInput.sniff(prepared_jpg.bytes)
+    end
+
+    test "refuses image when even compressed fallback exceeds prepared byte budget" do
+      noisy = noisy_png(400, 300)
+
+      assert {:error, {:too_large, actual, 200}} =
+               ImageInput.from_bytes(noisy, suggested_name: "tiny-cap.png", max_bytes: 200)
+
+      assert actual > 200
     end
 
     test "refuses empty or unsupported bytes" do
@@ -202,14 +293,35 @@ defmodule MingaAgent.ImageInputTest do
     end
   end
 
-  test "words refusals the way the composer shows them" do
-    assert ImageInput.refusal_message("shot.png", {:too_large, round(7.2 * 1024 * 1024)}) ==
-             "Not attached: shot.png is 7.2 MB, the limit is 5 MB"
+  test "words refusals and attachment details the way the composer shows them" do
+    assert ImageInput.refusal_message("shot.png", {:too_large, round(26.2 * 1024 * 1024)}) ==
+             "Not attached: shot.png is 26.2 MB, the limit is 25 MB"
+
+    assert ImageInput.refusal_message(
+             "dense.png",
+             {:too_large, trunc(4.1 * 1024 * 1024), ImageInput.max_bytes()}
+           ) ==
+             "Not attached: dense.png is 4.1 MB after downscaling, the limit is 3.5 MB"
 
     assert ImageInput.refusal_message("notes.bmp", :unsupported) ==
              "Not attached: notes.bmp isn't a PNG, JPEG, GIF or WebP image"
 
     assert ImageInput.format_size(412 * 1024) == "412 KB"
+
+    assert ImageInput.attachment_details(%{
+             media_type: "image/png",
+             byte_size: 412 * 1024,
+             resized?: false
+           }) == "PNG · 412 KB"
+
+    assert ImageInput.attachment_details(%{
+             media_type: "image/jpeg",
+             byte_size: round(1.2 * 1024 * 1024),
+             original_byte_size: round(8.4 * 1024 * 1024),
+             original_dimensions: {5120, 2880},
+             prepared_dimensions: {1568, 882},
+             resized?: true
+           }) == "JPEG · 1.2 MB (resized from 5120×2880, 8.4 MB)"
   end
 
   describe "parse_paths/1" do
@@ -238,5 +350,48 @@ defmodule MingaAgent.ImageInputTest do
       assert ImageInput.parse_paths("'/Users/me/a.png") == :not_paths
       assert ImageInput.parse_paths("   ") == :not_paths
     end
+  end
+
+  # Builds a valid minimal RGB PNG with solid-row scanlines so large dimensions compress fast.
+  defp solid_png(width, height) do
+    row = <<0>> <> :binary.copy(<<40, 120, 200>>, width)
+    encode_png_from_scanlines(width, height, :binary.copy(row, height))
+  end
+
+  defp noisy_png(width, height) do
+    row_bytes = width * 3
+
+    scanlines =
+      for _y <- 0..(height - 1), into: <<>> do
+        <<0, :crypto.strong_rand_bytes(row_bytes)::binary>>
+      end
+
+    encode_png_from_scanlines(width, height, scanlines)
+  end
+
+  defp png_bomb(claimed_width, claimed_height) do
+    valid = solid_png(16, 16)
+
+    <<sig::binary-size(8), ihdr_len::32, "IHDR", _old_w::32, _old_h::32,
+      rest_ihdr::binary-size(5), _old_crc::32, tail::binary>> = valid
+
+    ihdr_body = <<"IHDR", claimed_width::32, claimed_height::32, rest_ihdr::binary>>
+    crc = :erlang.crc32(ihdr_body)
+    <<sig::binary, ihdr_len::32, ihdr_body::binary, crc::32, tail::binary>>
+  end
+
+  defp encode_png_from_scanlines(width, height, scanlines) do
+    ihdr = <<width::32, height::32, 8, 2, 0, 0, 0>>
+    idat = :zlib.compress(scanlines)
+
+    <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A>> <>
+      png_chunk("IHDR", ihdr) <>
+      png_chunk("IDAT", idat) <>
+      png_chunk("IEND", <<>>)
+  end
+
+  defp png_chunk(type, data) do
+    crc = :erlang.crc32([type, data])
+    <<byte_size(data)::32, type::binary-size(4), data::binary, crc::32>>
   end
 end

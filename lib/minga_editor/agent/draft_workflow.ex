@@ -1320,6 +1320,14 @@ defmodule MingaEditor.Agent.DraftWorkflow do
       [object_ids, numbers, images]
       |> Enum.zip()
       |> Enum.map(fn {object_id, number, image} ->
+        provenance =
+          Map.take(image, [
+            :original_byte_size,
+            :original_dimensions,
+            :prepared_dimensions,
+            :resized?
+          ])
+
         {%{
            object_id: object_id,
            number: number,
@@ -1327,13 +1335,16 @@ defmodule MingaEditor.Agent.DraftWorkflow do
            media_type: image.media_type,
            bytes: image.bytes
          },
-         %{
-           object_id: object_id,
-           number: number,
-           path: image.path,
-           media_type: image.media_type,
-           byte_size: image.byte_size
-         }}
+         Map.merge(
+           %{
+             object_id: object_id,
+             number: number,
+             path: image.path,
+             media_type: image.media_type,
+             byte_size: image.byte_size
+           },
+           provenance
+         )}
       end)
 
     {captures, files} = Enum.unzip(entries)

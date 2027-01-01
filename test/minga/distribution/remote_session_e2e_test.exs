@@ -4943,19 +4943,26 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       assert Buffer.content(restored_buffer) =~ DraftImages.marker(oid3)
       assert {:ok, @webp_bytes} = SessionClient.read_image_bytes(session, img3.reference, driver)
 
-      # 4. Large ~4.5 MB payload uploads cleanly without hitting a 5-second RPC or GenServer timeout.
-      large_png =
-        <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A>> <> :binary.copy(<<0xAB>>, 4_500_000)
+      # 4. Large Retina PNG shrinks locally to <= 3.5 MB before uploading over the remote link.
+      retina_png = retina_noisy_png(1600, 1200)
+      assert byte_size(retina_png) > MingaAgent.ImageInput.max_bytes()
 
       large_payload = %{
         media_type: "image/png",
-        suggested_name: "large_4_5mb.png",
+        suggested_name: "large_retina.png",
         source_label: "Preview",
-        data: large_png
+        data: retina_png
       }
 
       state = ImageAttach.drop_data(state, 103, large_payload, :cursor)
       assert_receive {:composer_images_read, attempt4, results4}
+      assert [{_, {:ok, prepared4}}] = results4
+      assert prepared4.resized?
+      assert prepared4.byte_size <= MingaAgent.ImageInput.max_bytes()
+      assert prepared4.byte_size < byte_size(retina_png)
+      assert prepared4.original_byte_size == byte_size(retina_png)
+      assert prepared4.original_dimensions == {1600, 1200}
+      assert prepared4.prepared_dimensions == {1568, 1176}
       state = ImageAttach.read(state, attempt4, results4)
 
       {attach4_ref, {:ok, 5, {:images, [{_oid4, img4}]}} = attach4_reply} =
@@ -4964,10 +4971,14 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       state =
         DraftWorkflow.handle_result(state, session, record, record, attach4_ref, attach4_reply)
 
-      assert img4.byte_size == byte_size(large_png)
-      assert {:ok, ^large_png} = SessionClient.read_image_bytes(session, img4.reference, driver)
+      assert img4.byte_size == prepared4.byte_size
+      expected_bytes = prepared4.bytes
+
+      assert {:ok, ^expected_bytes} =
+               SessionClient.read_image_bytes(session, img4.reference, driver)
+
       assert_receive {:frontend_commands, ^frontend_port, [<<^op_drop_result, _::binary>> = res4]}
-      assert res4 =~ "Attached large_4_5mb.png as Image 4"
+      assert res4 =~ "Attached large_retina.png as Image 4"
 
       # 5. Disconnecting while a drop is held flushes and answers it once, and later drops refuse immediately.
       pre_bind_ui = UIState.project_draft_save(state.workspace.agent_ui, nil)
@@ -6034,5 +6045,27 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       assert Call.state(pid).ready
       {pid, port}
     end
+  end
+
+  defp retina_noisy_png(width, height) do
+    row_bytes = width * 3
+
+    scanlines =
+      for _y <- 0..(height - 1), into: <<>> do
+        <<0, :crypto.strong_rand_bytes(row_bytes)::binary>>
+      end
+
+    ihdr = <<width::32, height::32, 8, 2, 0, 0, 0>>
+    idat = :zlib.compress(scanlines)
+
+    <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A>> <>
+      png_chunk("IHDR", ihdr) <>
+      png_chunk("IDAT", idat) <>
+      png_chunk("IEND", <<>>)
+  end
+
+  defp png_chunk(type, data) do
+    crc = :erlang.crc32([type, data])
+    <<byte_size(data)::32, type::binary-size(4), data::binary, crc::32>>
   end
 end
