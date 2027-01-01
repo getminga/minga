@@ -912,10 +912,19 @@ defmodule Minga.Test.Storyboard.Session do
 
       match?({:provider_failure, _}, conversation[:turn]) ->
         {:provider_failure, reason} = conversation[:turn]
+        attempts = :atomics.new(1, signed: false)
 
         native_turn_editor_opts(fn _model, messages, opts ->
           with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, opts) do
-            {:error, %ReqLLM.Error.API.Request{reason: reason}}
+            case :atomics.add_get(attempts, 1, 1) do
+              1 ->
+                {:error, %ReqLLM.Error.API.Request{reason: reason}}
+
+              _retry ->
+                Minga.Test.SessionCase.build_stream_response([
+                  ReqLLM.StreamChunk.text("Recovered answer.")
+                ])
+            end
           end
         end)
 
@@ -1174,7 +1183,7 @@ defmodule Minga.Test.Storyboard.Session do
   end
 
   @spec native_turn_editor_opts((LLMDB.Model.t(), [ReqLLM.Message.t()], keyword() ->
-                                   {:error, term()})) ::
+                                   {:ok, ReqLLM.StreamResponse.t()} | {:error, term()})) ::
           {keyword(), [term()]}
   defp native_turn_editor_opts(client \\ &hold_task_response/3) do
     native_fixture(

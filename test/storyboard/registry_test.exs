@@ -369,6 +369,49 @@ defmodule Minga.Storyboard.RegistryTest do
     Session.click(session, {:gui_action, {:act_menu_action, menu.id, choice.id}})
   end
 
+  @tag scenario: "minga.conversation.provider_overloaded"
+  test "the displayed provider Retry returns to the conversation without sending the newer draft" do
+    Explorer.with_session(
+      fn -> Registry.drive("minga.conversation.provider_overloaded") end,
+      fn session ->
+        before = Session.model(session)
+
+        assert %{prompt: draft, send_error_recovery: %{offer: offer, message_id: message_id}} =
+                 before.ui.agent_chat
+
+        state = EditorCase.editor_state(session.ctx)
+        agent = MingaEditor.State.Conversations.session(state)
+
+        user_messages = Enum.filter(MingaAgent.Session.messages(agent), &(elem(&1, 0) == :user))
+        assert [{:user, "Explain the layout of this page."}] = user_messages
+
+        session =
+          Session.click(
+            session,
+            {:gui_action, {:surface_action, 198, offer, "retry", message_id}}
+          )
+
+        state =
+          EditorCase.wait_until(
+            session.ctx,
+            fn state ->
+              is_nil(Session.model(session, state).ui.agent_chat.send_error_recovery) and
+                {:assistant, "Recovered answer."} in MingaAgent.Session.messages(agent)
+            end,
+            observe: [agent],
+            message: "expected the displayed Retry to finish the original request"
+          )
+
+        model = Session.model(session, state)
+        assert Registry.classify(model) == "minga.conversation.whole_window"
+        assert model.ui.agent_chat.prompt == draft
+
+        assert Enum.filter(MingaAgent.Session.messages(agent), &(elem(&1, 0) == :user)) ==
+                 user_messages
+      end
+    )
+  end
+
   @tag scenario: "start.onboarding.extras.failed"
   test "Retry failed explains a missing saved setup without dismissing the wizard" do
     Explorer.with_session(
