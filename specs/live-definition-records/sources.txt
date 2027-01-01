@@ -1,0 +1,11 @@
+# Add lib/minga/live_definition/{admission,save_coordinator,record_store}.ex as separate patterns when those planned owners land.
+lib/minga/extension/artifact_admission.ex
+lib/minga/extension/isolated_compiler.ex
+lib/minga/extension/source_snapshot.ex
+lib/minga/extension/storage.ex
+lib/minga_editor/command_findings_workflow.ex
+lib/minga_editor/quickfix_workflow.ex
+lib/minga_agent/session.ex
+lib/minga_agent/session/children.ex
+lib/minga_agent/session/job_ledger.ex
+lib/minga_agent/session/turn_execution.ex

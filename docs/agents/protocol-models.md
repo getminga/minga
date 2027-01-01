@@ -16,6 +16,7 @@ CI selects the model whenever a listed file changes, but it can reuse main's exi
 | --- | --- | --- |
 | Frame transactions, acknowledgements, rejections, keyframe recovery and frontend output back-pressure | `specs/frame-protocol/` | `docs/PROTOCOL.md`, "Frame Transactions" |
 | Live agent edits: the buffer call, parked requests, stop, keep and reject, and the checkpoint record | `specs/live-edits/` | `docs/adr/0012-live-edits.md`, decisions 4 to 8 and 12 |
+| Live definition admission, kept source, instance migration, durable write fencing and receipt recovery | [`specs/live-definition-records/`](../../specs/live-definition-records/README.md) | [ADR-0014](../adr/0014-restricted-live-review-definitions.md) and the [record contract](../../specs/live-definition-records/README.md) |
 | Agent turn admission, interruption, tool checkpoint reconciliation, compaction, branching and persistence | `specs/agent-turn/` | `MingaAgent.Session.Continuation`, boundary validation and recovery (#5236) |
 | Parser worker lifecycle, incremental edits, sequence barriers, budget isolation, crash/restart replay and buffer eviction | `specs/parser-lifecycle/` | `Minga.Parser.Pool`, `Minga.Parser.Worker`, `Minga.Buffer.Syntax`, `rust/minga-parser-core`, `docs/PROTOCOL.md` |
 | Modal editor FSM, per-mode keymap precedence, leader walk, modal overlays, pending quit and focus-owner priority | `specs/modal-fsm/` | `docs/KEYMAP-SCOPES.md`, `Minga.Mode`, `MingaEditor.VimState`, `MingaEditor.State.ModalOverlay`, `MingaEditor.FocusOwner` |
