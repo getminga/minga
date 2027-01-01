@@ -825,7 +825,7 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
       assert PromptBuffer.prompt_text(after_arrival.workspace.agent_ui) == "Sent before restart"
     end
 
-    test "same-Session Arrival.ready with :idle while TurnExecution is :starting keeps pending_home_draft armed across a subsequent provider error" do
+    test "same-Session Arrival.ready while TurnExecution is :starting keeps pending_home_draft armed across a subsequent provider error" do
       {:ok, ingest} = start_supervised({MingaEditor.Agent.Ingest, editor: self()})
       base = persisted_state()
 
@@ -858,7 +858,7 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
 
       snapshot = MingaAgent.Session.editor_snapshot(session)
       transcript = MingaAgent.Session.editor_transcript(session, :snapshot)
-      assert snapshot.display_status == :idle
+      assert snapshot.display_status == :thinking
 
       token = make_ref()
 

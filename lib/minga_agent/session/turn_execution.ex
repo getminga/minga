@@ -1759,10 +1759,10 @@ defmodule MingaAgent.Session.TurnExecution do
   defp activity_phase(:completion), do: :completion
   defp activity_phase({:tool_execution, [_tool | _rest]}), do: :tool_execution
 
-  @spec activity_status(activity()) :: :idle | :thinking | :tool_executing
-  # Admission is shown as working: the prompt was pressed and Minga is preparing to send it.
+  @spec activity_status(activity()) :: :thinking | :tool_executing
+  # Admission and starting are shown as working: the prompt was pressed and the turn has begun.
   defp activity_status(:admitting), do: :thinking
-  defp activity_status(:starting), do: :idle
+  defp activity_status(:starting), do: :thinking
   defp activity_status(:thinking), do: :thinking
   defp activity_status(:completion), do: :tool_executing
   defp activity_status({:tool_execution, [_tool | _rest]}), do: :tool_executing

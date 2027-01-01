@@ -248,7 +248,7 @@ defmodule MingaAgent.SessionLifecycleTest do
       assert_receive {:deferred_provider_prompt_received, ^provider, "keep working"}
 
       send(session, {:timeout, timer_ref, :idle_gc})
-      assert Session.status(session) == :idle
+      assert Session.status(session) == :thinking
       refute_received {:DOWN, ^ref, :process, ^session, :normal}
 
       assert :ok = SessionDeferredMockProvider.release_start(provider)
@@ -693,7 +693,7 @@ defmodule MingaAgent.SessionLifecycleTest do
 
       :ok = Session.send_prompt(session, "Work on this")
 
-      # The turn leaves :idle once the session handles AgentStart, which comes after send_prompt returns.
+      # The turn leaves :idle immediately when send_prompt starts it, before AgentStart arrives.
       assert HandledObserver.await_any([session], fn -> Session.status(session) != :idle end,
                message: "the turn never left :idle"
              )
@@ -707,9 +707,45 @@ defmodule MingaAgent.SessionLifecycleTest do
 
     test "a subscriber that arrives at an idle session is told of no turn to stop" do
       session = start_subscribed_session()
+      assert Session.status(session) == :idle
       assert_receive {:agent_event, ^session, {:connection_changed, _snapshot}}
       refute_received {:agent_event, ^session, {:stop_target_changed, _target}}
       refute_received {:agent_event, ^session, {:status_changed, _status}}
+    end
+
+    test "between send_prompt and AgentStart the session never reports idle and late subscribers see a busy status" do
+      session =
+        start_test_session(
+          provider: SessionDeferredMockProvider,
+          provider_opts: [test_pid: self()],
+          persist?: false
+        )
+
+      assert Session.status(session) == :idle
+      assert %{status: :idle, active_request_id: nil} = Session.metadata(session)
+
+      assert :ok = Session.send_prompt(session, "Wait for start")
+      provider = Session.get_provider(session)
+      assert_receive {:deferred_provider_prompt_received, ^provider, "Wait for start"}
+
+      assert Session.status(session) == :thinking
+
+      assert %{status: :thinking, active_request_id: request_id} = Session.metadata(session)
+      assert is_binary(request_id)
+
+      assert %{status: :thinking, display_status: :thinking, stop_target: {_, ^request_id}} =
+               Session.editor_snapshot(session)
+
+      assert :ok = Session.subscribe(session, self())
+      assert_received {:agent_event, ^session, {:status_changed, :thinking}}
+
+      assert :ok = SessionDeferredMockProvider.release_start(provider)
+      assert Session.status(session) == :thinking
+      assert %{status: :thinking, active_request_id: ^request_id} = Session.metadata(session)
+
+      assert :ok = SessionDeferredMockProvider.release_end(provider)
+      assert Session.status(session) == :idle
+      assert %{status: :idle, active_request_id: nil} = Session.metadata(session)
     end
   end
 

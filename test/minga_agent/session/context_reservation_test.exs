@@ -10,6 +10,7 @@ defmodule MingaAgent.Session.ContextReservationTest do
   alias MingaAgent.WorkingFolder
   alias MingaAgent.Session
   alias MingaAgent.Session.JobNotice
+  alias MingaAgent.SessionStore
   alias MingaAgent.Tools.JobOwner
 
   # Runs background jobs in the BEAM, so these tests start no OS processes.
@@ -168,21 +169,50 @@ defmodule MingaAgent.Session.ContextReservationTest do
     assert Enum.any?(notified, &Compaction.entry/1)
   end
 
-  test "a prompt queued behind a turn is sent after the conversation is compacted", context do
-    session = start_session(context, tool_call?: false, hold_transport: 1)
+  test "a prompt queued behind a turn is sent and reports working again after the conversation is compacted",
+       context do
+    session = start_session(context, tool_call?: false, hold_transport: [1, 2, 3])
     leave_no_room(context, session)
 
     assert :ok = Session.send_prompt(session, "first task")
-    assert_receive {:transport_request, 1, _messages, _options}
+    assert_receive {:transport_held, 1, first_transport}
+    assert_receive {:agent_event, ^session, {:display_status_changed, :thinking}}
+    %{id: record_id, active_request_id: first_request_id} = Session.metadata(session)
     assert {:queued, :follow_up} = Session.queue_follow_up(session, "the queued task")
-    send_release(session)
+    send(first_transport, :release_transport)
 
     assert_receive {:transport_request, 2, summary_request, _options}
     assert hd(hd(summary_request).content).text =~ "context summarization assistant"
+    assert_receive {:transport_held, 2, summary_transport}
+    assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+    refute_received {:agent_event, ^session, {:display_status_changed, :idle}}
+    send(summary_transport, :release_transport)
 
     assert_receive {:transport_request, 3, queued, _options}
     assert Enum.any?(queued, &Compaction.entry/1)
     assert hd(List.last(queued).content).text == "the queued task"
+    assert_receive {:transport_held, 3, queued_transport}
+
+    assert %{status: :thinking, active_request_id: queued_request_id} = Session.metadata(session)
+    assert queued_request_id != first_request_id
+    assert_received {:agent_event, ^session, {:display_status_changed, :thinking}}
+
+    assert_received {:agent_event, ^session,
+                     {:stop_target_changed, {^record_id, ^queued_request_id}}}
+
+    assert_received {:agent_event, ^session,
+                     {:queue_target_changed, {^record_id, ^queued_request_id, _next}}}
+
+    assert Session.get_queued_messages(session) == {[], []}
+
+    assert {:ok,
+            %{
+              pending_inputs: {_next, [], [], _receipts},
+              continuation: %{active_request: %{request_id: ^queued_request_id}}
+            }} = SessionStore.load(record_id, context.store_dir)
+
+    send(queued_transport, :release_transport)
+    assert_receive {:agent_event, ^session, {:display_status_changed, :idle}}
     await_finished(session)
   end
 
@@ -192,12 +222,6 @@ defmodule MingaAgent.Session.ContextReservationTest do
   end
 
   defp observe_job_settlement(test_pid, _event, _state), do: test_pid
-
-  # The fixture transport waits in the provider's task for this message.
-  defp send_release(session) do
-    %{execution: %{task: task}} = Call.state(Session.get_provider(session))
-    send(task.pid, :release_transport)
-  end
 
   # Leaves almost no room, so the request after the first tool round passes the threshold.
   defp leave_no_room(context, session) do

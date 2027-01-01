@@ -10421,13 +10421,14 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec announce_display_status(state(), TurnExecution.t()) :: state()
-  defp announce_display_status(state, execution) do
-    previous = TurnExecution.display_status(state.turn_execution)
+  @spec announce_display_status(state(), TurnExecution.t(), TurnExecution.t() | nil) :: state()
+  defp announce_display_status(state, execution, previous_execution \\ nil) do
+    previous_execution = previous_execution || state.turn_execution
+    previous = TurnExecution.display_status(previous_execution)
     next = TurnExecution.display_status(execution)
 
     state =
-      if TurnExecution.active?(state.turn_execution) and not TurnExecution.active?(execution) do
+      if TurnExecution.active?(previous_execution) and not TurnExecution.active?(execution) do
         state
         |> retire_edit_cursors()
         |> maybe_notify_drain_settled()
@@ -10443,7 +10444,7 @@ defmodule MingaAgent.Session do
     state
     |> announce_display_status_change(previous, next)
     |> broadcast({:stop_target_changed, next_target})
-    |> announce_continue_target_change(state, projected)
+    |> announce_continue_target_change(%{state | turn_execution: previous_execution}, projected)
   end
 
   @spec retire_edit_cursors(state()) :: state()
@@ -10860,7 +10861,8 @@ defmodule MingaAgent.Session do
         |> notify_messages_changed()
         |> broadcast(:queues_recalled)
 
-      case send_admitted_prompt(admitted, request, execution) do
+      # Pass the pre-dispatch execution because `admitted` already holds `execution` for queue persistence.
+      case send_admitted_prompt(admitted, request, execution, prepared.turn_execution) do
         {:ok, started} -> started
         {:error, reason, failed} -> queued_send_failed(failed, execution, reason)
       end
@@ -12332,12 +12334,12 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec send_admitted_prompt(state(), Request.t(), TurnExecution.t()) ::
+  @spec send_admitted_prompt(state(), Request.t(), TurnExecution.t(), TurnExecution.t() | nil) ::
           {:ok, state()} | {:error, term(), state()}
-  defp send_admitted_prompt(state, request, execution) do
+  defp send_admitted_prompt(state, request, execution, previous_execution \\ nil) do
     case invoke_provider_turn(state, :send_prompt, request) do
       :ok ->
-        state = announce_display_status(state, execution)
+        state = announce_display_status(state, execution, previous_execution)
 
         {:ok,
          watch_admitted_external_turn(%{state | turn_execution: execution}, request.request_id)}
