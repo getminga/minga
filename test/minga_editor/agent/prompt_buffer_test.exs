@@ -11,9 +11,12 @@ defmodule MingaEditor.Agent.PromptBufferTest do
   alias MingaAgent.DraftImages
   alias MingaAgent.DraftImages.Image
   alias MingaAgent.DraftSnapshot
+  alias MingaAgent.Session.Transcript.Entry
   alias MingaAgent.Tool.Output.Reference
+  alias MingaAgent.TranscriptEntry
   alias MingaEditor.Agent.PromptBuffer
   alias MingaEditor.Agent.UIState
+  alias MingaEditor.Agent.UIState.Panel
   alias Minga.Buffer.Process, as: BufferProcess
 
   # ── Helpers ──────────────────────────────────────────────────────────────────
@@ -350,6 +353,220 @@ defmodule MingaEditor.Agent.PromptBufferTest do
       ui = focused_panel("lXater still")
       assert PromptBuffer.drop_prefix(ui, "later") == :mismatch
       assert PromptBuffer.input_text(ui) == "lXater still"
+    end
+  end
+
+  describe "prompt history stash, edits, and seeding" do
+    test "history_prev stashes an unsent draft and history_next past 0 restores it" do
+      ui =
+        focused_panel()
+        |> PromptBuffer.insert_char("first")
+        |> PromptBuffer.clear_input()
+        |> PromptBuffer.insert_char("second")
+        |> PromptBuffer.clear_input()
+        |> PromptBuffer.insert_char("unsent draft")
+
+      assert ui.panel.history_index == -1
+      assert ui.panel.history_stash == nil
+
+      at_newest = PromptBuffer.history_prev(ui)
+      assert BufferProcess.content(at_newest.panel.prompt_buffer) == "second"
+      assert at_newest.panel.history_index == 0
+      assert at_newest.panel.history_stash == "unsent draft"
+
+      at_older = PromptBuffer.history_prev(at_newest)
+      assert BufferProcess.content(at_older.panel.prompt_buffer) == "first"
+      assert at_older.panel.history_index == 1
+      assert at_older.panel.history_stash == "unsent draft"
+
+      # Clamping at oldest keeps the stashed draft intact.
+      clamped = PromptBuffer.history_prev(at_older)
+      assert BufferProcess.content(clamped.panel.prompt_buffer) == "first"
+      assert clamped.panel.history_index == 1
+      assert clamped.panel.history_stash == "unsent draft"
+
+      back_to_newest = PromptBuffer.history_next(clamped)
+      assert BufferProcess.content(back_to_newest.panel.prompt_buffer) == "second"
+      assert back_to_newest.panel.history_index == 0
+      assert back_to_newest.panel.history_stash == "unsent draft"
+
+      restored = PromptBuffer.history_next(back_to_newest)
+      assert BufferProcess.content(restored.panel.prompt_buffer) == "unsent draft"
+      assert restored.panel.history_index == -1
+      assert restored.panel.history_stash == nil
+    end
+
+    test "history_prev is a no-op when history is empty and keeps the live draft" do
+      ui = focused_panel("keep me")
+      same = PromptBuffer.history_prev(ui)
+      assert same.panel.history_index == -1
+      assert same.panel.history_stash == nil
+      assert BufferProcess.content(same.panel.prompt_buffer) == "keep me"
+    end
+
+    test "history_prev and history_next on an empty composer restore empty string and clear stash" do
+      ui =
+        focused_panel()
+        |> PromptBuffer.insert_char("previous")
+        |> PromptBuffer.clear_input()
+
+      recalled = PromptBuffer.history_prev(ui)
+      assert recalled.panel.history_index == 0
+      assert recalled.panel.history_stash == ""
+
+      restored = PromptBuffer.history_next(recalled)
+      assert BufferProcess.content(restored.panel.prompt_buffer) == ""
+      assert restored.panel.history_index == -1
+      assert restored.panel.history_stash == nil
+    end
+
+    test "history stash preserves collapsed paste blocks in the unsent draft" do
+      paste = "line1\nline2\nline3\nline4"
+
+      ui =
+        focused_panel()
+        |> PromptBuffer.insert_char("prior")
+        |> PromptBuffer.clear_input()
+        |> PromptBuffer.insert_char("draft ")
+        |> PromptBuffer.insert_paste(paste)
+
+      raw_draft = PromptBuffer.input_text(ui)
+      recalled = PromptBuffer.history_prev(ui)
+      assert PromptBuffer.input_text(recalled) == "prior"
+
+      restored = PromptBuffer.history_next(recalled)
+      assert PromptBuffer.input_text(restored) == raw_draft
+      assert PromptBuffer.prompt_text(restored) == "draft \n#{paste}"
+      assert restored.panel.history_stash == nil
+    end
+
+    test "editing a recalled entry clears the stash, resets index, and preserves edits" do
+      ui =
+        focused_panel()
+        |> PromptBuffer.insert_char("original prompt")
+        |> PromptBuffer.clear_input()
+        |> PromptBuffer.insert_char("unsent draft")
+        |> PromptBuffer.history_prev()
+
+      BufferProcess.move_to(ui.panel.prompt_buffer, {0, 15})
+      edited = PromptBuffer.insert_char(ui, " edited")
+
+      assert BufferProcess.content(edited.panel.prompt_buffer) == "original prompt edited"
+      assert edited.panel.history_index == -1
+      assert edited.panel.history_stash == nil
+      assert edited.panel.prompt_history == ["original prompt"]
+    end
+
+    test "clear_input and clear_input_without_history clear history_stash" do
+      base =
+        focused_panel()
+        |> PromptBuffer.insert_char("old")
+        |> PromptBuffer.clear_input()
+        |> PromptBuffer.insert_char("unsent")
+        |> PromptBuffer.history_prev()
+
+      assert base.panel.history_stash == "unsent"
+
+      submitted = PromptBuffer.clear_input(base)
+      assert submitted.panel.history_index == -1
+      assert submitted.panel.history_stash == nil
+      assert submitted.panel.prompt_history == ["old", "old"]
+
+      cleared = PromptBuffer.clear_input_without_history(base)
+      assert cleared.panel.history_index == -1
+      assert cleared.panel.history_stash == nil
+      assert cleared.panel.prompt_history == ["old"]
+    end
+
+    test "draft_snapshot captures history_stash instead of recalled entry while browsing history" do
+      ui =
+        focused_panel()
+        |> PromptBuffer.insert_char("old history prompt")
+        |> PromptBuffer.clear_input()
+        |> PromptBuffer.insert_char("real unsent draft")
+        |> PromptBuffer.history_prev()
+
+      assert BufferProcess.content(ui.panel.prompt_buffer) == "old history prompt"
+
+      assert {:ok, %DraftSnapshot{text: "real unsent draft"}} =
+               PromptBuffer.draft_snapshot(ui, [])
+
+      empty_ui =
+        focused_panel()
+        |> PromptBuffer.insert_char("old history prompt")
+        |> PromptBuffer.clear_input()
+        |> PromptBuffer.history_prev()
+
+      assert BufferProcess.content(empty_ui.panel.prompt_buffer) == "old history prompt"
+      assert {:ok, nil} = PromptBuffer.draft_snapshot(empty_ui, [])
+    end
+
+    test "save_to_history excludes sensitive slash commands" do
+      for sensitive <- [
+            "/auth openai synthetic-key",
+            "/login --complete synthetic-ref synthetic-code",
+            "  /auth openai synthetic-key"
+          ] do
+        ui = focused_panel(sensitive) |> PromptBuffer.clear_input()
+        assert ui.panel.prompt_history == []
+      end
+
+      ui = focused_panel("/help") |> PromptBuffer.clear_input()
+      assert ui.panel.prompt_history == ["/help"]
+    end
+
+    test "Panel.seed_prompt_history hydrates user prompts newest-first, filters sensitive commands, and respects cap" do
+      entries = [
+        Entry.new(TranscriptEntry.new(1, {:user, "first prompt"}), 0, 1),
+        Entry.new(TranscriptEntry.new(2, {:assistant, "first reply"}), 1, 1),
+        Entry.new(TranscriptEntry.new(3, {:user, "   "}), 2, 1),
+        Entry.new(TranscriptEntry.new(4, {:user, "/auth openai synthetic-key"}), 3, 1),
+        Entry.new(
+          TranscriptEntry.new(5, {:user, "/login --complete synthetic-ref synthetic-code"}),
+          4,
+          1
+        ),
+        Entry.new(TranscriptEntry.new(6, {:user, "  /login --manual"}), 5, 1),
+        Entry.new(TranscriptEntry.new(7, {:user, "second prompt", []}), 6, 1),
+        Entry.new(TranscriptEntry.new(8, {:user, "third prompt", [], :sent_now}), 7, 1)
+      ]
+
+      panel = Panel.seed_prompt_history(Panel.new(), entries)
+
+      assert panel.prompt_history == [
+               "third prompt",
+               "second prompt",
+               "first prompt"
+             ]
+
+      # Existing live history is never overwritten on re-seed.
+      unchanged =
+        Panel.seed_prompt_history(panel, [
+          Entry.new(TranscriptEntry.new(9, {:user, "other"}), 8, 1)
+        ])
+
+      assert unchanged.prompt_history == panel.prompt_history
+
+      # Cap bounds seeded history to the newest entries.
+      cap = Panel.max_prompt_history()
+
+      many_entries =
+        for i <- 1..(cap + 15) do
+          Entry.new(TranscriptEntry.new(i, {:user, "prompt #{i}"}), i - 1, 1)
+        end
+
+      capped = Panel.seed_prompt_history(Panel.new(), many_entries)
+      assert length(capped.prompt_history) == cap
+      assert capped.prompt_history == Enum.map((cap + 15)..16//-1, &"prompt #{&1}")
+
+      # Live remember_prompt shares the same cap.
+      live =
+        Enum.reduce(1..(cap + 5), UIState.new(), fn i, acc ->
+          UIState.remember_prompt(acc, "live #{i}")
+        end)
+
+      assert length(live.panel.prompt_history) == cap
+      assert hd(live.panel.prompt_history) == "live #{cap + 5}"
     end
   end
 

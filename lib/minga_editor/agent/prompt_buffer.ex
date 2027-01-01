@@ -123,6 +123,8 @@ defmodule MingaEditor.Agent.PromptBuffer do
         %UIState{
           panel: %Panel{
             prompt_buffer: pid,
+            history_index: history_index,
+            history_stash: history_stash,
             pasted_blocks: blocks,
             draft_images: images,
             draft_file_mentions: mentions
@@ -131,13 +133,19 @@ defmodule MingaEditor.Agent.PromptBuffer do
         attachments
       )
       when is_pid(pid) do
-    document = Buffer.snapshot(pid)
+    {raw_text, raw_cursor} =
+      if history_index >= 0 and is_binary(history_stash) do
+        {history_stash, {0, 0}}
+      else
+        document = Buffer.snapshot(pid)
+        {Document.content(document), Document.cursor(document)}
+      end
 
     {text, cursor} =
       DraftFileMentions.expand_with_cursor(
         mentions,
-        Document.content(document),
-        Document.cursor(document)
+        raw_text,
+        raw_cursor
       )
 
     snapshot_draft(
@@ -464,7 +472,7 @@ defmodule MingaEditor.Agent.PromptBuffer do
 
   def toggle_paste_at_cursor(%UIState{}), do: :not_applicable
 
-  @doc "Saves non-blank prompt text to history."
+  @doc "Saves non-blank, non-sensitive prompt text to history."
   @spec save_to_history(UIState.t()) :: UIState.t()
   def save_to_history(%UIState{panel: panel} = state) do
     # History keeps image and file-mention markers as their readable text.
@@ -473,30 +481,50 @@ defmodule MingaEditor.Agent.PromptBuffer do
       |> DraftImages.labelled(prompt_text(state))
       |> then(&DraftFileMentions.expand(panel.draft_file_mentions, &1))
 
-    if String.trim(text) == "", do: state, else: UIState.remember_prompt(state, text)
+    if String.trim(text) == "" or SlashCommand.sensitive_command?(text) or
+         SlashCommand.indented_credential_command?(text),
+       do: state,
+       else: UIState.remember_prompt(state, text)
   end
 
-  @doc "Recalls the previous prompt history entry."
+  @doc "Recalls the previous prompt history entry, stashing any live draft on first entry."
   @spec history_prev(UIState.t()) :: UIState.t()
   def history_prev(%UIState{panel: %Panel{prompt_history: []}} = state), do: state
+
+  def history_prev(%UIState{panel: %Panel{prompt_buffer: pid, history_index: -1} = panel} = state)
+      when is_pid(pid) do
+    live_text = Buffer.content(pid)
+    Buffer.replace_content(pid, Enum.at(panel.prompt_history, 0))
+
+    state
+    |> UIState.stash_prompt_draft(live_text)
+    |> UIState.select_prompt_history(0)
+  end
 
   def history_prev(%UIState{panel: %Panel{prompt_buffer: pid} = panel} = state)
       when is_pid(pid) do
     index = min(panel.history_index + 1, Enum.count(panel.prompt_history) - 1)
-    Buffer.replace_content(pid, Enum.at(panel.prompt_history, index))
+
+    if index != panel.history_index do
+      Buffer.replace_content(pid, Enum.at(panel.prompt_history, index))
+    end
+
     UIState.select_prompt_history(state, index)
   end
 
   def history_prev(%UIState{} = state), do: state
 
-  @doc "Recalls the next prompt history entry."
+  @doc "Recalls the next prompt history entry, restoring the stashed draft past index 0."
   @spec history_next(UIState.t()) :: UIState.t()
   def history_next(%UIState{panel: %Panel{history_index: -1}} = state), do: state
 
-  def history_next(%UIState{panel: %Panel{history_index: 0, prompt_buffer: pid}} = state)
+  def history_next(%UIState{panel: %Panel{history_index: 0, prompt_buffer: pid} = panel} = state)
       when is_pid(pid) do
-    Buffer.replace_content(pid, "")
-    UIState.select_prompt_history(state, -1)
+    Buffer.replace_content(pid, panel.history_stash || "")
+
+    state
+    |> UIState.clear_prompt_stash()
+    |> UIState.select_prompt_history(-1)
   end
 
   def history_next(%UIState{panel: %Panel{prompt_buffer: pid} = panel} = state)

@@ -206,7 +206,7 @@ defmodule MingaEditor.AgentLifecycle do
         live_from
       )
 
-    install_projection(state, projection, :keep)
+    install_projection(state, projection, :keep, snapshot.entries)
   end
 
   @doc "Installs an ordered Session arrival without querying that Session again."
@@ -280,7 +280,7 @@ defmodule MingaEditor.AgentLifecycle do
       )
 
     state
-    |> install_projection(next, :keep)
+    |> install_projection(next, :keep, snapshot.entries)
     |> report_transcript_sync(outcome, snapshot.count, session_calls)
   end
 
@@ -329,19 +329,28 @@ defmodule MingaEditor.AgentLifecycle do
   defp transcript_reading(%Panel{scroll: %{pinned: true}}), do: :follow
   defp transcript_reading(%Panel{scroll: %{offset: offset}}), do: offset
 
-  @spec install_projection(state(), TranscriptProjection.t(), :keep | :follow | non_neg_integer()) ::
+  @spec install_projection(
+          state(),
+          TranscriptProjection.t(),
+          :keep | :follow | non_neg_integer(),
+          [MingaAgent.Session.Transcript.Entry.t()] | nil
+        ) ::
           state()
+  defp install_projection(state, next, reading, entries \\ nil)
+
   defp install_projection(
          %{workspace: %{agent_ui: %{panel: %Panel{transcript: projection}}}} = state,
          projection,
-         :keep
+         :keep,
+         _entries
        ),
        do: state
 
-  defp install_projection(state, next, reading) do
+  defp install_projection(state, next, reading, entries) do
     panel = state.workspace.agent_ui.panel
     reading = newly_landed_reading(panel.transcript, next, reading)
     panel = Panel.install_transcript(panel, next, reading)
+    panel = if is_list(entries), do: Panel.seed_prompt_history(panel, entries), else: panel
     MingaEditor.Shell.Traditional.Workflow.install_agent_panel(state, panel)
   end
 
@@ -399,7 +408,7 @@ defmodule MingaEditor.AgentLifecycle do
         live_from
       )
 
-    install_projection(state, projection, :keep)
+    install_projection(state, projection, :keep, snapshot.entries)
   end
 
   @spec empty_state_for_panel(Panel.t()) :: Transcript.empty_state()

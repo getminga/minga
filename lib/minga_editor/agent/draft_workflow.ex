@@ -732,24 +732,39 @@ defmodule MingaEditor.Agent.DraftWorkflow do
           state,
         buffer
       ) do
-    case front_owner(state) do
-      owner when is_binary(owner) ->
-        Workflow.install_agent_ui(state, arm(ui, owner))
+    if browsing_history?(ui) do
+      state
+    else
+      case front_owner(state) do
+        owner when is_binary(owner) ->
+          Workflow.install_agent_ui(state, arm(ui, owner))
 
-      nil ->
-        state
+        nil ->
+          state
+      end
     end
   end
 
   def edited(%State{conversations: conversations} = state, buffer) do
     case Enum.find_value(conversations, fn
-           {id, %Conversation{ui: %UIState{draft_save: %DraftSave{buffer: ^buffer}}}} -> id
-           _other -> nil
+           {id, %Conversation{ui: %UIState{draft_save: %DraftSave{buffer: ^buffer}} = ui}} ->
+             {id, ui}
+
+           _other ->
+             nil
          end) do
-      nil -> state
-      id -> update_origin(state, id, &{:unchanged, arm(&1, id)})
+      nil ->
+        state
+
+      {id, ui} ->
+        if browsing_history?(ui),
+          do: state,
+          else: update_origin(state, id, &{:unchanged, arm(&1, id)})
     end
   end
+
+  @spec browsing_history?(UIState.t()) :: boolean()
+  defp browsing_history?(%UIState{panel: %{history_index: index}}), do: index >= 0
 
   @doc "Commits a captured snapshot only to the explicitly chosen, still-bound composer."
   @spec attach_text(

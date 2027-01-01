@@ -439,7 +439,10 @@ defmodule MingaEditor.Agent.UIState do
   @doc "Records metadata shared by ordinary prompt edits."
   @spec record_prompt_edit(t()) :: t()
   def record_prompt_edit(%__MODULE__{panel: panel} = state) do
-    %{state | panel: Panel.follow_prompt_cursor(%{panel | history_index: -1})}
+    %{
+      state
+      | panel: Panel.follow_prompt_cursor(%{panel | history_index: -1, history_stash: nil})
+    }
   end
 
   @doc "Resets prompt history selection, collapsed-paste metadata, draft images, and locked file mentions, as a send or clear does."
@@ -450,6 +453,7 @@ defmodule MingaEditor.Agent.UIState do
       | panel: %{
           panel
           | history_index: -1,
+            history_stash: nil,
             pasted_blocks: [],
             draft_images: MingaAgent.DraftImages.reset(panel.draft_images),
             draft_file_mentions: MingaAgent.DraftFileMentions.reset(panel.draft_file_mentions),
@@ -551,7 +555,7 @@ defmodule MingaEditor.Agent.UIState do
   @doc "Clears collapsed-paste metadata after complete prompt replacement."
   @spec reset_paste_metadata(t()) :: t()
   def reset_paste_metadata(%__MODULE__{panel: panel} = state) do
-    %{state | panel: %{panel | pasted_blocks: []}}
+    %{state | panel: %{panel | pasted_blocks: [], history_index: -1, history_stash: nil}}
   end
 
   @doc "Installs paste metadata for the restored prompt's placeholder positions."
@@ -561,14 +565,33 @@ defmodule MingaEditor.Agent.UIState do
 
     %{
       state
-      | panel: Panel.follow_prompt_cursor(%{panel | history_index: -1, pasted_blocks: blocks})
+      | panel:
+          Panel.follow_prompt_cursor(%{
+            panel
+            | history_index: -1,
+              history_stash: nil,
+              pasted_blocks: blocks
+          })
     }
   end
 
-  @doc "Records a submitted prompt in newest-first history order."
+  @doc "Records a submitted prompt in newest-first history order, bounded to the panel cap."
   @spec remember_prompt(t(), String.t()) :: t()
   def remember_prompt(%__MODULE__{panel: panel} = state, text) when is_binary(text) do
-    %{state | panel: %{panel | prompt_history: [text | panel.prompt_history]}}
+    history = Enum.take([text | panel.prompt_history], Panel.max_prompt_history())
+    %{state | panel: %{panel | prompt_history: history}}
+  end
+
+  @doc "Stashes the live composer text when entering prompt history navigation."
+  @spec stash_prompt_draft(t(), String.t()) :: t()
+  def stash_prompt_draft(%__MODULE__{panel: panel} = state, text) when is_binary(text) do
+    %{state | panel: %{panel | history_stash: text}}
+  end
+
+  @doc "Clears the stashed composer draft after leaving history navigation."
+  @spec clear_prompt_stash(t()) :: t()
+  def clear_prompt_stash(%__MODULE__{panel: panel} = state) do
+    %{state | panel: %{panel | history_stash: nil}}
   end
 
   @doc "Selects one prompt-history position after the workflow replaces text."
@@ -582,7 +605,7 @@ defmodule MingaEditor.Agent.UIState do
   def append_paste_block(%__MODULE__{panel: panel} = state, text) when is_binary(text) do
     block = %{text: text, expanded: false}
     blocks = Enum.concat(panel.pasted_blocks, [block])
-    %{state | panel: %{panel | pasted_blocks: blocks, history_index: -1}}
+    %{state | panel: %{panel | pasted_blocks: blocks, history_index: -1, history_stash: nil}}
   end
 
   @doc "Records whether a paste block is expanded in the process-backed prompt."

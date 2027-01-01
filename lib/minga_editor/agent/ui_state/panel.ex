@@ -11,11 +11,15 @@ defmodule MingaEditor.Agent.UIState.Panel do
   alias MingaAgent.Config, as: AgentConfig
   alias MingaAgent.ModelSelection
   alias MingaAgent.Session.ConnectionSnapshot
+  alias MingaAgent.Session.Transcript.Entry
   alias MingaAgent.Credentials
   alias Minga.Editing.Scroll
   alias MingaEditor.Agent.PromptViewport
+  alias MingaEditor.Agent.SlashCommand
   alias MingaEditor.Agent.TranscriptNav
   alias MingaEditor.Agent.UIState.TranscriptProjection
+
+  @max_prompt_history 100
 
   @typedoc "A collapsed paste block. Stores the original text and whether the block is currently expanded for editing."
   @type paste_block :: %{text: String.t(), expanded: boolean()}
@@ -44,6 +48,7 @@ defmodule MingaEditor.Agent.UIState.Panel do
           prompt_viewport: PromptViewport.t(),
           prompt_history: [String.t()],
           history_index: integer(),
+          history_stash: String.t() | nil,
           spinner_frame: non_neg_integer(),
           provider_name: String.t(),
           provider_label: String.t() | nil,
@@ -84,6 +89,7 @@ defmodule MingaEditor.Agent.UIState.Panel do
             prompt_viewport: %PromptViewport{},
             prompt_history: [],
             history_index: -1,
+            history_stash: nil,
             spinner_frame: 0,
             provider_name: "",
             provider_label: nil,
@@ -529,5 +535,57 @@ defmodule MingaEditor.Agent.UIState.Panel do
   @spec clear_provenance_jump(t()) :: t()
   def clear_provenance_jump(%__MODULE__{transcript: projection} = panel) do
     %{panel | transcript: TranscriptProjection.clear_provenance_jump(projection)}
+  end
+
+  @doc "Maximum number of prompts retained in composer history."
+  @spec max_prompt_history() :: pos_integer()
+  def max_prompt_history, do: @max_prompt_history
+
+  @doc """
+  Seeds empty prompt history from restored transcript entries in newest-first order.
+
+  Excludes blank prompts and sensitive slash commands, bounds the list to `@max_prompt_history`, and leaves any non-empty live history or composer draft untouched.
+  """
+  @spec seed_prompt_history(t(), [Entry.t()]) :: t()
+  def seed_prompt_history(%__MODULE__{prompt_history: []} = panel, entries)
+      when is_list(entries) do
+    history =
+      entries
+      |> Enum.reduce([], &prepend_seeded_prompt/2)
+      |> Enum.take(@max_prompt_history)
+
+    %{panel | prompt_history: history}
+  end
+
+  def seed_prompt_history(%__MODULE__{} = panel, _entries), do: panel
+
+  @spec prepend_seeded_prompt(Entry.t(), [String.t()]) :: [String.t()]
+  defp prepend_seeded_prompt(entry, acc) do
+    case user_prompt_text(entry) do
+      text when is_binary(text) ->
+        if keep_seeded_prompt?(text), do: [text | acc], else: acc
+
+      nil ->
+        acc
+    end
+  end
+
+  @spec user_prompt_text(Entry.t()) :: String.t() | nil
+  defp user_prompt_text(%Entry{message: {:user, text}}) when is_binary(text), do: text
+
+  defp user_prompt_text(%Entry{message: {:user, text, _attachments}}) when is_binary(text),
+    do: text
+
+  defp user_prompt_text(%Entry{message: {:user, text, _attachments, :sent_now}})
+       when is_binary(text),
+       do: text
+
+  defp user_prompt_text(_entry), do: nil
+
+  @spec keep_seeded_prompt?(String.t()) :: boolean()
+  defp keep_seeded_prompt?(text) do
+    String.trim(text) != "" and
+      not SlashCommand.sensitive_command?(text) and
+      not SlashCommand.indented_credential_command?(text)
   end
 end
