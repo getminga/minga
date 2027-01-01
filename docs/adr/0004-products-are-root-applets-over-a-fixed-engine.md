@@ -1,19 +1,21 @@
 # ADR-0004: Minga is a programmable editor with shared definitions
 
-**Status:** Accepted product and release direction in [#3542](https://github.com/getminga/minga/issues/3542). Supersedes the 2026-11-03 decision at this path. This reconciliation does not approve a production restricted live-source contract.
+**Status:** Accepted product and release direction in [#3542](https://github.com/getminga/minga/issues/3542), clarified by the self-extension goal in [#6734](https://github.com/getminga/minga/issues/6734). Supersedes the 2026-11-03 decision at this path. This decision does not approve a production restricted live-source contract.
 
 ## Why this decision changed
 
 Minga must let engineers improve their working environment without turning each customization into a fork of the editor. The previous decision made a neutral product host, a separate Chat product, fresh executable module names for every revision and deferred Go rendering prerequisites for that goal. Those mechanisms are no longer the approved direction.
 
-The product is a programmable editor. Existing editor-oriented services may remain editor-oriented until a concrete supported capability needs a different boundary. A repository-wide coupling count, namespace rewrite or second application does not prove that customization works.
+The product is a programmable editor. Core features ship as working defaults, not as the limits of what a user can build. Where a core feature makes a user-facing policy or composition decision, the goal is for users to be able to inspect it and use trusted Elixir to customize, compose or replace it in their own setup. Existing editor services may stay as they are until a real customization exposes a decision that user code cannot reach. A coupling count, namespace rewrite or second application does not prove that customization works.
 
 [#3542](https://github.com/getminga/minga/issues/3542) defines the full v0.1.0 outcome. The requirements below describe that accepted outcome, not an inventory of features that already ship.
 
 ## Two ways to develop the environment
 
-1. **Customize Minga:** discover supported capabilities, reuse them, author missing behavior in ordinary readable source, Save to attempt activation, inspect the result and Keep useful definitions. A task expressible with installed capabilities must not require a native rebuild.
-2. **Develop Minga itself:** add a missing runtime or native capability through ordinary source changes, tests, builds and a pull request. This does not imply that arbitrary Swift, Go, Zig, dependency or engine code hot-reloads.
+1. **Customize Minga:** inspect and reuse the installed capabilities, author the behavior in trusted `config.exs` or a local extension, and try it through the applicable activation path. For eligible live definitions, Save attempts activation and Keep retains a useful definition. Local customization does not require a fork, native rebuild, pull request or upstream approval.
+2. **Develop Minga itself:** when a real customization needs a decision that user code cannot reach, add the smallest reusable host capability through ordinary source changes, tests, builds and a pull request. That is work for Minga contributors, not another step for the extension author. It does not imply that arbitrary native, dependency or engine code hot-reloads.
+
+Test the design as the user intended it. In [#6728](https://github.com/getminga/minga/issues/6728), the user-authored Notebook outline belongs on the right with File Tree on the left. After an unsaved edit, selecting a heading in that outline must still navigate to the intended heading without saving the document or displacing File Tree. A built-in Notebook feature or a panel substitute would not prove that the placement decision is programmable. When the host exposes that decision, retry the design on an installed build and record the next concrete limitation. If the operation already exists but the author cannot find it, fix discovery instead of adding another API.
 
 The release workload exercises both paths. An engineer uses Minga's real editor and built-in agent to develop a reusable interactive graph component, inspect and edit source, steer architecture, request independent adversarial reviews, inspect actual checks and prepare the PR. During that work, the agent authors a meaningful review-workflow and interface improvement, Keeps it, restarts or reopens it, and reuses it on a different change without regenerating its definition. The graph capability must be merged into the release candidate, not left only in the demonstration PR.
 
@@ -34,7 +36,7 @@ Programmability changes policy and composition through supported contracts. It d
 | Application/record owner, where needed | Domain state not already owned by documents or runtime resources, named transitions, independent instance upgrades and truthful per-record persistence. Not a process per visual widget or Editor-generation state. |
 | Composition and native presentation owners | Stable structure, bindings, action offers and semantic focus upstream; measurement, drawing, accessibility, native input and discardable presentation in each client. |
 
-Built-in review behavior must use the same supported workflow capabilities as an authored replacement. Session lifecycle, arbitrary native code and permission enforcement do not become dynamically replaceable as a consequence.
+When a core feature and an authored replacement need the same capability, use the same supported contract for both. For example, an authored review workflow can choose what to check, but it does not replace the job scheduler or permission owner. For layout, trusted Elixir can choose the structure and placement of exposed surfaces through the BEAM; native frontends measure, render and report input. Session lifecycle, arbitrary native code and permission enforcement do not become dynamically replaceable as a consequence.
 
 Preserve [ADR-0001](0001-frontend-owns-row-fit.md), [ADR-0002](0002-editor-state-transitions-have-explicit-owners.md) and [ADR-0003](0003-extension-code-updates-require-a-new-vm-generation.md). The BEAM remains the semantic authority. Frontends report measurements and row fit; the BEAM must not derive row counts from pixel math or line spacing. Resident models and stable identities remain the navigation contract, with only discardable local presentation in frontends.
 
@@ -80,21 +82,21 @@ The candidate lanes in #3542 retain their own promotion contracts:
 - **S0/S1/K0:** specify independent instance envelopes, per-record concurrency, durable commit/fencing, restart reconciliation, settlement after instance failure and retained-source discovery/reuse. Do not reuse the superseded all-record transaction.
 - **D0/W0:** provide scoped capability/source discovery and an execution-facing check-plus-independent-review seam through the existing runtime. Results identify the assessed source/worktree revision; idleness, session handles and text are not completion evidence. Closing a view does not end admitted work. Stop closes new dependent-work admission before targeted cancellation; cancellation is not undo. Restart restores data without automatically resuming uncertain work.
 - **H0/H1:** prove shared placement and input ownership through actual native interaction while preserving the retained editor and main conversation. Remove old authorities at cutover.
-- **X0:** demonstrate real graph development and the agent-authored, kept review-workflow/UI improvement reused on a second change, through Swift and Go.
+- **X0:** demonstrate real graph development and the agent-authored, kept review-workflow/UI improvement reused on a second change in the Swift frontend, as required by [#6570](https://github.com/getminga/minga/issues/6570) and [#6553](https://github.com/getminga/minga/issues/6553). Other clients have their own qualification requirements under #3542.
 - **REL0/REL1:** qualify installed candidate artifacts without a source checkout or build caches, including provider access, editing, parser/helpers, live preparation and retained-source reuse. Development builds are not packaged-runtime proof.
 
 Retain the canonical [runtime recovery gate #3441](https://github.com/getminga/minga/issues/3441), [delegation gate #3442](https://github.com/getminga/minga/issues/3442) and [real workspace gate #3454](https://github.com/getminga/minga/issues/3454), including their approved dependencies. Required bounded TLA+/PlusCal models and implementation-linked regressions belong at the affected admission, record, workflow and composition protocols. Model checking does not replace actual loader, filesystem, process or native evidence.
 
 ## Language and frontend direction
 
-Elixir/BEAM remains the programmable editor and agent core. Swift remains the native macOS presentation/input/accessibility client. Go remains the maintained single production TUI. Required shared surfaces ship through both clients; terminal presentation may differ, but graph nodes, edges, targets and supported actions cannot disappear or remain indefinitely skipped.
+Elixir/BEAM remains the programmable editor and agent core. Swift and Metal provide native macOS presentation, input and accessibility; Rust and GTK4 provide the native Linux frontend. Both use the shared protocol, with Rust code handling the wire and committed frame state. The repository's Rust workspace also supplies the tree-sitter parser and process helpers. See [Architecture](../ARCHITECTURE.md) for the current boundaries.
 
-Zig retains parser/query/grammar integration and the agent-hook process-group helper, not terminal rendering. The sibling Rust workspace is research, not a production dependency or a commitment to replace the core, Swift, parser or Go TUI. Any later adoption requires a separately authorized complete-cutover decision, concrete benefit, full-path compatibility evidence and deletion of the replaced implementation. Do not maintain two production TUIs indefinitely.
+A shared authored surface must keep the same targets, actions and editor semantics across the required clients. It can use platform-native presentation, but must not require the author to maintain separate Swift and GTK implementations.
 
 A real release consumer and a tested contract justify a required capability. There is no mandatory two-catalog-consumer prerequisite. A prebuilt factory board, universal workflow/effect interpreter, second long-lived authoring BEAM, automatic source forks and default webview escape hatch are not the implementation plan.
 
 ## Release checkpoint
 
-Live authoring, composition, Keep, independent upgrades and second-change reuse remain inside the full v0.1.0 scope, including installed Swift GUI and production Go TUI proof. Optional Rust adoption, Linux GUI and richer post-release systems are not authorized by the current factory run.
+Live authoring, composition, Keep, independent upgrades and second-change reuse remain inside the full v0.1.0 scope. The release qualification in [#3542](https://github.com/getminga/minga/issues/3542) names the supported artifacts and installed-build evidence. This ADR does not add a release target, broaden that scope or authorize publication.
 
 Freeze an exact candidate with assets/checksums, toolchains, channel side effects, evidence and limitations. The current execution grant stops before creating or pushing any release tag or publishing any release, including a prerelease. Publication requires explicit candidate approval; post-v0.1 work requires a separate scope decision.
