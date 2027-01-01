@@ -458,9 +458,19 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapter do
   @spec notify_watchdog_progress(idle_watchdog() | nil) :: :ok
   defp notify_watchdog_progress(nil), do: :ok
 
-  defp notify_watchdog_progress(%{pid: pid, tag: tag, clock: clock}) do
-    send(pid, {tag, :progress, stream_clock_now(clock)})
+  defp notify_watchdog_progress(%{pid: pid, tag: tag, clock: nil}) do
+    send(pid, {tag, :progress, stream_clock_now(nil)})
     :ok
+  end
+
+  defp notify_watchdog_progress(%{pid: pid, monitor: monitor, tag: tag, clock: clock}) do
+    ack = make_ref()
+    send(pid, {tag, :progress, stream_clock_now(clock), self(), ack})
+
+    receive do
+      {^ack, :progress_recorded} -> :ok
+      {:DOWN, ^monitor, :process, ^pid, _reason} -> :ok
+    end
   end
 
   @spec watchdog_timed_out?(idle_watchdog() | nil) :: boolean()
@@ -506,6 +516,21 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapter do
     receive do
       {^tag, :progress, progress_at} ->
         next_deadline = stream_deadline_at(timeout_ms, progress_at)
+
+        watchdog_loop(
+          consumer_ref,
+          consumer,
+          tag,
+          cancel,
+          state_cell,
+          timeout_ms,
+          clock,
+          next_deadline
+        )
+
+      {^tag, :progress, progress_at, caller, ack} ->
+        next_deadline = stream_deadline_at(timeout_ms, progress_at)
+        send(caller, {ack, :progress_recorded})
 
         watchdog_loop(
           consumer_ref,

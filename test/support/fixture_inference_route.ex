@@ -151,6 +151,8 @@ defmodule MingaAgent.Test.FixtureInferenceRoute do
   end
 
   defp respond({{:block_after, events}, observer}, model_id) do
+    owner = self()
+
     blocking =
       Stream.resource(
         fn -> :blocking end,
@@ -158,13 +160,19 @@ defmodule MingaAgent.Test.FixtureInferenceRoute do
           send(observer, {:fixture_route_blocked, model_id})
 
           receive do
-            :fixture_route_never -> {:halt, :blocking}
+            {:fixture_route_cancel, ^owner} -> {:halt, :blocking}
           end
         end,
         fn _state -> :ok end
       )
 
-    respond({{:events, Stream.concat(events, blocking)}, observer}, model_id)
+    cancel = fn ->
+      send(owner, {:fixture_route_cancel, owner})
+      send(observer, {:fixture_route_cancelled, model_id})
+      :ok
+    end
+
+    {:ok, %Response{events: Stream.concat(events, blocking), cancel: cancel}}
   end
 
   defp respond({{:mailbox, initial_events}, observer}, model_id) when is_list(initial_events) do
