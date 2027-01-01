@@ -76,7 +76,8 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapter do
            pid: pid(),
            monitor: reference(),
            tag: reference(),
-           state_cell: :atomics.atomics_ref()
+           state_cell: :atomics.atomics_ref(),
+           clock: stream_idle_clock()
          }
 
   @typep content_event ::
@@ -403,13 +404,12 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapter do
     pid =
       spawn(fn ->
         consumer_ref = Process.monitor(consumer)
+        deadline = stream_deadline(timeout_ms, clock)
 
         if is_tuple(clock) do
           {owner, clock_ref} = clock
           send(owner, {clock_ref, :stream_clock_ready, self()})
         end
-
-        deadline = stream_deadline(timeout_ms, clock)
 
         watchdog_loop(
           consumer_ref,
@@ -423,14 +423,14 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapter do
         )
       end)
 
-    %{pid: pid, monitor: Process.monitor(pid), tag: tag, state_cell: state_cell}
+    %{pid: pid, monitor: Process.monitor(pid), tag: tag, state_cell: state_cell, clock: clock}
   end
 
   @spec notify_watchdog_progress(idle_watchdog() | nil) :: :ok
   defp notify_watchdog_progress(nil), do: :ok
 
-  defp notify_watchdog_progress(%{pid: pid, tag: tag}) do
-    send(pid, {tag, :progress})
+  defp notify_watchdog_progress(%{pid: pid, tag: tag, clock: clock}) do
+    send(pid, {tag, :progress, stream_clock_now(clock)})
     :ok
   end
 
@@ -475,8 +475,8 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapter do
     timeout = stream_receive_timeout(deadline, clock)
 
     receive do
-      {^tag, :progress} ->
-        next_deadline = stream_deadline(timeout_ms, clock)
+      {^tag, :progress, progress_at} ->
+        next_deadline = stream_deadline_at(timeout_ms, progress_at)
 
         watchdog_loop(
           consumer_ref,
@@ -545,6 +545,10 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapter do
 
   defp stream_deadline(timeout_ms, clock) when is_integer(timeout_ms),
     do: stream_clock_now(clock) + timeout_ms
+
+  @spec stream_deadline_at(stream_idle_timeout(), integer()) :: integer() | :infinity
+  defp stream_deadline_at(:infinity, _now), do: :infinity
+  defp stream_deadline_at(timeout_ms, now) when is_integer(timeout_ms), do: now + timeout_ms
 
   @spec stream_clock_now(stream_idle_clock()) :: integer()
   defp stream_clock_now(nil), do: System.monotonic_time(:millisecond)

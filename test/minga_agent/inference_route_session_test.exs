@@ -473,15 +473,60 @@ defmodule MingaAgent.InferenceRouteSessionTest do
   end
 
   describe "stalled model turn detection and recovery" do
-    test "silent contributed route stall names the route, cancels it, releases the code lease, preserves history and queued messages, and Retry recovers",
+    test "contributed route buffering without route chunks past host stream_idle_timeout_ms is not cancelled by Minga",
          ctx do
       clock = :atomics.new(1, [])
+      model_id = ctx.model_id
+
+      {:ok, _script} = FixtureInferenceRoute.script(model_id, [{:mailbox, []}])
+
+      session =
+        start_route_session(ctx,
+          provider_opts: [
+            model: "#{ctx.route_id}:#{ctx.model_id}",
+            project_root: ctx.dir,
+            mcp_enabled?: false,
+            model_resolver_opts: [inference_routes: ctx.registry, models: [], providers: []],
+            credential_opts: [credentials_reader: fn _path -> {:ok, %{}} end, env: %{}],
+            stream_idle_timeout_ms: 1_000,
+            stream_idle_clock: {self(), clock}
+          ]
+        )
+
+      assert :ok = Session.send_prompt(session, "Stream a large tool argument")
+      assert_receive {:fixture_mailbox_owner, ^model_id, route_owner}
+      assert_receive {^clock, :stream_clock_ready, turn}
+      assert_request(model_id)
+      assert_receive {:fixture_mailbox_waiting, ^model_id, ^route_owner}
+
+      # Simulate the bridge buffering fragments silently well past Minga's 1,000 ms host timer.
+      assert advance_session_stream_clock(turn, clock, 5_000) == :infinity
+
+      send(
+        route_owner,
+        {:fixture_mailbox_event, route_owner, {:text, "Buffered reply finished."}}
+      )
+
+      assert_receive {:fixture_mailbox_waiting, ^model_id, ^route_owner}
+      send(route_owner, {:fixture_mailbox_event, route_owner, {:finish, :stop}})
+      assert_receive {:fixture_mailbox_waiting, ^model_id, ^route_owner}
+      send(route_owner, {:fixture_mailbox_done, route_owner})
+
+      await_turn_complete()
+
+      refute Enum.any?(Session.messages(session), &match?({:system, _, :error}, &1))
+      assert {:assistant, "Buffered reply finished."} in Session.messages(session)
+      assert Minga.Extension.CodeLease.active_leases(source: @source) == []
+    end
+
+    test "contributed route stall reported by the route names the route, preserves history and queued messages, and Retry recovers",
+         ctx do
       model_id = ctx.model_id
 
       {:ok, _script} =
         FixtureInferenceRoute.script(model_id, [
           text("First reply."),
-          {:block_after, []},
+          {:events, [{:finish, {:error, {:stream_idle_timeout, 300_000}}}]},
           text("Recovered second reply."),
           text("Queued follow-up reply.")
         ])
@@ -495,37 +540,17 @@ defmodule MingaAgent.InferenceRouteSessionTest do
             model_resolver_opts: [inference_routes: ctx.registry, models: [], providers: []],
             credential_opts: [credentials_reader: fn _path -> {:ok, %{}} end, env: %{}],
             max_retries: 3,
-            retry_base_delay_ms: 1,
-            stream_idle_timeout_ms: 1_000,
-            stream_idle_clock: {self(), clock}
+            retry_base_delay_ms: 1
           ]
         )
 
       assert :ok = Session.send_prompt(session, "First turn")
-      assert_receive {^clock, :stream_clock_ready, _turn1}
       assert_request(model_id)
       await_turn_complete()
 
       assert :ok = Session.send_prompt(session, "Second turn that stalls")
-      assert_receive {^clock, :stream_clock_ready, turn2}
       second_request = assert_request(model_id)
-      assert_receive {:fixture_route_blocked, ^model_id}
-
       assert {:queued, :follow_up} = Session.queue_follow_up(session, "Queued after stall")
-      assert [%{owner: lease_owner}] = Minga.Extension.CodeLease.active_leases(source: @source)
-      assert is_pid(lease_owner)
-
-      drain_ref = make_ref()
-      assert :ok = Minga.Extension.CodeLease.notify_when_drained(@source, self(), drain_ref)
-
-      :atomics.put(clock, 1, 1_000)
-      ack = make_ref()
-      send(turn2, {:advance_stream_clock, self(), 1_000, ack})
-      assert_receive {^ack, :stream_clock_advanced, :expired}
-
-      assert_receive {:fixture_route_cancelled, ^model_id}
-      assert_receive {Minga.Extension.CodeLease, :drained, @source, ^drain_ref}
-      assert Minga.Extension.CodeLease.active_leases(source: @source) == []
 
       assert_receive {:agent_event, ^session,
                       {:send_error_recovery_changed,
@@ -536,22 +561,22 @@ defmodule MingaAgent.InferenceRouteSessionTest do
                          message_id: msg_id
                        }}}
 
+      assert Minga.Extension.CodeLease.active_leases(source: @source) == []
+
       assert {^msg_id, {:system, error_text, :error}} =
                List.keyfind(Session.messages_with_ids(session), msg_id, 0)
 
       assert error_text =~ "Fixture (subscription)"
       assert error_text =~ ctx.route_id
-      assert error_text =~ "stalled without progress for 1s"
+      assert error_text =~ "stalled without progress for 300s"
       assert error_text =~ "timed out"
       assert Session.get_queued_messages(session) == {[], ["Queued after stall"]}
       refute_received {:fixture_route_request, ^model_id, _}
 
       assert :ok = Session.retry_send_error(session, offer, msg_id)
-      assert_receive {^clock, :stream_clock_ready, _turn3}
       retry_request = assert_request(model_id)
       assert retry_request.messages == second_request.messages
 
-      assert_receive {^clock, :stream_clock_ready, _turn4}
       queued_request = assert_request(model_id)
       assert List.last(queued_request.messages).content == [{:text, "Queued after stall"}]
 
@@ -566,9 +591,8 @@ defmodule MingaAgent.InferenceRouteSessionTest do
       assert Minga.Extension.CodeLease.active_leases(source: @source) == []
     end
 
-    test "stall after tool work and partial output keeps tool history and partial reply and Continue sends queued follow-up once",
+    test "contributed route stall after tool work and partial output keeps tool history and partial reply and Continue sends queued follow-up once",
          ctx do
-      clock = :atomics.new(1, [])
       model_id = ctx.model_id
       tool_calls = :counters.new(1, [:atomics])
 
@@ -590,7 +614,11 @@ defmodule MingaAgent.InferenceRouteSessionTest do
              {:tool_call, %ToolCall{id: "tc_1", name: "fixture_echo", arguments: %{}}},
              {:finish, :tool_calls}
            ]},
-          {:block_after, [{:text, "Partial after tool."}]},
+          {:events,
+           [
+             {:text, "Partial after tool."},
+             {:finish, {:error, {:stream_idle_timeout, 300_000}}}
+           ]},
           text("Continued after tool."),
           text("Follow-up done.")
         ])
@@ -603,34 +631,16 @@ defmodule MingaAgent.InferenceRouteSessionTest do
             tools: [echo],
             mcp_enabled?: false,
             model_resolver_opts: [inference_routes: ctx.registry, models: [], providers: []],
-            credential_opts: [credentials_reader: fn _path -> {:ok, %{}} end, env: %{}],
-            max_retries: 0,
-            stream_idle_timeout_ms: 1_000,
-            stream_idle_clock: {self(), clock}
+            credential_opts: [credentials_reader: fn _path -> {:ok, %{}} end, env: %{}]
           ]
         )
 
       assert :ok = Session.send_prompt(session, "Run tool then answer")
-      assert_receive {^clock, :stream_clock_ready, _round0}
       assert_request(model_id)
-
-      assert_receive {^clock, :stream_clock_ready, round1}
       assert_request(model_id)
       assert_receive {:agent_event, ^session, {:text_delta, "Partial after tool."}}
-      assert_receive {:fixture_route_blocked, ^model_id}
 
       assert {:queued, :follow_up} = Session.queue_follow_up(session, "Then follow up")
-
-      drain_ref = make_ref()
-      assert :ok = Minga.Extension.CodeLease.notify_when_drained(@source, self(), drain_ref)
-
-      :atomics.put(clock, 1, 1_000)
-      ack = make_ref()
-      send(round1, {:advance_stream_clock, self(), 1_000, ack})
-      assert_receive {^ack, :stream_clock_advanced, :expired}
-
-      assert_receive {:fixture_route_cancelled, ^model_id}
-      assert_receive {Minga.Extension.CodeLease, :drained, @source, ^drain_ref}
 
       assert_receive {:agent_event, ^session,
                       {:send_error_recovery_changed,
@@ -646,21 +656,19 @@ defmodule MingaAgent.InferenceRouteSessionTest do
 
       assert error_text =~ "Fixture (subscription)"
       assert error_text =~ ctx.route_id
-      assert error_text =~ "stalled without progress for 1s"
+      assert error_text =~ "stalled without progress for 300s"
       assert error_text =~ "completed tool work"
       assert error_text =~ "partial response"
       assert error_text =~ "Select Continue"
       assert Session.get_queued_messages(session) == {[], ["Then follow up"]}
 
       assert :ok = Session.retry_send_error(session, offer, msg_id)
-      assert_receive {^clock, :stream_clock_ready, _cont}
       continue_request = assert_request(model_id)
       assert Enum.any?(continue_request.messages, &(&1.role == :tool))
 
       assert List.last(continue_request.messages).content |> hd() |> elem(1) =~
                "Partial after tool."
 
-      assert_receive {^clock, :stream_clock_ready, _queued}
       queued_request = assert_request(model_id)
       assert List.last(queued_request.messages).content == [{:text, "Then follow up"}]
 
@@ -673,102 +681,6 @@ defmodule MingaAgent.InferenceRouteSessionTest do
                "Continued after tool.",
                "Follow-up done."
              ]
-    end
-
-    test "long-running tool and slow-but-live model events are not falsely flagged as stalled",
-         ctx do
-      test_pid = self()
-      clock = :atomics.new(1, [])
-      model_id = ctx.model_id
-      gate = make_ref()
-
-      slow_tool =
-        ReqLLM.Tool.new!(
-          name: "slow_tool",
-          description: "Runs longer than the model idle window",
-          parameter_schema: %{"type" => "object", "properties" => %{}},
-          callback: fn _args ->
-            send(test_pid, {:slow_tool_running, self(), gate})
-
-            receive do
-              {^gate, :finish} -> {:ok, "slow-tool-done"}
-            end
-          end
-        )
-
-      gated_events =
-        Stream.resource(
-          fn -> 0 end,
-          fn step ->
-            send(test_pid, {:live_route_step, step, self()})
-
-            receive do
-              {:emit_live_step, ^step, event} -> {[event], step + 1}
-              {:finish_live_step, ^step} -> {:halt, :done}
-            end
-          end,
-          fn _state -> :ok end
-        )
-
-      {:ok, _script} =
-        FixtureInferenceRoute.script(model_id, [
-          {:events,
-           [
-             {:tool_call, %ToolCall{id: "tc_slow", name: "slow_tool", arguments: %{}}},
-             {:finish, :tool_calls}
-           ]},
-          {:events, gated_events}
-        ])
-
-      session =
-        start_route_session(ctx,
-          provider_opts: [
-            model: "#{ctx.route_id}:#{ctx.model_id}",
-            project_root: ctx.dir,
-            tools: [slow_tool],
-            mcp_enabled?: false,
-            model_resolver_opts: [inference_routes: ctx.registry, models: [], providers: []],
-            credential_opts: [credentials_reader: fn _path -> {:ok, %{}} end, env: %{}],
-            stream_idle_timeout_ms: 1_000,
-            stream_idle_clock: {self(), clock}
-          ]
-        )
-
-      assert :ok = Session.send_prompt(session, "Run slow tool then stream slowly")
-      assert_receive {^clock, :stream_clock_ready, _round0}
-      assert_request(model_id)
-
-      # Advance the clock 5x past stream_idle_timeout_ms while the tool is running.
-      assert_receive {:slow_tool_running, tool_worker, ^gate}
-      :atomics.put(clock, 1, 5_000)
-      send(tool_worker, {gate, :finish})
-
-      # Round 1 starts with a fresh window at now = 5_000 (deadline = 6_000).
-      assert_receive {^clock, :stream_clock_ready, round1}
-      assert_request(model_id)
-
-      assert_receive {:live_route_step, 0, pump}
-      assert advance_session_stream_clock(round1, clock, 5_800) == 200
-      send(pump, {:emit_live_step, 0, {:thinking, "working"}})
-
-      assert_receive {:live_route_step, 1, ^pump}
-      assert advance_session_stream_clock(round1, clock, 6_600) == 200
-      send(pump, {:emit_live_step, 1, {:usage, %Usage{input_tokens: 10, output_tokens: 3}}})
-
-      assert_receive {:live_route_step, 2, ^pump}
-      assert advance_session_stream_clock(round1, clock, 7_400) == 200
-      send(pump, {:emit_live_step, 2, {:text, "Slow live answer."}})
-
-      assert_receive {:live_route_step, 3, ^pump}
-      send(pump, {:emit_live_step, 3, {:finish, :stop}})
-
-      assert_receive {:live_route_step, 4, ^pump}
-      send(pump, {:finish_live_step, 4})
-
-      await_turn_complete()
-
-      refute Enum.any?(Session.messages(session), &match?({:system, _, :error}, &1))
-      assert {:assistant, "Slow live answer."} in Session.messages(session)
     end
 
     test "stopping a silent route turn cancels it, releases code lease, preserves history and queued messages, and continue_stopped resumes",
@@ -858,11 +770,11 @@ defmodule MingaAgent.InferenceRouteSessionTest do
       assert_request(model_id)
       assert_receive {:fixture_mailbox_waiting, ^model_id, ^route_owner}
 
-      assert advance_session_stream_clock(turn, clock, 800) == 200
+      assert advance_session_stream_clock(turn, clock, 800) == :infinity
       send(route_owner, {:fixture_mailbox_event, route_owner, {:text, "Healthy mailbox reply."}})
       assert_receive {:fixture_mailbox_waiting, ^model_id, ^route_owner}
 
-      assert advance_session_stream_clock(turn, clock, 1_600) == 200
+      assert advance_session_stream_clock(turn, clock, 1_600) == :infinity
       send(route_owner, {:fixture_mailbox_event, route_owner, {:finish, :stop}})
       assert_receive {:fixture_mailbox_waiting, ^model_id, ^route_owner}
       send(route_owner, {:fixture_mailbox_done, route_owner})

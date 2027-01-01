@@ -2019,7 +2019,8 @@ defmodule MingaAgent.Providers.Native do
         {:error, reason}
 
       {^worker_tag, :stream_started, cancel_fn} ->
-        deadline = native_stream_deadline(lctx.stream_idle_timeout_ms, lctx.stream_idle_clock)
+        deadline =
+          native_stream_deadline(effective_stream_idle_timeout(lctx), lctx.stream_idle_clock)
 
         if is_tuple(lctx.stream_idle_clock) do
           {owner, clock_ref} = lctx.stream_idle_clock
@@ -2079,8 +2080,9 @@ defmodule MingaAgent.Providers.Native do
     timeout = native_stream_receive_timeout(deadline, clock)
 
     receive do
-      {^worker_tag, :progress} ->
-        next_deadline = native_stream_deadline(lctx.stream_idle_timeout_ms, clock)
+      {^worker_tag, :progress, progress_at} ->
+        next_deadline =
+          native_stream_deadline_at(effective_stream_idle_timeout(lctx), progress_at)
 
         await_stream_worker_progress(
           lctx,
@@ -2093,8 +2095,10 @@ defmodule MingaAgent.Providers.Native do
           already_published?
         )
 
-      {^worker_tag, :text, text} ->
-        next_deadline = native_stream_deadline(lctx.stream_idle_timeout_ms, clock)
+      {^worker_tag, :text, text, progress_at} ->
+        next_deadline =
+          native_stream_deadline_at(effective_stream_idle_timeout(lctx), progress_at)
+
         published? = already_published? or (is_binary(text) and text != "")
 
         next_chunks =
@@ -2194,8 +2198,15 @@ defmodule MingaAgent.Providers.Native do
 
     {:error,
      {:no_retry_stream_error, partial_text, published?,
-      {:stream_idle_timeout, lctx.stream_idle_timeout_ms}}}
+      {:stream_idle_timeout, effective_stream_idle_timeout(lctx)}}}
   end
+
+  # Contributed routes (such as Claude Bridge) buffer tool-argument fragments locally and own their own progress timers.
+  @spec effective_stream_idle_timeout(loop_ctx()) :: ReqLLMAdapter.stream_idle_timeout()
+  defp effective_stream_idle_timeout(%{selection: %{route: %{request_provider: :contributed}}}),
+    do: :infinity
+
+  defp effective_stream_idle_timeout(%{stream_idle_timeout_ms: timeout_ms}), do: timeout_ms
 
   @spec safe_cancel_stream((-> term())) :: :ok
   defp safe_cancel_stream(cancel_fn) when is_function(cancel_fn, 0) do
@@ -2216,6 +2227,13 @@ defmodule MingaAgent.Providers.Native do
 
   defp native_stream_deadline(timeout_ms, clock) when is_integer(timeout_ms),
     do: native_stream_clock_now(clock) + timeout_ms
+
+  @spec native_stream_deadline_at(ReqLLMAdapter.stream_idle_timeout(), integer()) ::
+          integer() | :infinity
+  defp native_stream_deadline_at(:infinity, _now), do: :infinity
+
+  defp native_stream_deadline_at(timeout_ms, now) when is_integer(timeout_ms),
+    do: now + timeout_ms
 
   @spec native_stream_clock_now(ReqLLMAdapter.stream_idle_clock()) :: integer()
   defp native_stream_clock_now(nil), do: System.monotonic_time(:millisecond)
@@ -2509,25 +2527,27 @@ defmodule MingaAgent.Providers.Native do
   defp consume_stream(lctx, context, stream_response, turn_pid, worker_tag) do
     published_text? = :atomics.new(1, [])
 
-    callbacks = [
-      on_chunk: fn _chunk ->
-        send(turn_pid, {worker_tag, :progress})
-      end,
-      on_text: fn text ->
-        send(turn_pid, {worker_tag, :text, text})
+    callbacks =
+      [
+        on_text: fn text ->
+          send(
+            turn_pid,
+            {worker_tag, :text, text, native_stream_clock_now(lctx.stream_idle_clock)}
+          )
 
-        if is_binary(text) and text != "" do
-          :atomics.put(published_text?, 1, 1)
-        end
+          if is_binary(text) and text != "" do
+            :atomics.put(published_text?, 1, 1)
+          end
 
-        emit(lctx, %Event.TextDelta{delta: text})
-      end,
-      on_thinking: fn text ->
-        emit(lctx, %Event.ThinkingDelta{delta: text})
-      end,
-      idle_timeout_ms: :infinity,
-      idle_clock: nil
-    ]
+          emit(lctx, %Event.TextDelta{delta: text})
+        end,
+        on_thinking: fn text ->
+          emit(lctx, %Event.ThinkingDelta{delta: text})
+        end,
+        idle_timeout_ms: :infinity,
+        idle_clock: nil
+      ]
+      |> maybe_put_progress_callback(lctx, turn_pid, worker_tag)
 
     case ReqLLMAdapter.process_stream(stream_response, callbacks) do
       {:ok, %ReqLLMAdapter.TurnResult{} = turn_result} ->
@@ -2544,10 +2564,26 @@ defmodule MingaAgent.Providers.Native do
     end
   end
 
+  @spec maybe_put_progress_callback(keyword(), loop_ctx(), pid(), reference()) :: keyword()
+  defp maybe_put_progress_callback(callbacks, lctx, turn_pid, worker_tag) do
+    case effective_stream_idle_timeout(lctx) do
+      :infinity ->
+        callbacks
+
+      _timeout_ms ->
+        Keyword.put(callbacks, :on_chunk, fn _chunk ->
+          send(turn_pid, {worker_tag, :progress, native_stream_clock_now(lctx.stream_idle_clock)})
+        end)
+    end
+  end
+
   @spec retryable_stream_failure?(term()) :: boolean()
   defp retryable_stream_failure?({:incomplete_response, _finish_reason}), do: false
   defp retryable_stream_failure?({:stream_idle_timeout, _timeout_ms}), do: false
   defp retryable_stream_failure?(:stream_idle_timeout), do: false
+
+  defp retryable_stream_failure?(%ReqLLM.Error.API.Stream{cause: {:stream_idle_timeout, _}}),
+    do: false
 
   defp retryable_stream_failure?(%ReqLLM.Error.API.Stream{
          cause: {:request_admission_refused, _reason}
@@ -5056,6 +5092,15 @@ defmodule MingaAgent.Providers.Native do
   defp error_event(message, {kind, _reason}, _selection)
        when kind in [:request_admission_refused, :request_admission_failed] do
     %Event.Error{kind: :request_admission_refused, message: message}
+  end
+
+  defp error_event(
+         message,
+         {:stream_idle_timeout, _timeout_ms} = reason,
+         %ModelSelection{} = selection
+       ) do
+    provider = Atom.to_string(selection.route.request_provider)
+    classified_error_event(message, reason, provider)
   end
 
   defp error_event(_message, {:apple_unavailable, reason}, %ModelSelection{

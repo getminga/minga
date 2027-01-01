@@ -497,6 +497,297 @@ defmodule MingaAgent.Providers.NativeStreamTimeoutRecoveryTest do
 
       assert msg =~ "stalled"
     end
+
+    test "an Apple Intelligence idle stream timeout reports :timeout with stalled duration and Retry recovery instead of generic provider error",
+         %{tmp_dir: dir} do
+      test_pid = self()
+      calls = :counters.new(1, [:atomics])
+      clock = :atomics.new(1, [])
+
+      apple_counter = fn _texts, candidates, _tools, _reserve ->
+        {:ok, %{counts: Enum.map(candidates, fn _ -> 200 end), context: 4_096}}
+      end
+
+      client = fn _model, _messages, _opts ->
+        attempt = :counters.get(calls, 1)
+        :counters.add(calls, 1, 1)
+
+        if attempt == 0 do
+          stream =
+            Stream.resource(
+              fn -> :block end,
+              fn :block ->
+                send(test_pid, {:apple_stream_blocked, self()})
+
+                receive do
+                  :never -> {:halt, :block}
+                end
+              end,
+              fn _ -> :ok end
+            )
+
+          NativeProviderFixture.build_stream_response(stream)
+        else
+          NativeProviderFixture.build_stream_response([StreamChunk.text("Apple recovered.")])
+        end
+      end
+
+      credential_opts = [credentials_reader: fn _path -> {:ok, %{}} end, env: %{}]
+
+      resolver_opts =
+        ModelSelectionFixture.resolver_opts()
+        |> Keyword.delete(:credential_snapshot)
+        |> Keyword.put(:apple_availability_fn, fn -> {:ok, 4_096} end)
+
+      session =
+        start_test_session(
+          provider: Native,
+          model_name: "apple:system",
+          credentials_snapshot_fn: fn -> MingaAgent.Credentials.snapshot(credential_opts) end,
+          provider_opts: [
+            model: "apple:system",
+            model_resolver_opts: resolver_opts,
+            credential_opts: credential_opts,
+            apple_counter: apple_counter,
+            project_root: dir,
+            tools: [],
+            mcp_enabled?: false,
+            llm_client: client,
+            stream_idle_timeout_ms: 1_000,
+            stream_idle_clock: {test_pid, clock}
+          ]
+        )
+
+      assert :ok = Session.subscribe(session)
+      assert :ok = Session.send_prompt(session, "Hello Apple")
+      assert_receive {^clock, :stream_clock_ready, turn}
+      assert_receive {:apple_stream_blocked, _worker}
+
+      assert advance_native_clock(turn, clock, 1_000) == :expired
+
+      assert_receive {:agent_event, ^session,
+                      {:send_error_recovery_changed,
+                       %SendErrorRecovery{
+                         kind: :retry,
+                         action_label: "Retry",
+                         offer: offer,
+                         message_id: msg_id
+                       }}}
+
+      assert :counters.get(calls, 1) == 1
+      assert {:system, error_text, :error} = message_for_id(session, msg_id)
+      assert error_text =~ "stalled without progress for 1s"
+      assert error_text =~ "apple/system"
+      refute error_text =~ "Apple Intelligence could not complete this request"
+
+      assert :ok = Session.retry_send_error(session, offer, msg_id)
+      assert_receive {^clock, :stream_clock_ready, _retry_turn}
+      assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+      assert {:assistant, "Apple recovered."} in Session.messages(session)
+    end
+
+    test "long-running tool and slow-but-live model stream events are not falsely flagged as stalled",
+         %{tmp_dir: dir} do
+      test_pid = self()
+      calls = :counters.new(1, [:atomics])
+      clock = :atomics.new(1, [])
+      gate = make_ref()
+
+      slow_tool =
+        ReqLLM.Tool.new!(
+          name: "slow_tool",
+          description: "Runs longer than the model idle window",
+          parameter_schema: [],
+          callback: fn _args ->
+            send(test_pid, {:slow_tool_running, self(), gate})
+
+            receive do
+              {^gate, :finish} -> {:ok, "slow-tool-done"}
+            end
+          end
+        )
+
+      gated_stream =
+        Stream.resource(
+          fn -> 0 end,
+          fn step ->
+            send(test_pid, {:live_http_step, step, self()})
+
+            receive do
+              {:emit_http_step, ^step, chunk} -> {[chunk], step + 1}
+              {:finish_http_step, ^step} -> {:halt, :done}
+            end
+          end,
+          fn _ -> :ok end
+        )
+
+      client = fn _model, _messages, _opts ->
+        round = :counters.get(calls, 1)
+        :counters.add(calls, 1, 1)
+
+        if round == 0 do
+          NativeProviderFixture.build_stream_response([
+            tool_call_chunk("tc_slow", "slow_tool", %{})
+          ])
+        else
+          NativeProviderFixture.build_stream_response(gated_stream)
+        end
+      end
+
+      {:ok, pid} =
+        start_provider(
+          tmp_dir: dir,
+          retain_artifacts?: true,
+          tools: [slow_tool],
+          llm_client: client,
+          stream_idle_timeout_ms: 1_000,
+          stream_idle_clock: {test_pid, clock}
+        )
+
+      assert :ok = send_prompt(pid, "Run slow tool then stream slowly")
+      assert_receive {^clock, :stream_clock_ready, _round0}
+
+      # Advance clock 5x past stream_idle_timeout_ms while the tool is running.
+      assert_receive {:slow_tool_running, tool_worker, ^gate}
+      :atomics.put(clock, 1, 5_000)
+      send(tool_worker, {gate, :finish})
+
+      # Round 1 starts with a fresh deadline at now = 5_000 (deadline = 6_000).
+      assert_receive {^clock, :stream_clock_ready, round1}
+
+      assert_receive {:live_http_step, 0, worker}
+      assert advance_native_clock(round1, clock, 5_800) == 200
+      send(worker, {:emit_http_step, 0, StreamChunk.thinking("working")})
+
+      assert_receive {:live_http_step, 1, ^worker}
+      assert advance_native_clock(round1, clock, 6_600) == 200
+      send(worker, {:emit_http_step, 1, StreamChunk.meta(%{stream_only?: true})})
+
+      assert_receive {:live_http_step, 2, ^worker}
+      assert advance_native_clock(round1, clock, 7_400) == 200
+      send(worker, {:emit_http_step, 2, StreamChunk.text("Slow live answer.")})
+
+      assert_receive {:live_http_step, 3, ^worker}
+      send(worker, {:finish_http_step, 3})
+
+      events = collect_run_events()
+      refute Enum.any?(events, &match?(%Event.Error{}, &1))
+      assert Enum.any?(events, &match?(%Event.TextDelta{delta: "Slow live answer."}, &1))
+    end
+
+    test "Session reports stalled HTTP model turn with route name and duration, preserves queued follow-up, and recovers via Retry",
+         %{tmp_dir: dir} do
+      test_pid = self()
+      calls = :counters.new(1, [:atomics])
+      clock = :atomics.new(1, [])
+
+      client = fn _model, _messages, _opts ->
+        attempt = :counters.get(calls, 1)
+        :counters.add(calls, 1, 1)
+
+        case attempt do
+          0 ->
+            NativeProviderFixture.build_stream_response([StreamChunk.text("First reply.")])
+
+          1 ->
+            stream =
+              Stream.resource(
+                fn -> :block end,
+                fn :block ->
+                  send(test_pid, {:http_stream_blocked, self()})
+
+                  receive do
+                    :never -> {:halt, :block}
+                  end
+                end,
+                fn _ -> :ok end
+              )
+
+            NativeProviderFixture.build_stream_response(stream)
+
+          2 ->
+            NativeProviderFixture.build_stream_response([StreamChunk.text("Recovered reply.")])
+
+          3 ->
+            NativeProviderFixture.build_stream_response([StreamChunk.text("Queued reply.")])
+        end
+      end
+
+      credential_opts = [
+        credentials_reader: fn _path -> {:ok, %{}} end,
+        env: %{"OPENAI_API_KEY" => "sk-test"}
+      ]
+
+      resolver_opts =
+        ModelSelectionFixture.resolver_opts(model_id: "gpt-6.1-sol")
+        |> Keyword.delete(:credential_snapshot)
+
+      session =
+        start_test_session(
+          provider: Native,
+          model_name: "openai:gpt-6.1-sol",
+          credentials_snapshot_fn: fn -> MingaAgent.Credentials.snapshot(credential_opts) end,
+          provider_opts: [
+            model: "openai:gpt-6.1-sol",
+            model_resolver_opts: resolver_opts,
+            credential_opts: credential_opts,
+            project_root: dir,
+            tools: [],
+            mcp_enabled?: false,
+            llm_client: client,
+            stream_idle_timeout_ms: 1_000,
+            stream_idle_clock: {test_pid, clock}
+          ]
+        )
+
+      assert :ok = Session.subscribe(session)
+
+      assert :ok = Session.send_prompt(session, "First turn")
+      assert_receive {^clock, :stream_clock_ready, _turn1}
+      assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+
+      assert :ok = Session.send_prompt(session, "Second turn that stalls")
+      assert_receive {^clock, :stream_clock_ready, turn2}
+      assert_receive {:http_stream_blocked, _worker}
+
+      assert {:queued, :follow_up} = Session.queue_follow_up(session, "Queued after stall")
+      assert advance_native_clock(turn2, clock, 1_000) == :expired
+
+      assert_receive {:agent_event, ^session,
+                      {:send_error_recovery_changed,
+                       %SendErrorRecovery{
+                         kind: :retry,
+                         action_label: "Retry",
+                         offer: offer,
+                         message_id: msg_id
+                       }}}
+
+      assert {:system, error_text, :error} = message_for_id(session, msg_id)
+      assert error_text =~ "openai"
+      assert error_text =~ "openai/gpt-6.1-sol"
+      assert error_text =~ "stalled without progress for 1s"
+      assert error_text =~ "timed out"
+      assert Session.get_queued_messages(session) == {[], ["Queued after stall"]}
+
+      assert :ok = Session.retry_send_error(session, offer, msg_id)
+      assert_receive {^clock, :stream_clock_ready, _turn3}
+      assert_receive {^clock, :stream_clock_ready, _turn4}
+      assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+
+      assert for({:assistant, body} <- Session.messages(session), do: body) == [
+               "First reply.",
+               "Recovered reply.",
+               "Queued reply."
+             ]
+    end
+
+    defp advance_native_clock(turn, clock, now) do
+      :atomics.put(clock, 1, now)
+      ack = make_ref()
+      send(turn, {:advance_stream_clock, self(), now, ack})
+      assert_receive {^ack, :stream_clock_advanced, next}
+      next
+    end
   end
 
   describe "Session timeout recovery offers" do
