@@ -14,9 +14,11 @@ use std::time::{Duration, Instant};
 use gtk::prelude::*;
 use gtk::{gdk, glib, graphene};
 use gtk4 as gtk;
-use minga_gtk::editor::EditorTheme;
+use minga_gtk::editor::{EditorTheme, PointerEvent};
 use minga_gtk::shell::chrome::Chrome;
 use minga_gtk::shell::intents::IntentSink;
+use minga_gtk::shell::pointer::{PaneOrigin, PointerIntent, ScrollRemainder, translate};
+use minga_gtk::shell::source::ModelSource;
 use minga_gtk::style::{Stylesheet, bundled_themes};
 use minga_gtk::surface::editor::EditorSurface;
 use minga_gtk::surface::task_review::{CHROME_FIRST, NO_SELECTION, TaskReviewSurface};
@@ -1701,6 +1703,19 @@ fn child() {
         seq + 1,
     );
 
+    verify_editor_wheel_scroll(
+        &window,
+        &editor,
+        &sent,
+        &frappe.roles,
+        Rect {
+            row: 0,
+            col: 0,
+            width: grid.cols,
+            height: grid.rows,
+        },
+    );
+
     verify_task_review_skips_unchanged_rebuilds(
         &window,
         &editor,
@@ -1717,6 +1732,129 @@ fn child() {
     );
 
     window.destroy();
+}
+
+fn scroll_controller(widget: &impl IsA<gtk::Widget>) -> gtk::EventControllerScroll {
+    let controllers = widget.observe_controllers();
+    (0..controllers.n_items())
+        .filter_map(|idx| {
+            controllers
+                .item(idx)
+                .and_then(|obj| obj.downcast::<gtk::EventControllerScroll>().ok())
+        })
+        .next()
+        .expect("pane has a scroll controller")
+}
+
+fn verify_editor_wheel_scroll(
+    window: &gtk::Window,
+    editor: &Rc<EditorSurface>,
+    sent: &RefCell<Vec<Outbound>>,
+    roles: &minga_gtk::style::RoleColors,
+    rect: Rect,
+) {
+    let texts: Vec<_> = (0..100).map(|row| format!("Scroll row {row}")).collect();
+    let scroll_frame = |top, ack| {
+        resident_window_command_with_scroll(
+            1,
+            rect.clone(),
+            &texts,
+            None,
+            Some(GuiWindowContentScrollPresentation {
+                window_id: 1,
+                anchor_top: top,
+                visible_start_line: top,
+                visible_end_line: top + u32::from(rect.height),
+                overscan_end_line: texts.len() as u32,
+                content_epoch: 1,
+                layout_generation: 1,
+                scroll_ack: ack,
+                ..Default::default()
+            }),
+        )
+    };
+
+    let mut model = Model::new();
+    let mut chrome = Chrome::default();
+    let present = |model: &Model, chrome: &Chrome| {
+        editor.present(Presented {
+            committed: model.committed(),
+            chrome,
+        });
+        settle(window);
+    };
+    apply_frame(
+        &mut model,
+        &mut chrome,
+        1,
+        0,
+        vec![
+            theme_cmd_for(roles),
+            scroll_frame(10, 0),
+            Command::GuiFocusOwner(GuiFocusOwner {
+                window_id: 1,
+                generation: 1,
+                ..Default::default()
+            }),
+        ],
+    );
+    present(&model, &chrome);
+    let view = editor.active_view().expect("editor pane is visible");
+    let controller = scroll_controller(&view);
+    let first_line = || view.accessible_text().0.lines().next().unwrap().to_owned();
+    assert_eq!(first_line(), "Scroll row 10");
+
+    let source = ModelSource::new(model.committed().window(1).unwrap(), chrome.window(1));
+    let metrics = view.cell_metrics().expect("editor pane has cell metrics");
+    for rows in [-1, 1] {
+        let trackpad = PointerEvent::Scroll {
+            dx: 0.0,
+            dy: f64::from(rows) * metrics.pitch * 0.75,
+            unit: gdk::ScrollUnit::Surface,
+            pitch: metrics.pitch,
+            cell_w: metrics.cell_w,
+        };
+        let mut remainder = ScrollRemainder::default();
+        let mut translate = || translate(&trackpad, &source, PaneOrigin::default(), &mut remainder);
+        assert!(translate().is_empty(), "the first event is less than a row");
+        assert_eq!(
+            translate(),
+            vec![PointerIntent::Scroll { window_id: 1, rows }]
+        );
+    }
+
+    for (frame, dy, direction, delta, top, expected) in [
+        (2, -1.0, ScrollDirection::Up, -3, 7, "Scroll row 7"),
+        (3, 1.0, ScrollDirection::Down, 3, 10, "Scroll row 10"),
+    ] {
+        sent.borrow_mut().clear();
+        assert!(controller.emit_by_name::<bool>("scroll", &[&0.0_f64, &dy]));
+        settle(window);
+        assert_eq!(first_line(), expected, "before BEAM ack");
+        let ack = sent
+            .borrow()
+            .iter()
+            .find_map(|event| match event {
+                Outbound::ScrollBatch(batch) => {
+                    assert_eq!(batch.window_id, 1);
+                    assert_eq!(batch.direction, direction);
+                    assert_eq!(batch.delta_rows, delta);
+                    assert_eq!(batch.anchor_line, top);
+                    Some(batch.seq)
+                }
+                _ => None,
+            })
+            .expect("the wheel emits a scroll batch");
+        apply_frame(
+            &mut model,
+            &mut chrome,
+            frame,
+            frame - 1,
+            vec![scroll_frame(top, ack)],
+        );
+        present(&model, &chrome);
+        assert_eq!(first_line(), expected, "after BEAM ack");
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1827,17 +1965,7 @@ fn verify_task_review_wheel_scroll(
         "initial review body at anchor_top=0 must display line 0"
     );
 
-    let scroll_ctrl = {
-        let controllers = review_surface.body_widget().observe_controllers();
-        (0..controllers.n_items())
-            .filter_map(|idx| {
-                controllers
-                    .item(idx)
-                    .and_then(|obj| obj.downcast::<gtk::EventControllerScroll>().ok())
-            })
-            .next()
-            .expect("EventControllerScroll must be attached to TaskReview body_box")
-    };
+    let scroll_ctrl = scroll_controller(review_surface.body_widget());
 
     sent.borrow_mut().clear();
     // Sub-row scroll accumulates locally without emitting, then crossing a whole row emits with the pane's fences.
@@ -1959,25 +2087,25 @@ fn verify_task_review_wheel_scroll(
             theme_cmd_for(roles),
             resident_window_command_with_scroll(
                 7,
-                review_rect,
+                review_rect.clone(),
                 &settled_texts,
                 None,
-                Some(jumped_presentation),
+                Some(jumped_presentation.clone()),
             ),
-            Command::GuiTaskReview(settled_review),
+            Command::GuiTaskReview(settled_review.clone()),
         ],
     );
     seq += 1;
     present_both(&model, &chrome);
 
     sent.borrow_mut().clear();
-    // If stale 0.6 remainder persisted, +0.2 (0.6 row) would cross 1.0 and emit; clearing keeps it sub-row.
-    assert!(scroll_ctrl.emit_by_name::<bool>("scroll", &[&0.0_f64, &0.2_f64]));
+    // Fractional upward input must emit -3 rows in total. A stale +0.6 row from before the jump would make it -2.
+    assert!(scroll_ctrl.emit_by_name::<bool>("scroll", &[&0.0_f64, &-0.2_f64]));
     assert!(
         sent.borrow().is_empty(),
-        "authoritative jump must reset stale sub-row scroll remainder"
+        "the first event is less than a row"
     );
-    assert!(scroll_ctrl.emit_by_name::<bool>("scroll", &[&0.0_f64, &0.8_f64]));
+    assert!(scroll_ctrl.emit_by_name::<bool>("scroll", &[&0.0_f64, &-0.8_f64]));
     let jumped_batches: Vec<ScrollBatch> = sent
         .borrow()
         .iter()
@@ -1988,11 +2116,44 @@ fn verify_task_review_wheel_scroll(
         .collect();
     assert_eq!(jumped_batches.len(), 1);
     assert_eq!(jumped_batches[0].seq, first_batch.seq + 41);
-    assert_eq!(jumped_batches[0].delta_rows, 3);
+    assert_eq!(jumped_batches[0].delta_rows, -3);
+    assert_eq!(jumped_batches[0].direction, ScrollDirection::Up);
     assert_eq!(jumped_batches[0].buffer_sequence, 15);
     assert_eq!(jumped_batches[0].authoritative_scroll_seq, 5);
     assert_eq!(jumped_batches[0].fold_generation, 4);
     assert_eq!(jumped_batches[0].content_epoch, 23);
+
+    apply_frame(
+        &mut model,
+        &mut chrome,
+        seq,
+        seq - 1,
+        vec![
+            resident_window_command_with_scroll(
+                7,
+                review_rect,
+                &settled_texts,
+                None,
+                Some(GuiWindowContentScrollPresentation {
+                    flags: 0,
+                    anchor_top: 0,
+                    visible_start_line: 0,
+                    scroll_ack: jumped_batches[0].seq,
+                    ..jumped_presentation
+                }),
+            ),
+            Command::GuiTaskReview(settled_review),
+        ],
+    );
+    seq += 1;
+    present_both(&model, &chrome);
+    settle(window);
+    assert!(
+        find_descendant(&body_root, |l: &gtk::Label| l.text().as_str()
+            == "Kept · 3 changes")
+        .is_some(),
+        "committing the up-scroll returns the Review viewport to its first row"
+    );
 
     // Closing the review pane makes the wheel handler propagate without emitting a ScrollBatch.
     apply_frame(
