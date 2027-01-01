@@ -3,6 +3,7 @@ defmodule Minga.Extension.UpdateCheckTest do
 
   alias Minga.Config.Options
   alias Minga.Extension.Entry
+  alias Minga.Extension.Manifest
   alias Minga.Extension.UpdateCheck, as: ExtUpdateCheck
 
   @moduletag :tmp_dir
@@ -26,7 +27,8 @@ defmodule Minga.Extension.UpdateCheckTest do
   end
 
   defp hex_entry(name, version \\ nil) do
-    {name, Entry.from_hex(Atom.to_string(name), name, version: version)}
+    entry = Entry.from_hex(Atom.to_string(name), name, version: version)
+    {name, %{entry | manifest: %Manifest{name: name, source: :hex, version: "0.3.0"}}}
   end
 
   defp git_entry(name, opts \\ []) do
@@ -54,7 +56,7 @@ defmodule Minga.Extension.UpdateCheckTest do
       git_entry(:pinned_ext, ref: "v1.0.0")
     ]
 
-    hex_checker = fn "minga_snippets", _installed, _constraint, _opts ->
+    hex_checker = fn "minga_snippets", "0.3.0", _constraint, _opts ->
       {:ok, %{installed_version: "0.3.0", latest_version: "0.3.1"}}
     end
 
@@ -104,7 +106,7 @@ defmodule Minga.Extension.UpdateCheckTest do
              )
 
     # After 24h TTL with newer Hex release: announces only the new release
-    newer_hex_checker = fn "minga_snippets", _installed, _constraint, _opts ->
+    newer_hex_checker = fn "minga_snippets", "0.3.0", _constraint, _opts ->
       {:ok, %{installed_version: "0.3.0", latest_version: "0.3.2"}}
     end
 

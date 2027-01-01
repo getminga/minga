@@ -32,6 +32,7 @@ defmodule Minga.Extension.HexIsolatedInstall do
   @default_timeout 600_000
   @admitted_file ".minga-admitted.json"
   @max_report_bytes 256 * 1024
+  @max_app_file_bytes 1024 * 1024
   @max_message_chars 8_000
   @max_symlink_depth 40
   @output_tail_lines 30
@@ -122,7 +123,9 @@ defmodule Minga.Extension.HexIsolatedInstall do
          ebin = Path.join(dir, "ebin"),
          record = Path.join(Enum.reverse([@admitted_file | project])),
          {:ok, %{ebins: ebins, sdk_requirements: requirements}} <- read_admitted(record),
-         {:ok, requirement} <- selected_sdk_requirement(requirements, ebins, name, ebin) do
+         %{"ebin" => ^ebin, "version" => version, "requirement" => requirement} <-
+           Map.get(requirements, name),
+         ^version when is_binary(version) <- recorded_app_version(ebins, ebin, name) do
       check_installed_requirement(app, requirement)
     else
       _missing_or_mismatched ->
@@ -131,19 +134,9 @@ defmodule Minga.Extension.HexIsolatedInstall do
     end
   end
 
-  @spec selected_sdk_requirement(map(), [String.t()], String.t(), String.t()) ::
-          {:ok, term()} | :error
-  defp selected_sdk_requirement(requirements, ebins, name, ebin) do
-    case Map.fetch(requirements, name) do
-      {:ok, %{"ebin" => ^ebin, "version" => version, "requirement" => requirement}}
-      when is_binary(version) ->
-        if ebin in ebins and app_version(ebin, name) == version,
-          do: {:ok, requirement},
-          else: :error
-
-      _missing_or_mismatched ->
-        :error
-    end
+  @spec recorded_app_version([String.t()], String.t(), String.t()) :: String.t() | nil
+  defp recorded_app_version(ebins, ebin, name) do
+    if ebin in ebins, do: app_version(ebin, name)
   end
 
   @spec check_installed_requirement(atom(), term()) ::
@@ -169,6 +162,50 @@ defmodule Minga.Extension.HexIsolatedInstall do
       covers?(ebins, apps)
     else
       _other -> false
+    end
+  end
+
+  @doc "Reads verified application versions from the completed generation selected for these deps without loading any code."
+  @spec cached_versions([dep()], [atom()], [option()]) :: %{optional(atom()) => String.t()}
+  def cached_versions(deps, apps, opts) do
+    with {:ok, install_dir} <- existing_install_dir(opts),
+         {:ok, %{ebins: ebins, sdk_requirements: requirements}, generation} <-
+           read_selected_build(install_dir, deps) do
+      project = project_dir(generation, deps)
+      ebins = MapSet.new(ebins)
+
+      for app <- apps,
+          name = Atom.to_string(app),
+          %{"ebin" => ebin, "version" => version} when is_binary(ebin) and is_binary(version) <-
+            [Map.get(requirements, name)],
+          MapSet.member?(ebins, ebin),
+          generation_path?(ebin, project),
+          version == cached_app_version(ebin, name),
+          into: %{},
+          do: {app, version}
+    else
+      _missing -> %{}
+    end
+  end
+
+  @spec cached_app_version(String.t(), String.t()) :: String.t() | nil
+  defp cached_app_version(ebin, name) do
+    with {:ok, contents} <- SecureFile.read(Path.join(ebin, name <> ".app"), @max_app_file_bytes),
+         chars when is_list(chars) <-
+           :unicode.characters_to_list(contents, app_encoding(contents)),
+         {:ok, tokens, _end_location} <- :erl_scan.string(chars),
+         {:ok, term} <- :erl_parse.parse_term(tokens) do
+      application_version(term, name)
+    else
+      _unreadable -> nil
+    end
+  end
+
+  @spec app_encoding(binary()) :: :latin1 | :utf8
+  defp app_encoding(contents) do
+    case :epp.read_encoding_from_binary(contents) do
+      :none -> :epp.default_encoding()
+      encoding -> encoding
     end
   end
 
@@ -262,14 +299,23 @@ defmodule Minga.Extension.HexIsolatedInstall do
 
   @spec read_selection(String.t(), [dep()]) :: {:ok, build(), String.t()} | :error
   defp read_selection(install_dir, deps) do
+    with {:ok, %{ebins: ebins} = build, generation} <- read_selected_build(install_dir, deps),
+         :ok <- generation_paths(ebins, project_dir(generation, deps)) do
+      {:ok, build, generation}
+    else
+      _unusable -> :error
+    end
+  end
+
+  @spec read_selected_build(String.t(), [dep()]) :: {:ok, build(), String.t()} | :error
+  defp read_selected_build(install_dir, deps) do
     selector = admitted_file(install_dir, deps)
 
     with {:ok, binary} <- SecureFile.read(selector, @max_report_bytes),
          {:ok, %{"generation" => id}} when is_binary(id) <- JSON.decode(binary),
          {:ok, generation} <- selection_path(id, install_dir, selector),
          {:ok, ^generation} <- resolve_real_path(generation, @max_symlink_depth),
-         {:ok, %{ebins: ebins} = build} <- read_admitted(admitted_file(generation, deps)),
-         :ok <- generation_paths(ebins, project_dir(generation, deps)) do
+         {:ok, build} <- read_admitted(admitted_file(generation, deps)) do
       {:ok, build, generation}
     else
       _missing_or_retired -> :error
@@ -632,16 +678,32 @@ defmodule Minga.Extension.HexIsolatedInstall do
   @spec app_version(String.t(), String.t()) :: String.t() | nil
   defp app_version(ebin, app) do
     case :file.consult(String.to_charlist(Path.join(ebin, app <> ".app"))) do
-      {:ok, [{:application, name, properties}]} when is_atom(name) and is_list(properties) ->
-        if Atom.to_string(name) == app, do: properties |> Keyword.get(:vsn) |> version_string()
+      {:ok, [term]} ->
+        application_version(term, app)
 
       _other ->
         nil
     end
   end
 
+  @spec application_version(term(), String.t()) :: String.t() | nil
+  defp application_version({:application, app, properties}, name)
+       when is_atom(app) and is_list(properties) do
+    if Atom.to_string(app) == name and Keyword.keyword?(properties) do
+      properties |> Keyword.get(:vsn) |> version_string()
+    end
+  end
+
+  defp application_version(_term, _name), do: nil
+
   @spec version_string(term()) :: String.t() | nil
-  defp version_string(vsn) when is_list(vsn), do: List.to_string(vsn)
+  defp version_string(vsn) when is_list(vsn) do
+    List.to_string(vsn)
+  rescue
+    ArgumentError -> nil
+    UnicodeConversionError -> nil
+  end
+
   defp version_string(_vsn), do: nil
 
   # The host copy of a shared dependency wins. A declared extension must come from the install.

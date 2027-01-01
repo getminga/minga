@@ -97,9 +97,11 @@ defmodule Minga.Extension.Updater do
     registry = Keyword.get(opts, :registry, ExtRegistry)
     event_bus = Keyword.get(opts, :event_bus, Events.default_registry())
 
-    case ExtRegistry.get(registry, name) do
-      {:ok, entry} ->
-        %{updates: updates, errors: errors} = check_updates([{name, entry}], opts)
+    entries = ExtRegistry.all(registry)
+
+    case List.keyfind(entries, name, 0) do
+      {^name, _entry} = named_entry ->
+        %{updates: updates, errors: errors} = check_updates([named_entry], entries, opts)
 
         cond do
           updates != [] ->
@@ -132,7 +134,7 @@ defmodule Minga.Extension.Updater do
             )
         end
 
-      :error ->
+      nil ->
         Events.broadcast(
           :log_message,
           %Events.LogMessageEvent{
@@ -151,8 +153,21 @@ defmodule Minga.Extension.Updater do
   """
   @spec check_updates([{atom(), Entry.t()}], keyword()) :: check_summary()
   def check_updates(entries, opts \\ []) when is_list(entries) and is_list(opts) do
-    Enum.reduce(entries, %{updates: [], errors: []}, fn entry, acc ->
-      case check_entry(entry, opts) do
+    check_updates(entries, entries, opts)
+  end
+
+  @spec check_updates([{atom(), Entry.t()}], [{atom(), Entry.t()}], keyword()) :: check_summary()
+  defp check_updates(entries, declarations, opts) do
+    candidates =
+      Enum.map(entries, fn {_name, entry} = named -> {named, local_hex_version(entry)} end)
+
+    off_path_apps = for {_entry, {:off_path, app}} <- candidates, uniq: true, do: app
+
+    cached_versions =
+      ExtHex.cached_versions(declarations, off_path_apps, Keyword.take(opts, [:install_dir]))
+
+    Enum.reduce(candidates, %{updates: [], errors: []}, fn {entry, version}, acc ->
+      case check_entry(entry, resolve_version(version, cached_versions), opts) do
         {:update, update} -> %{acc | updates: [update | acc.updates]}
         :up_to_date -> acc
         {:error, name, reason} -> %{acc | errors: [{name, reason} | acc.errors]}
@@ -222,11 +237,11 @@ defmodule Minga.Extension.Updater do
 
   # ── Private: Checking entries ──────────────────────────────────────────────
 
-  @spec check_entry({atom(), Entry.t()}, keyword()) ::
+  @spec check_entry({atom(), Entry.t()}, String.t() | nil, keyword()) ::
           {:update, ExtensionConfirmState.update_entry()}
           | :up_to_date
           | {:error, atom(), String.t()}
-  defp check_entry({name, %{source: {:git, git_opts}}}, opts) do
+  defp check_entry({name, %{source: {:git, git_opts}}}, _version, opts) do
     git_checker = Keyword.get(opts, :git_checker, &ExtGit.fetch_updates/2)
 
     case git_checker.(name, git_opts) do
@@ -250,69 +265,87 @@ defmodule Minga.Extension.Updater do
     end
   end
 
-  defp check_entry({name, %{source: {:hex, hex_opts}} = entry}, opts) do
-    installed = installed_hex_version(entry)
-    hex_checker = Keyword.get(opts, :hex_checker, &HexClient.latest_compatible/4)
+  defp check_entry({name, %{source: {:hex, hex_opts}}}, installed, opts) do
+    with installed when is_binary(installed) <- installed,
+         {:ok, _version} <- Version.parse(installed) do
+      hex_checker = Keyword.get(opts, :hex_checker, &HexClient.latest_compatible/4)
 
-    case hex_checker.(hex_opts.package, installed, hex_opts.version, opts) do
-      {:ok, %{latest_version: latest}} ->
-        {:update,
-         %{
-           name: name,
-           source_type: :hex,
-           old_ref: installed || "unknown",
-           new_ref: latest,
-           commit_count: 0,
-           branch: nil,
-           pinned: false
-         }}
+      case hex_checker.(hex_opts.package, installed, hex_opts.version, opts) do
+        {:ok, %{latest_version: latest}} ->
+          {:update,
+           %{
+             name: name,
+             source_type: :hex,
+             old_ref: installed,
+             new_ref: latest,
+             commit_count: 0,
+             branch: nil,
+             pinned: false
+           }}
 
-      :up_to_date ->
-        :up_to_date
+        :up_to_date ->
+          :up_to_date
 
-      {:error, reason} ->
-        {:error, name, reason}
+        {:error, reason} ->
+          {:error, name, reason}
+      end
+    else
+      _unverified -> {:error, name, "could not verify the installed Hex version"}
     end
   end
 
-  defp check_entry({_name, %{source: {source_type, _}}}, _opts)
+  defp check_entry({_name, %{source: {source_type, _}}}, _version, _opts)
        when source_type in [:path, :module] do
     :up_to_date
   end
 
-  @spec installed_hex_version(Entry.t()) :: String.t() | nil
-  defp installed_hex_version(%Entry{source: {:hex, %{app: app}}, manifest: manifest}) do
+  @spec local_hex_version(Entry.t()) :: String.t() | nil | {:off_path, atom()}
+  defp local_hex_version(%Entry{source: {:hex, %{app: app}}, manifest: manifest}) do
     case Application.spec(app, :vsn) do
       vsn when is_list(vsn) ->
-        List.to_string(vsn)
+        if List.ascii_printable?(vsn), do: List.to_string(vsn)
+
+      vsn when is_binary(vsn) ->
+        vsn
 
       nil ->
         case manifest do
           %{version: version} when is_binary(version) -> version
-          _ -> app_file_version(app)
+          _ -> code_path_version(app)
         end
+
+      _unverified ->
+        nil
     end
   end
 
-  @spec app_file_version(atom()) :: String.t() | nil
-  defp app_file_version(app) do
+  defp local_hex_version(_entry), do: nil
+
+  @spec resolve_version(String.t() | nil | {:off_path, atom()}, %{optional(atom()) => String.t()}) ::
+          String.t() | nil
+  defp resolve_version({:off_path, app}, cached_versions), do: Map.get(cached_versions, app)
+  defp resolve_version(version, _cached_versions), do: version
+
+  @spec code_path_version(atom()) :: String.t() | nil | {:off_path, atom()}
+  defp code_path_version(app) do
     case :code.lib_dir(app) do
       dir when is_list(dir) ->
         read_vsn_from_app_file(app, Path.join([List.to_string(dir), "ebin", "#{app}.app"]))
 
       {:error, _} ->
-        nil
+        {:off_path, app}
     end
   end
 
   @spec read_vsn_from_app_file(atom(), String.t()) :: String.t() | nil
   defp read_vsn_from_app_file(app, app_file) do
-    with {:ok, [{:application, ^app, props}]} when is_list(props) <-
-           :file.consult(String.to_charlist(app_file)),
-         vsn when is_list(vsn) <- Keyword.get(props, :vsn) do
-      List.to_string(vsn)
-    else
-      _ -> nil
+    case :file.consult(String.to_charlist(app_file)) do
+      {:ok, [{:application, ^app, props}]} when is_list(props) ->
+        vsn = if Keyword.keyword?(props), do: Keyword.get(props, :vsn)
+        if is_list(vsn) and List.ascii_printable?(vsn), do: List.to_string(vsn)
+
+      _unverified ->
+        nil
     end
   end
 

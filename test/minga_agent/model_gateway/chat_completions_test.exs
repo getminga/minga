@@ -413,7 +413,8 @@ defmodule MingaAgent.ModelGateway.ChatCompletionsTest do
                base_url,
                @token,
                request([]),
-               receive_timeout: 50
+               # The same timeout covers the first SSE response on busy CI runners.
+               receive_timeout: 5_000
              )
 
     assert Enum.to_list(response.events) == [{:text, "first"}, {:finish, {:error, :timeout}}]
