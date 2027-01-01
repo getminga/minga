@@ -805,7 +805,7 @@ impl AgentChatSurface {
         })
     }
 
-    /// Commits a raw image data drop onto the conversation (enforcing the 5 MB cap).
+    /// Commits a raw image data drop onto the conversation (enforcing the 25 MB cap).
     pub fn commit_drop_raw_image(
         &self,
         media_type: &str,

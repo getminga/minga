@@ -59,8 +59,8 @@ nonisolated public struct EditorTextTarget: Equatable, Sendable {
 
 /// Raw image bytes dropped without a backing file on disk (`drop_image_data`, `0xB1`).
 nonisolated public struct DroppedImageData: Equatable, Sendable {
-    /// Maximum raw image payload size accepted by frontends and the BEAM (5 MiB).
-    public static let maxBytes: Int = 5 * 1024 * 1024
+    /// Maximum raw image payload size accepted by frontends and the BEAM (25 MiB).
+    public static let maxBytes: Int = 25 * 1024 * 1024
 
     public let mediaType: String
     public let suggestedName: String

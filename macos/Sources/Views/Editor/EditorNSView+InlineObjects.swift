@@ -249,7 +249,7 @@ extension EditorNSView {
                 if acceptable {
                     dispatcher.guiState.conversationDropState.flashRefusal()
                 }
-                announce("Not attached: \(name) is \(megabytes), the limit is 5 MB")
+                announce("Not attached: \(name) is \(megabytes), the limit is 25 MB")
                 return false
             case .image(let image):
                 return sendRawImageDrop(image, target: target, acceptable: acceptable)
@@ -1098,7 +1098,7 @@ package enum PasteboardImageDrop {
         return DroppedFileCandidate(name: name.isEmpty ? nil : name, isImage: true)
     }
 
-    /// Reads raw image bytes from `pasteboard` when no file URL is present, converting TIFF to PNG and enforcing the 5 MB cap.
+    /// Reads raw image bytes from `pasteboard` when no file URL is present, converting TIFF to PNG and enforcing the 25 MB cap.
     package static func extract(from pasteboard: NSPasteboard, sourceLabel: String = "") -> PasteboardImageExtraction {
         let suggestedName = suggestedImageName(from: pasteboard)
         for (pbType, mediaType) in directTypes {

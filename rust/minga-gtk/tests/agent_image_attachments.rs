@@ -1,7 +1,7 @@
 //! Renders and exercises GTK4 image attachments end-to-end inside a real GTK4 window on a private Xvfb server (#5300).
 //!
 //! Covers:
-//! - Conversation file drops (`drop_files` on composer with live caret and on transcript with static caret), mixed drops, refused drops (releasing does nothing), and raw image data drops (`drop_image_data`, capped at 5 MB).
+//! - Conversation file drops (`drop_files` on composer with live caret and on transcript with static caret), mixed drops, refused drops (releasing does nothing), and raw image data drops (`drop_image_data`, capped at 25 MB).
 //! - Editor pane file drops outside the conversation (`drop_files` target `0`, AC 5) without outlining editor panes during conversation drags.
 //! - `Effect::DropResult` refusal flash (both animated and steady under `gtk-enable-animations = false`) + accessibility announcement.
 //! - Multi-chunk `asset_put` reassembly, off-main-thread decode (PNG, downscale cap `<= 320x240`, never upscaled, EXIF orientation 6 rotation, animated GIF frame 0, decode fallback to `image-x-generic-symbolic` without blocking sending), and `asset_release`.
@@ -1014,7 +1014,7 @@ fn child() {
         }
     }
 
-    // ── Test 2: Raw image data drops (composer, transcript, >5 MB refusal) ──
+    // ── Test 2: Raw image data drops (composer, transcript, 6 MB pass-through, >25 MB refusal) ──
     outbound.borrow_mut().clear();
     let p_raw = chat.preview_drop_raw_image(Some("chart.png"), Some((30.0, 8.0)));
     assert_eq!(p_raw.caption, "Drop to attach chart.png");
@@ -1066,7 +1066,16 @@ fn child() {
         }
     }
 
-    // Oversized (> 5 MB) raw image data is refused locally with flash and zero outbound actions.
+    // Large (6 MB) raw image data between 5 MB and 25 MB forwards cleanly to the BEAM for local downscaling.
+    outbound.borrow_mut().clear();
+    let six_mb = vec![0x89u8; 6 * 1024 * 1024];
+    assert!(chat.commit_drop_raw_image("image/png", "retina.png", "Firefox", &six_mb, None));
+    assert!(matches!(
+        outbound.borrow().last(),
+        Some(Outbound::GuiAction(GuiAction::DropImageData { data, .. })) if data.len() == 6 * 1024 * 1024
+    ));
+
+    // Oversized (> 25 MB) raw image data is refused locally with flash and zero outbound actions.
     outbound.borrow_mut().clear();
     let huge = vec![0x89u8; MAX_DROP_IMAGE_BYTES + 1];
     assert!(!chat.commit_drop_raw_image("image/png", "huge.png", "", &huge, None));
@@ -1079,7 +1088,7 @@ fn child() {
     chat.handle_drop_result(&GuiDropResult {
         drop_id: last_drop_id,
         outcome: DropOutcome::Refused,
-        announcement: b"Not attached: shot.png is 7.2 MB, the limit is 5 MB".to_vec(),
+        announcement: b"Not attached: shot.png is 26.2 MB, the limit is 25 MB".to_vec(),
     });
     assert!(chat.drop_overlay().is_flashing());
     assert!(
@@ -1099,7 +1108,7 @@ fn child() {
     chat.handle_drop_result(&GuiDropResult {
         drop_id: drop_id_rm,
         outcome: DropOutcome::Refused,
-        announcement: b"Not attached: big.png is 8.0 MB, the limit is 5 MB".to_vec(),
+        announcement: b"Not attached: big.png is 28.0 MB, the limit is 25 MB".to_vec(),
     });
     assert!(chat.drop_overlay().is_flashing());
     assert!(

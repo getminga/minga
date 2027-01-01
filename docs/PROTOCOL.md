@@ -1200,7 +1200,7 @@ Version 150 (#6513) adds markdown block kind `0x08` (`table`) on `gui_agent_tran
 
 Version 148 (#6474, #6526) adds optional sections `0x0C` (`item_columns`, carrying `item_index(u16)`, `primary(string16)`, `secondary(string16)`, and `tertiary(string16)`) and `0x0D` (`group_notices`, carrying `group(string16)`, `status(string16)`, `status_tone(u8)`, and `message(string16)`) on `gui_picker` (`0x77`). Both sections are omitted when empty, and `gui_picker_row_layout` is unchanged.
 
-Version 145 (#5300) adds the `drop_image_data` (`0xB1`) `gui_action` carrying raw image bytes with no backing file on disk, an advisory media type, an optional suggested filename, an optional source application label, and the same drop targets as `drop_files` (`0x84`), capped at 5 MB and answered by `gui_drop_result` (`0xB7`).
+Version 145 (#5300) adds the `drop_image_data` (`0xB1`) `gui_action` carrying raw image bytes with no backing file on disk, an advisory media type, an optional suggested filename, an optional source application label, and the same drop targets as `drop_files` (`0x84`), capped at 25 MB raw (prepared locally to fit within 1568 px and 3.5 MB) and answered by `gui_drop_result` (`0xB7`).
 
 Version 143 (#6326) adds the Home composer image offer and attachment list to the end of `gui_empty_state` (`0xA5` v3). It adds Home as a `drop_files` target and uses `surface_action` to remove a Home image by ID.
 
