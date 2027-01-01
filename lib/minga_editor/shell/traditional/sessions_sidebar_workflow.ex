@@ -518,16 +518,18 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   @doc "Opens the Sessions sidebar focused on the task entry owning `alert_id`, or opens normally."
   @spec open_alert(EditorState.t(), binary(), keyword()) :: EditorState.t()
   def open_alert(%EditorState{} = editor, alert_id, opts \\ []) when is_binary(alert_id) do
-    matching_pid =
-      Enum.find_value(editor.agent_connection.tasks.entries, fn {pid, entry} ->
-        if entry.alert == {:posted, alert_id}, do: pid
-      end)
-
     opts = Keyword.put(opts, :origin_kind, :notification)
 
-    if is_pid(matching_pid),
-      do: open_on(editor, matching_pid, opts),
-      else: reveal_without_target(editor, opts)
+    case alert_id do
+      <<_::128>> ->
+        case Tasks.alerted_session(editor.agent_connection.tasks, alert_id) do
+          {:ok, matching_pid} -> open_on(editor, matching_pid, opts)
+          :error -> reveal_without_target(editor, opts)
+        end
+
+      _other ->
+        reveal_without_target(editor, opts)
+    end
   end
 
   @spec reveal_without_target(EditorState.t(), keyword()) :: EditorState.t()
@@ -592,19 +594,49 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
     case Map.get(entries, session_pid) do
       %Entry{} = task_entry ->
-        editor = reveal_task_filters_and_parent(editor, entries, task_entry)
-        idx_a = current_index(editor, opts)
+        filtered_editor = reveal_task_filters_and_parent(editor, entries, task_entry)
+        idx_a = current_index(filtered_editor, opts)
 
         case find_pid_key(idx_a, session_pid) do
-          key when is_binary(key) ->
-            {editor, key}
-
-          nil ->
-            reveal_task_project(editor, session_pid, opts)
+          key when is_binary(key) -> {filtered_editor, key}
+          nil -> reveal_hidden_task(filtered_editor, session_pid, opts)
         end
 
       nil ->
         {editor, nil}
+    end
+  end
+
+  @spec reveal_hidden_task(EditorState.t(), pid(), keyword()) ::
+          {EditorState.t(), String.t() | nil}
+  defp reveal_hidden_task(filtered_editor, session_pid, opts) do
+    case reveal_task_project(filtered_editor, session_pid, opts) do
+      {project_editor, key} when is_binary(key) ->
+        {project_editor, key}
+
+      {project_editor, nil} ->
+        reveal_archived_task(filtered_editor, project_editor, session_pid, opts)
+    end
+  end
+
+  @spec reveal_archived_task(EditorState.t(), EditorState.t(), pid(), keyword()) ::
+          {EditorState.t(), String.t() | nil}
+  defp reveal_archived_task(filtered_editor, project_editor, session_pid, opts) do
+    archived_editor = update(filtered_editor, &SessionsSidebar.set_scope(&1, :archived))
+    idx_archived = current_index(archived_editor, opts)
+
+    case find_pid_key(idx_archived, session_pid) do
+      key when is_binary(key) ->
+        {archived_editor, key}
+
+      nil ->
+        case reveal_task_project(archived_editor, session_pid, opts) do
+          {archived_project_editor, key} when is_binary(key) ->
+            {archived_project_editor, key}
+
+          {_other, nil} ->
+            {project_editor, nil}
+        end
     end
   end
 
@@ -649,15 +681,10 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
           {EditorState.t(), String.t() | nil}
   defp reveal_task_project(editor, session_pid, opts) do
     editor = update(editor, &SessionsSidebar.set_project_scope(&1, :all))
-    now = Keyword.get_lazy(opts, :now, fn -> TaskWorkflow.task_time(editor) end)
-
-    saved =
-      Keyword.get_lazy(opts, :saved_sessions, fn ->
-        SessionsSidebarBuilder.load_saved_sessions(opts)
-      end)
+    {_ver, _bucket, now, saved, remote_sessions} = resolve_index_inputs(editor, opts)
 
     probe_sidebar = SessionsSidebar.expand_all_projects(state(editor))
-    probe_idx = SessionsSidebarBuilder.index(editor, probe_sidebar, now, saved)
+    probe_idx = SessionsSidebarBuilder.index(editor, probe_sidebar, now, saved, remote_sessions)
 
     editor =
       case Enum.find(probe_idx.entries, &(&1.pid == session_pid)) do
@@ -668,7 +695,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
           editor
       end
 
-    idx_b = SessionsSidebarBuilder.index(editor, state(editor), now, saved)
+    idx_b = SessionsSidebarBuilder.index(editor, state(editor), now, saved, remote_sessions)
     {editor, find_pid_key(idx_b, session_pid)}
   end
 
@@ -3340,6 +3367,16 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
           {SessionCatalog.version() | nil | :unchanged, non_neg_integer(),
            SessionsSidebarBuilder.index()}
   defp current_snapshot_index(editor, opts) do
+    {ver, bucket, now, saved, remote_sessions} = resolve_index_inputs(editor, opts)
+
+    {ver, bucket,
+     SessionsSidebarBuilder.index(editor, state(editor), now, saved, remote_sessions)}
+  end
+
+  @spec resolve_index_inputs(EditorState.t(), keyword()) ::
+          {SessionCatalog.version() | nil | :unchanged, non_neg_integer(), integer(), [map()],
+           [map()]}
+  defp resolve_index_inputs(editor, opts) do
     sidebar = state(editor)
     config_dir = Keyword.get(opts, :config_dir) || sidebar.config_dir
     bucket = offer_minute_bucket(editor, opts)
@@ -3354,8 +3391,14 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
           {v, recoverable} = SessionCatalog.recoverable_snapshot(config_dir)
           {v, Enum.map(recoverable, &SessionsSidebarBuilder.recoverable_to_meta/1)}
 
+        is_list(sidebar.saved_sessions_cache) ->
+          {:unchanged, sidebar.saved_sessions_cache}
+
+        is_binary(config_dir) ->
+          {:unchanged, reconcile_saved_sessions(config_dir: config_dir)}
+
         true ->
-          {:unchanged, sidebar.saved_sessions_cache || []}
+          {:unchanged, []}
       end
 
     remote_sessions =
@@ -3363,7 +3406,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
         sidebar.remote_sessions_cache || []
       end)
 
-    {ver, bucket, SessionsSidebarBuilder.index(editor, sidebar, now, saved, remote_sessions)}
+    {ver, bucket, now, saved, remote_sessions}
   end
 
   @spec resolved_selected_key(SessionsSidebar.t(), SessionsSidebarBuilder.index()) ::

@@ -6740,4 +6740,344 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     assert Minga.Project.root(project_server) == nil
     assert Minga.Project.cached_root(project_server) == nil
   end
+
+  describe "open_alert/3" do
+    @tag :state_only
+    test "focuses the exact session for an active posted alert with the arming guard" do
+      now = 1_700_000_000_000
+      alert_id = <<101::128>>
+      p_other = spawn(fn -> receive do: (:stop -> :ok) end)
+      p_target = spawn(fn -> receive do: (:stop -> :ok) end)
+
+      on_exit(fn ->
+        send(p_other, :stop)
+        send(p_target, :stop)
+      end)
+
+      state =
+        sidebar_state()
+        |> put_fake_entry(p_other, %Entry{
+          pid: p_other,
+          seq: 1,
+          task_id: "t-other-posted",
+          title: "First needs-you task",
+          started_at: now - 5_000,
+          changed_at: now - 500,
+          status: :tool_executing,
+          approval: fake_approval(p_other, "mix test")
+        })
+        |> put_fake_entry(p_target, %Entry{
+          pid: p_target,
+          seq: 2,
+          task_id: "t-target-posted",
+          title: "Alerted posted task",
+          started_at: now - 10_000,
+          changed_at: now - 2_000,
+          status: :tool_executing,
+          approval: fake_approval(p_target, "mix format"),
+          alert: {:posted, alert_id}
+        })
+
+      opened =
+        SessionsSidebarWorkflow.open_alert(state, alert_id,
+          now: now,
+          saved_sessions: [],
+          now_ms: 1_000
+        )
+
+      sidebar = SessionsSidebarWorkflow.state(opened)
+      assert SessionsSidebarWorkflow.focused?(opened)
+      assert sidebar.selected_key == "session:t-target-posted"
+      assert SessionsSidebar.armed?(sidebar, 1_100)
+      refute SessionsSidebar.armed?(sidebar, 1_400)
+
+      # Bare approve shortcut is ignored during the 300 ms arming window.
+      assert SessionsSidebarWorkflow.run(opened, :sessions_approve,
+               now: now,
+               saved_sessions: [],
+               now_ms: 1_100
+             ) == opened
+    end
+
+    @tag :state_only
+    test "still navigates to the exact originating session after its alert is withdrawn" do
+      alias MingaEditor.Agent.Tasks
+
+      now = 1_700_000_000_000
+      alert_id = <<102::128>>
+      test_pid = self()
+
+      p_distractor =
+        spawn_link(fn ->
+          receive do
+            {:"$gen_call", from, {:respond_to_approval, target, decision}} ->
+              send(test_pid, {:unexpected_approval, target, decision})
+              GenServer.reply(from, :ok)
+
+            :stop ->
+              :ok
+          end
+        end)
+
+      p_target = spawn(fn -> receive do: (:stop -> :ok) end)
+
+      on_exit(fn ->
+        send(p_distractor, :stop)
+        send(p_target, :stop)
+      end)
+
+      approval = fake_approval(p_target, "mix test")
+
+      tasks =
+        Tasks.new()
+        |> Tasks.follow(p_distractor, now - 5_000,
+          session_id: "t-distractor",
+          title: "Unrelated waiting task"
+        )
+        |> Tasks.observe(
+          p_distractor,
+          {:approval_pending, fake_approval(p_distractor, "rm -rf").approval},
+          now - 1_000
+        )
+        |> Tasks.follow(p_target, now - 10_000,
+          session_id: "t-withdrawn",
+          title: "Already resolved task"
+        )
+        |> Tasks.observe(p_target, {:approval_pending, approval.approval}, now - 4_000)
+        |> Tasks.post_alert(p_target, alert_id)
+        |> Tasks.resolve_approval(p_target, approval.approval.target)
+        |> Tasks.withdraw_alert(p_target)
+        |> Tasks.observe(p_target, {:status_changed, :idle}, now - 2_000)
+
+      state = %{
+        sidebar_state()
+        | agent_connection: %MingaEditor.State.AgentConnection{tasks: tasks}
+      }
+
+      opened =
+        SessionsSidebarWorkflow.open_alert(state, alert_id,
+          now: now,
+          saved_sessions: [],
+          now_ms: 2_000
+        )
+
+      sidebar = SessionsSidebarWorkflow.state(opened)
+      assert SessionsSidebarWorkflow.focused?(opened)
+      assert sidebar.selected_key == "session:t-withdrawn"
+      assert SessionsSidebar.armed?(sidebar, 2_100)
+      refute_received {:unexpected_approval, _target, _decision}
+    end
+
+    @tag :state_only
+    test "reveals an archived live session when its withdrawn alert is clicked late" do
+      alias MingaEditor.Agent.Tasks
+
+      now = 1_700_000_000_000
+      alert_id = <<103::128>>
+      p_other = spawn(fn -> receive do: (:stop -> :ok) end)
+      p_archived = spawn(fn -> receive do: (:stop -> :ok) end)
+
+      on_exit(fn ->
+        send(p_other, :stop)
+        send(p_archived, :stop)
+      end)
+
+      approval = fake_approval(p_archived, "mix test")
+
+      tasks =
+        Tasks.new()
+        |> Tasks.follow(p_other, now - 5_000,
+          session_id: "t-active-other",
+          title: "Other active task"
+        )
+        |> Tasks.observe(
+          p_other,
+          {:approval_pending, fake_approval(p_other, "mix format").approval},
+          now - 1_000
+        )
+        |> Tasks.follow(p_archived, now - 10_000,
+          session_id: "t-archived-withdrawn",
+          title: "Archived resolved task"
+        )
+        |> Tasks.observe(p_archived, {:approval_pending, approval.approval}, now - 4_000)
+        |> Tasks.post_alert(p_archived, alert_id)
+        |> Tasks.resolve_approval(p_archived, approval.approval.target)
+        |> Tasks.withdraw_alert(p_archived)
+        |> Tasks.observe(p_archived, {:status_changed, :idle}, now - 2_000)
+
+      saved = [
+        %{
+          id: "t-archived-withdrawn",
+          title: "Archived resolved task",
+          archived?: true,
+          last_message_at: now - 60_000
+        }
+      ]
+
+      state = %{
+        sidebar_state()
+        | agent_connection: %MingaEditor.State.AgentConnection{tasks: tasks}
+      }
+
+      opened =
+        SessionsSidebarWorkflow.open_alert(state, alert_id,
+          now: now,
+          saved_sessions: saved,
+          now_ms: 3_000
+        )
+
+      sidebar = SessionsSidebarWorkflow.state(opened)
+      assert SessionsSidebarWorkflow.focused?(opened)
+      assert sidebar.scope == :archived
+      assert sidebar.selected_key == "session:t-archived-withdrawn"
+
+      list =
+        SessionsSidebarBuilder.build_for_editor(opened, true, now: now, saved_sessions: saved)
+
+      selected_row = Enum.find(list.rows, &(&1.id == list.selected_id))
+      assert selected_row.title == "Archived resolved task"
+    end
+
+    @tag :state_only
+    test "unknown or stale alert IDs open safely without acting on any other session" do
+      now = 1_700_000_000_000
+      test_pid = self()
+
+      p_waiting =
+        spawn_link(fn ->
+          receive do
+            {:"$gen_call", from, {:respond_to_approval, target, decision}} ->
+              send(test_pid, {:unexpected_approval, target, decision})
+              GenServer.reply(from, :ok)
+
+            :stop ->
+              :ok
+          end
+        end)
+
+      on_exit(fn -> send(p_waiting, :stop) end)
+
+      waiting_approval = fake_approval(p_waiting, "mix test")
+
+      state =
+        sidebar_state()
+        |> put_fake_entry(p_waiting, %Entry{
+          pid: p_waiting,
+          seq: 1,
+          task_id: "t-waiting",
+          title: "Waiting task",
+          started_at: now - 5_000,
+          changed_at: now - 1_000,
+          status: :tool_executing,
+          approval: waiting_approval,
+          alert: {:posted, <<200::128>>}
+        })
+
+      for stale_id <- [<<201::128>>, "stale-non-16-byte-id"] do
+        opened =
+          SessionsSidebarWorkflow.open_alert(state, stale_id,
+            now: now,
+            saved_sessions: []
+          )
+
+        assert SessionsSidebarWorkflow.focused?(opened)
+        assert opened.agent_connection.tasks.entries[p_waiting].approval == waiting_approval
+        refute_received {:unexpected_approval, _target, _decision}
+      end
+    end
+
+    @tag :tmp_dir
+    @tag :state_only
+    test "archived live session with an unresolved wait stays counted and is surfaced by open_alert/3",
+         %{tmp_dir: dir} do
+      alias MingaEditor.Agent.WorkspaceStatus
+
+      now = 1_700_000_000_000
+      alert_id = <<104::128>>
+      current_project = Path.join(dir, "minga")
+      other_project = Path.join(dir, "dfiles")
+      File.mkdir_p!(current_project)
+      File.mkdir_p!(other_project)
+      {:ok, canonical_other} = Minga.Project.Root.directory(other_project)
+
+      p_arch = spawn(fn -> receive do: (:stop -> :ok) end)
+      on_exit(fn -> send(p_arch, :stop) end)
+
+      arch_conv =
+        "arch-live-wait"
+        |> MingaEditor.State.Conversation.new(MingaEditor.Agent.UIState.new())
+        |> MingaEditor.State.Conversation.attach(p_arch)
+        |> MingaEditor.State.Conversation.in_project(canonical_other.path)
+
+      saved = [
+        %{
+          id: "arch-live-wait",
+          title: "Archived cross-project wait",
+          project_path: canonical_other.path,
+          archived?: true,
+          last_message_at: now - 60_000
+        }
+      ]
+
+      base = sidebar_state()
+      ft = %{base.workspace.file_tree | project_root: current_project}
+
+      hidden_sidebar =
+        SessionsSidebarWorkflow.state(base)
+        |> SessionsSidebar.set_project_scope(:current)
+        |> SessionsSidebar.set_query("no-match")
+
+      shell = TraditionalState.put_sessions_sidebar(base.shell_runtime.state, hidden_sidebar)
+
+      state =
+        %{
+          base
+          | conversations: %{"arch-live-wait" => arch_conv},
+            workspace: %{base.workspace | file_tree: ft},
+            shell_runtime: Runtime.install_traditional_state(base.shell_runtime, shell)
+        }
+        |> put_fake_entry(p_arch, %Entry{
+          pid: p_arch,
+          seq: 1,
+          task_id: "arch-live-wait",
+          title: "Archived cross-project wait",
+          started_at: now - 5_000,
+          changed_at: now - 1_000,
+          status: :tool_executing,
+          approval: fake_approval(p_arch, "mix test"),
+          alert: {:posted, alert_id}
+        })
+
+      assert WorkspaceStatus.needs_you_count(state) == 1
+      assert SessionsSidebarBuilder.needs_you_count(state) == 1
+
+      opened =
+        SessionsSidebarWorkflow.open_alert(state, alert_id,
+          now: now,
+          saved_sessions: saved,
+          now_ms: 4_000
+        )
+
+      sidebar = SessionsSidebarWorkflow.state(opened)
+      assert SessionsSidebarWorkflow.focused?(opened)
+      assert sidebar.query == ""
+      assert sidebar.project_scope == :all
+      assert sidebar.selected_key == "session:arch-live-wait"
+      assert SessionsSidebar.armed?(sidebar, 4_100)
+      refute SessionsSidebar.armed?(sidebar, 4_400)
+
+      list =
+        SessionsSidebarBuilder.build_for_editor(opened, true, now: now, saved_sessions: saved)
+
+      assert list.status == :waiting
+
+      assert %{value: "1", tone: :warning} =
+               Enum.find(list.controls, &(&1.action_id == "scope_active"))
+
+      selected_row = Enum.find(list.rows, &(&1.id == list.selected_id))
+      assert selected_row.title == "Archived cross-project wait"
+      assert selected_row.glyph == :waiting
+      assert Enum.any?(selected_row.actions, &(&1.action_id == "approve_once"))
+    end
+  end
 end
