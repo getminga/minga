@@ -19,6 +19,10 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
     prompt: "Review the marketing site for unfair claims and unnecessary jargon."
   ]
 
+  @provider_overload_response "Our servers are currently overloaded. Please try again later."
+  @provider_overload_message "The model provider is overloaded. Try again shortly."
+  @provider_overload_draft "Compare the layout with yesterday's build."
+
   # The queue scene starts with finished history. The working and stopped
   # conversation scenes deliver tool events to the actual active request below.
   # A notice longer than any transcript width: its last words say what to do, so
@@ -1893,6 +1897,38 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
               assert review_text_has?(model, "retry.ex")
               assert Model.open?(model, :agent_chat)
               model
+            end
+          )
+        ]
+      ),
+      Entry.built("minga.conversation.provider_overloaded",
+        start: [
+          conversation: [
+            open?: true,
+            whole_window?: true,
+            notices: [{"The previous request failed.", :error}],
+            prompt: "Explain the layout of this page.",
+            draft: @provider_overload_draft,
+            turn: {:provider_failure, @provider_overload_response}
+          ]
+        ],
+        reach: "",
+        recognize: &match?(%{send_error_recovery: %{kind: :retry}}, &1.ui.agent_chat),
+        checks: [
+          Check.new(
+            "Retry belongs to the overload row and the newer draft is visible",
+            fn model ->
+              chat = model.ui.agent_chat
+
+              assert %{kind: :retry, action_label: "Retry", message_id: id, pending?: false} =
+                       chat.send_error_recovery
+
+              assert Enum.any?(chat.resident_messages, fn message ->
+                       elem(message, 0) == id and
+                         transcript_body(message) == {:system, @provider_overload_message, :error}
+                     end)
+
+              assert chat.prompt == @provider_overload_draft
             end
           )
         ]

@@ -122,7 +122,7 @@ defmodule Minga.Test.Storyboard.Session do
 
   `:minga` seeds a named background conversation and reports its status through normal editor events before the first key. Use `{:thinking, :in_file}` to make the fixture file the task's last edited file.
 
-  `:conversation` starts a real Agent session before the first key. It takes `messages:`, `notices:`, `prompt:`, `turn:` (`:idle`, `:working`, `:stopped` or `:completed`), and `queue:` (follow-up messages queued while Minga works). Its held fixture provider finishes only when explicitly released. By default the fixture returns to the file before the first key, so `SPC a v` opens the seeded conversation. Set `open?: true` when the scenario begins inside that conversation.
+  `:conversation` starts a real Agent session before the first key. It takes `messages:`, `notices:`, `prompt:`, `turn:` (`:idle`, `:working`, `:stopped`, `:completed` or `{:provider_failure, reason}`), and `queue:` (follow-up messages queued while Minga works). Its held fixture provider finishes only when explicitly released. The provider failure starts a real Native turn and returns the given error before any output. By default the fixture returns to the file before the first key, so `SPC a v` opens the seeded conversation. Set `open?: true` when the scenario begins inside that conversation.
 
   A conversation's `draft:` may be a list of typed text and pasted image files (`t:draft_piece/0`); each paste settles into a marker or a refusal before the next piece. `images?:` gives the session and the composer a resolved model with (`true`) or without (`false`) image input. `turn_after_reach: :working` is for a reach that sends a message, which starts a turn the fixture did not seed.
 
@@ -236,7 +236,7 @@ defmodule Minga.Test.Storyboard.Session do
     {conversation_opts, conversation_children} =
       cond do
         opts[:new_task?] ->
-          new_task_editor_opts()
+          native_turn_editor_opts()
 
         opts[:native_models?] ->
           native_models_editor_opts(Keyword.get(opts, :unavailable_model?, false))
@@ -849,7 +849,7 @@ defmodule Minga.Test.Storyboard.Session do
           messages: [MingaAgent.Message.t()],
           notices: [{String.t(), :info | :warning | :error}],
           prompt: String.t(),
-          turn: :idle | :working | :stopped | :completed,
+          turn: :idle | :working | :stopped | :completed | {:provider_failure, String.t()},
           turn_events: [MingaAgent.Event.t()],
           reply: String.t() | nil,
           queue: [String.t()],
@@ -892,7 +892,16 @@ defmodule Minga.Test.Storyboard.Session do
         {[agent_task_clock: provider.task_clock()] ++ opts, children}
 
       is_binary(conversation[:thinking_change]) ->
-        held_native_editor_opts()
+        native_turn_editor_opts()
+
+      match?({:provider_failure, _}, conversation[:turn]) ->
+        {:provider_failure, reason} = conversation[:turn]
+
+        native_turn_editor_opts(fn _model, messages, opts ->
+          with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, opts) do
+            {:error, %ReqLLM.Error.API.Request{reason: reason}}
+          end
+        end)
 
       conversation[:native_models?] ->
         native_models_editor_opts()
@@ -936,10 +945,6 @@ defmodule Minga.Test.Storyboard.Session do
     {opts, children} = native_fixture(provider.opts())
     {[agent_task_clock: provider.task_clock()] ++ opts, children}
   end
-
-  # A real Native session whose model request is held until the fixture stops.
-  @spec held_native_editor_opts() :: {keyword(), [term()]}
-  defp held_native_editor_opts, do: new_task_editor_opts()
 
   @spec native_models_editor_opts(boolean()) :: {keyword(), [term()]}
   defp native_models_editor_opts(unavailable_model? \\ false) do
@@ -1152,15 +1157,17 @@ defmodule Minga.Test.Storyboard.Session do
     }
   end
 
-  @spec new_task_editor_opts() :: {keyword(), [term()]}
-  defp new_task_editor_opts do
+  @spec native_turn_editor_opts((LLMDB.Model.t(), [ReqLLM.Message.t()], keyword() ->
+                                   {:error, term()})) ::
+          {keyword(), [term()]}
+  defp native_turn_editor_opts(client \\ &hold_task_response/3) do
     native_fixture(
       model_resolver_opts: MingaAgent.Test.ModelSelectionFixture.resolver_opts(),
       credential_opts: [env: %{"OPENAI_API_KEY" => "fixture-openai-key"}],
       config: %MingaAgent.Config{tool_approval: :none},
       skip_api_key_env: true,
       max_retries: 0,
-      llm_client: &hold_task_response/3
+      llm_client: client
     )
   end
 
@@ -2979,6 +2986,16 @@ defmodule Minga.Test.Storyboard.Session do
   defp run_turn(ctx, session, conversation) do
     case conversation[:turn] do
       :idle ->
+        :ok
+
+      {:provider_failure, _reason} ->
+        :ok = MingaAgent.Session.send_prompt(session, conversation[:prompt])
+
+        EditorCase.wait_until(ctx, &(agent_status(&1) == :error),
+          observe: [session],
+          message: "expected the provider to reject the storyboard conversation's prompt"
+        )
+
         :ok
 
       turn when turn in [:working, :stopped, :completed] ->

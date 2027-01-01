@@ -102,6 +102,7 @@ defmodule MingaAgent.Event do
           :auth_failed
           | :rate_limited
           | :usage_limit_reached
+          | :overloaded
           | :timeout
           | :unreachable
           | :invalid_model
@@ -303,6 +304,7 @@ defmodule MingaAgent.Event do
             :auth_failed
             | :rate_limited
             | :usage_limit_reached
+            | :overloaded
             | :timeout
             | :unreachable
             | :invalid_model

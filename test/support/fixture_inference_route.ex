@@ -110,6 +110,7 @@ defmodule MingaAgent.Test.FixtureInferenceRoute do
 
   @impl true
   @spec classify_error(term()) :: {MingaAgent.Event.Error.kind(), String.t()}
+  def classify_error(:queue_full), do: {:overloaded, "The fixture inference queue is full."}
   def classify_error(:rate_limited), do: {:rate_limited, "Fixture route is rate limited."}
 
   def classify_error(:usage_limit_reached),

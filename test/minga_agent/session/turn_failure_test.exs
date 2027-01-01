@@ -476,6 +476,38 @@ defmodule MingaAgent.Session.TurnFailureTest do
     refute new == request.request_id
   end
 
+  test "a registered provider overload uses the canonical message and waits for AgentEnd to offer Retry",
+       context do
+    {session, provider} = start_session(context, %{}, external_turn_end_ms: Call.timeout())
+    assert :ok = Session.send_prompt(session, "Explain this change")
+    assert_receive {:provider_call, :send_prompt, request}
+
+    emit(provider, request.request_id, %Event.Error{
+      kind: :overloaded,
+      message: "The remote inference queue has too many requests."
+    })
+
+    message = "The model provider is overloaded. Try again shortly."
+    assert_receive {:agent_event, ^session, {:error, ^message}}
+    assert Session.editor_snapshot(session).send_error_recovery == nil
+
+    emit(provider, request.request_id, %Event.AgentEnd{})
+
+    assert_receive {:agent_event, ^session,
+                    {:send_error_recovery_changed,
+                     %SendErrorRecovery{
+                       kind: :retry,
+                       action_label: "Retry",
+                       offer: offer,
+                       message_id: id
+                     }}}
+
+    assert {id, {:system, message, :error}} in Session.messages_with_ids(session)
+    assert :ok = Session.retry_send_error(session, offer, id)
+    assert_receive {:provider_call, :send_prompt, retry}
+    assert retry.messages == request.messages
+  end
+
   test "a provider error without AgentEnd fails on its own deadline and rejects late new tools",
        context do
     error = %Event.Error{

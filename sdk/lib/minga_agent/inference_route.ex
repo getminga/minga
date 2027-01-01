@@ -19,6 +19,7 @@ defmodule MingaAgent.InferenceRoute do
           :auth_failed
           | :rate_limited
           | :usage_limit_reached
+          | :overloaded
           | :timeout
           | :unreachable
           | :invalid_model

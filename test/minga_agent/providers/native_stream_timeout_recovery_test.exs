@@ -632,6 +632,34 @@ defmodule MingaAgent.Providers.NativeStreamTimeoutRecoveryTest do
       assert {:error, :stale_offer} = Session.retry_send_error(session, offer, message_id)
     end
 
+    test "overload cannot replay a turn after a tool effect was admitted" do
+      session = start_timeout_session()
+      assert :ok = Session.send_prompt(session, "Run mutating check")
+      request = await_request()
+      _checkpoint_id = checkpoint_admitted_tool(session, request, "tc_1", "shell")
+
+      response = "Our servers are currently overloaded. Please try again later."
+
+      emit_event(
+        session,
+        request.request_id,
+        Native.classified_error_event(response, response, "anthropic")
+      )
+
+      emit_event(session, request.request_id, %Event.AgentEnd{})
+
+      assert_receive {:agent_event, ^session, {:status_changed, :error}}
+
+      assert %SendErrorRecovery{kind: :open_messages, offer: offer, message_id: message_id} =
+               Session.editor_snapshot(session).send_error_recovery
+
+      assert message_for_id(session, message_id) ==
+               {:system, "The model provider is overloaded. Try again shortly.", :error}
+
+      assert {:error, :stale_offer} = Session.retry_send_error(session, offer, message_id)
+      refute_received {:continuation_request, _request}
+    end
+
     test "Continue keeps the whole answer across thinking, queued settings, and an MCP warning" do
       session = start_timeout_session()
       assert :ok = Session.send_prompt(session, "Write a note")

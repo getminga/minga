@@ -2,6 +2,7 @@ defmodule MingaAgent.InferenceRouteSessionTest do
   @moduledoc "Drives real Session and Native turns through the fixture contributed route."
   use Minga.Test.SessionCase, async: true
 
+  alias Minga.RenderModel.UI.AgentChat.SendErrorRecovery
   alias Minga.Test.Call
   alias MingaAgent.Credentials.Snapshot
   alias MingaAgent.InferenceRoute.{ConversationRef, Credential, Message, Request, ToolCall, Usage}
@@ -134,6 +135,44 @@ defmodule MingaAgent.InferenceRouteSessionTest do
     # A subscription route reports tokens but no dollar cost.
     assert %MingaAgent.TurnUsage{input: 12, output: 4, cost: cost} = Session.usage(session)
     assert cost == 0.0
+  end
+
+  test "a contributed route's overload classification preserves streamed text and offers Retry",
+       ctx do
+    partial = "Part of the answer arrived before the queue filled."
+
+    {:ok, _script} =
+      FixtureInferenceRoute.script(ctx.model_id, [
+        {:events, [{:text, partial}, {:finish, {:error, :queue_full}}]},
+        text("Recovered answer.")
+      ])
+
+    session = start_route_session(ctx)
+    assert :ok = Session.send_prompt(session, "Write a note")
+    request = assert_request(ctx.model_id)
+    assert_receive {:agent_event, ^session, {:text_delta, ^partial}}
+
+    assert_receive {:agent_event, ^session,
+                    {:send_error_recovery_changed,
+                     %SendErrorRecovery{
+                       kind: :retry,
+                       action_label: "Retry",
+                       offer: offer,
+                       message_id: id
+                     }}}
+
+    assert {id, {:system, "The model provider is overloaded. Try again shortly.", :error}} in Session.messages_with_ids(
+             session
+           )
+
+    assert :ok = Session.retry_send_error(session, offer, id)
+    retry = assert_request(ctx.model_id)
+    assert retry.conversation.session_id == request.conversation.session_id
+    assert retry.messages == request.messages
+    await_turn_complete()
+
+    assert for({:assistant, text} <- Session.messages(session), do: text) ==
+             [partial, "Recovered answer."]
   end
 
   test "a route tool call runs through Minga and the follow-up carries the result", ctx do
