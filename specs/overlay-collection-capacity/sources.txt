@@ -1,0 +1,44 @@
+# Per-editor owner, frame capture, exact BEAM projection and adapter.
+lib/minga/extension/overlay.ex
+lib/minga/extension/overlay_index.ex
+ lib/minga/extension/publication.ex
+ lib/minga/render_model/ui/extension_overlay.ex
+ lib/minga/render_model/ui/extension_overlay/entry.ex
+lib/minga_editor/commands/movement.ex
+lib/minga_editor/window_tree.ex
+lib/minga_editor/extension/frame_publication.ex
+lib/minga_editor/render_model/ui/extension_overlay_builder.ex
+lib/minga/frontend/adapter/gui.ex
+lib/minga/frontend/adapter/gui/extension_overlay_encoder.ex
+ lib/minga_editor/frontend/emit.ex
+ lib/minga_editor/frontend/resource_policy.ex
+ lib/minga_editor/frontend/manager.ex
+ lib/minga_editor/frontend/manager/output_handler.ex
+# Decode, settle and native presentation.
+ rust/minga-wire/src/framing.rs
+ rust/minga-wire/src/generated/command.rs
+ rust/minga-wire/src/hand/begin_frame.rs
+ rust/minga-model/src/connection/assembler.rs
+ rust/minga-model/src/connection/reader.rs
+ rust/minga-model/src/connection/weight.rs
+rust/minga-model/src/limits.rs
+rust/minga-model/src/model.rs
+rust/minga-frontend-core/src/chrome.rs
+rust/minga-gtk/src/app.rs
+ rust/minga-gtk/src/editor/mod.rs
+ rust/minga-gtk/src/editor/widget.rs
+ rust/minga-gtk/src/surface/editor.rs
+ rust/minga-macos-core/src/ffi.rs
+ rust/minga-macos-core/src/ffi/extensions.rs
+ rust/minga-macos-core/src/state.rs
+ rust/minga-macos-core/src/stream.rs
+ macos/Sources/Protocol/ProtocolReader.swift
+macos/Sources/Renderer/FramePreparation.swift
+macos/Sources/Renderer/CommandDispatcher.swift
+ macos/Sources/Views/Extensions/ExtensionOverlayState.swift
+ macos/Sources/Views/Extensions/ExtensionOverlayView.swift
+ macos/Packages/MingaRustCore/Sources/MingaRustCore/MingaChromeSnapshot+Extensions.swift
+ macos/Packages/MingaRustCore/Sources/MingaRustCore/MingaInboundFramer.swift
+ docs/protocol_schema.toml
+ docs/GUI_PROTOCOL.md
+ docs/PROTOCOL.md
