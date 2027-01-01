@@ -2167,7 +2167,7 @@ status = "designed"
 boards = { macos = "Chrome_Chat.dc.html" }
 reached_by = "Sending a chat message that the provider refuses because it is overloaded"
 exits = [
-  { key = "F6 to Retry, then ↩", click = "Retry", to = "minga.conversation.whole_window" },
+  { key = "↩ on Retry", click = "Retry", to = "minga.conversation.whole_window", note = "In the native frontend, use F6 to focus Retry. The button sends the displayed error's recovery action." },
   { key = "esc esc q", click = "close split", to = "start.open_dir.home" },
 ]
 notes = "The error row says The model provider is overloaded. Try again shortly. and shows Retry. The older error row has no action, and the composer keeps its newer draft."
