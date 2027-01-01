@@ -1341,6 +1341,18 @@ struct FollowState {
     scroll_anim_tick: Option<gtk::TickCallbackId>,
 }
 
+struct PendingScrollAnchor {
+    generation: u64,
+    widget: gtk::Widget,
+    old_y: f64,
+    old_scroll_y: f64,
+}
+
+struct PreScrollAnchor {
+    old_scroll_y: f64,
+    bounds: HashMap<usize, (f64, f64)>,
+}
+
 struct PeekStepsState {
     window_id: u16,
     steps: Vec<SubagentPeekStep>,
@@ -1383,6 +1395,8 @@ pub struct TranscriptView {
     stop_key_hint: RefCell<String>,
     stop_key_hint_dirty: Cell<bool>,
     follow: Rc<RefCell<FollowState>>,
+    pending_scroll_anchor: RefCell<Option<PendingScrollAnchor>>,
+    pending_anchor_gen: Cell<u64>,
     pending_catch_up: Rc<Cell<bool>>,
     pill_hide_timer: Rc<RefCell<Option<glib::SourceId>>>,
     reference_now_unix_ms: Rc<Cell<Option<u64>>>,
@@ -1445,6 +1459,9 @@ impl TranscriptView {
             .vexpand(true)
             .child(&list_column)
             .build();
+        if let Some(vp) = scroller.child().and_downcast::<gtk::Viewport>() {
+            vp.set_scroll_to_focus(false);
+        }
         root.set_child(Some(&scroller));
 
         // Sticky prompt anchor bar (pinned to top when active user prompt scrolls offscreen).
@@ -1570,6 +1587,8 @@ impl TranscriptView {
                 programmatic_scroll: false,
                 scroll_anim_tick: None,
             })),
+            pending_scroll_anchor: RefCell::new(None),
+            pending_anchor_gen: Cell::new(0),
             pending_catch_up: Rc::new(Cell::new(false)),
             pill_hide_timer: Rc::new(RefCell::new(None)),
             reference_now_unix_ms: Rc::new(Cell::new(None)),
@@ -1617,11 +1636,13 @@ impl TranscriptView {
             if let Some(view) = weak.upgrade()
                 && let Some(transcript) = view.last_transcript.borrow().clone()
             {
+                let pre_anchor = view.capture_pre_scroll_anchor();
                 view.reconcile_turns(
                     &transcript,
                     view.last_turn_active.get(),
                     view.last_show_working_tail.get(),
                     view.last_actions_enabled.get(),
+                    pre_anchor,
                 );
             }
         });
@@ -1629,11 +1650,13 @@ impl TranscriptView {
             old_cache.disconnect_changed(old_id);
         }
         if let Some(transcript) = self.last_transcript.borrow().clone() {
+            let pre_anchor = self.capture_pre_scroll_anchor();
             self.reconcile_turns(
                 &transcript,
                 self.last_turn_active.get(),
                 self.last_show_working_tail.get(),
                 self.last_actions_enabled.get(),
+                pre_anchor,
             );
         }
     }
@@ -1665,11 +1688,13 @@ impl TranscriptView {
         if let Some(view) = self.self_weak.get().and_then(Weak::upgrade)
             && let Some(transcript) = view.last_transcript.borrow().clone()
         {
+            let pre_anchor = view.capture_pre_scroll_anchor();
             view.reconcile_turns(
                 &transcript,
                 view.last_turn_active.get(),
                 view.last_show_working_tail.get(),
                 view.last_actions_enabled.get(),
+                pre_anchor,
             );
             view.last_theme_generation.set(view.theme_generation.get());
         }
@@ -1881,6 +1906,9 @@ impl TranscriptView {
 
     /// Simulates a user scroll/geometry change in tests or responds to live `vadjustment` updates.
     fn on_scroll_geometry_changed(self: &Rc<Self>) {
+        if !self.follow.borrow().programmatic_scroll && self.try_apply_pending_scroll_anchor(true) {
+            return;
+        }
         self.update_sticky_bar();
         let vadj = self.scroller.vadjustment();
         let visible_height = vadj.page_size().round();
@@ -1977,6 +2005,7 @@ impl TranscriptView {
         }
         self.update_follow_pill(!following);
         if following {
+            *self.pending_scroll_anchor.borrow_mut() = None;
             self.cancel_pending_anchor_report();
             self.last_reported_anchor.set(None);
             self.sink.action(GuiAction::ChatReturnedToBottom);
@@ -2145,6 +2174,80 @@ impl TranscriptView {
         drop(state);
         vadj.set_value(clamped);
         self.follow.borrow_mut().programmatic_scroll = false;
+    }
+
+    fn capture_pre_scroll_anchor(&self) -> Option<PreScrollAnchor> {
+        if self.is_following() {
+            return None;
+        }
+        let old_scroll_y = self.scroller.vadjustment().value();
+        let bounds: HashMap<usize, (f64, f64)> = self
+            .rendered_turns
+            .borrow()
+            .iter()
+            .filter_map(|t| {
+                t.wrapper.compute_bounds(&self.list_box).map(|b| {
+                    (
+                        t.wrapper.as_ptr() as usize,
+                        (f64::from(b.y()), f64::from(b.height())),
+                    )
+                })
+            })
+            .collect();
+        Some(PreScrollAnchor {
+            old_scroll_y,
+            bounds,
+        })
+    }
+
+    fn try_apply_pending_scroll_anchor(self: &Rc<Self>, from_scroll_signal: bool) -> bool {
+        let Some((expected_gen, widget, old_y, old_scroll_y)) = self
+            .pending_scroll_anchor
+            .borrow()
+            .as_ref()
+            .map(|a| (a.generation, a.widget.clone(), a.old_y, a.old_scroll_y))
+        else {
+            return false;
+        };
+
+        if self.is_following() || self.pending_anchor_gen.get() != expected_gen {
+            *self.pending_scroll_anchor.borrow_mut() = None;
+            return false;
+        }
+
+        let Some(new_y) = widget
+            .compute_bounds(&self.list_box)
+            .map(|b| f64::from(b.y()))
+        else {
+            *self.pending_scroll_anchor.borrow_mut() = None;
+            return false;
+        };
+
+        let delta = new_y - old_y;
+        let vadj = self.scroller.vadjustment();
+        if delta.abs() > 0.5 {
+            *self.pending_scroll_anchor.borrow_mut() = None;
+            let target = (old_scroll_y + delta).max(0.0);
+            self.scroll_to_offset_now(target);
+            let visible_height = vadj.page_size().round();
+            if visible_height > 0.0 {
+                let mut state = self.follow.borrow_mut();
+                state.last_geometry = Some(ScrollGeometry {
+                    offset_y: vadj.value().round(),
+                    visible_height,
+                    content_height: vadj.upper().round(),
+                    row_count: state.row_count,
+                });
+            }
+            self.update_sticky_bar();
+            self.schedule_debounced_anchor_report();
+            return true;
+        }
+
+        if !from_scroll_signal || (vadj.value() - old_scroll_y).abs() > 0.5 {
+            *self.pending_scroll_anchor.borrow_mut() = None;
+        }
+        false
     }
 
     fn scroll_by_half_page(self: &Rc<Self>, direction: f64) {
@@ -2376,10 +2479,18 @@ impl TranscriptView {
             state.row_count = new_count;
         }
 
+        let pre_anchor = self.capture_pre_scroll_anchor();
+
         self.earlier_btn
             .set_visible(transcript.truncated() && actions_enabled);
 
-        self.reconcile_turns(transcript, turn_active, show_working_tail, actions_enabled);
+        self.reconcile_turns(
+            transcript,
+            turn_active,
+            show_working_tail,
+            actions_enabled,
+            pre_anchor,
+        );
 
         if self.is_following() && (new_count > prev_count || turn_active || epoch_changed) {
             self.schedule_scroll_to_bottom();
@@ -2392,6 +2503,7 @@ impl TranscriptView {
         _turn_active: bool,
         show_working_tail: bool,
         actions_enabled: bool,
+        pre_anchor: Option<PreScrollAnchor>,
     ) {
         let peek_steps = self.peek_steps.borrow();
         let active_error_recovery = self.send_error_recovery.borrow();
@@ -2558,11 +2670,11 @@ impl TranscriptView {
             .collect();
         drop(rail_states);
 
-        // Reconcile turns by stable turn/message identity so `trim_front > 0` evicts only
-        // leading widgets without tearing down surviving turn widgets or wiping text selection.
+        // Reconcile turns by stable turn/message identity so `trim_front > 0` evicts only leading widgets without tearing down surviving turn widgets or wiping text selection.
         let mut old_turns: Vec<Option<RenderedTurn>> = rendered.drain(..).map(Some).collect();
         let mut search_from = 0usize;
         let mut next_rendered: Vec<RenderedTurn> = Vec::with_capacity(new_snapshots.len());
+        let mut surviving_wrappers: Vec<gtk::Widget> = Vec::with_capacity(new_snapshots.len());
 
         let turns_match_identity = |old: &RenderedTurn, new: &TurnSnapshot| -> bool {
             if old.speaker != new.speaker {
@@ -2627,6 +2739,7 @@ impl TranscriptView {
                         }
                     }
                     self.reconcile_turn_items(&mut turn, new_turn.items);
+                    surviving_wrappers.push(turn.wrapper.clone());
                     next_rendered.push(turn);
                 }
                 search_from = idx + 1;
@@ -2656,6 +2769,66 @@ impl TranscriptView {
         }
         *rendered = next_rendered;
         drop(rendered);
+
+        if let Some(PreScrollAnchor {
+            old_scroll_y,
+            bounds: pre_bounds,
+        }) = pre_anchor
+            && !self.is_following()
+        {
+            let keep_existing = self
+                .pending_scroll_anchor
+                .borrow()
+                .as_ref()
+                .is_some_and(|existing| surviving_wrappers.iter().any(|w| w == &existing.widget));
+            if !keep_existing {
+                let candidate = surviving_wrappers
+                    .iter()
+                    .filter_map(|w| {
+                        pre_bounds
+                            .get(&(w.as_ptr() as usize))
+                            .map(|&(y, h)| (w, y, h))
+                    })
+                    .find(|&(_, y, h)| y + h >= old_scroll_y - 1.0)
+                    .or_else(|| {
+                        surviving_wrappers.iter().rev().find_map(|w| {
+                            pre_bounds
+                                .get(&(w.as_ptr() as usize))
+                                .map(|&(y, h)| (w, y, h))
+                        })
+                    });
+
+                if let Some((widget, old_y, _)) = candidate {
+                    let next_gen = self.pending_anchor_gen.get().wrapping_add(1);
+                    self.pending_anchor_gen.set(next_gen);
+                    *self.pending_scroll_anchor.borrow_mut() = Some(PendingScrollAnchor {
+                        generation: next_gen,
+                        widget: widget.clone(),
+                        old_y,
+                        old_scroll_y,
+                    });
+                    let weak = Rc::downgrade(self);
+                    let post_layout = Cell::new(false);
+                    self.list_box.add_tick_callback(move |_, _| {
+                        let Some(view) = weak.upgrade() else {
+                            return glib::ControlFlow::Break;
+                        };
+                        if view.pending_anchor_gen.get() != next_gen {
+                            return glib::ControlFlow::Break;
+                        }
+                        if !post_layout.get() {
+                            post_layout.set(true);
+                            return glib::ControlFlow::Continue;
+                        }
+                        view.try_apply_pending_scroll_anchor(false);
+                        glib::ControlFlow::Break
+                    });
+                } else {
+                    *self.pending_scroll_anchor.borrow_mut() = None;
+                }
+            }
+        }
+
         self.apply_focus_in_place(self.focus_state.get());
         self.update_sticky_bar();
     }
@@ -3411,11 +3584,13 @@ impl TranscriptView {
                 .extend(acknowledged_attention_ids);
         }
         if let Some(transcript) = self.last_transcript.borrow().clone() {
+            let pre_anchor = self.capture_pre_scroll_anchor();
             self.reconcile_turns(
                 &transcript,
                 self.last_turn_active.get(),
                 self.last_show_working_tail.get(),
                 self.last_actions_enabled.get(),
+                pre_anchor,
             );
         }
     }

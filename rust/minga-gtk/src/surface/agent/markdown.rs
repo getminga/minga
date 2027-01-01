@@ -1,10 +1,11 @@
 //! Markdown block and styled-run rendering (`AgentStyledLine.swift`, `AgentChatView.assistantMarkdownBlock`).
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gtk::prelude::*;
-use gtk::{gio, glib};
+use gtk::{gdk, gio, glib};
 use gtk4 as gtk;
 use minga_wire::hand::agent_conversation::{
     MarkdownBlock, MarkdownContent, RUN_FLAG_LINK, StyledLine, StyledRun, TableAlignment,
@@ -225,14 +226,47 @@ fn render_styled_line_with_softening(
     }
 }
 
-/// Updates a `gtk::Label`'s text or markup while preserving any active text selection
-/// within the updated character bounds.
+struct SelectionRestoreGuard {
+    generation: u64,
+    pc: gdk::Clipboard,
+    handler_id: Option<glib::SignalHandlerId>,
+    timer_id: Option<glib::SourceId>,
+}
+
+thread_local! {
+    static NEXT_SELECTION_GUARD_GEN: Cell<u64> = const { Cell::new(0) };
+    static SELECTION_GUARDS: RefCell<HashMap<usize, SelectionRestoreGuard>> =
+        RefCell::new(HashMap::new());
+}
+
+fn cancel_selection_guard(label_key: usize) {
+    let existing = SELECTION_GUARDS.with(|guards| guards.borrow_mut().remove(&label_key));
+    if let Some(mut guard) = existing {
+        if let Some(id) = guard.handler_id.take() {
+            guard.pc.disconnect(id);
+        }
+        if let Some(tid) = guard.timer_id.take() {
+            tid.remove();
+        }
+    }
+}
+
+fn is_selection_guard_active(label_key: usize, expected_gen: u64) -> bool {
+    SELECTION_GUARDS.with(|guards| {
+        guards
+            .borrow()
+            .get(&label_key)
+            .is_some_and(|guard| guard.generation == expected_gen)
+    })
+}
+
+/// Updates a `gtk::Label`'s text or markup while preserving any active text selection within the updated character bounds.
 ///
-/// On X11, GTK4's `gtk_label_set_text_internal` releases `PRIMARY` before we can call
-/// `select_region`, and the resulting asynchronous `SelectionClear` event arrives on a later
-/// main-loop iteration and clears the re-applied selection. When `lbl` held an active selection,
-/// we also restore it once if that stale `SelectionClear` clears `PRIMARY` immediately afterward.
+/// On X11, GTK4's `gtk_label_set_text_internal` releases `PRIMARY` before we can call `select_region`, and the resulting asynchronous `SelectionClear` event arrives on a later main-loop iteration and clears the re-applied selection. When `lbl` held an active selection, we also restore it once if that stale `SelectionClear` clears `PRIMARY` immediately afterward.
 pub fn update_label_preserving_selection(lbl: &gtk::Label, update: impl FnOnce(&gtk::Label)) {
+    let label_key = lbl.as_ptr() as usize;
+    cancel_selection_guard(label_key);
+
     let sel = lbl.selection_bounds();
     update(lbl);
     if let Some((start, end)) = sel {
@@ -242,37 +276,28 @@ pub fn update_label_preserving_selection(lbl: &gtk::Label, update: impl FnOnce(&
         if new_start != new_end {
             lbl.select_region(new_start, new_end);
 
-            // Guard against the asynchronous X11 `SelectionClear` emitted by `update(lbl)`'s
-            // internal `select_region(0, 0)` arriving on the next event-loop turn.
+            // Guard against the asynchronous X11 `SelectionClear` emitted by `update(lbl)`'s internal `select_region(0, 0)` arriving on the next event-loop turn.
             let pc = lbl.primary_clipboard();
             let lbl_w = lbl.downgrade();
-            let handler_id: Rc<RefCell<Option<glib::SignalHandlerId>>> =
-                Rc::new(RefCell::new(None));
-            let timer_id: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
             let seen_clear = Rc::new(Cell::new(false));
+            let guard_gen = NEXT_SELECTION_GUARD_GEN.with(|cell| {
+                let next = cell.get().wrapping_add(1);
+                cell.set(next);
+                next
+            });
 
-            let handler_slot = Rc::clone(&handler_id);
-            let timer_slot = Rc::clone(&timer_id);
-            let pc_clone = pc.clone();
             let sig = pc.connect_changed(move |c| {
+                if !is_selection_guard_active(label_key, guard_gen) {
+                    return;
+                }
                 let Some(label) = lbl_w.upgrade() else {
-                    if let Some(id) = handler_slot.borrow_mut().take() {
-                        c.disconnect(id);
-                    }
-                    if let Some(tid) = timer_slot.borrow_mut().take() {
-                        tid.remove();
-                    }
+                    cancel_selection_guard(label_key);
                     return;
                 };
                 if c.is_local() && c.content().is_some() {
                     if seen_clear.get() {
                         // A different widget in the app took selection after our restore; stop watching.
-                        if let Some(id) = handler_slot.borrow_mut().take() {
-                            c.disconnect(id);
-                        }
-                        if let Some(tid) = timer_slot.borrow_mut().take() {
-                            tid.remove();
-                        }
+                        cancel_selection_guard(label_key);
                     }
                     return;
                 }
@@ -280,6 +305,9 @@ pub fn update_label_preserving_selection(lbl: &gtk::Label, update: impl FnOnce(&
                     seen_clear.set(true);
                     let lbl_idle = label.downgrade();
                     glib::idle_add_local_once(move || {
+                        if !is_selection_guard_active(label_key, guard_gen) {
+                            return;
+                        }
                         if let Some(l) = lbl_idle.upgrade()
                             && l.selection_bounds().is_none()
                         {
@@ -294,17 +322,25 @@ pub fn update_label_preserving_selection(lbl: &gtk::Label, update: impl FnOnce(&
                     });
                 }
             });
-            *handler_id.borrow_mut() = Some(sig);
 
-            let timer_id_timeout = Rc::clone(&timer_id);
             let tid =
                 glib::timeout_add_local_once(std::time::Duration::from_millis(100), move || {
-                    *timer_id_timeout.borrow_mut() = None;
-                    if let Some(id) = handler_id.borrow_mut().take() {
-                        pc_clone.disconnect(id);
+                    if is_selection_guard_active(label_key, guard_gen) {
+                        cancel_selection_guard(label_key);
                     }
                 });
-            *timer_id.borrow_mut() = Some(tid);
+
+            SELECTION_GUARDS.with(|guards| {
+                guards.borrow_mut().insert(
+                    label_key,
+                    SelectionRestoreGuard {
+                        generation: guard_gen,
+                        pc,
+                        handler_id: Some(sig),
+                        timer_id: Some(tid),
+                    },
+                );
+            });
         }
     }
 }
@@ -364,8 +400,7 @@ fn collect_box_children(vbox: &gtk::Box) -> Vec<gtk::Widget> {
     children
 }
 
-/// Reconciles a vertical `gtk::Box` of `StyledLine` widgets in place, keeping unchanged leading
-/// lines untouched and updating streaming line labels in place while preserving active selection.
+/// Reconciles a vertical `gtk::Box` of `StyledLine` widgets in place, keeping unchanged leading lines untouched and updating streaming line labels in place while preserving active selection.
 #[allow(clippy::too_many_arguments)]
 pub fn reconcile_styled_lines_box(
     vbox: &gtk::Box,
@@ -570,8 +605,7 @@ pub fn render_markdown_blocks(blocks: &[MarkdownBlock], code_bg: Option<Rgb>) ->
     vbox
 }
 
-/// Reconciles a `gtk::Box` built by `render_markdown_blocks` in place without rebuilding
-/// unchanged leading blocks or wiping active text selection inside streaming prose/code blocks.
+/// Reconciles a `gtk::Box` built by `render_markdown_blocks` in place without rebuilding unchanged leading blocks or wiping active text selection inside streaming prose/code blocks.
 pub fn reconcile_markdown_blocks_box(
     vbox: &gtk::Box,
     old_blocks: &[MarkdownBlock],

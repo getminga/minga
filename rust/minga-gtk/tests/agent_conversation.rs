@@ -2697,8 +2697,7 @@ fn child() {
             "user-expanded rail must remain expanded after turn completes cleanly"
         );
 
-        // 10b. Select text inside streaming paragraph 2 of AssistantMarkdown 604, stream an
-        // append onto 604, and verify both paragraphs' widgets and the active selection survive.
+        // 10b. Select text inside streaming paragraph 2 of AssistantMarkdown 604, stream an append onto 604, and verify both paragraphs' widgets and the active selection survive.
         let plain_lbl_before: gtk::Label = find_descendant(&widget, |l: &gtk::Label| {
             l.has_css_class("minga-agent-prose") && l.text() == "Plain reply text for selection"
         })
@@ -2767,9 +2766,7 @@ fn child() {
         );
         assert_eq!(md_p1_after.selection_bounds(), Some((0, 6)));
 
-        // Also verify in-place streaming update on plain Assistant 603 preserves selection, and
-        // resident-cap trim_front > 0 evicts only leading turn 601 without rebuilding surviving
-        // Minga turn (602, 603, 604) or wiping active selection on 603.
+        // Also verify in-place streaming update on plain Assistant 603 preserves selection, and resident-cap trim_front > 0 evicts only leading turn 601 without rebuilding surviving Minga turn (602, 603, 604) or wiping active selection on 603.
         plain_lbl_before.select_region(2, 10);
         assert_eq!(plain_lbl_before.selection_bounds(), Some((2, 10)));
         let minga_turn_before = plain_lbl_before
@@ -2844,6 +2841,209 @@ fn child() {
             })
             .is_some(),
             "new trailing turn 605 must render after trim_front"
+        );
+
+        // 10c. Scrolled-up reading position (!is_following) stays anchored across streaming deltas and trim_front > 0 prefix eviction (including earlier_btn toggling).
+        window.set_default_size(900, 320);
+        let long_msgs: Vec<TranscriptMessage> = (701u32..=710u32)
+            .map(|id| {
+                if id % 2 == 1 {
+                    TranscriptMessage {
+                        id,
+                        body: MessageBody::User {
+                            text: format!("Prompt turn #{id} with enough vertical height\nline 2\nline 3").into_bytes(),
+                        },
+                    }
+                } else {
+                    TranscriptMessage {
+                        id,
+                        body: MessageBody::Assistant {
+                            text: format!("Reply turn #{id} line one\nline two\nline three\nline four\nline five").into_bytes(),
+                        },
+                    }
+                }
+            })
+            .collect();
+
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            28,
+            &frappe.roles,
+            vec![Command::GuiAgentTranscript(Transcript {
+                epoch: 8,
+                truncated: false,
+                update: TranscriptUpdate::FullReplace,
+                messages: long_msgs,
+            })],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+
+        let tv = chat_impl.transcript_view();
+        let vadj = tv.scroll_adjustment();
+        assert!(tv.is_following());
+        assert!(
+            vadj.upper() > vadj.page_size() + 200.0,
+            "10c transcript must overflow 320px window: upper={} page={}",
+            vadj.upper(),
+            vadj.page_size()
+        );
+
+        let anchor_lbl: gtk::Label = find_descendant(&widget, |l: &gtk::Label| {
+            l.has_css_class("minga-agent-prose") && l.text().starts_with("Reply turn #706 line one")
+        })
+        .expect("anchor reply #706 label exists");
+
+        // Find the list_box ancestor holding all turn wrappers so compute_bounds tracks absolute Y in content coordinates.
+        let mut list_box_opt = anchor_lbl.parent();
+        while let Some(ref p) = list_box_opt {
+            if p.parent().is_some_and(|gp| gp.is::<gtk::Viewport>()) {
+                break;
+            }
+            list_box_opt = p.parent();
+        }
+        let list_box = list_box_opt.expect("turn list_box ancestor exists");
+
+        // Ensure we start settled at the bottom before scrolling upward to the mid-transcript anchor.
+        vadj.set_value((vadj.upper() - vadj.page_size()).max(0.0));
+        settle(&window);
+        assert!(tv.is_following());
+
+        let anchor_y_initial = f64::from(
+            anchor_lbl
+                .compute_bounds(&list_box)
+                .expect("anchor bounds")
+                .y(),
+        );
+        let max_scroll = (vadj.upper() - vadj.page_size()).max(0.0);
+        let scroll_target = (anchor_y_initial - 40.0).clamp(40.0, (max_scroll - 90.0).max(40.0));
+        assert!(
+            max_scroll - scroll_target > 60.0,
+            "scroll_target must be well above bottom: max={max_scroll} target={scroll_target}"
+        );
+        vadj.set_value(scroll_target);
+        settle(&window);
+        assert!(
+            !tv.is_following(),
+            "scrolling up to mid-transcript must pause auto-follow"
+        );
+
+        let scroll_before = vadj.value();
+        let screen_y_before = f64::from(
+            anchor_lbl
+                .compute_bounds(&list_box)
+                .expect("anchor bounds before updates")
+                .y(),
+        ) - scroll_before;
+
+        // Streaming delta on trailing turn 710 below the viewport keeps reading position and !is_following intact.
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            29,
+            &frappe.roles,
+            vec![Command::GuiAgentTranscript(Transcript {
+                epoch: 8,
+                truncated: false,
+                update: TranscriptUpdate::Append {
+                    trim_front: 0,
+                    base_count: 9,
+                },
+                messages: vec![TranscriptMessage {
+                    id: 710,
+                    body: MessageBody::Assistant {
+                        text: b"Reply turn #710 line one\nline two\nline three\nline four\nline five\nstreamed line six\nstreamed line seven".to_vec(),
+                    },
+                }],
+            })],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+
+        assert!(
+            !tv.is_following(),
+            "streaming delta below viewport must not re-engage auto-follow"
+        );
+        assert!(
+            (vadj.value() - scroll_before).abs() < 1.0,
+            "streaming below viewport must not move scroll offset: before={scroll_before} after={}",
+            vadj.value()
+        );
+        let screen_y_after_stream = f64::from(
+            anchor_lbl
+                .compute_bounds(&list_box)
+                .expect("anchor bounds after stream")
+                .y(),
+        ) - vadj.value();
+        assert!(
+            (screen_y_after_stream - screen_y_before).abs() <= 1.0,
+            "anchor screen Y changed across streaming delta: before={screen_y_before} after={screen_y_after_stream}"
+        );
+
+        // Resident-cap trim_front > 0 evicts turns 701..=703 and turns earlier_btn on while appending 711; reading position on 706 must stay anchored and !is_following must hold.
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            30,
+            &frappe.roles,
+            vec![Command::GuiAgentTranscript(Transcript {
+                epoch: 8,
+                truncated: true,
+                update: TranscriptUpdate::Append {
+                    trim_front: 3,
+                    base_count: 6,
+                },
+                messages: vec![
+                    TranscriptMessage {
+                        id: 710,
+                        body: MessageBody::Assistant {
+                            text: b"Reply turn #710 line one\nline two\nline three\nline four\nline five\nstreamed line six\nstreamed line seven\nstreamed line eight".to_vec(),
+                        },
+                    },
+                    TranscriptMessage {
+                        id: 711,
+                        body: MessageBody::User {
+                            text: b"Follow-up turn #711".to_vec(),
+                        },
+                    },
+                ],
+            })],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+
+        assert!(
+            !tv.is_following(),
+            "trim_front > 0 prefix eviction must keep auto-follow paused"
+        );
+        assert!(
+            vadj.value() < scroll_before - 50.0,
+            "vadjustment must compensate downward for evicted leading turns: before={scroll_before} after={}",
+            vadj.value()
+        );
+        let anchor_y_after_trim = f64::from(
+            anchor_lbl
+                .compute_bounds(&list_box)
+                .expect("anchor bounds after trim_front")
+                .y(),
+        );
+        let screen_y_after_trim = anchor_y_after_trim - vadj.value();
+        assert!(
+            (screen_y_after_trim - screen_y_before).abs() <= 1.5,
+            "anchor reading position must stay pinned on screen across trim_front eviction: before={screen_y_before} after={screen_y_after_trim} (anchor_y_initial={anchor_y_initial} scroll_before={scroll_before} anchor_y_after_trim={anchor_y_after_trim} scroll_after={} upper={} page={})",
+            vadj.value(),
+            vadj.upper(),
+            vadj.page_size()
         );
     }
 
