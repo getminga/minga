@@ -1,12 +1,12 @@
 # Per-editor owner, frame capture, exact BEAM projection and adapter.
 lib/minga/extension/overlay.ex
-lib/minga/extension/overlay_index.ex
+# Add overlay_index.ex when the implementation introduces it.
  lib/minga/extension/publication.ex
  lib/minga/render_model/ui/extension_overlay.ex
  lib/minga/render_model/ui/extension_overlay/entry.ex
 lib/minga_editor/commands/movement.ex
 lib/minga_editor/window_tree.ex
-lib/minga_editor/extension/frame_publication.ex
+# Add frame_publication.ex when the implementation introduces it.
 lib/minga_editor/render_model/ui/extension_overlay_builder.ex
 lib/minga/frontend/adapter/gui.ex
 lib/minga/frontend/adapter/gui/extension_overlay_encoder.ex
