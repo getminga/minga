@@ -84,6 +84,13 @@ defmodule Minga.Keymap.Scope.CUAScopeTest do
       assert {:command, :agent_copy_code_block} = Scope.resolve_key(:agent, :cua, {?c, @ctrl})
     end
 
+    test "Alt+. stops the active turn without colliding with Ctrl+C copy or Ctrl+. Act Menu" do
+      assert {:command, :agent_abort} = Scope.resolve_key(:agent, :cua, {?., @alt})
+      assert {:command, :agent_abort} = Scope.resolve_key(:agent, :cua, {?., @cmd})
+      assert {:command, :agent_copy_code_block} = Scope.resolve_key(:agent, :cua, {?c, @ctrl})
+      assert :not_found = Scope.resolve_key(:agent, :cua, {?., @ctrl})
+    end
+
     test "Ctrl+A selects all (TUI fallback)" do
       assert {:command, :select_all} = Scope.resolve_key(:agent, :cua, {?a, @ctrl})
     end
@@ -142,6 +149,12 @@ defmodule Minga.Keymap.Scope.CUAScopeTest do
       assert {:command, :yank_visual_selection} = Scope.resolve_key(:editor, :cua, {?c, @cmd})
     end
 
+    test "Alt+. stops the active turn in CUA editor scope" do
+      assert {:command, :agent_abort} = Scope.resolve_key(:editor, :cua, {?., @alt})
+      assert {:command, :agent_abort} = Scope.resolve_key(:editor, :cua, {?., @cmd})
+      assert {:command, :act_menu} = Scope.resolve_key(:editor, :cua, {?., @ctrl})
+    end
+
     test "printable chars are not bound (handled by CUA.Dispatch)" do
       assert :not_found = Scope.resolve_key(:editor, :cua, {?a, 0})
       assert :not_found = Scope.resolve_key(:editor, :cua, {?x, 0})
@@ -189,6 +202,10 @@ defmodule Minga.Keymap.Scope.CUAScopeTest do
     test "editor :normal has no CUA Ctrl bindings" do
       assert :not_found = Scope.resolve_key(:editor, :normal, {?z, @ctrl})
       assert :not_found = Scope.resolve_key(:editor, :normal, {?p, @ctrl})
+      assert :not_found = Scope.resolve_key(:editor, :normal, {?., @alt})
+      assert :not_found = Scope.resolve_key(:agent, :normal, {?., @alt})
+      assert :not_found = Scope.resolve_key(:agent, :insert, {?., @alt})
+      assert :not_found = Scope.resolve_key(:agent, :input_normal, {?., @alt})
     end
   end
 end

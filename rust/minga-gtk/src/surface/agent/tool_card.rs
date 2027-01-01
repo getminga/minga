@@ -455,12 +455,49 @@ pub fn render_tool_card(
     render_tool_card_in_rail(message_id, parts, actions_enabled, false, sink)
 }
 
+/// Renders one tool call card with an optional active stop shortcut badge.
+pub fn render_tool_card_with_stop_key(
+    message_id: u32,
+    parts: &ToolParts<'_>,
+    actions_enabled: bool,
+    stop_key: Option<&str>,
+    sink: &IntentSink,
+) -> gtk::Box {
+    render_tool_card_in_rail_with_stop_key(
+        message_id,
+        parts,
+        actions_enabled,
+        false,
+        stop_key,
+        sink,
+    )
+}
+
 /// Renders one tool call card, optionally styled for inside a grouped activity rail (`inside_rail`).
 pub fn render_tool_card_in_rail(
     message_id: u32,
     parts: &ToolParts<'_>,
     actions_enabled: bool,
     inside_rail: bool,
+    sink: &IntentSink,
+) -> gtk::Box {
+    render_tool_card_in_rail_with_stop_key(
+        message_id,
+        parts,
+        actions_enabled,
+        inside_rail,
+        None,
+        sink,
+    )
+}
+
+/// Renders one tool call card with optional rail styling and active stop shortcut badge.
+pub fn render_tool_card_in_rail_with_stop_key(
+    message_id: u32,
+    parts: &ToolParts<'_>,
+    actions_enabled: bool,
+    inside_rail: bool,
+    stop_key: Option<&str>,
     sink: &IntentSink,
 ) -> gtk::Box {
     let root = gtk::Box::builder()
@@ -601,7 +638,15 @@ pub fn render_tool_card_in_rail(
         }
     }
 
-    append_row_trailing(&row, message_id, parts, state, actions_enabled, sink);
+    append_row_trailing(
+        &row,
+        message_id,
+        parts,
+        state,
+        actions_enabled,
+        stop_key,
+        sink,
+    );
     root.append(&row);
 
     if let Some((offer, action_label, key_hint)) = parts.folder_recovery
@@ -961,14 +1006,50 @@ fn build_step_lead(
     lead
 }
 
+/// Builds the `<stop_key> stop` hint badge shown on running tool rows and folded working rails.
+pub(super) fn build_stop_hint_badge(stop_key: &str) -> gtk::Box {
+    let badge = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(metrics::spacing::XS as i32)
+        .valign(gtk::Align::Center)
+        .css_classes(["minga-agent-stop-hint"])
+        .build();
+    let key_lbl = gtk::Label::builder()
+        .label(stop_key)
+        .single_line_mode(true)
+        .valign(gtk::Align::Center)
+        .css_classes([
+            "minga-text-small",
+            "monospace",
+            "minga-semibold",
+            "minga-agent-step-working",
+        ])
+        .build();
+    let stop_lbl = gtk::Label::builder()
+        .label("stop")
+        .single_line_mode(true)
+        .valign(gtk::Align::Center)
+        .css_classes(["minga-text-small", "minga-muted"])
+        .build();
+    badge.append(&key_lbl);
+    badge.append(&stop_lbl);
+    badge
+}
+
 fn append_row_trailing(
     row: &gtk::Box,
     message_id: u32,
     parts: &ToolParts<'_>,
     state: SpineState,
     actions_enabled: bool,
+    stop_key: Option<&str>,
     sink: &IntentSink,
 ) {
+    if state == SpineState::Working
+        && let Some(key) = stop_key.filter(|k| !k.is_empty())
+    {
+        row.append(&build_stop_hint_badge(key));
+    }
     if let Some(offer) = parts.retained_output_offer
         && actions_enabled
         && message_id != 0

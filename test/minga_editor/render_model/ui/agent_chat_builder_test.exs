@@ -877,6 +877,73 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
       assert stop_hints(model) == [{"SPC a s", "stop"}]
     end
 
+    test "Linux GTK4 CUA emits ⌥. in stop_key_hint and composer_hints" do
+      session = fake_session_pid()
+      panel = %{synced_panel([]) | input_focused: true}
+      options = start_supervised!({Options, name: nil})
+
+      agent =
+        %AgentState{}
+        |> AgentState.set_status(:thinking)
+        |> AgentState.project_stop_target(session, {"session-A", "request-1"})
+
+      for space_leader <- [:off, :chord] do
+        {:ok, ^space_leader} = Options.set(options, :space_leader, space_leader)
+
+        model =
+          context(session, panel,
+            agent: agent,
+            backend: :gtk,
+            capabilities: MingaEditor.Frontend.Capabilities.for_backend(:gtk),
+            editing_model: :cua,
+            options_server: options
+          )
+          |> AgentChatBuilder.build()
+
+        assert model.stop_key_hint == "⌥."
+        assert stop_hints(model) == [{"⌥.", "stop"}]
+        assert hd(model.composer_hints) == {"⌥.", "stop"}
+        refute Enum.any?(model.composer_hints, fn {keys, _} -> String.contains?(keys, "⌘") end)
+        refute Enum.any?(model.composer_hints, fn {keys, _} -> String.contains?(keys, "SPC") end)
+      end
+    end
+
+    test "switching between Vim and CUA on Linux GTK4 updates a retained running tool row's stop_key" do
+      session = fake_session_pid()
+      tc = %{ToolCall.new("tc-run", "shell", %{"command" => "mix test"}) | status: :running}
+      panel = synced_panel([{:tool_call, tc}], styled_messages: [nil])
+
+      vim_ctx =
+        context(session, panel,
+          backend: :gtk,
+          capabilities: MingaEditor.Frontend.Capabilities.for_backend(:gtk),
+          editing_model: :vim
+        )
+
+      {:seed, identity, revision, epoch, _entries} =
+        seed = TranscriptUpdate.seed(panel.transcript, 0)
+
+      {:ok, vim_root} = AgentChatBuilder.admit(nil, seed, vim_ctx.intent)
+      assert [{id, {:tool_call, %ToolCallView{stop_key: nil}}}] = resident_messages(vim_root)
+
+      cua_intent =
+        put_in(vim_ctx.intent, [Access.key!(:frame), Access.key!(:editing_model)], :cua)
+
+      {:ok, cua_root} =
+        AgentChatBuilder.admit(vim_root, {:unchanged, identity, revision, epoch}, cua_intent)
+
+      assert [{^id, {:tool_call, %ToolCallView{stop_key: "⌥."}}}] = resident_messages(cua_root)
+
+      {:ok, back_to_vim} =
+        AgentChatBuilder.admit(
+          cua_root,
+          {:unchanged, identity, revision, epoch},
+          vim_ctx.intent
+        )
+
+      assert [{^id, {:tool_call, %ToolCallView{stop_key: nil}}}] = resident_messages(back_to_vim)
+    end
+
     test "shows while the turn waits for an approval" do
       session = fake_session_pid()
       panel = %{synced_panel([{:assistant, "hi"}]) | input_focused: true}
@@ -1681,6 +1748,36 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
            end)
   end
 
+  test "running tool stop_key and composer hints emit ⌥. on :gtk4 in CUA mode" do
+    session = fake_session_pid()
+
+    tool =
+      ToolCall.begin_execution(
+        ToolCall.waiting("tool-1", "shell", %{"command" => "mix test"}, nil),
+        -10,
+        100
+      )
+
+    panel = %{synced_panel([{:tool_call, tool}]) | input_focused: true}
+
+    agent =
+      %AgentState{}
+      |> AgentState.project_stop_target(session, {"session-A", "request-1"})
+
+    gtk_cua_chat =
+      context(session, panel,
+        agent: agent,
+        backend: :gtk,
+        capabilities: MingaEditor.Frontend.Capabilities.for_backend(:gtk),
+        editing_model: :cua
+      )
+      |> AgentChatBuilder.build()
+
+    assert [{_id, {:tool_call, %ToolCallView{stop_key: "⌥."}}}] = gtk_cua_chat.resident_messages
+    assert gtk_cua_chat.stop_key_hint == "⌥."
+    assert {"⌥.", "stop"} in gtk_cua_chat.composer_hints
+  end
+
   test "build/1 does not reactivate historical tool cards when a request reuses a tool ID" do
     session = fake_session_pid()
     target = ApprovalTarget.new("session-A", "new-admitted-request", "reused-tool-id")
@@ -2270,6 +2367,18 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
     state = %{
       state
       | workspace: workspace,
+        interaction:
+          case Keyword.fetch(opts, :editing_model) do
+            {:ok, model} ->
+              MingaEditor.State.Interaction.new(
+                editing_model: model,
+                options_server:
+                  Keyword.get(opts, :options_server, state.interaction.options_server)
+              )
+
+            :error ->
+              state.interaction
+          end,
         appearance:
           Appearance.select_theme(
             state.appearance,

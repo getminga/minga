@@ -39,9 +39,9 @@ use minga_wire::generated::enums::{
 };
 use minga_wire::generated::messages::{
     AgentTranscriptEntryDetails, GuiAgentChatContinueTarget, GuiAgentChatConversationTitle,
-    GuiAgentChatHeader, GuiAgentChatPaneLabel, GuiAgentChatTranscriptFocus,
-    GuiAgentChatWorkingFolder, GuiAgentTranscriptDetails, GuiStructuredList, GuiSurfaceLayout,
-    Rect, StructuredListBanner, SurfacePlacement,
+    GuiAgentChatHeader, GuiAgentChatPaneLabel, GuiAgentChatStopKeyHint,
+    GuiAgentChatTranscriptFocus, GuiAgentChatWorkingFolder, GuiAgentTranscriptDetails,
+    GuiStructuredList, GuiSurfaceLayout, Rect, StructuredListBanner, SurfacePlacement,
 };
 use minga_wire::hand::agent_conversation::{
     ApprovalAction, ApprovalCard, AutoApproval, MarkdownBlock, MarkdownContent, MessageBody,
@@ -2538,6 +2538,140 @@ fn child() {
             })]
         );
     }
+
+    window.destroy();
+
+    running_activity_rail_shows_cua_stop_hint_only_while_advertised(&frappe.roles);
+}
+
+fn running_activity_rail_shows_cua_stop_hint_only_while_advertised(frappe_roles: &RoleColors) {
+    let sink = IntentSink::new(|_| true);
+    let agent_surface = AgentSurface::new(SurfaceKind::AgentChat, sink);
+
+    let window = gtk::Window::new();
+    window.set_decorated(false);
+    window.set_default_size(900, 720);
+    window.set_child(Some(&agent_surface.widget()));
+    window.present();
+    settle(&window);
+
+    let mut model = Model::new();
+    let mut chrome = Chrome::default();
+
+    let running_msg = TranscriptMessage {
+        id: 1,
+        body: MessageBody::ToolCall(ToolCall {
+            header: ToolCallHeader {
+                status: ToolStatus::Running,
+                error: false,
+                collapsed: true,
+                duration_ms: 0,
+                name: b"shell".to_vec(),
+                summary: b"mix test".to_vec(),
+                state: 1,
+                step: b"Running `mix test`".to_vec(),
+            },
+            result: Vec::new(),
+            footer: ToolCallFooter {
+                auto_approved: AutoApproval::No,
+                preview_kind: PreviewKind::Command,
+                preview_lines: Vec::new(),
+            },
+        }),
+    };
+
+    let details = Command::GuiAgentTranscriptDetails(GuiAgentTranscriptDetails {
+        epoch: 1,
+        entries: vec![AgentTranscriptEntryDetails {
+            id: 1,
+            stop_key: "\u{2325}.".as_bytes().to_vec(),
+            ..Default::default()
+        }],
+    });
+
+    publish_frame(
+        &mut model,
+        &mut chrome,
+        1,
+        frappe_roles,
+        vec![
+            Command::GuiAgentChat(GuiAgentChat {
+                sections: vec![
+                    AgentChatSection::Header(GuiAgentChatHeader {
+                        visible: 1,
+                        status: 2,
+                    }),
+                    AgentChatSection::StopTarget(StopTarget {
+                        session_id: b"sess-1".to_vec(),
+                        request_id: b"req-1".to_vec(),
+                    }),
+                    AgentChatSection::StopKeyHint(GuiAgentChatStopKeyHint {
+                        key: "\u{2325}.".as_bytes().to_vec(),
+                    }),
+                ],
+            }),
+            details.clone(),
+            Command::GuiAgentTranscript(Transcript {
+                epoch: 1,
+                truncated: false,
+                update: TranscriptUpdate::FullReplace,
+                messages: vec![running_msg.clone()],
+            }),
+        ],
+    );
+    agent_surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    settle(&window);
+
+    let has_stop_hint = |root: &gtk::Widget| -> bool {
+        find_descendant(root, |b: &gtk::Box| {
+            b.has_css_class("minga-agent-stop-hint")
+                && find_descendant(b.upcast_ref(), |l: &gtk::Label| l.text() == "\u{2325}.")
+                    .is_some()
+                && find_descendant(b.upcast_ref(), |l: &gtk::Label| l.text() == "stop").is_some()
+        })
+        .is_some()
+    };
+
+    assert!(
+        has_stop_hint(&agent_surface.widget()),
+        "folded working rail must display ⌥. stop while stop_key_hint is advertised"
+    );
+
+    // Clearing stop_key_hint hides the stop shortcut badge on the rail.
+    publish_frame(
+        &mut model,
+        &mut chrome,
+        2,
+        frappe_roles,
+        vec![
+            Command::GuiAgentChat(GuiAgentChat {
+                sections: vec![
+                    AgentChatSection::Header(GuiAgentChatHeader {
+                        visible: 1,
+                        status: 2,
+                    }),
+                    AgentChatSection::StopTarget(StopTarget {
+                        session_id: b"sess-1".to_vec(),
+                        request_id: b"req-1".to_vec(),
+                    }),
+                ],
+            }),
+            details,
+        ],
+    );
+    agent_surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    settle(&window);
+
+    assert!(
+        !has_stop_hint(&agent_surface.widget()),
+        "rail must hide stop shortcut when stop_key_hint is not advertised"
+    );
 
     window.destroy();
 }

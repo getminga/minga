@@ -35,6 +35,18 @@ defmodule Minga.Keymap.Scope.Agent do
   # Special codepoints
   @enter 13
 
+  # Non-Super CUA stop chord for Linux and terminals (avoids Ctrl+. Act Menu and Ctrl+C copy).
+  @cua_stop_key {?., @alt}
+  @cua_stop_hint "⌥."
+
+  @doc "The non-Super CUA stop key tuple (`Alt+.`) used on Linux and terminals."
+  @spec cua_stop_key() :: Bindings.key()
+  def cua_stop_key, do: @cua_stop_key
+
+  @doc "The display label (`⌥.`) for the non-Super CUA stop chord."
+  @spec cua_stop_hint() :: String.t()
+  def cua_stop_hint, do: @cua_stop_hint
+
   # What leaving the composer lets you do while an approval waits.
   @approval_hint_action "answer with keys"
 
@@ -287,14 +299,13 @@ defmodule Minga.Keymap.Scope.Agent do
   defp insert_send_hint(true, send), do: {"⌘↩", send}
   defp insert_send_hint(false, send), do: {"esc ↩", send}
 
-  # The terminal has no ⌘: Normal reaches the leader and Insert stops with ⌃C.
-  # Desktop shortcuts in the terminal have no stop key (⌃C copies there), so they
-  # hint none.
+  # The terminal has no ⌘: Normal reaches the leader, Insert stops with ⌃C,
+  # and CUA stops with ⌥. (non-Super, avoiding ⌃. Act Menu and ⌃C copy).
   @spec stop_hint(boolean(), composer_focus()) :: [{String.t(), String.t()}]
   defp stop_hint(true, _focus), do: [{"⌘.", "stop"}]
   defp stop_hint(false, :normal), do: [{"SPC a s", "stop"}]
   defp stop_hint(false, :insert), do: [{"⌃C", "stop"}]
-  defp stop_hint(false, :cua), do: []
+  defp stop_hint(false, :cua), do: [{@cua_stop_hint, "stop"}]
   defp stop_hint(false, :other_mode), do: []
 
   # The composer's Normal-mode Enter keeps its own command, so the key has one meaning; with Enter sending from
@@ -332,6 +343,8 @@ defmodule Minga.Keymap.Scope.Agent do
 
   @impl true
   @spec help_groups(atom()) :: [Minga.Keymap.Scope.help_group()]
+  def help_groups(:cua_linux), do: cua_linux_help()
+  def help_groups(:cua_macos), do: cua_macos_help()
   def help_groups(_focus), do: chat_help()
 
   @impl true
@@ -601,6 +614,95 @@ defmodule Minga.Keymap.Scope.Agent do
     ]
   end
 
+  @spec cua_linux_help() :: [Minga.Keymap.Scope.help_group()]
+  defp cua_linux_help do
+    cua_help(
+      {"Alt+. (⌥.)", "Stop; the queue is kept"},
+      {"Enter", "Send a draft when idle"},
+      {"Enter", "Queue Next while Minga works"},
+      {"Enter", "Continue the stopped turn when offered; keep the draft"},
+      {"Ctrl+C", "Copy code block"},
+      {"Esc", "Return to editor"}
+    )
+  end
+
+  @spec cua_macos_help() :: [Minga.Keymap.Scope.help_group()]
+  defp cua_macos_help do
+    cua_help(
+      {"Cmd+.", "Stop; the queue is kept"},
+      {"Enter / Cmd+Enter", "Send a draft when idle"},
+      {"Enter / Cmd+Enter", "Queue Next while Minga works"},
+      {"Enter / Cmd+Enter", "Continue the stopped turn when offered; keep the draft"},
+      {"Cmd+C / Ctrl+C", "Copy code block"},
+      {"Esc", "Return to editor"}
+    )
+  end
+
+  @spec cua_help(
+          {String.t(), String.t()},
+          {String.t(), String.t()},
+          {String.t(), String.t()},
+          {String.t(), String.t()},
+          {String.t(), String.t()},
+          {String.t(), String.t()}
+        ) :: [Minga.Keymap.Scope.help_group()]
+  defp cua_help(
+         stop_binding,
+         send_binding,
+         queue_binding,
+         continue_binding,
+         copy_binding,
+         close_binding
+       ) do
+    [
+      {"Composer",
+       [
+         {"Enter", "Focus the composer"},
+         send_binding,
+         queue_binding,
+         {"Ctrl+Enter", "Steer the running turn with the draft"},
+         {"Alt+Enter / Ctrl+J", "New line"},
+         stop_binding,
+         continue_binding,
+         {"@", "Choose file context for the draft"},
+         {"Up / Down", "History / cursor in the composer"}
+       ]},
+      {"Tool approval (composer unfocused)",
+       [
+         {"Esc", "Leave prompt editing"},
+         {"y / Enter", "Approve the displayed request once"},
+         {"a / t / l", "Choose a trust or rule grant shown on the active card"},
+         {"n", "Deny the displayed request"},
+         {"Esc", "Defer: the request stays pending"}
+       ]},
+      {"Navigation",
+       [
+         {"Up / Down", "Move between items"},
+         {"Ctrl-d / Ctrl-u", "Half page down / up"}
+       ]},
+      {"Copy", [copy_binding]},
+      {"Agent",
+       [
+         stop_binding,
+         {"SPC a a / SPC '", "Switch live or saved agent"},
+         {"SPC a n", "New agent"},
+         {"SPC m m", "Pick agent model"},
+         {"SPC m t", "Pick thinking level"},
+         {"SPC m r", "Rename agent"},
+         {"SPC m a", "Archive or unarchive agent"},
+         {"SPC m p", "Move chat to project"},
+         {"SPC m k / /tasks", "Inspect checklist"},
+         {"SPC m q", "Inspect queued inputs"},
+         {"SPC m h", "Read retained messages"},
+         {"SPC m l", "Pick local or remote agent"},
+         {"SPC m x", "Stop agent"},
+         {"SPC f o", "Open remote file"}
+       ]},
+      {"Review", [{"Tab", "Open the agent's review"}]},
+      {"View", [close_binding, {"?", "This help overlay"}]}
+    ]
+  end
+
   # ── CUA mode bindings ─────────────────────────────────────────────────────
   # Combined trie for CUA users in the agent panel. The Scoped handler
   # determines whether input is focused and routes accordingly; the trie
@@ -620,8 +722,9 @@ defmodule Minga.Keymap.Scope.Agent do
         |> Bindings.bind([{@enter, @alt}], :agent_insert_newline, "Insert newline")
         |> Bindings.bind(~k(ESC), :agent_dismiss_or_noop, "Dismiss/cancel")
         |> Bindings.bind(~k(TAB), :agent_switch_focus, "Focus Review")
-        # Stop: the macOS platform alias of SPC a s
+        # Stop: ⌘. on macOS and Alt+. (⌥.) on Linux/terminals
         |> Bindings.bind([{?., @cmd}], :agent_abort, "Stop")
+        |> Bindings.bind([{?., @alt}], :agent_abort, "Stop")
         # Cmd chords (GUI) + Ctrl fallbacks (TUI)
         |> Bindings.bind([{?c, @cmd}], :agent_copy_code_block, "Copy code block")
         |> Bindings.bind([{?a, @cmd}], :select_all, "Select all")

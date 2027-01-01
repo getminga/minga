@@ -612,7 +612,12 @@ fn child() {
         request_id: b"req-9".to_vec(),
         sequence: 5,
     });
+    active_chat.stop_key_hint = "\u{2325}.".as_bytes().to_vec();
     active_chat.composer_hints = vec![
+        ComposerHint {
+            keys: "\u{2325}.".as_bytes().to_vec(),
+            action: b"stop".to_vec(),
+        },
         ComposerHint {
             keys: "\u{21a9}".as_bytes().to_vec(),
             action: b"queue".to_vec(),
@@ -633,6 +638,7 @@ fn child() {
     assert!(!capsule.has_css_class("minga-composer-insert"));
     assert!(capsule.has_css_class("minga-composer-focused"));
     assert!(stop_btn.is_visible());
+    assert_eq!(stop_btn.tooltip_text().as_deref(), Some("Stop (\u{2325}.)"));
     assert!(primary_btn.is_sensitive());
 
     let pill_btn: gtk::Button = find_descendant(&composer.widget(), |b: &gtk::Button| {
