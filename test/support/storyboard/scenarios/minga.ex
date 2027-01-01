@@ -1318,8 +1318,13 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
             end
           ),
           Check.new(
-            "the modeline says Minga needs you, in the needs-you role",
-            &assert_state(&1, :modeline, :needs_you)
+            "the modeline shows 3 agents need you in the needs-you role",
+            fn model ->
+              seg = Enum.find(Model.modeline_segments(model), &(&1.state == :needs_you))
+              assert seg != nil
+              assert seg.label == "3 agents need you"
+              model
+            end
           )
         ]
       ),
