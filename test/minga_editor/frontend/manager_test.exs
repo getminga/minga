@@ -3147,6 +3147,105 @@ defmodule MingaEditor.Frontend.ManagerTest do
       assert Minga.Buffer.content(buffer2) == "!fresh"
     end
 
+    test "surviving Manager fences native CUA Space gesture packets until replacement keyframe ACK" do
+      manager_name = unique_name()
+      {manager, port} = start_connected(manager_name)
+      mark_ready(manager, manager, port)
+
+      keymap = start_supervised!({Active, name: nil}, id: make_ref())
+      buffer1 = start_supervised!({Minga.Buffer.Process, content: "base"}, id: make_ref())
+      gen1_id = make_ref()
+
+      gen1 =
+        start_supervised!(
+          {MingaEditor,
+           name: nil,
+           backend: :gui,
+           port_manager: manager,
+           keymap_server: keymap,
+           buffer: buffer1,
+           editing_model: :cua,
+           rendering: :disabled,
+           redirect_console: false},
+          id: gen1_id
+        )
+
+      assert {:ok, _editor1} = GenerationSupervisor.editor_owner(gen1)
+
+      assert :accepted =
+               Manager.send_render_commands(manager, frame_commands(30, 0, 1), nil, :unowned)
+
+      send_port_data(manager, port, <<0x0A, 1::32, 30::32>>)
+      _ = Call.state(manager)
+      assert Call.state(manager).input_drawer == :unowned
+
+      stop_supervised!(gen1_id)
+      _ = Call.state(manager)
+      assert Call.state(manager).subscribers == []
+      assert Call.state(manager).input_drawer == :unknown
+
+      # Queue begin + tap Space gesture packets while the Editor is down.
+      send_native_space(manager, port, [<<0>>, <<1>>])
+
+      buffer2 = start_supervised!({Minga.Buffer.Process, content: "fresh"}, id: make_ref())
+
+      gen2 =
+        start_supervised!(
+          {MingaEditor,
+           name: nil,
+           backend: :gui,
+           port_manager: manager,
+           keymap_server: keymap,
+           buffer: buffer2,
+           editing_model: :cua,
+           rendering: :disabled,
+           redirect_console: false},
+          id: make_ref()
+        )
+
+      assert {:ok, editor2} = GenerationSupervisor.editor_owner(gen2)
+      ctx2 = %{editor: editor2}
+
+      send_port_data(manager, port, <<Minga.Protocol.Opcodes.input_barrier(), 1::32>>)
+      state2 = await_card_key(ctx2, 1)
+      assert NoticeWorkflow.message(state2) =~ "waiting for display focus after restart"
+      assert state2.interaction.native_space == nil
+      assert Minga.Buffer.content(buffer1) == "base"
+      assert Minga.Buffer.content(buffer2) == "fresh"
+
+      # Pre-ack begin + tap sent after replacement subscribe cannot capture the replacement owner or insert space.
+      send_native_space(manager, port, [<<0>>, <<1>>])
+      send_port_data(manager, port, <<Minga.Protocol.Opcodes.input_barrier(), 2::32>>)
+      state2 = await_card_key(ctx2, 2)
+      assert NoticeWorkflow.message(state2) =~ "waiting for display focus after restart"
+      assert state2.interaction.native_space == nil
+      assert Minga.Buffer.content(buffer2) == "fresh"
+
+      # A pre-ack begin never arms a post-ack tap either.
+      send_native_space(manager, port, [<<0>>])
+      send_port_data(manager, port, <<Minga.Protocol.Opcodes.input_barrier(), 3::32>>)
+      state2 = await_card_key(ctx2, 3)
+      assert state2.interaction.native_space == nil
+
+      assert :accepted =
+               Manager.send_render_commands(manager, frame_commands(31, 0, 2), nil, :unowned)
+
+      send_port_data(manager, port, <<0x0A, 2::32, 31::32>>)
+      _ = Call.state(manager)
+      assert Call.state(manager).input_drawer == :unowned
+
+      send_native_space(manager, port, [<<1>>])
+      send_port_data(manager, port, <<Minga.Protocol.Opcodes.input_barrier(), 4::32>>)
+      _state2 = await_card_key(ctx2, 4)
+      assert Minga.Buffer.content(buffer2) == "fresh"
+
+      # Once acknowledged, a fresh begin + tap inserts a space normally.
+      send_native_space(manager, port, [<<0>>, <<1>>])
+      send_port_data(manager, port, <<Minga.Protocol.Opcodes.input_barrier(), 5::32>>)
+      _state2 = await_card_key(ctx2, 5)
+      assert Minga.Buffer.content(buffer2) == " fresh"
+    end
+
     test "old Editor's in-flight keyframe ACK arriving after replacement subscribe cannot reopen input" do
       manager_name = unique_name()
       {manager, port} = start_connected(manager_name)

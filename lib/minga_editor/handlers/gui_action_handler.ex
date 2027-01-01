@@ -110,11 +110,39 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     dispatch_action(state, action)
   end
 
+  defp dispatch_witnessed_action(state, {:witnessed, :unknown, {:space_leader_gesture, :cancel}}) do
+    SpaceLeader.clear_held_space(state)
+  end
+
+  defp dispatch_witnessed_action(state, {:witnessed, :unknown, {:space_leader_gesture, _gesture}}) do
+    state
+    |> SpaceLeader.clear_held_space()
+    |> NoticeWorkflow.publish("Key not accepted yet; waiting for display focus after restart")
+  end
+
   defp dispatch_witnessed_action(state, {:witnessed, :unknown, _action}) do
     NoticeWorkflow.publish(
       state,
       "Key not accepted yet; waiting for display focus after restart"
     )
+  end
+
+  defp dispatch_witnessed_action(
+         state,
+         {:witnessed, %KeyBinding{offer: offer}, {:space_leader_gesture, gesture} = action}
+       ) do
+    cond do
+      InputSnapshotDrawer.focused_offer?(state, offer) ->
+        dispatch_action(state, action)
+
+      gesture == :cancel ->
+        SpaceLeader.clear_held_space(state)
+
+      true ->
+        state
+        |> SpaceLeader.clear_held_space()
+        |> NoticeWorkflow.publish("Key not accepted; its drawer is no longer open")
+    end
   end
 
   defp dispatch_witnessed_action(state, {:witnessed, %KeyBinding{offer: offer}, action}) do

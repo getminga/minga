@@ -1015,7 +1015,11 @@ defmodule MingaEditor.Frontend.Manager do
                             "redo",
                             "select_all"
                           ]) or
-                         elem(action, 0) in [:search_replace, :search_replace_all]))
+                         elem(action, 0) in [
+                           :search_replace,
+                           :search_replace_all,
+                           :space_leader_gesture
+                         ]))
 
   @spec handle_decoded_event(term(), state()) :: {:noreply, state()}
   defp handle_decoded_event(
