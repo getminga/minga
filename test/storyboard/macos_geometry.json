@@ -69,7 +69,7 @@
           "rows": 41
         },
         "minibuffer:2": {
-          "rows": 41
+          "rows": 40
         },
         "minibuffer:3": {
           "rows": 38
@@ -155,6 +155,9 @@
         "task_review": {
           "cols": 61,
           "rows": 39
+        },
+        "minibuffer:2": {
+          "rows": 35
         },
         "review_confirm": {
           "rows": 35

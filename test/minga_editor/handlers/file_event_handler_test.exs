@@ -10,6 +10,7 @@ defmodule MingaEditor.Handlers.FileEventHandlerTest do
   alias Minga.Project.FileTree
   alias MingaEditor.EffectScheduler
   alias MingaEditor.Handlers.FileEventHandler
+  alias MingaEditor.MinibufferData
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Buffers
   alias MingaEditor.State.FileTree, as: FileTreeState
@@ -912,8 +913,8 @@ defmodule MingaEditor.Handlers.FileEventHandlerTest do
     end)
   end
 
-  describe "buffer_save_conflict banner ownership" do
-    test "a second conflict never overwrites the admitted conflict's modal, banner, or key target",
+  describe "buffer_save_conflict question ownership" do
+    test "a second conflict leaves the admitted question and key target in place",
          %{tmp_dir: root} do
       path_a = Path.join(root, "alpha_conflict.ex")
       path_b = Path.join(root, "beta_conflict.ex")
@@ -940,14 +941,12 @@ defmodule MingaEditor.Handlers.FileEventHandlerTest do
            }}
         )
 
-      assert {:conflict, %{buffer: ^buf_a, allow_keep?: false}} =
+      assert {:conflict, %{buffer: ^buf_a, reason: :file_changed}} =
                first_state.shell_runtime.state.modal
 
-      expected_notice =
-        "alpha_conflict.ex changed on disk during auto-save. [f]orce save / [r]eload"
-
-      assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(first_state) == expected_notice
-      assert MingaEditor.StatusBar.Data.from_state(first_state).common.notice == expected_notice
+      question = MinibufferData.from_state(first_state)
+      assert question.prompt == "Changed on disk during auto-save: alpha_conflict.ex"
+      assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(first_state) == nil
 
       # Second conflict for buf_b arrives while buf_a still retains the conflict modal
       {second_state, []} =
@@ -961,15 +960,13 @@ defmodule MingaEditor.Handlers.FileEventHandlerTest do
            }}
         )
 
-      assert {:conflict, %{buffer: ^buf_a, allow_keep?: false}} =
+      assert {:conflict, %{buffer: ^buf_a, reason: :file_changed}} =
                second_state.shell_runtime.state.modal
 
-      assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(second_state) == expected_notice
-      assert MingaEditor.StatusBar.Data.from_state(second_state).common.notice == expected_notice
+      assert MinibufferData.from_state(second_state) == question
 
-      # An unrelated key does not clear the conflict banner either
       after_j = MingaEditor.Input.Router.dispatch(second_state, ?j, 0)
-      assert MingaEditor.StatusBar.Data.from_state(after_j).common.notice == expected_notice
+      assert MinibufferData.from_state(after_j) == question
 
       # Answering 'f' force-saves buf_a, leaving buf_b untouched
       after_f = MingaEditor.Input.Router.dispatch(after_j, ?f, 0)

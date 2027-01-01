@@ -13,6 +13,7 @@ defmodule MingaEditor.Target do
   alias MingaEditor.Shell.Traditional.ModalWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.FileTree, as: FileTreeState
+  alias MingaEditor.State.ModalOverlay.Conflict
   alias MingaEditor.State.Picker.ActivationOffer
   alias MingaEditor.State.Prompt, as: PromptState
   alias MingaEditor.State.QuitPrompt
@@ -55,6 +56,7 @@ defmodule MingaEditor.Target do
           | {:command_completion, String.t()}
           | {:prompt, non_neg_integer(), binary()}
           | {:quit_prompt, QuitPrompt.choice()}
+          | {:conflict_prompt, Conflict.t(), Conflict.request()}
           | {:timeline_entry, String.t(), EditTimeline.Entry.t()}
           | {:timeline_file, non_neg_integer(), String.t()}
           | {:agent_prompt_completion, non_neg_integer()}
@@ -130,7 +132,22 @@ defmodule MingaEditor.Target do
     end
   end
 
-  # The quit prompt takes input before any other modal, so its choices resolve first.
+  def resolve(
+        %{shell_runtime: %{state: %{modal: {:conflict, %Conflict{} = conflict}}}},
+        %__MODULE__{
+          surface: :command_completion,
+          intent: :accept,
+          generation: generation,
+          item_id: id
+        }
+      ) do
+    with :ok <- generation(conflict.generation, generation),
+         {:ok, request} <- Conflict.request_for_label(conflict, id) do
+      {:ok, {:conflict_prompt, conflict, request}}
+    end
+  end
+
+  # The quit prompt takes precedence over ordinary minibuffer prompts.
   def resolve(
         %{session: %{pending_quit: %QuitPrompt{} = prompt}},
         %__MODULE__{

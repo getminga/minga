@@ -152,7 +152,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler.Admission do
   defp admits_modal?(modal, {:modal, modal}), do: true
 
   defp admits_modal?(modal, {:modal, :minibuffer_choice})
-       when modal in [:quit_prompt, :prompt, :mode_prompt],
+       when modal in [:conflict, :quit_prompt, :prompt, :mode_prompt],
        do: true
 
   defp admits_modal?(modal, :document_open) when modal not in [:new_project, :conflict], do: true

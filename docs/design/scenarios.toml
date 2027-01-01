@@ -1106,6 +1106,22 @@ exits = [
 notes = "Needs a click form: the prompt choices rendered as clickable text."
 
 [[scenario]]
+id = "edit.external_conflict"
+journey = "edit"
+title = "An open dirty file changes on disk"
+surfaces = ["minibuffer"]
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "Batch2_start_quit_confirm.dc.html", tui = "Batch2_start_quit_confirm.dc.html" }
+reached_by = "another program writes to an open file with unsaved edits"
+transient = true
+exits = [
+  { key = "r", click = "Reload", to = "edit.plain" },
+  { key = "k", click = "Keep edits", to = "edit.plain", back = true },
+]
+notes = "The shared confirmation names the changed file and keeps both choices visible while it owns input, including after an ignored key or a background notice."
+
+[[scenario]]
 id = "edit.timeline"
 journey = "edit"
 title = "Session changes popover in the agent composer"

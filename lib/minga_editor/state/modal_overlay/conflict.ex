@@ -1,61 +1,90 @@
 defmodule MingaEditor.State.ModalOverlay.Conflict do
   @moduledoc """
-  Modal-overlay payload for the conflict prompt.
-
-  The conflict prompt asks the user to resolve a buffer/disk conflict. It is
-  bound to a specific buffer process; `owner` carries that buffer pid so the
-  modal can be auto-dismissed when its buffer dies or the user switches
-  away.
-
-  Before #1425 the conflict prompt lived as `state.workspace.pending_conflict
-  = {buffer_pid, prompt_text}`. This payload preserves that pair while
-  making the metadata explicit.
+  The confirmation for a buffer whose file has changed on disk. Its owner identifies the buffer, and its generation identifies the offered choices when the frontend sends a click.
   """
 
-  @type owner :: pid()
+  @type reason :: :external | :file_changed | :deleted
+  @type request :: :reload | :acknowledge_disk_change | :force_save
+  @type choice :: {request(), String.t(), String.t()}
+
+  @reload {:reload, "Reload", "r"}
+  @keep {:acknowledge_disk_change, "Keep edits", "k"}
+  @force_save {:force_save, "Force save", "f"}
+  @max_prompt_bytes 255
 
   @type t :: %__MODULE__{
           buffer: pid(),
-          message: String.t(),
-          owner: owner(),
+          path: String.t(),
+          owner: pid(),
           opened_at: integer(),
-          allow_keep?: boolean(),
+          reason: reason(),
+          generation: non_neg_integer(),
           notice: String.t() | nil
         }
 
-  @enforce_keys [:buffer, :message, :owner]
-  defstruct [:buffer, :message, :owner, opened_at: 0, allow_keep?: true, notice: nil]
+  @enforce_keys [:buffer, :path, :owner]
+  defstruct [:buffer, :path, :owner, opened_at: 0, reason: :external, generation: 0, notice: nil]
 
-  @doc """
-  Builds a conflict payload from the legacy `{buffer_pid, message}` tuple.
-
-  The owner is set to the buffer pid; callers can override via opts.
-  """
+  @doc "Builds a conflict payload for the affected buffer and file."
   @spec new(pid(), String.t(), keyword()) :: t()
-  def new(buffer, message, opts \\ []) when is_pid(buffer) and is_binary(message) do
+  def new(buffer, path, opts \\ []) when is_pid(buffer) and is_binary(path) do
     %__MODULE__{
       buffer: buffer,
-      message: message,
+      path: path,
       owner: Keyword.get(opts, :owner, buffer),
       opened_at: Keyword.get(opts, :opened_at, 0),
-      allow_keep?: Keyword.get(opts, :allow_keep?, true),
+      reason: Keyword.get(opts, :reason, :external),
+      generation: Keyword.get(opts, :generation, 0),
       notice: Keyword.get(opts, :notice)
     }
   end
 
-  @doc "Returns the banner notice for this admitted conflict."
-  @spec notice_text(t()) :: String.t()
-  def notice_text(%__MODULE__{notice: notice}) when is_binary(notice), do: notice
+  @doc "Names the changed file within the minibuffer's wire limit."
+  @spec question(t()) :: String.t()
+  def question(%__MODULE__{path: path, reason: reason}) do
+    prefix =
+      case reason do
+        :external -> "Changed on disk: "
+        :file_changed -> "Changed on disk during auto-save: "
+        :deleted -> "Deleted on disk during auto-save: "
+      end
 
-  def notice_text(%__MODULE__{message: message, allow_keep?: true}) do
-    "#{Path.basename(message)} changed on disk. [r]eload / [k]eep"
+    name = path |> Path.basename() |> String.replace_invalid()
+    limit = @max_prompt_bytes - byte_size(prefix)
+
+    label =
+      if byte_size(name) <= limit,
+        do: name,
+        else: String.byte_slice(name, 0, limit - byte_size("…")) <> "…"
+
+    prefix <> label
   end
 
-  def notice_text(%__MODULE__{message: message, allow_keep?: false}) do
-    "#{Path.basename(message)} changed on disk during auto-save. [f]orce save / [r]eload"
+  @doc "Returns the offered requests with their labels and shortcut keys."
+  @spec choices(t()) :: [choice()]
+  def choices(%__MODULE__{reason: :external}), do: [@reload, @keep]
+  def choices(%__MODULE__{reason: :file_changed}), do: [@force_save, @reload]
+  def choices(%__MODULE__{reason: :deleted}), do: [@force_save, @keep]
+
+  @doc "Looks up an offered request by its displayed label."
+  @spec request_for_label(t(), binary()) :: {:ok, request()} | {:error, :not_found}
+  def request_for_label(%__MODULE__{} = conflict, label) do
+    case List.keyfind(choices(conflict), label, 1) do
+      {request, _label, _key} -> {:ok, request}
+      nil -> {:error, :not_found}
+    end
   end
 
-  @doc "Updates the banner notice owned by this admitted conflict."
+  @doc "Looks up an offered request by its displayed shortcut."
+  @spec key_request(t(), non_neg_integer()) :: request() | nil
+  def key_request(%__MODULE__{} = conflict, cp) do
+    Enum.find_value(choices(conflict), fn
+      {request, _label, <<^cp::utf8>>} -> request
+      _choice -> nil
+    end)
+  end
+
+  @doc "Updates the error notice for this admitted conflict without replacing its choices."
   @spec with_notice(t(), String.t()) :: t()
   def with_notice(%__MODULE__{} = conflict, notice) when is_binary(notice) do
     %{conflict | notice: notice}

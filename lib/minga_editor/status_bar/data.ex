@@ -855,40 +855,32 @@ defmodule MingaEditor.StatusBar.Data do
   end
 
   @spec conflict_notice?(EditorState.t() | map()) :: boolean()
-  defp conflict_notice?(%{
-         shell_runtime: %{
-           state: %{modal: {:conflict, %MingaEditor.State.ModalOverlay.Conflict{}}}
+  defp conflict_notice?(state), do: is_binary(conflict_error(state))
+
+  @spec conflict_error(EditorState.t() | map()) :: String.t() | nil
+  defp conflict_error(%{shell_runtime: %{state: shell_state}}),
+    do: conflict_error(%{shell_state: shell_state})
+
+  defp conflict_error(%{
+         shell_state: %{
+           modal: {:conflict, %MingaEditor.State.ModalOverlay.Conflict{notice: notice}}
          }
        }),
-       do: true
+       do: notice
 
-  defp conflict_notice?(%{
-         shell_state: %{modal: {:conflict, %MingaEditor.State.ModalOverlay.Conflict{}}}
-       }),
-       do: true
-
-  defp conflict_notice?(_state), do: false
+  defp conflict_error(_state), do: nil
 
   @spec notice_message(EditorState.t() | map()) :: String.t() | nil
-  defp notice_message(%{
-         shell_runtime: %{
-           state: %{modal: {:conflict, %MingaEditor.State.ModalOverlay.Conflict{} = conflict}}
-         }
-       }),
-       do: MingaEditor.State.ModalOverlay.Conflict.notice_text(conflict)
+  defp notice_message(state), do: conflict_error(state) || ordinary_notice_message(state)
 
-  defp notice_message(%{
-         shell_state: %{modal: {:conflict, %MingaEditor.State.ModalOverlay.Conflict{} = conflict}}
-       }),
-       do: MingaEditor.State.ModalOverlay.Conflict.notice_text(conflict)
-
-  defp notice_message(%{
+  @spec ordinary_notice_message(EditorState.t() | map()) :: String.t() | nil
+  defp ordinary_notice_message(%{
          shell_runtime: %{state: %{notice: %Notice{message: message}}}
        }),
        do: message
 
-  defp notice_message(%{shell_state: %{notice: %Notice{message: message}}}), do: message
-  defp notice_message(_state), do: nil
+  defp ordinary_notice_message(%{shell_state: %{notice: %Notice{message: message}}}), do: message
+  defp ordinary_notice_message(_state), do: nil
 
   # ── Pending-key echo (vim showcmd) ─────────────────────────────────────────
 

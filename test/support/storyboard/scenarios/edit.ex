@@ -20,6 +20,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
   @rich_file "lib/ledger/search/project_search_retry_timeout_policy.ex"
   @rich_companion "lib/ledger/fallback/project_search_retry_timeout_policy.ex"
   @inspection_file "lib/ledger/distinct_directory_with_a_very_long_identity/project_search_retry_timeout_policy.ex"
+  @conflict_file "notes-" <> String.duplicate("外部変更", 19) <> ".txt"
   @rich_source Path.join(Session.fixture_project(), @search)
   @external_resource @rich_source
   @rich_content File.read!(@rich_source)
@@ -303,6 +304,25 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
         ]
       ),
       Entry.frontend("chrome.tooltip", "edit.working"),
+      Entry.built("edit.external_conflict",
+        start: [file_name: @conflict_file, content: "Original notes
+", external_conflict: "External notes
+"],
+        reach: "j",
+        recognize: &match?(%{focus: %{surface: :conflict}}, &1),
+        checks: [
+          Check.new("an ignored key leaves the question and its two choices visible", fn model ->
+            assert String.starts_with?(model.minibuffer_prompt, "Changed on disk: notes-外部変更")
+
+            assert Enum.map(model.ui.minibuffer.candidates, &{&1.id, &1.annotation}) == [
+                     {"Reload", "r"},
+                     {"Keep edits", "k"}
+                   ]
+
+            assert_focus(model, :conflict)
+          end)
+        ]
+      ),
       Entry.built("edit.command_line",
         reach: "1 :",
         recognize: &(&1.mode == :command and not Model.open?(&1, :which_key))

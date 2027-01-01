@@ -26,6 +26,7 @@ defmodule MingaEditor.Handlers.FileEventHandler do
   alias MingaEditor.MessageLog
   alias MingaEditor.PickerUI
   alias MingaEditor.Shell.Traditional.CodeHoverWorkflow
+  alias MingaEditor.Shell.Traditional.ModalWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.TaskReviewWorkflow
   alias MingaEditor.State, as: EditorState
@@ -225,29 +226,8 @@ defmodule MingaEditor.Handlers.FileEventHandler do
           String.t(),
           Minga.Events.BufferSaveConflictEvent.reason()
         ) :: EditorState.t()
-  defp present_save_conflict(state, buf, path, reason) do
-    name = Path.basename(path)
-
-    {notice, allow_keep?} =
-      case reason do
-        :deleted ->
-          {"#{name} deleted on disk during auto-save. [f]orce save / [k]eep", true}
-
-        :file_changed ->
-          {"#{name} changed on disk during auto-save. [f]orce save / [r]eload", false}
-      end
-
-    conflict =
-      MingaEditor.State.ModalOverlay.Conflict.new(buf, path,
-        allow_keep?: allow_keep?,
-        notice: notice
-      )
-
-    state
-    |> EditorState.clear_deferred_conflict(buf)
-    |> MingaEditor.Shell.Traditional.ModalWorkflow.open({:conflict, conflict})
-    |> NoticeWorkflow.publish(notice)
-  end
+  defp present_save_conflict(state, buf, path, reason),
+    do: ModalWorkflow.open_conflict(state, buf, path, reason)
 
   @spec save_conflict_still_blocked?(pid()) :: boolean()
   defp save_conflict_still_blocked?(buf) do
@@ -270,7 +250,7 @@ defmodule MingaEditor.Handlers.FileEventHandler do
          buf
        ) do
     state
-    |> MingaEditor.Shell.Traditional.ModalWorkflow.resolve_conflict(buf,
+    |> ModalWorkflow.resolve_conflict(buf,
       resume_pending_confirm?: false
     )
     |> recheck_deferred_conflicts()
