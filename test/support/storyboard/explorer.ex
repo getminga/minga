@@ -151,6 +151,20 @@ defmodule Minga.Test.Storyboard.Explorer do
     with {:error, by_esc} <- escape(session, "esc", 3, model, classify),
          {:error, by_q} <- with_session(replay, &escape(&1, "q", 3, nil, classify)) do
       case model do
+        %Model{
+          focus: %{surface: :conflict},
+          ui: %{minibuffer: %{candidates: [_, %{id: "Keep edits", annotation: "k"} | _]}}
+        } ->
+          with_session(replay, fn fresh ->
+            returned = fresh |> Session.press("k") |> Session.model()
+
+            if resting_in_home_window?(fresh, returned, classify) do
+              :ok
+            else
+              {:stranded, "k left #{Model.signature(returned)}"}
+            end
+          end)
+
         %Model{ui: %{subagent_peek: %{pane: %{editing?: true}}}} ->
           with_session(replay, fn fresh ->
             case fresh |> Session.press("esc") |> escape("q", 2, nil, classify) do
