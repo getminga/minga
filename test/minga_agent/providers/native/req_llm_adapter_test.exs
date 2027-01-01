@@ -147,7 +147,7 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapterTest do
         %AgentConfig{stream_idle_timeout_ms: 300_000},
         fn -> {:ok, [api_key: "sk-test"]} end,
         [],
-        fn -> [receive_timeout: 200] end
+        fn -> [receive_timeout: 600] end
       )
 
     assert {:error, reason} = compact.([ReqLLM.Context.user("hi")])

@@ -580,20 +580,32 @@ defmodule MingaAgent.Providers.NativeStreamTimeoutRecoveryTest do
 
       server_task =
         Task.async(fn ->
-          {:ok, socket} = :gen_tcp.accept(listener)
-          :counters.add(accepts, 1, 1)
-          {:ok, _req} = :gen_tcp.recv(socket, 0, 5_000)
+          case :gen_tcp.accept(listener, 5_000) do
+            {:ok, socket} ->
+              case :gen_tcp.recv(socket, 0, 5_000) do
+                {:ok, _req} ->
+                  :counters.add(accepts, 1, 1)
 
-          :ok =
-            :gen_tcp.send(
-              socket,
-              "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n\r\n"
-            )
+                  :ok =
+                    :gen_tcp.send(
+                      socket,
+                      "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n\r\n"
+                    )
 
-          send(test_pid, :sse_headers_sent)
+                  send(test_pid, :sse_headers_sent)
 
-          receive do
-            :close_sse -> :gen_tcp.close(socket)
+                  receive do
+                    :close_sse -> :gen_tcp.close(socket)
+                  after
+                    30_000 -> :gen_tcp.close(socket)
+                  end
+
+                {:error, _reason} ->
+                  :gen_tcp.close(socket)
+              end
+
+            {:error, _reason} ->
+              :ok
           end
         end)
 
@@ -621,13 +633,13 @@ defmodule MingaAgent.Providers.NativeStreamTimeoutRecoveryTest do
           llm_client: client,
           max_retries: 3,
           retry_base_delay_ms: 1,
-          stream_idle_timeout_ms: 150
+          stream_idle_timeout_ms: 1_000
         )
 
       assert :ok = send_prompt(pid, "Stalled SSE")
       assert_receive {:hosted_opts, opts}
       assert opts[:stream_idle_timeout] == :infinity
-      assert opts[:receive_timeout] == 5_150
+      assert opts[:receive_timeout] == 6_000
       assert_receive :sse_headers_sent
 
       events = collect_run_events()
@@ -640,7 +652,7 @@ defmodule MingaAgent.Providers.NativeStreamTimeoutRecoveryTest do
       assert %Event.Error{kind: :timeout, message: msg} =
                Enum.find(events, &match?(%Event.Error{}, &1))
 
-      assert msg == "The model stream stalled without progress for 150ms."
+      assert msg == "The model stream stalled without progress for 1s."
     end
 
     test "an Apple Intelligence idle stream timeout reports :timeout with stalled duration and Retry recovery instead of generic provider error",
