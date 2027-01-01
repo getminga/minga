@@ -645,8 +645,23 @@ defmodule MingaEditor.Frontend.Manager do
 
   def handle_info({:DOWN, ref, :process, pid, _reason}, state) do
     state = MingaEditor.Frontend.Manager.AgentNotifications.owner_down(state, pid, ref)
+    had_subscriber? = Enum.member?(state.subscribers, pid)
     subscribers = Enum.reject(state.subscribers, &(&1 == pid))
-    {:noreply, %{state | subscribers: subscribers}}
+
+    {input_drawer, input_frame} =
+      if had_subscriber? and subscribers == [] and state.input_drawer == :unowned do
+        {:unknown, nil}
+      else
+        {state.input_drawer, state.input_frame}
+      end
+
+    {:noreply,
+     %{
+       state
+       | subscribers: subscribers,
+         input_drawer: input_drawer,
+         input_frame: input_frame
+     }}
   end
 
   def handle_info(_msg, state) do
@@ -1232,10 +1247,17 @@ defmodule MingaEditor.Frontend.Manager do
   defp replay_pending_inputs(pid, state) do
     state.pending_inputs
     |> Enum.reverse()
-    |> Enum.each(&send(pid, &1))
+    |> Enum.each(&send(pid, sanitize_replayed_input(&1)))
 
     %{state | pending_inputs: []}
   end
+
+  @spec sanitize_replayed_input(term()) :: term()
+  defp sanitize_replayed_input({:minga_input, {:key_press, cp, mods, seq, offer, :unowned}}) do
+    {:minga_input, {:key_press, cp, mods, seq, offer, :unknown}}
+  end
+
+  defp sanitize_replayed_input(msg), do: msg
 
   @spec broadcast([pid()], term()) :: :ok
   defp broadcast(subscribers, message) do

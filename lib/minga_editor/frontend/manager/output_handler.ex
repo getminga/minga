@@ -165,6 +165,14 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
 
   defp promote_drawer_input(state, %{drawer_binding: :unchanged}), do: state
 
+  defp promote_drawer_input(%State{subscribers: []} = state, %{drawer_binding: :unowned} = frame) do
+    %{
+      state
+      | input_drawer: :unknown,
+        input_frame: {frame.generation, frame.frame_seq}
+    }
+  end
+
   defp promote_drawer_input(state, frame) do
     %{
       state

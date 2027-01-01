@@ -2955,8 +2955,8 @@ struct ContentViewTests {
         #expect(encoder.readyCalls[1].connEpoch == 88)
     }
 
-    @Test("typing stays enabled across ResetProbe on a surviving connection and follows replacement frame ACK")
-    @MainActor func typingSurvivesResetProbeWithoutDroppingKeys() throws {
+    @Test("typing stays enabled across ResetProbe on a surviving connection and follows replacement frame ACK", arguments: [false, true])
+    @MainActor func typingSurvivesResetProbeWithoutDroppingKeys(drawerOpen: Bool) throws {
         let harness = CoreFrameHarness()
         let gui = GUIState()
         let dispatcher = harness.makeDispatcher(cols: 80, rows: 24, guiState: gui)
@@ -2978,10 +2978,14 @@ struct ContentViewTests {
             surface: .snapshotDrawer, offer: 8, focused: true, flags: [],
             selectedID: 0, currentID: 0, title: "Hosts", hints: [], empty: nil, rows: []
         )
+        let initialOwner = drawerOpen ? drawerOwner : documentOwner
+        let initialList = drawerOpen ? drawer : .hidden(surface: .snapshotDrawer)
+        let expectedOffer: UInt64 = drawerOpen ? 8 : 0
+
         harness.send(CoreFrameHarness.keyframe(frameSeq: 1, generation: 1), to: dispatcher,
-                     coreOnly: CoreFrameHarness.focusOwner(drawerOwner) + CoreFrameHarness.structuredList(drawer))
+                     coreOnly: CoreFrameHarness.focusOwner(initialOwner) + CoreFrameHarness.structuredList(initialList))
         #expect(view.interactionSnapshot.inputEnabled)
-        #expect(gui.snapshotDrawerState.list.offer == 8)
+        #expect(gui.snapshotDrawerState.list.offer == expectedOffer)
 
         var timeline: [String] = []
         harness.core.writeStatus = { data in
@@ -2992,7 +2996,7 @@ struct ContentViewTests {
 
         harness.send([.resetProbe(epoch: 88)], to: dispatcher)
         #expect(view.interactionSnapshot.inputEnabled)
-        #expect(gui.snapshotDrawerState.list.offer == 8)
+        #expect(gui.snapshotDrawerState.list.offer == expectedOffer)
         #expect(encoder.readyCalls.count == 2)
         #expect(encoder.readyCalls[1].connEpoch == 88)
 

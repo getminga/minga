@@ -2553,90 +2553,213 @@ defmodule MingaEditor.Frontend.ManagerTest do
       end
     end
 
-    test "surviving Manager preserves queued drawer-witnessed input across an Editor restart" do
-      {manager, port} = start_connected(unique_name())
-      mark_ready(manager, manager, port)
+    test "surviving Manager handles queued and pre-ack input safely across an Editor restart with and without a drawer" do
+      for drawer_open? <- [false, true] do
+        manager_name = unique_name()
+        {manager, port} = start_connected(manager_name)
+        mark_ready(manager, manager, port)
 
-      keymap = start_supervised!({Active, name: nil}, id: make_ref())
-      buffer1 = start_supervised!({Minga.Buffer.Process, content: "base"}, id: make_ref())
-      Minga.Buffer.insert_text(buffer1, "!")
+        keymap_id = make_ref()
+        buffer1_id = make_ref()
+        gen1_id = make_ref()
 
-      gen1_id = make_ref()
+        keymap = start_supervised!({Active, name: nil}, id: keymap_id)
+        buffer1 = start_supervised!({Minga.Buffer.Process, content: "base"}, id: buffer1_id)
+        Minga.Buffer.insert_text(buffer1, "!")
+        assert Minga.Buffer.content(buffer1) == "!base"
 
-      gen1 =
+        gen1 =
+          start_supervised!(
+            {MingaEditor,
+             name: nil,
+             backend: :gui,
+             port_manager: manager,
+             keymap_server: keymap,
+             buffer: buffer1,
+             editing_model: :vim,
+             rendering: :disabled,
+             redirect_console: false},
+            id: gen1_id
+          )
+
+        assert {:ok, editor1} = GenerationSupervisor.editor_owner(gen1)
+
+        if drawer_open? do
+          Call.replace_state(editor1, fn s ->
+            s = %{
+              s
+              | feedback:
+                  Feedback.report_remote_upgrade_required(
+                    %Feedback{},
+                    "basement",
+                    :version_mismatch
+                  )
+            }
+
+            HostsDrawerWorkflow.open(s,
+              nodes: [
+                {"studio", :studio@test, :connected},
+                {"basement", :basement@test, :upgrade_required}
+              ],
+              check_status?: false
+            )
+          end)
+        end
+
+        binding = snapshot_drawer_binding_for_test(editor1, drawer_open?)
+
+        assert :accepted =
+                 Manager.send_render_commands(manager, frame_commands(30, 0, 1), nil, binding)
+
+        send_port_data(manager, port, <<0x0A, 1::32, 30::32>>)
+        _ = Call.state(manager)
+
+        if drawer_open? do
+          assert %KeyBinding{} = Call.state(manager).input_drawer
+        else
+          assert Call.state(manager).input_drawer == :unowned
+        end
+
+        # Stop the Editor while Manager keeps the surviving connection.
+        # An unowned document frame carries no evidence across an Editor restart, so input_drawer drops to :unknown.
+        stop_supervised!(gen1_id)
+        _ = Call.state(manager)
+        assert Call.state(manager).subscribers == []
+
+        if drawer_open? do
+          assert %KeyBinding{} = Call.state(manager).input_drawer
+        else
+          assert Call.state(manager).input_drawer == :unknown
+        end
+
+        # ?u pressed while the Editor is down is queued for replay without :unowned fallback.
+        send_port_data(manager, port, <<0x01, ?u::32, 0::8, 1::32>>)
+
+        buffer2_id = make_ref()
+        gen2_id = make_ref()
+        buffer2 = start_supervised!({Minga.Buffer.Process, content: "fresh"}, id: buffer2_id)
+        Minga.Buffer.insert_text(buffer2, "!")
+        assert Minga.Buffer.content(buffer2) == "!fresh"
+
+        gen2 =
+          start_supervised!(
+            {MingaEditor,
+             name: nil,
+             backend: :gui,
+             port_manager: manager,
+             keymap_server: keymap,
+             buffer: buffer2,
+             editing_model: :vim,
+             rendering: :disabled,
+             redirect_console: false},
+            id: gen2_id
+          )
+
+        assert {:ok, editor2} = GenerationSupervisor.editor_owner(gen2)
+        ctx2 = %{editor: editor2}
+
+        # Replacement Editor has no drawer open and a different buffer; queued ?u is refused explicitly.
+        state2 = await_card_key(ctx2, 1)
+
+        if drawer_open? do
+          assert NoticeWorkflow.message(state2) =~ "no longer open"
+        else
+          assert NoticeWorkflow.message(state2) =~ "not accepted"
+        end
+
+        assert Minga.Buffer.content(buffer1) == "!base"
+        assert Minga.Buffer.content(buffer2) == "!fresh"
+
+        # A key pressed after subscribe but before the replacement Editor's first keyframe ACK is also refused.
+        send_port_data(manager, port, <<0x01, ?u::32, 0::8, 2::32>>)
+        state2 = await_card_key(ctx2, 2)
+        assert NoticeWorkflow.message(state2) =~ "not accepted"
+        assert Minga.Buffer.content(buffer2) == "!fresh"
+
+        # Known input owners (SPC leader + Ctrl-G) retain priority before the replacement frame is acknowledged.
+        send_port_data(manager, port, <<0x01, ?\s::32, 0::8, 3::32>>)
+        state2 = await_card_key(ctx2, 3)
+        assert Minga.Editing.key_sequence_pending?(state2)
+
+        send_port_data(manager, port, <<0x01, ?g::32, 0x02::8, 4::32>>)
+        state2 = await_card_key(ctx2, 4)
+        refute Minga.Editing.key_sequence_pending?(state2)
+
+        # Rejected/stale/delta frames from the replacement Editor cannot promote :unknown to :unowned.
+        assert :accepted =
+                 Manager.send_render_commands(manager, frame_commands(31, 0, 2), nil, :unowned)
+
+        send_port_data(manager, port, <<0x0B, 2::32, 31::32, 30::32, 1, 1>>)
+        send_port_data(manager, port, <<0x0A, 1::32, 31::32>>)
+
+        assert :accepted =
+                 Manager.send_render_commands(manager, frame_commands(32, 30, 3), nil, :unowned)
+
+        send_port_data(manager, port, <<0x0A, 3::32, 32::32>>)
+
+        unless drawer_open? do
+          assert Call.state(manager).input_drawer == :unknown
+          send_port_data(manager, port, <<0x01, ?u::32, 0::8, 5::32>>)
+          state2 = await_card_key(ctx2, 5)
+          assert NoticeWorkflow.message(state2) =~ "not accepted"
+          assert Minga.Buffer.content(buffer2) == "!fresh"
+        end
+
+        # Once the replacement Editor's first keyframe ACK arrives, ?u targets buffer2 normally.
+        assert :accepted =
+                 Manager.send_render_commands(manager, frame_commands(33, 0, 4), nil, :unowned)
+
+        send_port_data(manager, port, <<0x0A, 4::32, 33::32>>)
+        _ = Call.state(manager)
+        assert Call.state(manager).input_drawer == :unowned
+
+        send_port_data(manager, port, <<0x01, ?u::32, 0::8, 6::32>>)
+        _state2 = await_card_key(ctx2, 6)
+        assert Minga.Buffer.content(buffer1) == "!base"
+        assert Minga.Buffer.content(buffer2) == "fresh"
+
+        stop_supervised!(gen2_id)
+        stop_supervised!(buffer2_id)
+        stop_supervised!(buffer1_id)
+        stop_supervised!(keymap_id)
+        stop_supervised!(manager_name)
+      end
+    end
+
+    test "replay_pending_inputs never delivers a pre-subscribe queued key with :unowned" do
+      renderer_path =
+        Path.join(System.tmp_dir!(), "minga-gui-spawn-#{System.unique_integer([:positive])}")
+
+      File.write!(renderer_path, "")
+      on_exit(fn -> File.rm(renderer_path) end)
+
+      fake_opener = fn _spec, _opts ->
+        Port.open({:spawn, "cat 2>/dev/null"}, [:binary, {:packet, 4}])
+      end
+
+      manager =
         start_supervised!(
-          {MingaEditor,
+          {Manager,
            name: nil,
            backend: :gui,
-           port_manager: manager,
-           keymap_server: keymap,
-           buffer: buffer1,
-           editing_model: :vim,
-           rendering: :disabled,
-           redirect_console: false},
-          id: gen1_id
-        )
-
-      assert {:ok, editor1} = GenerationSupervisor.editor_owner(gen1)
-
-      Call.replace_state(editor1, fn s ->
-        s = %{
-          s
-          | feedback:
-              Feedback.report_remote_upgrade_required(%Feedback{}, "basement", :version_mismatch)
-        }
-
-        HostsDrawerWorkflow.open(s,
-          nodes: [
-            {"studio", :studio@test, :connected},
-            {"basement", :basement@test, :upgrade_required}
-          ],
-          check_status?: false
-        )
-      end)
-
-      binding = snapshot_drawer_binding_for_test(editor1, true)
-
-      assert :accepted =
-               Manager.send_render_commands(manager, frame_commands(30, 0, 1), nil, binding)
-
-      send_port_data(manager, port, <<0x0A, 1::32, 30::32>>)
-      _ = Call.state(manager)
-      assert %KeyBinding{} = Call.state(manager).input_drawer
-
-      # Stop the Editor while Manager keeps the surviving connection and displayed drawer witness.
-      stop_supervised!(gen1_id)
-      _ = Call.state(manager)
-      assert Call.state(manager).subscribers == []
-
-      # ?u pressed during the Editor restart arrives stamped with the surviving drawer witness.
-      send_port_data(manager, port, <<0x01, ?u::32, 0::8, 1::32>>)
-
-      buffer2 = start_supervised!({Minga.Buffer.Process, content: "fresh"}, id: make_ref())
-      Minga.Buffer.insert_text(buffer2, "!")
-      assert Minga.Buffer.content(buffer2) == "!fresh"
-
-      gen2 =
-        start_supervised!(
-          {MingaEditor,
-           name: nil,
-           backend: :gui,
-           port_manager: manager,
-           keymap_server: keymap,
-           buffer: buffer2,
-           editing_model: :vim,
-           rendering: :disabled,
-           redirect_console: false},
+           renderer_path: renderer_path,
+           port_mode: :spawn,
+           port_opener: fake_opener,
+           port_commander: fn _port, _batch, [:nosuspend] -> true end,
+           renderer_exit_timeout_ms: 0},
           id: make_ref()
         )
 
-      assert {:ok, editor2} = GenerationSupervisor.editor_owner(gen2)
-      ctx2 = %{editor: editor2}
+      port = Call.state(manager).port
+      assert Call.state(manager).input_drawer == :unowned
 
-      # New Editor has no drawer open, so replayed drawer-owned ?u is refused explicitly instead of undoing "!fresh".
-      state2 = await_card_key(ctx2, 1)
-      assert NoticeWorkflow.message(state2) =~ "no longer open"
-      assert Minga.Buffer.content(buffer2) == "!fresh"
+      send_port_data(manager, port, <<0x01, ?u::32, 0::8, 1::32>>)
+
+      assert [{:minga_input, {:key_press, ?u, 0, 1, nil, :unowned}}] =
+               Call.state(manager).pending_inputs
+
+      :ok = Manager.subscribe(manager)
+      assert_receive {:minga_input, {:key_press, ?u, 0, 1, nil, :unknown}}
     end
 
     test "Manager-owned in_flight_frame_timeout fences a queued successor even without RendererServer timeouts" do
