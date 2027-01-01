@@ -51,7 +51,7 @@ That's it. Save the file and Minga offers to reload it: choose **Reload** on tha
 | `:agent_thinking_level` | string or `nil` | `nil` | Default thinking level for the configured agent model, when supported by that route |
 | `:agent_thinking_level_model_overrides` | map or `nil` | `nil` | Per-model thinking levels keyed by `"provider/model"`, for example `%{"anthropic/claude-sonnet-4-5" => "high"}`. Switching to a model starts at its level here, otherwise at `:agent_thinking_level`, otherwise at the level in use, limited to the levels the model supports. Choosing a model and level from the model pill or `/model` writes that model's entry here |
 | `:agent_model_favorites` | list of strings | `[]` | Stable model-route IDs or named hosted `provider:model` IDs pinned to the top of the picker |
-| `:agent_tool_approval` | `:destructive`, `:all`, `:none` | `:none` | When to prompt before executing agent tools |
+| `:agent_tool_approval` | `:destructive`, `:all`, `:none` | `:none` | When to prompt before executing agent tools (`:all` skips built-in read-only Minga Help unless restricted) |
 | `:agent_destructive_tools` | list of strings | `["write_file", "edit_file", "delete_file", "shell", "git_stage", "git_commit", "rename", "set_worktree"]` | Which tools are classified as destructive |
 | `:agent_session_retention_days` | positive integer | `30` | Days to keep saved agent sessions before auto-pruning |
 | `:agent_session_idle_timeout_ms` | non-negative integer | `14_400_000` | Milliseconds before an idle detached remote agent session is reclaimed; `0` disables idle reclamation |
@@ -355,13 +355,13 @@ Use `/trust list` to inspect trusted tools, `/trust revoke <tool>` to remove one
 
 ### Controlling when approval is required
 
-Approvals are off by default, and the approval system is a beta you can opt into. Set `:agent_tool_approval` to `:destructive` to prompt for destructive tools, `:all` to prompt for every tool call, or `:none` to turn prompts off. Changing the working root with `set_worktree` always requires approval:
+Approvals are off by default, and the approval system is a beta you can opt into. Set `:agent_tool_approval` to `:destructive` to prompt for destructive tools, `:all` to prompt for every tool call except built-in read-only Minga Help (unless an explicit rule restricts Help), or `:none` to turn prompts off. Changing the working root with `set_worktree` always requires approval:
 
 ```elixir
 # Opt in to beta approvals: prompt for destructive tools
 set :agent_tool_approval, :destructive
 
-# Prompt for every tool call (read_file, list_directory, etc.)
+# Prompt for every tool call except built-in read-only Minga Help
 set :agent_tool_approval, :all
 
 # Auto-approve tools except working-root changes

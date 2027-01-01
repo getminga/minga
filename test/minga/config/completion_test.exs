@@ -18,6 +18,20 @@ defmodule Minga.Config.CompletionTest do
       assert docs == Enum.uniq(docs)
       assert Enum.any?(docs, &(&1 =~ "No external tool can connect"))
     end
+
+    test "agent_tool_approval option and :all completion explain the built-in Help exception" do
+      %{description: option_doc} = Options.describe(:agent_tool_approval)
+      assert option_doc =~ "Minga Help"
+      assert option_doc =~ "explicit"
+
+      all_item =
+        :agent_tool_approval
+        |> ConfigCompletion.option_value_items()
+        |> Enum.find(&(&1.label == ":all"))
+
+      assert all_item.documentation =~ "Minga Help"
+      assert all_item.documentation =~ "explicit"
+    end
   end
 
   describe "option_name_items/0" do

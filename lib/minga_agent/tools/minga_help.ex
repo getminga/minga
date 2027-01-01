@@ -32,6 +32,12 @@ defmodule MingaAgent.Tools.MingaHelp do
     candidate == spec()
   end
 
+  @doc "Returns true when `candidate` is the canonical built-in read-only Help declaration."
+  @spec canonical_read_only?(Spec.t()) :: boolean()
+  def canonical_read_only?(%Spec{} = candidate) do
+    canonical?(candidate) and Spec.read_only?(candidate)
+  end
+
   @doc "Accepts only the shipped declaration at a private worker boundary."
   @spec check_canonical(Spec.t()) :: :ok | {:error, {:tool_refused, :tool_declaration_changed}}
   def check_canonical(spec) do
