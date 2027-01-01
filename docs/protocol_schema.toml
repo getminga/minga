@@ -202,6 +202,8 @@ version = "2.0.0"
 # protocol_version 156 (#6454) retires BEAM-to-frontend 0x72 and 0x7A and gui_action sub-opcodes 0xA3, 0xA4, 0xAA, 0xAF, and 0xB0. The opposite-direction actions 0x72 and 0x7A remain live.
 # protocol_version 157 (#6515) reserves optional gui_agent_chat (0x78) section 0x1D (send_error_recovery) with enum agent_send_error_recovery_kind and outbound surface_action (0x89) singleton surface_id 198 (SURFACE_AGENT_ERROR_RECOVERY) for recoverable model-provider error actions in chat.
 # protocol_version 158 (#6739) reserves structured_list_placement 3 for the right sidebar, gui_sidebar_layout_context (0xC5) and sidebar_capacity (0x5F). Runtime activation belongs to #6728.
+# Reserved for #6459: gui_overlay_collection (BEAM-to-frontend 0xC6, len32).
+# Register it with the next protocol version at activation, after the sidebar allocation at v158 (#6743).
 protocol_version = 158
 description = "Minga port protocol opcode registry"
 

@@ -12,6 +12,7 @@ defmodule Minga.Test.ProtocolGolden.Messages do
   Fixture names are `<message>.<case>` for opcodes and `gui_action.<kind>.<case>` for actions, so a decoder ticket finds its fixtures by prefix.
   """
 
+  alias Minga.Test.ProtocolGolden.OverlayCollection
   alias Minga.Test.ProtocolGolden.Schema
   alias Minga.Test.ProtocolGolden.Wire
 
@@ -45,9 +46,15 @@ defmodule Minga.Test.ProtocolGolden.Messages do
     Minga.Test.ProtocolGolden.Messages.GuiActions
   ]
 
-  @doc "Fixtures for every `beam_to_frontend` opcode the BEAM sends, in opcode order."
+  @doc "Fixtures for every active `beam_to_frontend` opcode, in opcode order."
   @spec beam_to_frontend() :: [fixture()]
-  def beam_to_frontend, do: @inbound_modules |> Enum.flat_map(& &1.fixtures()) |> sort()
+  def beam_to_frontend do
+    sort(beam_to_frontend_file() ++ OverlayCollection.active_commands())
+  end
+
+  @doc "Fixtures written to `beam_to_frontend.json`; the overlay collection has its own file."
+  @spec beam_to_frontend_file() :: [fixture()]
+  def beam_to_frontend_file, do: @inbound_modules |> Enum.flat_map(& &1.fixtures()) |> sort()
 
   @doc "Fixtures for every `frontend_to_beam` opcode and `gui_action` kind, in opcode and action order."
   @spec frontend_to_beam() :: [fixture()]

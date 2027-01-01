@@ -2,16 +2,13 @@ defmodule Minga.Test.ProtocolGolden.Messages.Panels do
   @moduledoc """
   Message golden fixtures for the schema-generated `beam_to_frontend` opcodes whose schema entry describes only the start of the payload (#5508): notifications, the edit timeline, extension overlays and extension panels.
 
-  Each fixture is a whole command in its populated form, as the production encoder writes it, described with the field names `docs/GUI_PROTOCOL.md` and the encoder use. `gui_notifications` pins its first payload byte as the payload version (2), which the schema calls `visible`.
+  Each fixture is a whole command described with the field names `docs/GUI_PROTOCOL.md` uses. The legacy extension overlay bytes follow the documented layout independently of the production encoder. `gui_notifications` pins its first payload byte as the payload version (2), which the schema calls `visible`.
   """
 
   import Minga.Test.ProtocolGolden.Wire
 
   alias Minga.Frontend.Adapter.GUI.Caches
-  alias Minga.Frontend.Adapter.GUI.ExtensionOverlayEncoder
   alias Minga.Frontend.Adapter.GUI.NotificationsEncoder
-  alias Minga.RenderModel.UI.ExtensionOverlay
-  alias Minga.RenderModel.UI.ExtensionOverlay.Entry, as: OverlayEntry
   alias Minga.RenderModel.UI.Notifications
   alias Minga.Test.ProtocolGolden.Messages
 
@@ -19,8 +16,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Panels do
 
   @spec fixtures() :: [Messages.fixture()]
   def fixtures do
-    notification_fixtures() ++
-      extension_overlay_fixtures()
+    notification_fixtures() ++ Enum.map(legacy_overlay_fixtures(), &elem(&1, 1))
   end
 
   @spec encoded({binary() | nil, Caches.t()}) :: binary()
@@ -133,8 +129,10 @@ defmodule Minga.Test.ProtocolGolden.Messages.Panels do
 
   @shapes %{cursor: 0, cursor_with_label: 1, label: 2, indicator: 3}
 
-  defp extension_overlay_fixtures do
-    entry = %OverlayEntry{
+  @doc "The original encoder inputs and independent 0x9C fixtures."
+  @spec legacy_overlay_fixtures() :: [{[map()], Messages.fixture()}]
+  def legacy_overlay_fixtures do
+    entry = %{
       extension: :collab,
       overlay_id: "peer-1",
       window_id: 2,
@@ -171,10 +169,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Panels do
     ]
 
     for {label, entries} <- cases do
-      Messages.inbound(
-        "gui_extension_overlay",
-        label,
-        ExtensionOverlayEncoder.encode_command(%ExtensionOverlay{entries: entries}),
+      body =
         record(
           entries:
             list(
@@ -182,7 +177,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Panels do
               for e <- entries do
                 record(
                   extension: str8(to_string(e.extension)),
-                  overlay_id: str8(to_string(e.overlay_id)),
+                  overlay_id: str8(e.overlay_id),
                   window_id: u16(e.window_id),
                   row: u16(e.row),
                   col: u16(e.col),
@@ -194,7 +189,8 @@ defmodule Minga.Test.ProtocolGolden.Messages.Panels do
               end
             )
         )
-      )
+
+      {entries, Messages.documented_inbound("gui_extension_overlay", label, body)}
     end
   end
 end

@@ -8,6 +8,7 @@ defmodule Minga.Protocol.GoldenMessagesTest do
   use ExUnit.Case, async: true
 
   alias Minga.Test.ProtocolGolden.Messages
+  alias Minga.Test.ProtocolGolden.OverlayCollection
   alias Minga.Test.ProtocolGolden.Schema
 
   @fixtures_dir Path.expand("../../fixtures/protocol_golden", __DIR__)
@@ -16,12 +17,14 @@ defmodule Minga.Protocol.GoldenMessagesTest do
     %{inbound: Messages.beam_to_frontend(), outbound: Messages.frontend_to_beam()}
   end
 
-  test "the committed fixture files match the fixtures", %{inbound: inbound, outbound: outbound} do
-    for {file, fixtures} <- [
-          {"beam_to_frontend.json", inbound},
-          {"frontend_to_beam.json", outbound}
+  test "the committed fixture files match the fixtures", %{outbound: outbound} do
+    for {file, contents} <- [
+          {"beam_to_frontend.json", Messages.json(Messages.beam_to_frontend_file())},
+          {"frontend_to_beam.json", Messages.json(outbound)},
+          {"overlay_collection_commands.json", Messages.json(OverlayCollection.commands())},
+          {"overlay_collection_packets.json", JSON.encode!(OverlayCollection.packets()) <> "\n"}
         ] do
-      assert File.read!(Path.join(@fixtures_dir, file)) == Messages.json(fixtures),
+      assert File.read!(Path.join(@fixtures_dir, file)) == contents,
              "#{file} is stale. Run `MIX_ENV=test mix protocol.golden` to regenerate it."
     end
   end

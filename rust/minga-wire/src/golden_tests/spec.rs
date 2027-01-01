@@ -9,7 +9,9 @@ use crate::codec::{EncodeErrorKind, ErrorKind};
 use crate::framing::Framing;
 use crate::generated::command::{Command, decode_command, encode_command};
 use crate::generated::golden::{GoldenValue, golden_decode, golden_roundtrip};
-use crate::generated::opcodes::{HAND_WRITTEN, framing_of};
+use crate::generated::opcodes::{
+    BEAM_TO_FRONTEND, HAND_WRITTEN, beam_to_frontend_name, framing_of,
+};
 use crate::outbound::{GuiAction, Outbound};
 use crate::split_commands;
 use crate::test_support::{
@@ -76,7 +78,28 @@ fn failures(
     failures
 }
 
-/// Decodes one `beam_to_frontend.json` fixture as a whole command and checks its values.
+/// Loads every active inbound fixture, including the overlay oracle only after its opcode is registered.
+pub(super) fn inbound_fixtures() -> Vec<Json> {
+    const OVERLAY: &str = "gui_overlay_collection";
+    const OPCODE: u8 = 0xC6;
+    let mut fixtures = load_fixtures("beam_to_frontend.json");
+    match beam_to_frontend_name(OPCODE) {
+        Some(OVERLAY) => {
+            assert_eq!(framing_of(OPCODE), Some(Framing::Len32));
+            fixtures.extend(load_fixtures("overlay_collection_commands.json"));
+        }
+        None => assert!(
+            !BEAM_TO_FRONTEND
+                .iter()
+                .any(|&opcode| beam_to_frontend_name(opcode) == Some(OVERLAY)),
+            "{OVERLAY} must use its reserved opcode 0xC6"
+        ),
+        Some(name) => panic!("opcode 0xC6 is reserved for {OVERLAY}, not {name}"),
+    }
+    fixtures
+}
+
+/// Decodes one inbound fixture as a whole command and checks its values.
 fn check_message(fixture: &Json) -> Result<(), String> {
     let payload = payload_of(fixture)?;
     let expected = fixture
@@ -114,7 +137,7 @@ fn every_golden_fixture_decodes_to_its_expected_values() {
         .map(|fixture| (name_of(fixture), check(fixture)))
         .collect();
     outcomes.extend(
-        load_fixtures("beam_to_frontend.json")
+        inbound_fixtures()
             .iter()
             .map(|fixture| (name_of(fixture), check_message(fixture))),
     );
@@ -286,7 +309,7 @@ fn popover_payload_roundtrips_at_the_string16_limit() {
 #[test]
 fn every_inbound_fixture_is_one_command_of_its_opcode() {
     let mut problems = Vec::new();
-    for fixture in load_fixtures("beam_to_frontend.json") {
+    for fixture in inbound_fixtures() {
         let name = name_of(&fixture);
         let (payload, opcode) = match (payload_of(&fixture), opcode_of(&fixture)) {
             (Ok(payload), Ok(opcode)) => (payload, opcode),
@@ -311,7 +334,7 @@ fn every_inbound_fixture_is_one_command_of_its_opcode() {
 /// Every hand-written opcode has at least one fixture, so no decoder lands without a check written before it.
 #[test]
 fn every_hand_written_opcode_has_a_fixture() {
-    let fixtures = load_fixtures("beam_to_frontend.json");
+    let fixtures = inbound_fixtures();
     let covered: Vec<u8> = fixtures
         .iter()
         .filter_map(|fixture| opcode_of(fixture).ok())
