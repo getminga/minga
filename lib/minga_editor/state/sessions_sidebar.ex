@@ -441,6 +441,24 @@ defmodule MingaEditor.State.SessionsSidebar do
   def expand_all_projects(%__MODULE__{} = state),
     do: %{state | collapsed_projects: MapSet.new()}
 
+  @doc "Ensures a time-bucket section header is expanded."
+  @spec expand_section(t(), String.t()) :: t()
+  def expand_section(%__MODULE__{section_overrides: overrides} = state, section_key)
+      when is_binary(section_key) do
+    if Map.get(overrides, section_key) == :expanded do
+      state
+    else
+      {offer, offer_seq} = bump_if_visible(state)
+
+      %{
+        state
+        | section_overrides: Map.put(overrides, section_key, :expanded),
+          offer: offer,
+          offer_seq: offer_seq
+      }
+    end
+  end
+
   @doc "Toggles expanded state for a parent session's subagents."
   @spec toggle_subagents(t(), String.t()) :: t()
   def toggle_subagents(%__MODULE__{expanded_subagents: set} = state, parent_key)

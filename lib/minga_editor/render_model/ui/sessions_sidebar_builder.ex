@@ -42,6 +42,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
           required(:cross_project?) => boolean(),
           required(:read_only?) => boolean(),
           required(:archived?) => boolean(),
+          optional(:parent_archived?) => boolean(),
           optional(:legacy_import?) => boolean(),
           optional(:draft_only?) => boolean(),
           optional(:remote_unattached?) => boolean(),
@@ -267,9 +268,14 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
       |> Enum.map(&saved_to_entry(&1, project_root, project_name, now))
 
     all_sessions = live_entries ++ remote_entries ++ saved_entries
-    needs_you_count = Enum.count(all_sessions, &(&1.state == :needs_you and not &1.archived?))
-    failed_count = Enum.count(all_sessions, &(&1.state == :failed and not &1.archived?))
-    working_count = Enum.count(all_sessions, &(&1.state == :working and not &1.archived?))
+    needs_you_count = Enum.count(all_sessions, &(&1.state == :needs_you))
+
+    failed_count =
+      Enum.count(all_sessions, &(&1.state == :failed and not archived_visibility?(&1)))
+
+    working_count =
+      Enum.count(all_sessions, &(&1.state == :working and not archived_visibility?(&1)))
+
     active_count = Enum.count(all_sessions, &active_entry?/1)
 
     filtered =
@@ -634,6 +640,12 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
     ]
   end
 
+  defp hover_controls(%{kind: :subagent}) do
+    [
+      %Control{kind: :toolbar, key: "⌃.", label: "Actions", action_id: "act_menu"}
+    ]
+  end
+
   defp hover_controls(entry) do
     archive_action = if entry.archived?, do: "restore", else: "archive"
     archive_label = if entry.archived?, do: "Restore session", else: "Archive session"
@@ -763,6 +775,8 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
               do: "session:#{session_id}",
               else: "live:#{inspect(entry.pid)}"
 
+          parent_archived? = live_archived?(entry, saved_by_id)
+
           icon =
             cond do
               ro? -> "lock"
@@ -779,7 +793,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
             project_path: entry_project_path,
             cross_project?: cross?,
             read_only?: ro?,
-            archived?: live_archived?(entry, saved_by_id),
+            archived?: parent_archived?,
             state: state_kind,
             session_id: session_id,
             pid: entry.pid,
@@ -813,6 +827,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
                 cross_project?: cross?,
                 read_only?: ro?,
                 archived?: false,
+                parent_archived?: parent_archived?,
                 state: child_state,
                 session_id: child.task_id,
                 pid: child.pid,
@@ -996,6 +1011,13 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
   end
 
   defp live_archived?(_entry, _saved_by_id), do: false
+
+  @doc "Returns the time bucket an entry will occupy once any attention state resolves."
+  @spec resting_bucket(Entry.t(), map() | nil, integer()) :: :today | :yesterday | :earlier
+  def resting_bucket(%Entry{} = entry, saved_meta, now) when is_integer(now) do
+    sort_at = live_sort_at(entry, :idle, saved_meta)
+    time_bucket(:idle, sort_at, now)
+  end
 
   @spec live_sort_at(Entry.t(), state_kind(), map() | nil) :: integer()
   defp live_sort_at(entry, state, _saved_meta) when state in [:needs_you, :working, :failed],
@@ -1333,12 +1355,39 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
   defp filter_project(entries, :current, _project_name),
     do: Enum.reject(entries, & &1.cross_project?)
 
+  @doc "Returns true when an entry is archived or inherits archive visibility from its parent."
+  @spec archived_visibility?(row_entry()) :: boolean()
+  def archived_visibility?(entry),
+    do: entry.archived? or Map.get(entry, :parent_archived?, false)
+
   @spec filter_scope([row_entry()], SessionsSidebar.scope()) :: [row_entry()]
-  defp filter_scope(entries, :all), do: Enum.reject(entries, & &1.archived?)
+  defp filter_scope(entries, :all) do
+    needs_you_parents = needs_you_parent_keys(entries)
 
-  defp filter_scope(entries, :active), do: Enum.filter(entries, &active_entry?/1)
+    Enum.filter(entries, fn entry ->
+      not archived_visibility?(entry) or entry.state == :needs_you or
+        MapSet.member?(needs_you_parents, entry.key)
+    end)
+  end
 
-  defp filter_scope(entries, :archived), do: Enum.filter(entries, & &1.archived?)
+  defp filter_scope(entries, :active) do
+    needs_you_parents = needs_you_parent_keys(entries)
+
+    Enum.filter(entries, fn entry ->
+      active_entry?(entry) or MapSet.member?(needs_you_parents, entry.key)
+    end)
+  end
+
+  defp filter_scope(entries, :archived), do: Enum.filter(entries, &archived_visibility?/1)
+
+  @spec needs_you_parent_keys([row_entry()]) :: MapSet.t(String.t())
+  defp needs_you_parent_keys(entries) do
+    for entry <- entries,
+        entry.state == :needs_you,
+        is_binary(entry.parent_key),
+        into: MapSet.new(),
+        do: entry.parent_key
+  end
 
   @spec filter_query([row_entry()], String.t()) :: [row_entry()]
   defp filter_query(entries, ""), do: entries
@@ -1379,8 +1428,10 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
   defp list_state(entry), do: entry.state
 
   @spec active_entry?(row_entry()) :: boolean()
-  defp active_entry?(entry),
-    do: not entry.archived? and list_state(entry) in [:needs_you, :working, :failed, :waiting]
+  defp active_entry?(entry) do
+    list_state(entry) == :needs_you or
+      (not archived_visibility?(entry) and list_state(entry) in [:working, :failed, :waiting])
+  end
 
   @spec urgency_rank(state_kind()) :: non_neg_integer()
   defp urgency_rank(:needs_you), do: 0
