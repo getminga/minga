@@ -445,13 +445,44 @@ impl Shell {
         for popup in &popover_popups {
             let weak_shell = Rc::downgrade(&shell);
             let popup_widget = popup.widget();
+            let follows_caret = popup.kind() == minga_gtk::surface::SurfaceKind::Completion;
+            if follows_caret {
+                let popup_widget = popup_widget.downgrade();
+                shell.editor.connect_caret(move |_, _| {
+                    if let Some(widget) = popup_widget.upgrade()
+                        && widget.is_visible()
+                        && let Some(overlay) = widget.parent()
+                    {
+                        overlay.queue_allocate();
+                    }
+                });
+            }
             popup.set_anchor_provider(move || {
                 let Some(shell) = weak_shell.upgrade() else {
                     return minga_gtk::surface::popover_card::AnchorMetrics::default();
                 };
+                let parent = popup_widget.parent();
+                if follows_caret
+                    && let Some(parent) = &parent
+                    && let Some(view) = shell.editor.active_view()
+                    && let Some(rect) = view.caret_rect()
+                    && let Some(point) = view.compute_point(
+                        parent,
+                        &gtk::graphene::Point::new(rect.x() as f32, rect.y() as f32),
+                    )
+                {
+                    return minga_gtk::surface::popover_card::AnchorMetrics {
+                        caret: Some(gdk::Rectangle::new(
+                            point.x().round() as i32,
+                            point.y().round() as i32,
+                            rect.width(),
+                            rect.height(),
+                        )),
+                        ..Default::default()
+                    };
+                }
                 let metrics = shell.editor.cell_metrics();
-                let (origin_x, origin_y) = popup_widget
-                    .parent()
+                let (origin_x, origin_y) = parent
                     .and_then(|parent| {
                         shell
                             .editor
@@ -464,6 +495,7 @@ impl Shell {
                     cell_height: metrics.pitch,
                     origin_x,
                     origin_y,
+                    caret: None,
                 }
             });
         }

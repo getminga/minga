@@ -228,10 +228,12 @@ defmodule Minga.Editing.Completion do
   @spec matched_count(t()) :: non_neg_integer()
   def matched_count(%__MODULE__{matched_count: count}), do: count
 
-  @doc "Selects an item by its stable wire identifier. Unknown or stale identifiers are ignored."
+  @doc "Selects a visible item by its stable wire identifier. Items outside the current offer are stale."
   @spec select_wire_id(t(), String.t()) :: {:ok, t()} | :stale
   def select_wire_id(%__MODULE__{} = completion, wire_id) when is_binary(wire_id) do
-    case find_wire_item(completion.filtered, wire_id, 0) do
+    {items, selected_offset} = visible_items(completion)
+
+    case find_wire_item(items, wire_id, completion.selected - selected_offset) do
       {%Item{id: id}, index} ->
         {:ok, %{completion | selected: index, selected_item_id: id}}
 

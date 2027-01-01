@@ -1,11 +1,14 @@
-//! Popup surfaces: Hover, SignatureHelp, and FloatPopup use the shared `PopoverCardSurfaceView`; Completion stays on its fallback until migrated.
+//! Editor completion and the shared hover, signature help, and floating popovers.
 
 use std::rc::Rc;
 
 use gtk::prelude::*;
 use gtk4 as gtk;
 
-use super::fallback::Fallback;
+#[path = "editor_completion.rs"]
+mod editor_completion;
+
+use self::editor_completion::EditorCompletion;
 use super::popover_card::PopoverCardSurfaceView;
 use super::{IntentSink, Presented, Surface, SurfaceKind};
 
@@ -19,7 +22,7 @@ pub const KINDS: [SurfaceKind; 4] = [
 
 enum PopupInner {
     Card(Box<PopoverCardSurfaceView>),
-    Fallback(Fallback),
+    Completion(Box<EditorCompletion>),
 }
 
 pub struct Popup {
@@ -35,21 +38,21 @@ impl Popup {
             SurfaceKind::Hover | SurfaceKind::SignatureHelp | SurfaceKind::FloatPopup => {
                 PopupInner::Card(Box::new(PopoverCardSurfaceView::new(kind, sink)))
             }
-            _ => PopupInner::Fallback(Fallback::popup_card(
-                kind,
-                "The Linux app does not draw it yet. Press Esc to close.",
-                None,
-            )),
+            SurfaceKind::Completion => {
+                PopupInner::Completion(Box::new(EditorCompletion::new(sink)))
+            }
+            _ => unreachable!("not a popup surface: {kind:?}"),
         };
         Popup { kind, inner }
     }
-    /// Sets the anchor metrics provider for anchored popover cards.
+    /// Sets the editor geometry provider for anchored popups.
     pub fn set_anchor_provider(
         &self,
         provider: impl Fn() -> super::popover_card::AnchorMetrics + 'static,
     ) {
-        if let PopupInner::Card(card) = &self.inner {
-            card.set_anchor_provider(provider);
+        match &self.inner {
+            PopupInner::Card(card) => card.set_anchor_provider(provider),
+            PopupInner::Completion(completion) => completion.set_anchor_provider(provider),
         }
     }
 
@@ -57,7 +60,7 @@ impl Popup {
     pub fn position_in_overlay(&self, width: i32, height: i32) -> Option<gtk::gdk::Rectangle> {
         match &self.inner {
             PopupInner::Card(card) => card.position_in_overlay(width, height),
-            PopupInner::Fallback(_) => None,
+            PopupInner::Completion(completion) => completion.position(width, height),
         }
     }
 
@@ -77,14 +80,14 @@ impl Surface for Popup {
     fn widget(&self) -> gtk::Widget {
         match &self.inner {
             PopupInner::Card(card) => card.widget(),
-            PopupInner::Fallback(fallback) => fallback.widget(),
+            PopupInner::Completion(completion) => completion.widget(),
         }
     }
 
     fn present(&self, model: Presented<'_>) {
         match &self.inner {
             PopupInner::Card(card) => card.present(model),
-            PopupInner::Fallback(fallback) => fallback.set_open(model.chrome.is_open(self.kind)),
+            PopupInner::Completion(completion) => completion.present(model.chrome.completion_arc()),
         }
     }
 }

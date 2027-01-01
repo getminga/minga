@@ -14,22 +14,26 @@ use minga_gtk::style::metrics::spacing;
 use minga_gtk::style::{Stylesheet, bundled_themes};
 use minga_gtk::surface::drawers::StructuredListDrawer;
 use minga_gtk::surface::notifications::{NotificationStack, anchor_stack};
+use minga_gtk::surface::popover_card::AnchorMetrics;
 use minga_gtk::surface::popups::Popup;
 use minga_gtk::surface::tasks_drawer::TasksDrawer;
-use minga_gtk::surface::{Chrome, IntentSink, Presented, Surface, SurfaceKind};
+use minga_gtk::surface::{
+    Chrome, IntentSink, Placement, Presented, Surface, SurfaceKind, SurfacePlacement,
+};
 use minga_model::{Frame, FrameEnd, Model, Status};
 use minga_reference::build::theme;
 use minga_reference::frame::Frame as ReferenceFrame;
 use minga_wire::Command;
 use minga_wire::generated::enums::{
-    NotificationLevel, PopoverBlockKind, PopoverCardSurface, PopoverPlacement,
+    CompletionKind, NotificationLevel, PopoverBlockKind, PopoverCardSurface, PopoverPlacement,
     StructuredListPlacement, StructuredListSurface,
 };
 use minga_wire::generated::messages::{
-    GuiNotifications, GuiPopoverCard, GuiStructuredList, GuiTasksDrawer, NotificationCard,
-    NotificationCardAction, PopoverBlock,
+    CompletionItem, GuiCompletion, GuiNotifications, GuiPopoverCard, GuiStructuredList,
+    GuiTasksDrawer, NotificationCard, NotificationCardAction, PopoverBlock,
 };
-use minga_wire::outbound::{GuiAction, Outbound};
+use minga_wire::hand::gui_completion_selection::GuiCompletionSelection;
+use minga_wire::outbound::{GuiAction, Outbound, SemanticActivation};
 
 const CHILD: &str = "MINGA_POPUPS_TEST_CHILD";
 
@@ -40,6 +44,7 @@ fn main() {
             .expect("GTK settings")
             .set_gtk_enable_animations(false);
         dismissal_waits_for_the_committed_frame();
+        editor_completion_follows_committed_selection_without_stealing_focus();
         return;
     }
     let server = xserver::XServer::start();
@@ -58,6 +63,261 @@ fn main() {
         String::from_utf8_lossy(&output.stderr)
     );
     println!("test popups ... ok");
+}
+
+fn editor_completion_follows_committed_selection_without_stealing_focus() {
+    let themes = bundled_themes().expect("bundled themes");
+    let stylesheet = Stylesheet::install(&gtk::gdk::Display::default().unwrap(), &themes[0].roles);
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let sink = IntentSink::new({
+        let actions = Rc::clone(&actions);
+        move |message| {
+            let Outbound::GuiAction(action) = message else {
+                panic!("unexpected message: {message:?}");
+            };
+            actions.borrow_mut().push(action.clone());
+            true
+        }
+    });
+    let popup = Rc::new(Popup::new(SurfaceKind::Completion, sink));
+    let caret = Rc::new(Cell::new(Some(gtk::gdk::Rectangle::new(68, 92, 8, 20))));
+    popup.set_anchor_provider({
+        let caret = Rc::clone(&caret);
+        move || AnchorMetrics {
+            cell_width: 8.0,
+            cell_height: 20.0,
+            origin_x: 8.0,
+            origin_y: 32.0,
+            caret: caret.get(),
+        }
+    });
+    let widget = popup.widget();
+    let Placement::Over { halign, valign } = popup.kind().placement() else {
+        panic!("completion belongs over the editor");
+    };
+    widget.set_halign(halign);
+    widget.set_valign(valign);
+    let window = gtk::Window::builder()
+        .default_width(480)
+        .default_height(440)
+        .build();
+    let overlay = gtk::Overlay::new();
+    let editor = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let entry = gtk::Entry::builder().text("def").build();
+    editor.append(&entry);
+    overlay.set_child(Some(&editor));
+    overlay.add_overlay(&widget);
+    overlay.connect_get_child_position({
+        let popup = Rc::downgrade(&popup);
+        let widget = widget.downgrade();
+        move |overlay, child| {
+            if child != &widget.upgrade()? {
+                return None;
+            }
+            popup
+                .upgrade()?
+                .position_in_overlay(overlay.width(), overlay.height())
+        }
+    });
+    window.set_child(Some(&overlay));
+    window.present();
+    assert!(entry.grab_focus());
+    let focus = GtkWindowExt::focus(&window);
+
+    let mut model = Model::default();
+    let mut chrome = Chrome::default();
+    let mut sequence = 0;
+    let mut present = |commands| {
+        let base = sequence;
+        sequence += 1;
+        let frame = ReferenceFrame::committed(1, sequence, base, commands);
+        let minga_reference::FrameEnd::Commit(end) = frame.end() else {
+            unreachable!("committed frame")
+        };
+        let (status, staged) = model.apply_staged(
+            &Frame {
+                begin: frame.begin(),
+                commands: frame.commands(),
+                end: FrameEnd::Commit(end),
+            },
+            |next, frame| chrome.stage(next, frame),
+        );
+        assert!(matches!(status, Some(Status::Applied(_))), "{status:?}");
+        chrome = staged.expect("frame applied").chrome;
+        popup.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        paint(&window);
+    };
+    let completion = GuiCompletion {
+        visible: 1,
+        cursor_row: 2,
+        cursor_col: 4,
+        generation: 17,
+        items: ["defmodule", "defstruct", "defdelegate", "def", "Document"]
+            .into_iter()
+            .map(|name| CompletionItem {
+                id: name.as_bytes().to_vec(),
+                label: name.as_bytes().to_vec(),
+                kind: if name == "Document" {
+                    CompletionKind::Struct
+                } else {
+                    CompletionKind::Keyword
+                },
+                detail: if name == "Document" {
+                    b"Minga.Buffer.Document".to_vec()
+                } else {
+                    b"keyword".to_vec()
+                },
+                ..CompletionItem::default()
+            })
+            .collect(),
+        selected_item_id: b"defmodule".to_vec(),
+        total_count: 5,
+        matched_count: 5,
+        ..GuiCompletion::default()
+    };
+    present(vec![theme(1), Command::GuiCompletion(completion.clone())]);
+
+    let candidate = |name: &str| {
+        find_button(&widget, |button| {
+            find_widget(button.upcast_ref(), &|child| {
+                child
+                    .downcast_ref::<gtk::Label>()
+                    .is_some_and(|label| label.text() == name)
+            })
+            .is_some()
+        })
+        .expect("visible candidate")
+    };
+    let first = candidate("defmodule");
+    let second = candidate("defstruct");
+    assert!(first.has_css_class("minga-completion-selected"));
+    assert!(!second.has_css_class("minga-completion-selected"));
+    let rect = widget.compute_bounds(&overlay).expect("popup is laid out");
+    assert_eq!((rect.x(), rect.y(), rect.width()), (68.0, 114.0, 340.0));
+    assert_hit_target(&second, &widget, &window);
+
+    // A narrow frame changes the selection, not the candidate list or its activation identity.
+    let docs = b"Defines a struct for the module. Fields are given as a keyword list.";
+    let mut documentation = vec![0, 1, 0, 0, 1, 0, 0, docs.len() as u8];
+    documentation.extend_from_slice(docs);
+    present(vec![Command::GuiCompletionSelection(
+        GuiCompletionSelection {
+            generation: 17,
+            selected_item_id: b"defstruct".to_vec(),
+            documentation,
+        },
+    )]);
+    assert!(!first.has_css_class("minga-completion-selected"));
+    assert!(second.has_css_class("minga-completion-selected"));
+    assert_eq!(candidate("defstruct"), second);
+    assert_eq!(GtkWindowExt::focus(&window), focus);
+
+    if let Some(directory) = std::env::var_os("MINGA_CAPTURE_DIR") {
+        for theme in themes.iter().filter(|theme| {
+            matches!(
+                theme.id.as_str(),
+                "astrodark" | "catppuccin_frappe" | "catppuccin_latte"
+            )
+        }) {
+            stylesheet.set_roles(&theme.roles);
+            paint(&window);
+            let snapshot = gtk::Snapshot::new();
+            let (width, height) = (overlay.width(), overlay.height());
+            gtk::WidgetPaintable::new(Some(&overlay)).snapshot(
+                &snapshot,
+                f64::from(width),
+                f64::from(height),
+            );
+            let node = snapshot.to_node().expect("rendered completion window");
+            let texture = window.renderer().unwrap().render_texture(
+                &node,
+                Some(&gtk::graphene::Rect::new(
+                    0.0,
+                    0.0,
+                    width as f32,
+                    height as f32,
+                )),
+            );
+            let path =
+                std::path::Path::new(&directory).join(format!("code.completion.{}.png", theme.id));
+            texture.save_to_png(path).expect("save completion PNG");
+        }
+    }
+
+    second.emit_clicked();
+    assert_eq!(
+        actions.take(),
+        [GuiAction::SemanticItemActivate {
+            activation: SemanticActivation::CompletionAccept,
+            generation: 17,
+            item_id: b"defstruct".to_vec(),
+        }]
+    );
+    assert_eq!(GtkWindowExt::focus(&window), focus);
+
+    caret.set(None);
+    let mut refreshed = completion;
+    refreshed.generation = 18;
+    refreshed.cursor_row = 18;
+    refreshed.cursor_col = 56;
+    present(vec![Command::GuiCompletion(refreshed)]);
+    let rect = widget
+        .compute_bounds(&overlay)
+        .expect("refreshed popup is laid out");
+    assert!(
+        rect.y() + rect.height() <= 392.0,
+        "near the bottom, the popup stays above the caret"
+    );
+    assert!(rect.x() + rect.width() <= overlay.width() as f32);
+    second.emit_clicked();
+    assert!(
+        actions.take().is_empty(),
+        "a removed row cannot activate against the new generation"
+    );
+    let refreshed = candidate("defstruct");
+    present(vec![Command::GuiCompletion(GuiCompletion::default())]);
+    assert!(!widget.is_visible());
+    refreshed.emit_clicked();
+    assert!(
+        actions.take().is_empty(),
+        "a closed popup cannot activate a queued click"
+    );
+    assert_eq!(entry.text(), "def");
+    assert_eq!(GtkWindowExt::focus(&window), focus);
+
+    // The second offer replaces every row without changing the list height or viewport.
+    caret.set(Some(gtk::gdk::Rectangle::new(68, 200, 8, 20)));
+    let offer = |generation, start, selected| {
+        Command::GuiCompletion(GuiCompletion {
+            visible: 1,
+            generation,
+            items: (start..start + 10)
+                .map(|i| {
+                    let label = format!("candidate_{i:02}").into_bytes();
+                    CompletionItem {
+                        id: label.clone(),
+                        label,
+                        ..CompletionItem::default()
+                    }
+                })
+                .collect(),
+            selected_offset: selected,
+            ..GuiCompletion::default()
+        })
+    };
+    present(vec![offer(19, 0, 0)]);
+    paint(&window);
+    assert_hit_target(&candidate("candidate_00"), &widget, &window);
+    present(vec![offer(19, 2, 9)]);
+    paint(&window);
+    paint(&window);
+    let last = candidate("candidate_11");
+    assert!(last.has_css_class("minga-completion-selected"));
+    assert_hit_target(&last, &widget, &window);
+    window.close();
 }
 
 fn dismissal_waits_for_the_committed_frame() {

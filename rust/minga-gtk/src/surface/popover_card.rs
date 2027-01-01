@@ -124,6 +124,8 @@ pub struct AnchorMetrics {
     pub cell_height: f64,
     pub origin_x: f64,
     pub origin_y: f64,
+    /// The active editor's painted caret, in overlay coordinates, when the popup follows it.
+    pub caret: Option<gtk::gdk::Rectangle>,
 }
 
 type AnchorProvider = Rc<dyn Fn() -> AnchorMetrics>;

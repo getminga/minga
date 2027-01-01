@@ -87,6 +87,7 @@ fn verify_popover_cards() {
         cell_height: 16.0,
         origin_x: 20.0,
         origin_y: 40.0,
+        caret: None,
     });
     let sig = Popup::new(SurfaceKind::SignatureHelp, sink.clone());
     let ext = Panel::new(SurfaceKind::Extension, sink);
