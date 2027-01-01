@@ -372,21 +372,24 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapter do
           stream_idle_timeout()
         ) :: {:ok, turn_result()} | {:error, term(), String.t()}
   defp finalize_stream_result(result, content_events, watchdog, idle_timeout_ms) do
-    if watchdog_timed_out?(watchdog) do
-      {:error, {:stream_idle_timeout, idle_timeout_ms}, partial_text(content_events)}
-    else
-      case result do
-        {:ok, response} ->
-          case response_to_turn_result(response, content_events) do
-            {:ok, turn_result} -> {:ok, turn_result}
-            {:error, reason} -> {:error, reason, partial_text(content_events)}
-          end
+    if watchdog_timed_out?(watchdog),
+      do: {:error, {:stream_idle_timeout, idle_timeout_ms}, partial_text(content_events)},
+      else: finalize_completed_stream(result, content_events)
+  end
 
-        {:error, reason} ->
-          {:error, reason, partial_text(content_events)}
-      end
+  @spec finalize_completed_stream(
+          {:ok, Response.t()} | {:error, term()},
+          [content_event()]
+        ) :: {:ok, turn_result()} | {:error, term(), String.t()}
+  defp finalize_completed_stream({:ok, response}, content_events) do
+    case response_to_turn_result(response, content_events) do
+      {:ok, turn_result} -> {:ok, turn_result}
+      {:error, reason} -> {:error, reason, partial_text(content_events)}
     end
   end
+
+  defp finalize_completed_stream({:error, reason}, content_events),
+    do: {:error, reason, partial_text(content_events)}
 
   @spec start_idle_watchdog((-> term()), stream_idle_timeout(), stream_idle_clock()) ::
           idle_watchdog() | nil
