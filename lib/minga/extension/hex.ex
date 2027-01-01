@@ -138,14 +138,26 @@ defmodule Minga.Extension.Hex do
     end
   end
 
+  @doc "Reads selected cached versions for `apps` using the full set of install declarations."
+  @spec cached_versions([{atom(), Entry.t()}], [atom()], keyword()) ::
+          %{optional(atom()) => String.t()}
+  def cached_versions(_entries, [], _opts), do: %{}
+
+  def cached_versions(entries, apps, opts) do
+    deps = Enum.map(hex_entries(entries), &elem(&1, 1))
+    HexIsolatedInstall.cached_versions([sdk_dep() | deps], apps, opts)
+  end
+
   # ── Private ─────────────────────────────────────────────────────────────────
 
   # Sorted by app name, because the dependency list is the build's cache key.
   # The registry's map order follows atom creation order, which can differ between launches.
   @spec collect_hex_entries(GenServer.server()) :: [{atom(), mix_dep()}]
-  defp collect_hex_entries(registry) do
-    registry
-    |> ExtRegistry.all()
+  defp collect_hex_entries(registry), do: registry |> ExtRegistry.all() |> hex_entries()
+
+  @spec hex_entries([{atom(), Entry.t()}]) :: [{atom(), mix_dep()}]
+  defp hex_entries(entries) do
+    entries
     |> Enum.filter(fn {_name, entry} -> match?(%Entry{source: {:hex, _}}, entry) end)
     |> Enum.map(fn {name, entry} -> {name, to_mix_dep(name, Entry.hex_opts(entry))} end)
     |> Enum.sort_by(fn {_name, dep} -> elem(dep, 0) end)
