@@ -30,7 +30,7 @@ defmodule Minga.Extension.ModelRoutes do
   @doc """
   Registers a model route owned by the calling extension.
 
-  Accepts `:id`, `:module`, and `:display_name`, plus an optional `:short_name` used inside sentences (for example "Claude" in "Claude plan limit reached."; defaults to `:display_name`), an optional `:setup_action` (`label` and `description`) shown as a setup row in `/model`, and an optional `:config` keyword passed to the route's `models/1` callback whenever Minga lists its models. Options may include `:registry` to target a private registry.
+  Accepts `:id`, `:module`, and `:display_name`, plus an optional `:short_name` used inside sentences (for example "Claude" in "Claude plan limit reached."; defaults to `:display_name`), an optional `:setup_action` (`label` and `description`) shown as a setup row in `/model`, an optional `:stall_handling` (`:host` by default, or `:route` when the route manages its own idle/stall timer and treats `:timeout` as terminal), and an optional `:config` keyword passed to the route's `models/1` callback whenever Minga lists its models. Options may include `:registry` to target a private registry.
   """
   @spec register(map() | keyword(), keyword()) ::
           {:ok, Reporter.t()} | {:error, register_error()}
@@ -40,14 +40,24 @@ defmodule Minga.Extension.ModelRoutes do
     with {:ok, source} <- extension_source() do
       spec_attrs =
         attrs
-        |> Map.take([:id, :module, :display_name, :short_name, :setup_action])
+        |> Map.take([:id, :module, :display_name, :short_name, :setup_action, :stall_handling])
         |> Map.put(:source, source)
+        |> maybe_default_stall_handling(source)
 
       InferenceRouteRegistry.register(registry(opts), spec_attrs,
         config: Map.get(attrs, :config, [])
       )
     end
   end
+
+  # Preserve self-managed stall handling for released claude_bridge versions that omit :stall_handling.
+  @spec maybe_default_stall_handling(map(), {:extension, atom()}) :: map()
+  defp maybe_default_stall_handling(%{stall_handling: _} = spec_attrs, _source), do: spec_attrs
+
+  defp maybe_default_stall_handling(spec_attrs, {:extension, :claude_bridge}),
+    do: Map.put(spec_attrs, :stall_handling, :route)
+
+  defp maybe_default_stall_handling(spec_attrs, _source), do: spec_attrs
 
   @doc """
   Reports availability through a reporter returned by `register/2`. Works from any process.

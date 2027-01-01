@@ -2,6 +2,8 @@ defmodule MingaAgent.InferenceRouteSessionTest do
   @moduledoc "Drives real Session and Native turns through the fixture contributed route."
   use Minga.Test.SessionCase, async: true
 
+  alias Minga.Extension.InvocationContext
+  alias Minga.Extension.ModelRoutes
   alias Minga.RenderModel.UI.AgentChat.SendErrorRecovery
   alias Minga.Test.Call
   alias MingaAgent.Credentials.Snapshot
@@ -888,6 +890,94 @@ defmodule MingaAgent.InferenceRouteSessionTest do
 
       assert Minga.Extension.CodeLease.active_leases(source: @source) == []
     end
+
+    test "released claude_bridge declaration via ModelRoutes preserves self-managed stall handling without stall_handling field",
+         ctx do
+      suffix = System.unique_integer([:positive])
+      model_id = "claude_model_#{suffix}"
+      models = [FixtureInferenceRoute.model(id: model_id, display_name: "Claude Sonnet")]
+      clock = :atomics.new(1, [])
+
+      {:ok, _reporter} =
+        InvocationContext.with_source({:extension, :claude_bridge}, fn ->
+          ModelRoutes.register(
+            [
+              id: "claude_bridge",
+              module: FixtureInferenceRoute,
+              display_name: "Claude (subscription)",
+              short_name: "Claude",
+              setup_action: %{
+                label: "Use Claude subscription (Claude Code)",
+                description: "Sign in with the Claude Code CLI. Minga never sees your login."
+              },
+              config: [models: models]
+            ],
+            registry: ctx.registry
+          )
+        end)
+
+      {:ok, _script} =
+        FixtureInferenceRoute.script(model_id, [
+          {:mailbox, []},
+          {:events, [{:finish, {:error, :timeout}}]},
+          text("Bridge recovered.")
+        ])
+
+      session =
+        start_route_session(ctx,
+          provider_opts: [
+            model: "claude_bridge:#{model_id}",
+            project_root: ctx.dir,
+            mcp_enabled?: false,
+            model_resolver_opts: [inference_routes: ctx.registry, models: [], providers: []],
+            credential_opts: [credentials_reader: fn _path -> {:ok, %{}} end, env: %{}],
+            max_retries: 3,
+            retry_base_delay_ms: 1,
+            stream_idle_timeout_ms: 1_000,
+            stream_idle_clock: {self(), clock}
+          ]
+        )
+
+      assert :ok = Session.send_prompt(session, "Buffered bridge turn")
+      assert_receive {:fixture_mailbox_owner, ^model_id, route_owner}
+      assert_receive {^clock, :stream_clock_ready, turn1}
+      assert_request(model_id)
+      assert_receive {:fixture_mailbox_waiting, ^model_id, ^route_owner}
+      assert advance_session_stream_clock(turn1, clock, 5_000) == :infinity
+
+      send(route_owner, {:fixture_mailbox_event, route_owner, {:text, "Bridge live reply."}})
+      assert_receive {:fixture_mailbox_waiting, ^model_id, ^route_owner}
+      send(route_owner, {:fixture_mailbox_event, route_owner, {:finish, :stop}})
+      assert_receive {:fixture_mailbox_waiting, ^model_id, ^route_owner}
+      send(route_owner, {:fixture_mailbox_done, route_owner})
+      await_turn_complete()
+
+      assert :ok = Session.send_prompt(session, "Stalled bridge turn")
+      assert_request(model_id)
+
+      assert_receive {:agent_event, ^session,
+                      {:send_error_recovery_changed,
+                       %SendErrorRecovery{
+                         kind: :retry,
+                         action_label: "Retry",
+                         offer: offer,
+                         message_id: msg_id
+                       }}}
+
+      assert {^msg_id, {:system, error_text, :error}} =
+               List.keyfind(Session.messages_with_ids(session), msg_id, 0)
+
+      assert error_text =~ "Claude (subscription)"
+      assert error_text =~ "claude_bridge"
+      assert error_text =~ "timed out"
+      refute_received {:fixture_route_request, ^model_id, _}
+
+      assert :ok = Session.retry_send_error(session, offer, msg_id)
+      assert_request(model_id)
+      await_turn_complete()
+
+      assert {:assistant, "Bridge recovered."} in Session.messages(session)
+    end
   end
 
   defp register_self_managed_route(ctx) do
@@ -898,18 +988,19 @@ defmodule MingaAgent.InferenceRouteSessionTest do
     models = [FixtureInferenceRoute.model(id: model_id, display_name: "Fixture Model")]
 
     {:ok, _reporter} =
-      InferenceRouteRegistry.register(
-        ctx.registry,
-        [
-          source: @source,
-          id: route_id,
-          module: FixtureInferenceRoute,
-          display_name: "Fixture (subscription)",
-          short_name: "Claude",
-          stall_handling: :route
-        ],
-        config: [models: models]
-      )
+      InvocationContext.with_source(@source, fn ->
+        ModelRoutes.register(
+          [
+            id: route_id,
+            module: FixtureInferenceRoute,
+            display_name: "Fixture (subscription)",
+            short_name: "Claude",
+            stall_handling: :route,
+            config: [models: models]
+          ],
+          registry: ctx.registry
+        )
+      end)
 
     %{ctx | route_id: route_id, model_id: model_id}
   end
