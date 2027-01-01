@@ -19,6 +19,7 @@ defmodule MingaAgent.ModelSelection.Policy do
   @type usage :: :tokens | :none
   @type cost_mode :: :metered | :subscription
   @type stall_handling :: :host | :route
+  @type persisted_stall_handling :: stall_handling() | nil
   @type t :: %__MODULE__{
           reasoning: reasoning(),
           limits: limits(),
@@ -27,7 +28,7 @@ defmodule MingaAgent.ModelSelection.Policy do
           compaction: compaction(),
           usage: usage(),
           cost_mode: cost_mode(),
-          stall_handling: stall_handling()
+          stall_handling: persisted_stall_handling()
         }
 
   @doc "Builds validated model policy."
@@ -80,10 +81,15 @@ defmodule MingaAgent.ModelSelection.Policy do
     end
   end
 
+  @doc "Returns policy with a validated stall handling mode."
+  @spec with_stall_handling(t(), stall_handling()) :: t()
+  def with_stall_handling(%__MODULE__{} = policy, mode) when mode in [:host, :route],
+    do: %{policy | stall_handling: mode}
+
   @spec validate_modes(term(), term(), term(), term(), term()) :: :ok | {:error, :invalid_policy}
   defp validate_modes(cost, compaction, usage, cost_mode, stall_handling)
        when is_map(cost) and compaction in [:native, :unsupported] and usage in [:tokens, :none] and
-              cost_mode in [:metered, :subscription] and stall_handling in [:host, :route],
+              cost_mode in [:metered, :subscription] and stall_handling in [:host, :route, nil],
        do: :ok
 
   defp validate_modes(_cost, _compaction, _usage, _cost_mode, _stall_handling),
