@@ -470,35 +470,38 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapterTest do
       clock = :atomics.new(1, [])
       cancel_count = :counters.new(1, [:atomics])
 
-      blocking_stream =
-        Stream.resource(
-          fn -> :blocking end,
-          fn :blocking ->
-            send(test_pid, {:pump_blocked, self()})
-
-            receive do
-              :never -> {:halt, :blocking}
-            end
-          end,
-          fn _state -> :ok end
-        )
-
-      {:ok, handle} = MetadataHandle.start_link(fn -> %{usage: %{}, finish_reason: :stop} end)
-
-      stream_response = %ReqLLM.StreamResponse{
-        stream: blocking_stream,
-        metadata_handle: handle,
-        cancel: fn ->
-          :counters.add(cancel_count, 1, 1)
-          send(test_pid, :stream_cancelled)
-          :ok
-        end,
-        model: ModelSelectionFixture.selection().request_model,
-        context: ReqLLM.Context.new()
-      }
-
       consumer =
         Task.async(fn ->
+          owner = self()
+
+          blocking_stream =
+            Stream.resource(
+              fn -> :blocking end,
+              fn :blocking ->
+                send(test_pid, {:stream_blocked, self()})
+
+                receive do
+                  :cancel_stream -> {:halt, :blocking}
+                end
+              end,
+              fn _state -> :ok end
+            )
+
+          {:ok, handle} = MetadataHandle.start_link(fn -> %{usage: %{}, finish_reason: :stop} end)
+
+          stream_response = %ReqLLM.StreamResponse{
+            stream: blocking_stream,
+            metadata_handle: handle,
+            cancel: fn ->
+              :counters.add(cancel_count, 1, 1)
+              send(owner, :cancel_stream)
+              send(test_pid, :stream_cancelled)
+              :ok
+            end,
+            model: ModelSelectionFixture.selection().request_model,
+            context: ReqLLM.Context.new()
+          }
+
           ReqLLMAdapter.process_stream(stream_response,
             idle_timeout_ms: 1_000,
             idle_clock: {test_pid, clock}
@@ -506,15 +509,13 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapterTest do
         end)
 
       consumer_pid = consumer.pid
-      assert_receive {^clock, :stream_clock_ready, ^consumer_pid}
-      assert_receive {:pump_blocked, pump}
-      pump_monitor = Process.monitor(pump)
+      assert_receive {^clock, :stream_clock_ready, watchdog_pid}
+      assert_receive {:stream_blocked, ^consumer_pid}
 
-      assert advance_stream_clock(consumer_pid, clock, 999) == 1
-      assert advance_stream_clock(consumer_pid, clock, 1_000) == :expired
+      assert advance_stream_clock(watchdog_pid, clock, 999) == 1
+      assert advance_stream_clock(watchdog_pid, clock, 1_000) == :expired
 
       assert {:error, {:stream_idle_timeout, 1_000}, ""} = Task.await(consumer)
-      assert_receive {:DOWN, ^pump_monitor, :process, ^pump, _reason}
       assert_receive :stream_cancelled
       assert :counters.get(cancel_count, 1) == 1
     end
@@ -523,38 +524,41 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapterTest do
       test_pid = self()
       clock = :atomics.new(1, [])
 
-      blocking_stream =
-        Stream.resource(
-          fn -> :emit end,
-          fn
-            :emit ->
-              {[ReqLLM.StreamChunk.text("Partial ")], :block}
-
-            :block ->
-              send(test_pid, {:pump_blocked, self()})
-
-              receive do
-                :never -> {:halt, :block}
-              end
-          end,
-          fn _state -> :ok end
-        )
-
-      {:ok, handle} = MetadataHandle.start_link(fn -> %{usage: %{}, finish_reason: :stop} end)
-
-      stream_response = %ReqLLM.StreamResponse{
-        stream: blocking_stream,
-        metadata_handle: handle,
-        cancel: fn ->
-          send(test_pid, :stream_cancelled)
-          :ok
-        end,
-        model: ModelSelectionFixture.selection().request_model,
-        context: ReqLLM.Context.new()
-      }
-
       consumer =
         Task.async(fn ->
+          owner = self()
+
+          blocking_stream =
+            Stream.resource(
+              fn -> :emit end,
+              fn
+                :emit ->
+                  {[ReqLLM.StreamChunk.text("Partial ")], :block}
+
+                :block ->
+                  send(test_pid, {:stream_blocked, self()})
+
+                  receive do
+                    :cancel_stream -> {:halt, :block}
+                  end
+              end,
+              fn _state -> :ok end
+            )
+
+          {:ok, handle} = MetadataHandle.start_link(fn -> %{usage: %{}, finish_reason: :stop} end)
+
+          stream_response = %ReqLLM.StreamResponse{
+            stream: blocking_stream,
+            metadata_handle: handle,
+            cancel: fn ->
+              send(owner, :cancel_stream)
+              send(test_pid, :stream_cancelled)
+              :ok
+            end,
+            model: ModelSelectionFixture.selection().request_model,
+            context: ReqLLM.Context.new()
+          }
+
           ReqLLMAdapter.process_stream(stream_response,
             idle_timeout_ms: 1_000,
             idle_clock: {test_pid, clock}
@@ -562,10 +566,10 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapterTest do
         end)
 
       consumer_pid = consumer.pid
-      assert_receive {^clock, :stream_clock_ready, ^consumer_pid}
-      assert_receive {:pump_blocked, _pump}
+      assert_receive {^clock, :stream_clock_ready, watchdog_pid}
+      assert_receive {:stream_blocked, ^consumer_pid}
 
-      assert advance_stream_clock(consumer_pid, clock, 1_000) == :expired
+      assert advance_stream_clock(watchdog_pid, clock, 1_000) == :expired
 
       assert {:error, {:stream_idle_timeout, 1_000}, "Partial "} = Task.await(consumer)
       assert_receive :stream_cancelled
@@ -600,25 +604,25 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapterTest do
         end)
 
       consumer_pid = consumer.pid
-      assert_receive {^clock, :stream_clock_ready, ^consumer_pid}
+      assert_receive {^clock, :stream_clock_ready, watchdog_pid}
 
-      assert_receive {:awaiting_step, 0, pump}
-      assert advance_stream_clock(consumer_pid, clock, 800) == 200
-      send(pump, {:emit_step, 0, ReqLLM.StreamChunk.thinking("thinking")})
+      assert_receive {:awaiting_step, 0, ^consumer_pid}
+      assert advance_stream_clock(watchdog_pid, clock, 800) == 200
+      send(consumer_pid, {:emit_step, 0, ReqLLM.StreamChunk.thinking("thinking")})
 
-      # Wait for the pump's next pull so we advance after the chunk reset the deadline.
-      assert_receive {:awaiting_step, 1, ^pump}
-      assert advance_stream_clock(consumer_pid, clock, 1_600) == 200
-      send(pump, {:emit_step, 1, ReqLLM.StreamChunk.meta(%{stream_only?: true})})
+      # Wait for the enumerator's next pull so we advance after the chunk reset the deadline.
+      assert_receive {:awaiting_step, 1, ^consumer_pid}
+      assert advance_stream_clock(watchdog_pid, clock, 1_600) == 200
+      send(consumer_pid, {:emit_step, 1, ReqLLM.StreamChunk.meta(%{stream_only?: true})})
 
-      assert_receive {:awaiting_step, 2, ^pump}
-      assert advance_stream_clock(consumer_pid, clock, 2_400) == 200
-      send(pump, {:emit_step, 2, ReqLLM.StreamChunk.text("Slow but alive.")})
+      assert_receive {:awaiting_step, 2, ^consumer_pid}
+      assert advance_stream_clock(watchdog_pid, clock, 2_400) == 200
+      send(consumer_pid, {:emit_step, 2, ReqLLM.StreamChunk.text("Slow but alive.")})
 
-      assert_receive {:awaiting_step, 3, ^pump}
+      assert_receive {:awaiting_step, 3, ^consumer_pid}
       # Ensure total elapsed time exceeds idle_timeout_ms (2800 > 1000) before finishing.
-      assert advance_stream_clock(consumer_pid, clock, 2_800) == 600
-      send(pump, {:finish_step, 3})
+      assert advance_stream_clock(watchdog_pid, clock, 2_800) == 600
+      send(consumer_pid, {:finish_step, 3})
 
       assert {:ok, result} = Task.await(consumer)
 
@@ -626,6 +630,56 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapterTest do
                %ReqLLM.Message.ContentPart{type: :thinking, text: "thinking"},
                %ReqLLM.Message.ContentPart{type: :text, text: "Slow but alive."}
              ] =
+               result.message.content
+    end
+
+    test "enumerates in the caller process so streams delivering events to caller mailbox succeed with watchdog enabled" do
+      test_pid = self()
+      clock = :atomics.new(1, [])
+
+      consumer =
+        Task.async(fn ->
+          subscriber = self()
+
+          mailbox_stream =
+            Stream.resource(
+              fn -> :ready end,
+              fn :ready ->
+                send(test_pid, {:waiting_in_mailbox, self(), subscriber})
+
+                receive do
+                  {:bridge_chunk, ^subscriber, chunk} -> {[chunk], :ready}
+                  {:bridge_done, ^subscriber} -> {:halt, :done}
+                end
+              end,
+              fn _state -> :ok end
+            )
+
+          stream_response = build_stream_response(mailbox_stream)
+
+          # Pre-deliver one chunk to the caller's mailbox before process_stream starts, matching eager route bursts.
+          send(subscriber, {:bridge_chunk, subscriber, ReqLLM.StreamChunk.text("Hello ")})
+
+          ReqLLMAdapter.process_stream(stream_response,
+            idle_timeout_ms: 1_000,
+            idle_clock: {test_pid, clock}
+          )
+        end)
+
+      consumer_pid = consumer.pid
+      assert_receive {^clock, :stream_clock_ready, watchdog_pid}
+      assert_receive {:waiting_in_mailbox, ^consumer_pid, ^consumer_pid}
+      assert_receive {:waiting_in_mailbox, ^consumer_pid, ^consumer_pid}
+
+      assert advance_stream_clock(watchdog_pid, clock, 900) == 100
+      send(consumer_pid, {:bridge_chunk, consumer_pid, ReqLLM.StreamChunk.text("world.")})
+
+      assert_receive {:waiting_in_mailbox, ^consumer_pid, ^consumer_pid}
+      send(consumer_pid, {:bridge_done, consumer_pid})
+
+      assert {:ok, result} = Task.await(consumer)
+
+      assert [%ReqLLM.Message.ContentPart{type: :text, text: "Hello world."}] =
                result.message.content
     end
   end

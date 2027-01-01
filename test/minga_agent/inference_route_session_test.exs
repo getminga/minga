@@ -512,7 +512,8 @@ defmodule MingaAgent.InferenceRouteSessionTest do
       assert_receive {:fixture_route_blocked, ^model_id}
 
       assert {:queued, :follow_up} = Session.queue_follow_up(session, "Queued after stall")
-      assert [%{owner: ^turn2}] = Minga.Extension.CodeLease.active_leases(source: @source)
+      assert [%{owner: lease_owner}] = Minga.Extension.CodeLease.active_leases(source: @source)
+      assert is_pid(lease_owner)
 
       drain_ref = make_ref()
       assert :ok = Minga.Extension.CodeLease.notify_when_drained(@source, self(), drain_ref)
@@ -829,6 +830,49 @@ defmodule MingaAgent.InferenceRouteSessionTest do
                "Resumed after stop.",
                "Queued after continue."
              ]
+    end
+
+    test "healthy contributed route delivering events to the startup caller mailbox completes with idle timeout enabled",
+         ctx do
+      model_id = ctx.model_id
+      clock = :atomics.new(1, [])
+
+      {:ok, _script} = FixtureInferenceRoute.script(model_id, [{:mailbox, []}])
+
+      session =
+        start_route_session(ctx,
+          provider_opts: [
+            model: "#{ctx.route_id}:#{ctx.model_id}",
+            project_root: ctx.dir,
+            mcp_enabled?: false,
+            model_resolver_opts: [inference_routes: ctx.registry, models: [], providers: []],
+            credential_opts: [credentials_reader: fn _path -> {:ok, %{}} end, env: %{}],
+            stream_idle_timeout_ms: 1_000,
+            stream_idle_clock: {self(), clock}
+          ]
+        )
+
+      assert :ok = Session.send_prompt(session, "Hello mailbox route")
+      assert_receive {:fixture_mailbox_owner, ^model_id, route_owner}
+      assert_receive {^clock, :stream_clock_ready, turn}
+      assert_request(model_id)
+      assert_receive {:fixture_mailbox_waiting, ^model_id, ^route_owner}
+
+      assert advance_session_stream_clock(turn, clock, 800) == 200
+      send(route_owner, {:fixture_mailbox_event, route_owner, {:text, "Healthy mailbox reply."}})
+      assert_receive {:fixture_mailbox_waiting, ^model_id, ^route_owner}
+
+      assert advance_session_stream_clock(turn, clock, 1_600) == 200
+      send(route_owner, {:fixture_mailbox_event, route_owner, {:finish, :stop}})
+      assert_receive {:fixture_mailbox_waiting, ^model_id, ^route_owner}
+      send(route_owner, {:fixture_mailbox_done, route_owner})
+
+      await_turn_complete()
+
+      assert [_, {:user, "Hello mailbox route"}, {:assistant, "Healthy mailbox reply."}] =
+               Session.messages(session)
+
+      assert Minga.Extension.CodeLease.active_leases(source: @source) == []
     end
   end
 
