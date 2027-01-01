@@ -67,6 +67,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
   @section_chat_transcript_focus 0x1B
   @section_chat_working_folder 0x1C
   @section_chat_send_error_recovery 0x1D
+  @section_chat_stopping 0x1E
 
   @spec encode(AgentChat.t(), Caches.t()) :: {binary() | nil, Caches.t()}
   def encode(%AgentChat{} = model, %Caches{} = caches) do
@@ -164,6 +165,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
       |> add_reply_chrome_section(model.session_started_at_unix_ms, model.reply_review_key)
       |> add_working_folder_section(model.working_folder)
       |> add_send_error_recovery_section(model.send_error_recovery)
+      |> add_stopping_section(model.stopping?)
 
     sections =
       case model.prompt_presentation do
@@ -354,6 +356,18 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
 
     [encode_section(@section_chat_send_error_recovery, payload) | sections]
   end
+
+  @spec add_stopping_section([binary()], boolean()) :: [binary()]
+  defp add_stopping_section(sections, true) do
+    payload =
+      %{pending: 1}
+      |> Minga.Protocol.Encode.encode_gui_agent_chat_stopping()
+      |> IO.iodata_to_binary()
+
+    [encode_section(@section_chat_stopping, payload) | sections]
+  end
+
+  defp add_stopping_section(sections, _stopping), do: sections
 
   @spec add_model_pill_section([binary()], String.t() | nil) :: [binary()]
   defp add_model_pill_section(sections, label) when label in [nil, ""], do: sections

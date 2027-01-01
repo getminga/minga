@@ -92,6 +92,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
     transcript_enrichment_version: nil,
     transcript_source_scope: nil,
     agent_stop_key_hint: nil,
+    agent_stopping?: false,
     tasks_drawer: nil,
     tasks_drawer_slice: nil,
     structured_lists: nil,
@@ -189,6 +190,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
           home_git_status_available?: boolean(),
           chat_enter_sends: boolean(),
           agent_stop_key_hint: String.t() | nil,
+          agent_stopping?: boolean(),
           ctrl_enter: boolean(),
           conversation_title: String.t() | nil,
           conversation_working_folder: Minga.RenderModel.UI.AgentChat.working_folder() | nil,
@@ -290,6 +292,25 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
     end
   end
 
+  @spec agent_stopping?(EditorState.t()) :: boolean()
+  defp agent_stopping?(%EditorState{} = state) do
+    case Runtime.state(state.shell_runtime) do
+      %ShellState{} = shell_state ->
+        agent = ShellState.agent(shell_state)
+
+        case {MingaEditor.State.Conversations.session(state), agent.stop_target} do
+          {session, {session, target}} when is_pid(session) ->
+            MingaEditor.Agent.TurnRequest.stopping?(state, session, target)
+
+          _other ->
+            false
+        end
+
+      _other ->
+        false
+    end
+  end
+
   @spec showing_home?(EditorState.t()) :: boolean()
   defp showing_home?(%EditorState{workspace: %{launchpad: %Launchpad{}}} = state),
     do: MingaEditor.Input.EmptyState.showing_home?(state)
@@ -360,6 +381,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       focus_tree: state.render.focus_tree,
       focus_owner: focus_owner,
       agent_stop_key_hint: MingaEditor.Input.Scoped.agent_stop_key_hint(state, focus_owner),
+      agent_stopping?: agent_stopping?(state),
       act_menu: act_menu(Runtime.state(state.shell_runtime), state.session.pending_quit),
       status_bar_data: safe_status_bar_data(state, file_identities, focus_owner),
       highlighting: state.parser.highlighting,

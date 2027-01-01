@@ -204,7 +204,8 @@ version = "2.0.0"
 # protocol_version 158 (#6739) reserves structured_list_placement 3 for the right sidebar, gui_sidebar_layout_context (0xC5) and sidebar_capacity (0x5F). Runtime activation belongs to #6728.
 # Reserved for #6459: gui_overlay_collection (BEAM-to-frontend 0xC6, len32).
 # Register it with the next protocol version at activation, after the sidebar allocation at v158 (#6743).
-protocol_version = 158
+# protocol_version 159 (#3449) reserves optional gui_agent_chat (0x78) section 0x1E (stopping) carrying pending(u8) for in-flight turn stop requests.
+protocol_version = 159
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -4913,6 +4914,16 @@ fields = [
   { name = "offer", type = "u64" },
   { name = "kind", type = "enum", enum = "agent_send_error_recovery_kind" },
   { name = "action_label", type = "string16" },
+  { name = "pending", type = "u8" },
+]
+
+# Whether an in-flight stop request for the displayed turn is awaiting settlement (protocol_version 159, #3449).
+# Omitting section 0x1E clears stopping; when present, pending must be 0 or 1 (> 1 rejected).
+[[sections]]
+opcode = "gui_agent_chat"
+id = 0x1E
+name = "stopping"
+fields = [
   { name = "pending", type = "u8" },
 ]
 

@@ -2704,6 +2704,46 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
     assert view.result == "Search failed: regex parse error"
   end
 
+  test "stopping? projects only an in-flight stop request matching the displayed stop target" do
+    session = fake_session_pid()
+    other_session = fake_session_pid()
+    target = {"session-A", "turn-1"}
+    panel = synced_panel([])
+
+    agent =
+      %AgentState{}
+      |> AgentState.set_status(:thinking)
+      |> AgentState.project_stop_target(session, target)
+
+    base_ctx = context(session, panel, agent: agent)
+    assert AgentChatBuilder.build(base_ctx).stopping? == false
+
+    stopping_ctx =
+      put_in(
+        base_ctx.intent.frame.agent_stopping?,
+        true
+      )
+
+    assert AgentChatBuilder.build(stopping_ctx).stopping? == true
+
+    # Without a matching stop_target (already settled or another session), stopping? is false.
+    no_target_ctx =
+      context(session, panel, agent: AgentState.set_status(%AgentState{}, :thinking))
+
+    no_target_stopping_ctx = put_in(no_target_ctx.intent.frame.agent_stopping?, true)
+    assert AgentChatBuilder.build(no_target_stopping_ctx).stopping? == false
+
+    other_agent =
+      %AgentState{}
+      |> AgentState.set_status(:thinking)
+      |> AgentState.project_stop_target(other_session, target)
+
+    other_ctx = context(session, panel, agent: other_agent)
+
+    assert AgentChatBuilder.build(put_in(other_ctx.intent.frame.agent_stopping?, true)).stopping? ==
+             false
+  end
+
   defp stop_hints(model), do: Enum.filter(model.composer_hints, &match?({_keys, "stop"}, &1))
 
   defp fake_session_pid do

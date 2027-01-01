@@ -411,6 +411,17 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoderTest do
                  })
                )
 
+      assert section!(encode(chat), 0x1E) == nil
+      assert section!(encode(%{chat | stopping?: true}), 0x1E) == <<1>>
+
+      {cmd1, caches} = AgentChatEncoder.encode(chat, Caches.new())
+      assert cmd1 != nil
+      assert {nil, ^caches} = AgentChatEncoder.encode(chat, caches)
+      {cmd2, caches2} = AgentChatEncoder.encode(%{chat | stopping?: true}, caches)
+      assert section!(cmd2, 0x1E) == <<1>>
+      {cmd3, _} = AgentChatEncoder.encode(chat, caches2)
+      assert section!(cmd3, 0x1E) == nil
+
       scratch = %{
         kind: :scratch,
         label: "Scratch",

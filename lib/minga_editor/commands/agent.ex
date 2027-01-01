@@ -1774,9 +1774,16 @@ defmodule MingaEditor.Commands.Agent do
   @spec do_abort_agent(state()) :: state()
   defp do_abort_agent(state) do
     case turn_to_stop(state) do
-      {session, target} -> TurnRequest.stop(state, session, target)
-      :several -> NoticeWorkflow.publish(state, several_working_status())
-      nil -> state
+      {session, target} ->
+        if TurnRequest.stopping?(state, session, target),
+          do: state,
+          else: TurnRequest.stop(state, session, target)
+
+      :several ->
+        NoticeWorkflow.publish(state, several_working_status())
+
+      nil ->
+        state
     end
   end
 
@@ -1835,7 +1842,9 @@ defmodule MingaEditor.Commands.Agent do
 
     with {session, ^target} <- agent.stop_target,
          ^session <- MingaEditor.State.Conversations.session(state) do
-      TurnRequest.stop(state, session, target)
+      if TurnRequest.stopping?(state, session, target),
+        do: state,
+        else: TurnRequest.stop(state, session, target)
     else
       _ -> NoticeWorkflow.publish(state, "That Agent turn is no longer active.")
     end
