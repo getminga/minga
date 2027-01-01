@@ -242,7 +242,7 @@ defmodule MingaAgent.Providers.Native do
           {:ok, Compaction.summarize_fn()} | {:error, term()}
   @impl MingaAgent.Provider
   def compaction_summarizer(pid) do
-    with {:ok, admit} <- compaction_summarizer(pid, :unknown),
+    with {:ok, admit} <- compaction_summarizer(pid, :unknown, nil),
          {:ok, {summarize, _producer}} <- admit.([]),
          do: {:ok, summarize}
   end
@@ -250,12 +250,12 @@ defmodule MingaAgent.Providers.Native do
   @doc """
   Captures summary admission, transport and producer from the same Native selection and binding.
 
-  The admission checks the historical prefix and source history in the caller's worker. Each admitted request rebinds live credentials against the captured binding before sending.
+  The caller supplies the identity of the conversation whose history is being summarized. The worker checks that source and its prefix, then rebinds live credentials against the captured binding before sending.
   """
-  @spec compaction_summarizer(GenServer.server(), Prefix.t() | :unknown) ::
+  @spec compaction_summarizer(GenServer.server(), Prefix.t() | :unknown, String.t() | nil) ::
           {:ok, summary_admission()} | {:error, term()}
-  def compaction_summarizer(pid, prefix),
-    do: GenServer.call(pid, {:compaction_summarizer, prefix})
+  def compaction_summarizer(pid, prefix, conversation_id),
+    do: GenServer.call(pid, {:compaction_summarizer, prefix, conversation_id})
 
   @doc """
   Returns the function that compacts the conversation on the provider's server, on routes that support it (`MingaAgent.Providers.Native.ServerCompaction`).
@@ -1207,14 +1207,14 @@ defmodule MingaAgent.Providers.Native do
 
   # A route that declares `compaction: :unsupported` (Apple, or a contributed route that opts out) is never summarized.
   def handle_call(
-        {:compaction_summarizer, _prefix},
+        {:compaction_summarizer, _prefix, _conversation_id},
         _from,
         %{selection: %ModelSelection{policy: %{compaction: :unsupported}}} = state
       ),
       do: {:reply, {:error, "This model route does not support compaction."}, state}
 
-  def handle_call({:compaction_summarizer, prefix}, _from, state),
-    do: {:reply, {:ok, summary_admission(state, prefix)}, state}
+  def handle_call({:compaction_summarizer, prefix, conversation_id}, _from, state),
+    do: {:reply, {:ok, summary_admission(state, prefix, conversation_id)}, state}
 
   def handle_call(:server_compactor, _from, %{selection: %ModelSelection{} = selection} = state) do
     if ServerCompaction.supported?(selection),
@@ -3855,8 +3855,8 @@ defmodule MingaAgent.Providers.Native do
     end
   end
 
-  @spec summary_admission(state(), Prefix.t() | :unknown) :: summary_admission()
-  defp summary_admission(state, prefix) do
+  @spec summary_admission(state(), Prefix.t() | :unknown, String.t() | nil) :: summary_admission()
+  defp summary_admission(state, prefix, conversation_id) do
     selection = state.selection
     producer = summary_gateway_producer(state)
 
@@ -3866,7 +3866,7 @@ defmodule MingaAgent.Providers.Native do
         selection,
         state.config,
         request_authentication(state),
-        summary_request_opts(state)
+        summary_request_opts(state, conversation_id)
       )
 
     fn source ->
@@ -3918,7 +3918,7 @@ defmodule MingaAgent.Providers.Native do
         state.config,
         request_authentication(state),
         tools,
-        summary_request_opts(state)
+        summary_request_opts(state, nil)
       )
 
     fn stored ->
@@ -3953,13 +3953,16 @@ defmodule MingaAgent.Providers.Native do
     end
   end
 
-  # A compaction summary is an isolated query: a contributed route gets a fresh `:summary` identity per request.
-  @spec summary_request_opts(state()) :: (-> keyword())
-  defp summary_request_opts(%{selection: %{route: %{request_provider: :contributed}}} = state) do
+  # A summary runs in isolation, but the route still needs the conversation's identity to check its history binding.
+  @spec summary_request_opts(state(), String.t() | nil) :: (-> keyword())
+  defp summary_request_opts(
+         %{selection: %{route: %{request_provider: :contributed}}} = state,
+         conversation_id
+       ) do
     fn ->
       {:ok, conversation} =
         ConversationRef.new(
-          session_id: nil,
+          session_id: conversation_id,
           owner: state.subscriber,
           epoch_id: summary_epoch(state.prefix_candidate),
           conversation_revision: nil,
@@ -3976,7 +3979,10 @@ defmodule MingaAgent.Providers.Native do
   end
 
   # Apple counts the exact prompt on device and asks for admission with that count, as a turn does.
-  defp summary_request_opts(%{selection: %{route: %{request_provider: :apple}} = selection}) do
+  defp summary_request_opts(
+         %{selection: %{route: %{request_provider: :apple}} = selection},
+         _conversation_id
+       ) do
     limits = selection.policy.limits
 
     admission = fn _digest, tokens, prefix, cap, context ->
@@ -3987,7 +3993,7 @@ defmodule MingaAgent.Providers.Native do
   end
 
   # A hosted summary request is measured and admitted in the HTTP hook, against the same limits as a turn.
-  defp summary_request_opts(%{selection: selection}) do
+  defp summary_request_opts(%{selection: selection}, _conversation_id) do
     hook =
       HostedAdmission.finch_hook(
         selection.policy.limits,

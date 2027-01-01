@@ -15,6 +15,8 @@ defmodule MingaAgent.Session.GatewayReplayTest do
   alias MingaAgent.Session
   alias MingaAgent.Session.Continuation
   alias MingaAgent.Session.PrefixStore
+  alias MingaAgent.Session.Transcript
+  alias MingaAgent.Session.TurnExecution
   alias MingaAgent.SessionStore
   alias MingaAgent.Test.FixtureInferenceRoute
   alias ReqLLM.Context
@@ -153,13 +155,14 @@ defmodule MingaAgent.Session.GatewayReplayTest do
         gateway_replay_fixture(context)
 
       {session, shared_turn} = seed_gateway_summary_history(context, gateway_model)
+      id = Session.session_id(session)
 
       {entry, source_text} =
         summarize_gateway_history(unquote(kind), session, shared_turn, context.options_name)
 
       assert_receive {:fixture_route_request, _model,
                       %RouteRequest{
-                        conversation: %{purpose: :summary},
+                        conversation: %{purpose: :summary, session_id: ^id},
                         messages: [%RouteMessage{content: [{:text, prompt}]}]
                       }}
 
@@ -225,7 +228,10 @@ defmodule MingaAgent.Session.GatewayReplayTest do
     prefixes = current.continuation.prefixes
     prefix = PrefixStore.resolve(prefixes, prefixes.selected)
     provider = Session.get_provider(session)
-    assert {:ok, admit} = Native.compaction_summarizer(provider, prefix)
+
+    assert {:ok, admit} =
+             Native.compaction_summarizer(provider, prefix, Session.session_id(session))
+
     assert {:error, reason} = admit.([summary])
     assert reason =~ "gateway work"
     assert reason =~ "/new"
@@ -343,13 +349,32 @@ defmodule MingaAgent.Session.GatewayReplayTest do
     assert_gateway_switch_rejected(session, gateway_model)
   end
 
-  test "an extension's canonical stream timeout recovers despite a legacy route classifier",
+  test "a contributed timeout names the route and preserves the answer and queued follow-up",
        context do
+    observer = self()
+    gate = make_ref()
+
+    partial_timeout = fn _request ->
+      finish =
+        Stream.map([:timeout], fn reason ->
+          send(observer, {:waiting_to_report_timeout, self()})
+
+          receive do
+            ^gate -> {:finish, {:error, reason}}
+          after
+            Call.timeout() -> raise "the queued follow-up was not admitted"
+          end
+        end)
+
+      {:events, Stream.concat([{:text, "First part."}], finish)}
+    end
+
     {context, gateway_model, _other_model, _replace_installation} =
       gateway_replay_fixture(context, [
         {:events, [{:finish, {:error, :timeout}}]},
-        {:events, [{:text, "First part."}, {:finish, {:error, :timeout}}]},
-        {:events, [{:text, "Second part."}, {:finish, :stop}]}
+        {:respond, partial_timeout},
+        {:events, [{:text, "Second part."}, {:finish, :stop}]},
+        {:events, [{:text, "Queued reply."}, {:finish, :stop}]}
       ])
 
     session =
@@ -364,10 +389,25 @@ defmodule MingaAgent.Session.GatewayReplayTest do
     assert_receive {:fixture_route_request, ^model, retry_request}
     assert first_request.messages == retry_request.messages
     assert first_request.credential == retry_request.credential
+    assert_receive {:waiting_to_report_timeout, worker}
+    assert {:queued, :follow_up} = Session.queue_follow_up(session, "Check the note")
+    send(worker, gate)
 
     assert_receive {:agent_event, ^session,
                     {:send_error_recovery_changed,
                      %SendErrorRecovery{action_label: "Continue", offer: offer, message_id: id}}}
+
+    assert {:ok, gateway} =
+             ModelGateway.new(:work, base_url: "https://owned-fixture.example.invalid/v1")
+
+    label = gateway.name
+
+    assert {^id, {:system, message, :error}} =
+             List.keyfind(Session.messages_with_ids(session), id, 0)
+
+    assert message =~ "#{label}: The model response timed out."
+    assert Session.get_queued_messages(session) == {[], ["Check the note"]}
+    refute_received {:fixture_route_request, ^model, _}
 
     assert :ok = Session.retry_send_error(session, offer, id)
     assert_receive {:fixture_route_request, ^model, continue_request}
@@ -378,10 +418,20 @@ defmodule MingaAgent.Session.GatewayReplayTest do
 
     assert %RouteMessage{role: :user, content: [{:text, instruction}]} = next
     assert instruction =~ "First part."
-    await_live_turn(session)
+    assert_receive {:fixture_route_request, ^model, queued_request}
+
+    assert List.last(queued_request.messages) == %RouteMessage{
+             role: :user,
+             content: [{:text, "Check the note"}]
+           }
+
+    HandledObserver.await(session, fn state ->
+      TurnExecution.status(state.turn_execution) == :idle and
+        {:assistant, "Queued reply."} in Transcript.messages(state.transcript)
+    end)
 
     assert for({:assistant, text} <- Session.messages(session), do: text) ==
-             ["First part.", "Second part."]
+             ["First part.", "Second part.", "Queued reply."]
   end
 
   defp gateway_replay_fixture(context, steps \\ nil) do

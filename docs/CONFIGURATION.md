@@ -324,7 +324,7 @@ Some routes need configuration you would rather not put in `config.exs`, such as
 }
 ```
 
-Minga passes this map only to that route's requests and availability checks, and never interprets it. An empty value means "unset". Values never appear in logs, `*Messages*`, session exports, or error text. `HOME`, `CLAUDE_CONFIG_DIR`, and `USERPROFILE` are rejected, so a route entry cannot point Minga at another tool's login. A route that signs in through its own tool keeps that login itself; Minga never reads or copies it.
+Minga passes this map only to that route's requests and availability checks, including empty values so the route can unset an inherited variable. Values never appear in logs, `*Messages*`, session exports, or error text. `HOME`, `CLAUDE_CONFIG_DIR`, and `USERPROFILE` are rejected, so a route entry cannot point Minga at another tool's login. A route that signs in through its own tool keeps that login itself; Minga never reads or copies it.
 
 ## Agent reactive diagnostics
 

@@ -269,22 +269,17 @@ defmodule MingaAgent.SessionCompactionTest do
            end)
   end
 
-  test "a compaction that finishes after a new conversation started installs nothing", ctx do
+  test "starting a new conversation stops the old compaction worker", ctx do
     session = start_session(ctx, summary: :hold)
     for n <- 1..3, do: run_turn(session, "task #{n} #{@padding}", "done #{n} #{@padding}")
 
     assert :ok = Session.compact(session, await: false)
     assert_receive {:summary_held, worker}
-    assert :ok = Session.new_session(session)
-    fresh = continuation_messages(session)
-
-    # The worker answers the Session before it exits, so the answer is queued once it is gone.
     monitor = Process.monitor(worker)
-    send(worker, {:release_summary, "late summary"})
-    assert_receive {:DOWN, ^monitor, :process, ^worker, _reason}
-    Call.state(session)
-    assert continuation_messages(session) == fresh
-    refute Enum.any?(continuation_messages(session), &Compaction.entry/1)
+
+    assert :ok = Session.new_session(session)
+    assert_receive {:DOWN, ^monitor, :process, ^worker, :killed}
+    assert continuation_messages(session) == []
   end
 
   @tag :durable
