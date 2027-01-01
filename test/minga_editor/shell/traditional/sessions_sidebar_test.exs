@@ -7790,8 +7790,9 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
       await_sessions_ack(ctx)
 
       list = sessions_model(ctx)
-      [row] = list.rows
-      assert row.title == "Save ledger edits"
+      row = Enum.find(list.rows, &(&1.title == "Save ledger edits"))
+      assert row != nil
+      assert row.id == list.selected_id
       assert row.badge == "Waiting for you to save lib/ledger.ex"
 
       assert Enum.map(row.actions, &{&1.label, &1.key, &1.action_id}) == [
