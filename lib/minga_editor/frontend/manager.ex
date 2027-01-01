@@ -1003,6 +1003,20 @@ defmodule MingaEditor.Frontend.Manager do
   # does NOT mark it ready. This way the BEAM never streams frames the frontend
   # cannot decode (silent desync); the frontend displays the error and the
   # operator rebuilds it with `mix protocol.gen`.
+  defguardp is_native_editing_action(action)
+            when action in [:cmd_copy, :cmd_cut] or
+                   (is_tuple(action) and tuple_size(action) == 2 and
+                      ((elem(action, 0) == :execute_command and
+                          elem(action, 1) in [
+                            "paste_system_clipboard",
+                            "paste_before",
+                            "paste_after",
+                            "undo",
+                            "redo",
+                            "select_all"
+                          ]) or
+                         elem(action, 0) in [:search_replace, :search_replace_all]))
+
   @spec handle_decoded_event(term(), state()) :: {:noreply, state()}
   defp handle_decoded_event(
          {:ready, width, height, caps, protocol_version, text_inset, event_epoch},
@@ -1119,6 +1133,14 @@ defmodule MingaEditor.Frontend.Manager do
   end
 
   defp handle_decoded_event(
+         {:gui_action, action},
+         %{input_drawer: displayed} = state
+       )
+       when displayed != :legacy and is_native_editing_action(action) do
+    {:noreply, deliver_or_queue_input(state, {:gui_action, {:witnessed, displayed, action}})}
+  end
+
+  defp handle_decoded_event(
          {:gui_action, {:extension_focus, surface, :enter, offer}},
          %{output_pressure: %{in_flight: in_flight}} = state
        )
@@ -1126,11 +1148,17 @@ defmodule MingaEditor.Frontend.Manager do
     %{generation: generation, frame_seq: seq, panel_binding: binding} = in_flight
     pending = NativeFocus.in_flight(binding, {generation, seq}, surface, offer)
 
-    {:noreply, deliver_or_queue_input(state, {:extension_focus_enter, surface, offer, pending})}
+    broadcast(
+      state.subscribers,
+      {:minga_input, {:extension_focus_enter, surface, offer, pending}}
+    )
+
+    {:noreply, state}
   end
 
   defp handle_decoded_event(event, state) do
-    {:noreply, deliver_or_queue_input(state, seal_onboarding_credentials(event))}
+    broadcast(state.subscribers, {:minga_input, seal_onboarding_credentials(event)})
+    {:noreply, state}
   end
 
   @spec seal_onboarding_credentials(term()) :: term()
@@ -1287,6 +1315,10 @@ defmodule MingaEditor.Frontend.Manager do
          {:minga_input, {:gui_action, {:text_commit, {:ordered, :unowned}, text}}}
        ) do
     {:minga_input, {:gui_action, {:text_commit, {:ordered, :unknown}, text}}}
+  end
+
+  defp sanitize_replayed_input({:minga_input, {:gui_action, {:witnessed, :unowned, action}}}) do
+    {:minga_input, {:gui_action, {:witnessed, :unknown, action}}}
   end
 
   defp sanitize_replayed_input(msg), do: msg

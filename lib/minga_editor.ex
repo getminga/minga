@@ -1604,11 +1604,18 @@ defmodule MingaEditor do
   end
 
   def handle_info(
+        {:minga_input,
+         {:gui_action, {:witnessed, witness, {:execute_command, "paste_system_clipboard"}}}},
+        state
+      ) do
+    {:noreply, dispatch_witnessed_clipboard_paste(state, witness)}
+  end
+
+  def handle_info(
         {:minga_input, {:gui_action, {:execute_command, "paste_system_clipboard"}}},
         state
       ) do
-    state = Input.CUA.SpaceLeader.clear_held_space(state)
-    {:noreply, Input.ClipboardPaste.begin(state)}
+    {:noreply, dispatch_witnessed_clipboard_paste(state, :legacy)}
   end
 
   def handle_info({:ordered_input_timeout, {:parser, ref}}, state) do
@@ -3059,6 +3066,40 @@ defmodule MingaEditor do
     end)
   end
 
+  @spec dispatch_witnessed_clipboard_paste(
+          state(),
+          Input.SnapshotDrawer.KeyBinding.displayed()
+        ) :: state()
+  defp dispatch_witnessed_clipboard_paste(state, witness)
+       when witness in [:legacy, :unowned] do
+    state
+    |> Input.CUA.SpaceLeader.clear_held_space()
+    |> Input.ClipboardPaste.begin()
+  end
+
+  defp dispatch_witnessed_clipboard_paste(state, :unknown) do
+    state
+    |> Input.CUA.SpaceLeader.clear_held_space()
+    |> MingaEditor.Shell.Traditional.NoticeWorkflow.publish(
+      "Key not accepted yet; waiting for display focus after restart"
+    )
+    |> Renderer.render_or_async()
+  end
+
+  defp dispatch_witnessed_clipboard_paste(state, %Input.SnapshotDrawer.KeyBinding{offer: offer}) do
+    state = Input.CUA.SpaceLeader.clear_held_space(state)
+
+    if Input.SnapshotDrawer.focused_offer?(state, offer) do
+      Input.ClipboardPaste.begin(state)
+    else
+      state
+      |> MingaEditor.Shell.Traditional.NoticeWorkflow.publish(
+        "Key not accepted; its drawer is no longer open"
+      )
+      |> Renderer.render_or_async()
+    end
+  end
+
   @spec dispatch_gui_input(state(), term()) :: state()
   defp dispatch_gui_input(state, action) do
     tag = gui_action_tag(action)
@@ -3250,6 +3291,7 @@ defmodule MingaEditor do
   # Identifies the GUI action for the dispatch telemetry span (issue #2357 AC7),
   # so slow synchronous actions can be found by their tag without logging paths.
   @spec gui_action_tag(term()) :: atom()
+  defp gui_action_tag({:witnessed, _witness, action}), do: gui_action_tag(action)
   defp gui_action_tag(action) when is_atom(action), do: action
 
   defp gui_action_tag(action) when is_tuple(action) and tuple_size(action) > 0,

@@ -45,6 +45,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler.Admission do
 
   @doc "Returns the admission scope for a GUI action. Unrecognized actions default to `:surface`."
   @spec action_scope(term()) :: scope()
+  def action_scope({:witnessed, _witness, action}), do: action_scope(action)
   def action_scope(action) when is_service_action(action), do: :service
 
   def action_scope({:config_update, _, _}), do: :global

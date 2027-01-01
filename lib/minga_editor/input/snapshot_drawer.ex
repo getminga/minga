@@ -186,6 +186,15 @@ defmodule MingaEditor.Input.SnapshotDrawer do
     end
   end
 
+  @doc "Whether the presented snapshot drawer matching `offer` currently owns focus."
+  @spec focused_offer?(State.t(), term()) :: boolean()
+  def focused_offer?(state, offer) do
+    case focused_drawer(state) do
+      %SnapshotDrawer{model: %{offer: ^offer}} -> true
+      _other -> false
+    end
+  end
+
   @spec focused_handler(State.t()) :: module() | nil
   defp focused_handler(state) do
     case focused_drawer(state) do
