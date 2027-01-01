@@ -8098,6 +8098,7 @@ defmodule MingaAgent.Session do
       state
       | transcript: transcript,
         continuation: Continuation.reset(state.continuation),
+        compaction_skip_revision: nil,
         connection: Connection.provider_recovered(state.connection),
         live_request_id: nil,
         stopped_request_id: nil,
@@ -21512,6 +21513,7 @@ defmodule MingaAgent.Session do
         archived?: staged.archived?,
         transcript: staged.transcript,
         continuation: staged.continuation,
+        compaction_skip_revision: nil,
         checklist: staged.checklist,
         checklist_archive: staged.checklist_archive,
         file_changes: staged.file_changes,

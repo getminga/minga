@@ -33,6 +33,7 @@ defmodule MingaAgent.SessionBranchSwitchHookTest do
     def wait(%{"target" => "turn"}), do: :allow
 
     def wait(%{"target" => "branch", "session_id" => receiver}) do
+      Process.flag(:trap_exit, true)
       gate = make_ref()
 
       send(
@@ -128,13 +129,12 @@ defmodule MingaAgent.SessionBranchSwitchHookTest do
     session = start_diverged_branch(ctx)
     original = Session.session_id(session)
     assert {:ok, :started} = Session.switch_branch(session, 1, summarize: true)
-    assert_receive {:branch_waiting, hook, gate}
+    assert_receive {:branch_waiting, hook, _gate}
     monitor = Process.monitor(hook)
 
     assert :ok = Session.new_session(session)
     assert Session.session_id(session) != original
-    send(hook, gate)
-    assert_receive {:DOWN, ^monitor, :process, ^hook, _reason}
+    assert_receive {:DOWN, ^monitor, :process, ^hook, :killed}
     refute_received {:summary_request, _messages}
     refute {:user, "Do not leave this branch"} in Session.messages(session)
   end
@@ -156,9 +156,15 @@ defmodule MingaAgent.SessionBranchSwitchHookTest do
     hook_registry = start_supervised!({HookRegistry, name: nil})
     hook_tasks = start_supervised!(Task.Supervisor)
 
+    # The cancellation test must see the hook exit before the hook's deadline.
     assert {:ok, _hooks} =
              Options.set(options, :agent_hooks, [
-               %{event: :pre_branch_switch, module: Policy, function: hook_function}
+               %{
+                 event: :pre_branch_switch,
+                 module: Policy,
+                 function: hook_function,
+                 timeout_ms: 2 * Call.timeout()
+               }
              ])
 
     session =

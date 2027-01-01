@@ -269,17 +269,30 @@ defmodule MingaAgent.SessionCompactionTest do
            end)
   end
 
-  test "starting a new conversation stops the old compaction worker", ctx do
+  test "a new conversation compacts its history after cancelling automatic compaction", ctx do
     session = start_session(ctx, summary: :hold)
-    for n <- 1..3, do: run_turn(session, "task #{n} #{@padding}", "done #{n} #{@padding}")
 
-    assert :ok = Session.compact(session, await: false)
-    assert_receive {:summary_held, worker}
-    monitor = Process.monitor(worker)
+    replace_during_auto_compaction(session, ctx.options, fn ->
+      assert :ok = Session.new_session(session)
+      assert Session.context_usage(session).messages == 0
+    end)
 
+    run_compactable_history(session, "replacement")
+    assert_compacts_replacement(session, ctx.options)
+  end
+
+  @tag :durable
+  test "a loaded conversation compacts its history after cancelling automatic compaction", ctx do
+    session = start_session(ctx, summary: :hold)
+    run_compactable_history(session, "replacement")
+    saved = Session.session_id(session)
     assert :ok = Session.new_session(session)
-    assert_receive {:DOWN, ^monitor, :process, ^worker, :killed}
-    assert continuation_messages(session) == []
+
+    replace_during_auto_compaction(session, ctx.options, fn ->
+      assert :ok = Session.load_session(session, saved)
+    end)
+
+    assert_compacts_replacement(session, ctx.options)
   end
 
   @tag :durable
@@ -382,6 +395,49 @@ defmodule MingaAgent.SessionCompactionTest do
     outcome = Outcome.new(request, request.messages ++ [Context.assistant(answer)])
     send_provider_event(session, %Event.AgentEnd{outcome: outcome})
     await_turn_complete()
+  end
+
+  defp run_compactable_history(session, label) do
+    # This provider has no system prefix, so three completed turns reach revision 3.
+    for n <- 1..3 do
+      run_turn(session, "#{label} task #{n} #{@padding}", "done #{n} #{@padding}")
+    end
+  end
+
+  defp replace_during_auto_compaction(session, options, replace) do
+    run_compactable_history(session, "old")
+    with_context_window(session, 500, options)
+
+    pending = Session.request_composer_send(session, :prompt, "cancelled draft")
+    assert_receive {:summary_request, [_system, prompt]}
+    assert text(prompt) =~ "[User]: old task 1"
+    assert_receive {:summary_held, worker}
+    monitor = Process.monitor(worker)
+
+    replace.()
+
+    assert_receive {:DOWN, ^monitor, :process, ^worker, :killed}
+
+    assert {:reply, {:error, "Stopped before the message was sent" <> _}} =
+             :gen_server.receive_response(pending, wait_timeout())
+  end
+
+  defp assert_compacts_replacement(session, options) do
+    with_context_window(session, 500, options)
+    pending = Session.request_composer_send(session, :prompt, "use replacement history")
+
+    assert_receive {kind, _} = observation when kind in [:summary_request, :continuation_request]
+    assert {:summary_request, [_system, prompt]} = observation
+    assert text(prompt) =~ "[User]: replacement task 1"
+    refute text(prompt) =~ "[User]: old task 1"
+
+    assert_receive {:summary_held, worker}
+    send(worker, {:release_summary, "replacement summary"})
+    assert {:reply, {:sent, _target}} = :gen_server.receive_response(pending, wait_timeout())
+    assert_receive {:continuation_request, request}
+    assert [summary | _rest] = request.messages
+    assert %{"summary" => "replacement summary"} = Compaction.entry(summary)
+    assert List.last(request.messages) == Context.user("use replacement history")
   end
 
   defp start_overflow_retry(ctx) do
