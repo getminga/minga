@@ -65,7 +65,8 @@ defmodule Minga.Test.Storyboard.Scenarios.Settings do
       ),
       Entry.built("settings.command_reference",
         reach: "1 SPC h f #{@command_id} ↩",
-        click_reach: describe_function_clicks ++ [{:picker_item, @command_id}],
+        click_reach:
+          describe_function_clicks ++ [{:picker_query, @command_id}, {:picker_item, @command_id}],
         recognize: fn
           %Model{help_text: "# " <> @command_id <> "\n" <> _rest} -> true
           _model -> false
@@ -147,7 +148,9 @@ defmodule Minga.Test.Storyboard.Scenarios.Settings do
       ),
       Entry.built("settings.extension_command_reference",
         reach: "1 SPC h a #{@extension_command_id} ↩",
-        click_reach: describe_function_clicks ++ [{:picker_item, @extension_command_id}],
+        click_reach:
+          apropos_clicks ++
+            [{:picker_query, @extension_command_id}, {:picker_item, @extension_command_id}],
         recognize: fn
           %Model{help_text: "# " <> @extension_command_id <> "\n" <> _rest} -> true
           _model -> false
