@@ -171,7 +171,8 @@ defmodule MingaEditor.Commands.AgentSession do
   @spec retry_start(state()) :: state()
   def retry_start(state) do
     case active_start_failure(state) do
-      {workspace_id, %StartFailure{remedy: {:retry, %StartRequest{} = request}}} ->
+      {workspace_id, %StartFailure{remedy: {kind, %StartRequest{} = request}}}
+      when kind in [:retry, :new_session] ->
         request =
           case request.follow_up do
             {:home_prompt, _draft} -> StartRequest.new(request.hooks?, request.recover?, nil)

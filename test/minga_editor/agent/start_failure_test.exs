@@ -46,7 +46,7 @@ defmodule MingaEditor.Agent.StartFailureTest do
           {StartFailure.session_error({:badmatch, %{a: 1}}, @request), could_not_start,
            {:retry, @request}},
           {StartFailure.no_workspace(@request), could_not_start, {:retry, @request}},
-          {StartFailure.session_crashed(self()), stopped, {:retry, StartRequest.default()}},
+          {StartFailure.session_crashed(self()), stopped, {:new_session, StartRequest.default()}},
           {StartFailure.session_crashed(remote_pid()), stopped, nil},
           {StartFailure.provider_startup_failed(connection(:configured)), could_not_start,
            {:retry, :provider}},

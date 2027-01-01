@@ -157,8 +157,9 @@ defmodule MingaEditor.Agent.UIState do
 
   @doc "The kind of remedy a failed start offers, for keymap context and rendering, otherwise nil."
   @spec start_remedy(t()) :: :retry | :set_up_provider | nil
-  def start_remedy(%__MODULE__{chat_lifecycle: {:failed, %StartFailure{remedy: {:retry, _}}}}),
-    do: :retry
+  def start_remedy(%__MODULE__{chat_lifecycle: {:failed, %StartFailure{remedy: {kind, _}}}})
+      when kind in [:retry, :new_session],
+      do: :retry
 
   def start_remedy(%__MODULE__{
         chat_lifecycle: {:failed, %StartFailure{remedy: :set_up_provider}}

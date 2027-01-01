@@ -4,7 +4,7 @@ defmodule MingaEditor.Agent.StartFailure do
 
   Each constructor names a cause and owns its classification: the headline, the sentence the user reads and the remedy the tab offers. The chat notice shows the headline ("Agent could not start", "Agent session stopped", "Agent needs setup"). A sentence never contains a raw Elixir term; the producer logs the raw reason.
 
-  A remedy is `{:retry, target}`, `:set_up_provider`, or nil when nothing in this tab can fix the failure. A retry target is the `MingaEditor.Agent.StartRequest` of a start that never bound a session, which runs that start again in the same workspace, or `:provider` when the session exists and only its provider failed, which retries the provider on that session.
+  A remedy is `{:retry, target}`, `{:new_session, request}`, `:set_up_provider`, or nil when nothing in this tab can fix the failure. A retry target is the `MingaEditor.Agent.StartRequest` of a start that never bound a session, which runs that start again in the same workspace, or `:provider` when the session exists and only its provider failed, which retries the provider on that session. A `{:new_session, request}` remedy replaces a local session that crashed after starting.
   """
 
   alias MingaAgent.Session.ConnectionSnapshot
@@ -16,7 +16,7 @@ defmodule MingaEditor.Agent.StartFailure do
   @typedoc "What a retry runs again: the unbound start, or the bound session's provider."
   @type retry_target :: StartRequest.t() | :provider
 
-  @type remedy :: {:retry, retry_target()} | :set_up_provider
+  @type remedy :: {:retry, retry_target()} | {:new_session, StartRequest.t()} | :set_up_provider
 
   @type t :: %__MODULE__{headline: String.t(), message: String.t(), remedy: remedy() | nil}
 
@@ -70,7 +70,7 @@ defmodule MingaEditor.Agent.StartFailure do
   @doc """
   The attached session stopped unexpectedly after it started, so the tab reads as a stopped session rather than a failed start.
 
-  A local session can be replaced, so a retry starts a new session in the same tab. A session hosted on another node cannot be started from this tab, so it offers no remedy; the user reconnects through the remote session flow.
+  A local session can be replaced, so its remedy starts a new session in the same tab. A session hosted on another node cannot be started from this tab, so it offers no remedy; the user reconnects through the remote session flow.
   """
   @spec session_crashed(pid()) :: t()
   def session_crashed(session) when is_pid(session) and node(session) != node(),
@@ -81,7 +81,11 @@ defmodule MingaEditor.Agent.StartFailure do
     }
 
   def session_crashed(session) when is_pid(session),
-    do: retry(@session_stopped, "The Agent session stopped unexpectedly.", StartRequest.default())
+    do: %__MODULE__{
+      headline: @session_stopped,
+      message: "The Agent session stopped unexpectedly.",
+      remedy: {:new_session, StartRequest.default()}
+    }
 
   @doc """
   The session started but its provider did not.
@@ -107,18 +111,20 @@ defmodule MingaEditor.Agent.StartFailure do
   @doc "Retires any automatic Home prompt follow-up once failure hands the draft back to the composer."
   @spec retire_home_prompt(t()) :: t()
   def retire_home_prompt(
-        %__MODULE__{remedy: {:retry, %StartRequest{follow_up: {:home_prompt, _draft}} = request}} =
+        %__MODULE__{remedy: {kind, %StartRequest{follow_up: {:home_prompt, _draft}} = request}} =
           failure
-      ) do
-    %{failure | remedy: {:retry, StartRequest.new(request.hooks?, request.recover?, nil)}}
+      )
+      when kind in [:retry, :new_session] do
+    %{failure | remedy: {kind, StartRequest.new(request.hooks?, request.recover?, nil)}}
   end
 
   def retire_home_prompt(%__MODULE__{} = failure), do: failure
 
   @doc "Keeps the displayed remedy, without the private input needed to execute it."
   @spec render_snapshot(t()) :: t()
-  def render_snapshot(%__MODULE__{remedy: {:retry, %StartRequest{} = request}} = failure),
-    do: %{failure | remedy: {:retry, StartRequest.new(request.hooks?, request.recover?, nil)}}
+  def render_snapshot(%__MODULE__{remedy: {kind, %StartRequest{} = request}} = failure)
+      when kind in [:retry, :new_session],
+      do: %{failure | remedy: {kind, StartRequest.new(request.hooks?, request.recover?, nil)}}
 
   def render_snapshot(%__MODULE__{} = failure), do: failure
 
