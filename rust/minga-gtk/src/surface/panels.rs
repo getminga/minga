@@ -1,8 +1,8 @@
-//! Panels: the home screen, sidebars other than the file tree, the edit timeline, extension overlays and panels, and settings.
+//! Panels: the home screen, sidebars other than the file tree, the edit timeline, extension overlays and panels.
 //!
 //! Observatory and Extension Sidebars render through `SidebarStructuredListView` (`gui_structured_list`, `0xBB`). Edit Timeline renders as a compact horizontal strip through `EditTimelineStripView` (`gui_structured_list`, `0xBB`). Extension panels render through `ExtensionPanelCardsView` (`gui_popover_card`, `0xBC`).
 //!
-//! `gui_config_state` carries the settings panel's data but never opens it; when `SurfaceKind::Settings` is opened, `SettingsActionView` offers `Open config.exs` and `Open Setup`. `gui_menu_bar` has no surface on Linux, which has no menu bar (`docs/design/linux.md`).
+//! Linux opens its configuration with `:settings` rather than mounting a Settings panel. `gui_menu_bar` has no surface on Linux, which has no menu bar (`docs/design/linux.md`).
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -25,12 +25,11 @@ use super::{IntentSink, Presented, Surface, SurfaceKind};
 use crate::editor::columns::checked_text;
 
 /// The surfaces this module owns.
-pub const KINDS: [SurfaceKind; 5] = [
+pub const KINDS: [SurfaceKind; 4] = [
     SurfaceKind::EmptyState,
     SurfaceKind::Sidebar,
     SurfaceKind::EditTimeline,
     SurfaceKind::Extension,
-    SurfaceKind::Settings,
 ];
 
 const OBSERVATORY_WIDTH_PX: i32 = 416;
@@ -914,103 +913,11 @@ impl EditTimelineStripView {
     }
 }
 
-struct SettingsActionView {
-    root: gtk::Box,
-}
-
-impl SettingsActionView {
-    fn new(sink: IntentSink) -> Self {
-        let root = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(crate::style::metrics::spacing::LG as i32)
-            .visible(false)
-            .can_target(false)
-            .css_classes(["minga-settings-card"])
-            .build();
-        root.set_accessible_role(gtk::AccessibleRole::Region);
-        root.update_property(&[gtk::accessible::Property::Label("Settings")]);
-
-        let title = gtk::Label::builder()
-            .label("Settings")
-            .xalign(0.0)
-            .accessible_role(gtk::AccessibleRole::Heading)
-            .css_classes(["minga-settings-title"])
-            .build();
-        let subtitle = gtk::Label::builder()
-            .label("Edit your configuration in config.exs or reopen the guided setup.")
-            .xalign(0.0)
-            .wrap(true)
-            .css_classes(["minga-settings-subtitle"])
-            .build();
-
-        let actions = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(crate::style::metrics::spacing::MD as i32)
-            .css_classes(["minga-settings-actions"])
-            .build();
-
-        let open_config = gtk::Button::builder()
-            .label("Open config.exs")
-            .focus_on_click(false)
-            .css_classes(["minga-settings-primary"])
-            .build();
-        open_config.update_property(&[gtk::accessible::Property::Label("Open config.exs")]);
-        {
-            let sink = sink.clone();
-            open_config.connect_clicked(move |_| {
-                sink.action(GuiAction::ExecuteCommand {
-                    name: b"open_config".to_vec(),
-                });
-            });
-        }
-
-        let open_setup = gtk::Button::builder()
-            .label("Open Setup")
-            .focus_on_click(false)
-            .css_classes(["minga-settings-secondary"])
-            .build();
-        open_setup.update_property(&[gtk::accessible::Property::Label("Open Setup")]);
-        open_setup.connect_clicked(move |_| {
-            sink.action(GuiAction::ExecuteCommand {
-                name: b"open_setup".to_vec(),
-            });
-        });
-
-        actions.append(&open_config);
-        actions.append(&open_setup);
-        root.append(&title);
-        root.append(&subtitle);
-        root.append(&actions);
-        Self { root }
-    }
-
-    fn kind(&self) -> SurfaceKind {
-        SurfaceKind::Settings
-    }
-
-    fn widget(&self) -> gtk::Widget {
-        self.root.clone().upcast()
-    }
-
-    fn present(&self, model: Presented<'_>) {
-        let open = model.chrome.is_open(SurfaceKind::Settings);
-        if self.root.is_visible() != open {
-            self.root.set_visible(open);
-            self.root.set_can_target(open);
-        }
-    }
-
-    fn focus_inside(&self) -> bool {
-        self.root.is_visible() && widget_has_focus(self.root.upcast_ref())
-    }
-}
-
 enum PanelInner {
     Home(HomeSurface),
     Sidebar(SidebarStructuredListView),
     EditTimeline(EditTimelineStripView),
     ExtensionCards(ExtensionPanelCardsView),
-    Settings(SettingsActionView),
 }
 
 pub struct Panel {
@@ -1028,7 +935,6 @@ impl Panel {
             SurfaceKind::Extension => {
                 PanelInner::ExtensionCards(ExtensionPanelCardsView::new(sink))
             }
-            SurfaceKind::Settings => PanelInner::Settings(SettingsActionView::new(sink)),
             _ => unreachable!("panels::KINDS only lists owned surface kinds"),
         };
         Panel { inner }
@@ -1093,9 +999,7 @@ impl Panel {
         match &self.inner {
             PanelInner::Sidebar(view) => view.root.is_visible(),
             PanelInner::EditTimeline(view) => view.root.is_visible(),
-            PanelInner::Home(_) | PanelInner::ExtensionCards(_) | PanelInner::Settings(_) => {
-                self.widget().is_visible()
-            }
+            PanelInner::Home(_) | PanelInner::ExtensionCards(_) => self.widget().is_visible(),
         }
     }
 
@@ -1124,10 +1028,9 @@ impl Panel {
     pub fn has_pending_focus(&self) -> bool {
         match &self.inner {
             PanelInner::Sidebar(view) => view.has_pending_focus(),
-            PanelInner::Home(_)
-            | PanelInner::EditTimeline(_)
-            | PanelInner::ExtensionCards(_)
-            | PanelInner::Settings(_) => false,
+            PanelInner::Home(_) | PanelInner::EditTimeline(_) | PanelInner::ExtensionCards(_) => {
+                false
+            }
         }
     }
 
@@ -1142,10 +1045,9 @@ impl Panel {
     pub fn sidebar_divider(&self) -> Option<gtk::Widget> {
         match &self.inner {
             PanelInner::Sidebar(view) => Some(view.sidebar_divider()),
-            PanelInner::Home(_)
-            | PanelInner::EditTimeline(_)
-            | PanelInner::ExtensionCards(_)
-            | PanelInner::Settings(_) => None,
+            PanelInner::Home(_) | PanelInner::EditTimeline(_) | PanelInner::ExtensionCards(_) => {
+                None
+            }
         }
     }
 
@@ -1153,10 +1055,9 @@ impl Panel {
     pub fn drag_sidebar_width(&self, delta_x: i32) -> Option<i32> {
         match &self.inner {
             PanelInner::Sidebar(view) => Some(view.drag_sidebar_width(delta_x)),
-            PanelInner::Home(_)
-            | PanelInner::EditTimeline(_)
-            | PanelInner::ExtensionCards(_)
-            | PanelInner::Settings(_) => None,
+            PanelInner::Home(_) | PanelInner::EditTimeline(_) | PanelInner::ExtensionCards(_) => {
+                None
+            }
         }
     }
 
@@ -1171,10 +1072,9 @@ impl Panel {
     pub fn dispatch_hint_key(&self, key_char: char) -> bool {
         match &self.inner {
             PanelInner::Sidebar(view) => view.dispatch_hint_key(key_char),
-            PanelInner::Home(_)
-            | PanelInner::EditTimeline(_)
-            | PanelInner::ExtensionCards(_)
-            | PanelInner::Settings(_) => false,
+            PanelInner::Home(_) | PanelInner::EditTimeline(_) | PanelInner::ExtensionCards(_) => {
+                false
+            }
         }
     }
 
@@ -1182,10 +1082,9 @@ impl Panel {
     pub fn text_entry_focused(&self) -> bool {
         match &self.inner {
             PanelInner::Sidebar(view) => view.text_entry_focused(),
-            PanelInner::Home(_)
-            | PanelInner::EditTimeline(_)
-            | PanelInner::ExtensionCards(_)
-            | PanelInner::Settings(_) => false,
+            PanelInner::Home(_) | PanelInner::EditTimeline(_) | PanelInner::ExtensionCards(_) => {
+                false
+            }
         }
     }
 
@@ -1209,7 +1108,6 @@ impl Panel {
             PanelInner::Sidebar(view) => view.focus_inside(),
             PanelInner::EditTimeline(view) => view.focus_inside(),
             PanelInner::ExtensionCards(view) => view.overlay_widgets().iter().any(widget_has_focus),
-            PanelInner::Settings(view) => view.focus_inside(),
             PanelInner::Home(_) => false,
         }
     }
@@ -1260,7 +1158,6 @@ impl Panel {
             PanelInner::Sidebar(view) => overlay.add_overlay(&view.widget()),
             PanelInner::EditTimeline(view) => overlay.add_overlay(&view.widget()),
             PanelInner::ExtensionCards(view) => view.mount_on_overlay(overlay),
-            PanelInner::Settings(view) => overlay.add_overlay(&view.widget()),
         }
     }
 
@@ -1271,7 +1168,6 @@ impl Panel {
             PanelInner::Sidebar(view) => vec![view.widget()],
             PanelInner::EditTimeline(view) => vec![view.widget()],
             PanelInner::ExtensionCards(view) => view.overlay_widgets().into(),
-            PanelInner::Settings(view) => vec![view.widget()],
         }
     }
 }
@@ -1283,7 +1179,6 @@ impl Surface for Panel {
             PanelInner::Sidebar(view) => view.kind(),
             PanelInner::EditTimeline(view) => view.kind(),
             PanelInner::ExtensionCards(view) => view.kind(),
-            PanelInner::Settings(view) => view.kind(),
         }
     }
 
@@ -1293,7 +1188,6 @@ impl Surface for Panel {
             PanelInner::Sidebar(view) => view.widget(),
             PanelInner::EditTimeline(view) => view.widget(),
             PanelInner::ExtensionCards(view) => view.widget(),
-            PanelInner::Settings(view) => view.widget(),
         }
     }
 
@@ -1303,7 +1197,6 @@ impl Surface for Panel {
             PanelInner::Sidebar(view) => view.present(model),
             PanelInner::EditTimeline(view) => view.present(model),
             PanelInner::ExtensionCards(view) => view.present(model),
-            PanelInner::Settings(view) => view.present(model),
         }
     }
 }

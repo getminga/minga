@@ -148,6 +148,7 @@ defmodule Minga.Command.ParserTest do
         {"mcp-stop", {:mcp_stop, []}},
         {"mcp-setup", {:mcp_setup, []}},
         {"mcp-doctor", {:mcp_doctor, []}},
+        {"settings", {:open_config, []}},
         {"reload-highlights", {:reload_highlights, []}},
         {"rh", {:reload_highlights, []}}
       ])

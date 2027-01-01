@@ -1424,6 +1424,15 @@ impl Shell {
                         shell.restore_focus_from_panel();
                         return glib::Propagation::Stop;
                     }
+                    if shell.file_tree.beam_focused()
+                        && matches!(
+                            keyval,
+                            gdk::Key::j | gdk::Key::k | gdk::Key::h | gdk::Key::l
+                        )
+                    {
+                        // Vim motion chooses a BEAM row, not a GTK header control.
+                        shell.restore_primary_focus();
+                    }
                     if panels::panel_keeps_key(keyval, state)
                         || (keyval == gdk::Key::space
                             && !state.contains(gdk::ModifierType::SHIFT_MASK))

@@ -1,4 +1,4 @@
-//! Headless Xvfb GTK4 tests for the File Tree sidebar and Settings action view.
+//! Headless Xvfb GTK4 tests for the File Tree sidebar.
 
 #[path = "support/xserver.rs"]
 mod xserver;
@@ -13,8 +13,7 @@ use gtk::{gdk, glib};
 use gtk4 as gtk;
 use minga_gtk::style::{Stylesheet, bundled_themes};
 use minga_gtk::surface::file_tree::{self, FileTree};
-use minga_gtk::surface::panels::Panel;
-use minga_gtk::surface::{Chrome, IntentSink, Presented, Surface, SurfaceKind};
+use minga_gtk::surface::{Chrome, IntentSink, Presented, Surface};
 use minga_model::design_tokens::ColorRole;
 use minga_model::{Frame, FrameEnd, Model, Status};
 use minga_reference::build::theme;
@@ -42,7 +41,7 @@ fn main() {
         gtk::Settings::default()
             .expect("GTK settings")
             .set_gtk_enable_animations(false);
-        exercise_file_tree_and_settings();
+        exercise_file_tree();
         return;
     }
     let server = xserver::XServer::start();
@@ -177,6 +176,14 @@ fn header_pixels(window: &gtk::Window, header: &gtk::Widget) -> [[u8; 3]; 4] {
 }
 
 fn render_rgb_pixel(window: &gtk::Window, widget: &gtk::Widget) -> [u8; 3] {
+    render_rgb_pixels(window, widget, [(0, 0)])[0]
+}
+
+fn render_rgb_pixels<const N: usize>(
+    window: &gtk::Window,
+    widget: &gtk::Widget,
+    positions: [(usize, usize); N],
+) -> [[u8; 3]; N] {
     let width = widget.width().max(1);
     let height = widget.height().max(1);
     let snapshot = gtk::Snapshot::new();
@@ -188,8 +195,11 @@ fn render_rgb_pixel(window: &gtk::Window, widget: &gtk::Widget) -> [u8; 3] {
         .render_texture(&node, None);
     let mut downloader = gdk::TextureDownloader::new(&texture);
     downloader.set_format(gdk::MemoryFormat::R8g8b8a8);
-    let (bytes, _stride) = downloader.download_bytes();
-    [bytes[0], bytes[1], bytes[2]]
+    let (bytes, stride) = downloader.download_bytes();
+    positions.map(|(x, y)| {
+        let start = y * stride + x * 4;
+        bytes[start..start + 3].try_into().expect("RGB pixel")
+    })
 }
 
 fn maybe_capture_png(window: &gtk::Window, widget: &gtk::Widget, filename: &str) {
@@ -226,7 +236,7 @@ impl Session {
         }
     }
 
-    fn apply_cmds(&mut self, extra: Vec<Command>, file_tree: &FileTree, settings_panel: &Panel) {
+    fn apply_cmds(&mut self, extra: Vec<Command>, file_tree: &FileTree) {
         let mut commands = Vec::new();
         if self.frame_seq == 0 {
             commands.push(theme(1));
@@ -252,7 +262,6 @@ impl Session {
             chrome: &self.chrome,
         };
         file_tree.present(presented);
-        settings_panel.present(presented);
     }
 }
 
@@ -356,7 +365,7 @@ fn status_bar_with_branch(branch: &[u8]) -> Command {
     })
 }
 
-fn exercise_file_tree_and_settings() {
+fn exercise_file_tree() {
     let themes = bundled_themes().expect("bundled themes");
     let frappe = themes
         .iter()
@@ -367,8 +376,7 @@ fn exercise_file_tree_and_settings() {
     let stylesheet = Stylesheet::install(&display, &frappe.roles);
 
     let (sink, sent) = recording_sink();
-    let file_tree = FileTree::new(sink.clone());
-    let settings_panel = Panel::new(SurfaceKind::Settings, sink);
+    let file_tree = FileTree::new(sink);
     let editor = gtk::Box::builder().hexpand(true).vexpand(true).build();
 
     let body_box = gtk::Box::builder()
@@ -380,20 +388,10 @@ fn exercise_file_tree_and_settings() {
     body_box.append(&file_tree.widget());
     body_box.append(&editor);
 
-    let overlay = gtk::Overlay::builder()
-        .hexpand(true)
-        .vexpand(true)
-        .child(&body_box)
-        .build();
-    let sw = settings_panel.widget();
-    sw.set_halign(gtk::Align::Center);
-    sw.set_valign(gtk::Align::Center);
-    overlay.add_overlay(&sw);
-
     let window = gtk::Window::builder()
         .default_width(1000)
         .default_height(640)
-        .child(&overlay)
+        .child(&body_box)
         .build();
     window.present();
 
@@ -406,7 +404,6 @@ fn exercise_file_tree_and_settings() {
             Command::GuiFileTree(ready_tree(10, true, b"/proj/lib/app.ex", sample_rows())),
         ],
         &file_tree,
-        &settings_panel,
     );
     settle(&window);
 
@@ -466,7 +463,6 @@ fn exercise_file_tree_and_settings() {
             selected_id: b"/proj/test".to_vec(),
         })],
         &file_tree,
-        &settings_panel,
     );
     settle(&window);
     let unfocused_px = header_pixels(&window, &header);
@@ -531,43 +527,56 @@ fn exercise_file_tree_and_settings() {
         sent.borrow()
     );
 
-    // Right-click app.ex row via xdotool -> ActMenuTarget::FileTree.
-    if let Some(bounds) = app_btn.compute_bounds(&window) {
-        let xid = window
-            .surface()
-            .and_downcast::<gdk_x11::X11Surface>()
-            .expect("X11 surface")
-            .xid()
-            .to_string();
-        let cx = (bounds.x() + bounds.width() / 2.0).round() as i32;
-        let cy = (bounds.y() + bounds.height() / 2.0).round() as i32;
-        sent.borrow_mut().clear();
-        let status = ProcessCommand::new("xdotool")
-            .args([
-                "mousemove",
-                "--window",
-                &xid,
-                &cx.to_string(),
-                &cy.to_string(),
-                "click",
-                "3",
-            ])
-            .status();
-        if status.is_ok_and(|s| s.success()) {
-            settle(&window);
-            assert!(
-                sent.borrow().iter().any(|msg| matches!(
-                    msg,
-                    Outbound::GuiAction(GuiAction::ActMenuTarget(ActMenuTarget::FileTree {
-                        generation: 10,
-                        item_id,
-                    })) if item_id == b"/proj/lib/app.ex"
-                )),
-                "right-clicking row must emit ActMenuTarget::FileTree, got {:?}",
-                sent.borrow()
-            );
-        }
-    }
+    let xid = window
+        .surface()
+        .and_downcast::<gdk_x11::X11Surface>()
+        .expect("X11 surface")
+        .xid()
+        .to_string();
+    let xdotool = |args: &[&str]| {
+        assert!(
+            ProcessCommand::new("xdotool")
+                .args(args)
+                .status()
+                .expect("xdotool sends physical GTK events")
+                .success(),
+            "xdotool failed: {args:?}"
+        );
+        settle(&window);
+    };
+
+    let bounds = app_btn.compute_bounds(&window).expect("app.ex bounds");
+    let x = (bounds.x() + bounds.width() / 2.0).round().to_string();
+    let y = (bounds.y() + bounds.height() / 2.0).round().to_string();
+
+    sent.borrow_mut().clear();
+    let indent_x = (bounds.x() - 5.0).round().to_string();
+    xdotool(&["mousemove", "--window", &xid, &indent_x, &y, "click", "1"]);
+    assert!(
+        sent.borrow().iter().any(|msg| matches!(
+            msg,
+            Outbound::GuiAction(GuiAction::SemanticItemActivate {
+                activation: SemanticActivation::FileTreePrimary,
+                generation: 10,
+                item_id,
+            }) if item_id == b"/proj/lib/app.ex"
+        )),
+        "clicking indentation must activate the whole row"
+    );
+
+    sent.borrow_mut().clear();
+    xdotool(&["mousemove", "--window", &xid, &x, &y, "click", "3"]);
+    assert!(
+        sent.borrow().iter().any(|msg| matches!(
+            msg,
+            Outbound::GuiAction(GuiAction::ActMenuTarget(ActMenuTarget::FileTree {
+                generation: 10,
+                item_id,
+            })) if item_id == b"/proj/lib/app.ex"
+        )),
+        "right-clicking row must emit ActMenuTarget::FileTree, got {:?}",
+        sent.borrow()
+    );
 
     // Click header New File -> FileTreeNewFile.
     sent.borrow_mut().clear();
@@ -590,17 +599,50 @@ fn exercise_file_tree_and_settings() {
         sent.borrow()
     );
 
-    // Drag sash resize & reset.
-    let expanded_w = file_tree.drag_width(80);
-    assert_eq!(expanded_w, 320);
-    settle(&window);
-    assert!(
-        (file_tree.widget().width() - 320).abs() <= 1,
-        "sidebar width should be 320 after drag, got {}",
-        file_tree.widget().width()
-    );
-    file_tree.reset_width();
-    settle(&window);
+    // Use the physical sash for both drags, including a second drag below the default.
+    let sash = || {
+        let bounds = file_tree
+            .divider()
+            .compute_bounds(&window)
+            .expect("sash bounds");
+        (bounds.x() + bounds.width() / 2.0).round() as i32
+    };
+    for (delta, expected) in [(-40, 200), (15, 215)] {
+        let x = sash();
+        xdotool(&[
+            "mousemove",
+            "--window",
+            &xid,
+            &x.to_string(),
+            "250",
+            "mousedown",
+            "1",
+        ]);
+        xdotool(&[
+            "mousemove",
+            "--window",
+            &xid,
+            &(x + delta).to_string(),
+            "250",
+        ]);
+        xdotool(&["mouseup", "1"]);
+        assert_eq!(
+            file_tree.widget().width(),
+            expected,
+            "drag starts at the presented width"
+        );
+    }
+    xdotool(&[
+        "mousemove",
+        "--window",
+        &xid,
+        &sash().to_string(),
+        "250",
+        "click",
+        "--repeat",
+        "2",
+        "1",
+    ]);
     assert!(
         (file_tree.widget().width() - 240).abs() <= 1,
         "sidebar width should reset to 240, got {}",
@@ -645,15 +687,30 @@ fn exercise_file_tree_and_settings() {
             11,
             true,
             b"/proj/lib/app.ex",
-            edit_rows,
+            edit_rows.clone(),
         ))],
         &file_tree,
-        &settings_panel,
     );
     settle(&window);
     let entry = find_entry(&file_tree.widget()).expect("inline edit entry");
     assert_eq!(entry.text().as_str(), "app.ex");
     entry.set_text("app_renamed.ex");
+    entry.select_region(4, 11);
+
+    edit_rows[1].diagnostic_error_count += 1;
+    session.apply_cmds(
+        vec![Command::GuiFileTree(ready_tree(
+            12,
+            true,
+            b"/proj/lib/app.ex",
+            edit_rows,
+        ))],
+        &file_tree,
+    );
+    settle(&window);
+    let entry = find_entry(&file_tree.widget()).expect("entry after a full tree update");
+    assert_eq!(entry.text().as_str(), "app_renamed.ex");
+    assert_eq!(entry.selection_bounds(), Some((4, 11)));
     sent.borrow_mut().clear();
     entry.emit_activate();
     flush();
@@ -680,7 +737,6 @@ fn exercise_file_tree_and_settings() {
             ..Default::default()
         })],
         &file_tree,
-        &settings_panel,
     );
     settle(&window);
     assert!(
@@ -688,6 +744,7 @@ fn exercise_file_tree_and_settings() {
             .iter()
             .any(|l| l.is_visible() && l.text() == "Loading files…")
     );
+    maybe_capture_png(&window, &file_tree.widget(), "file_tree_loading.png");
 
     session.apply_cmds(
         vec![Command::GuiFileTree(GuiFileTree {
@@ -700,11 +757,18 @@ fn exercise_file_tree_and_settings() {
                 title: b"empty_proj/ is empty.".to_vec(),
                 why: b"Make the first file or folder here.".to_vec(),
                 selected: 0,
-                actions: vec![EmptyListAction {
-                    id: b"tree_new_file".to_vec(),
-                    key: b"a".to_vec(),
-                    label: b"New file".to_vec(),
-                }],
+                actions: vec![
+                    EmptyListAction {
+                        id: b"tree_new_file".to_vec(),
+                        key: b"a".to_vec(),
+                        label: b"New file".to_vec(),
+                    },
+                    EmptyListAction {
+                        id: b"tree_new_folder".to_vec(),
+                        key: b"A".to_vec(),
+                        label: b"New folder".to_vec(),
+                    },
+                ],
                 ..Default::default()
             }),
             close_hint: Some(EmptyListAction {
@@ -715,7 +779,6 @@ fn exercise_file_tree_and_settings() {
             ..Default::default()
         })],
         &file_tree,
-        &settings_panel,
     );
     settle(&window);
     let empty_btns = buttons_under(&file_tree.widget());
@@ -723,8 +786,33 @@ fn exercise_file_tree_and_settings() {
         .iter()
         .find(|b| button_has_text(b, "New file"))
         .expect("empty folder New file button");
+    let new_folder_btn = empty_btns
+        .iter()
+        .find(|b| button_has_text(b, "New folder"))
+        .expect("empty folder New folder button");
+    let tree_widget = file_tree.widget();
+    let sample = |button: &gtk::Button| {
+        let bounds = button
+            .compute_bounds(&tree_widget)
+            .expect("empty action bounds");
+        (
+            (bounds.x() + bounds.width() - 12.0) as usize,
+            (bounds.y() + bounds.height() / 2.0) as usize,
+        )
+    };
+    let [selected, unselected] = render_rgb_pixels(
+        &window,
+        &tree_widget,
+        [sample(new_empty_btn), sample(new_folder_btn)],
+    );
+    assert_ne!(
+        selected, unselected,
+        "the preselected action must be visible"
+    );
+    maybe_capture_png(&window, &tree_widget, "file_tree_empty.png");
     sent.borrow_mut().clear();
     new_empty_btn.emit_clicked();
+    new_folder_btn.emit_clicked();
     flush();
     assert!(
         sent.borrow().iter().any(|msg| matches!(
@@ -733,6 +821,15 @@ fn exercise_file_tree_and_settings() {
                 if name == b"tree_empty_action:13:tree_new_file"
         )),
         "empty action click must emit tree_empty_action command, got {:?}",
+        sent.borrow()
+    );
+    assert!(
+        sent.borrow().iter().any(|msg| matches!(
+            msg,
+            Outbound::GuiAction(GuiAction::ExecuteCommand { name })
+                if name == b"tree_empty_action:13:tree_new_folder"
+        )),
+        "empty folder click must act on the same generation, got {:?}",
         sent.borrow()
     );
 
@@ -764,9 +861,9 @@ fn exercise_file_tree_and_settings() {
             ..Default::default()
         })],
         &file_tree,
-        &settings_panel,
     );
     settle(&window);
+    maybe_capture_png(&window, &file_tree.widget(), "file_tree_error.png");
     let refresh_btn = buttons_under(&file_tree.widget())
         .into_iter()
         .find(|b| button_has_text(b, "Refresh"))
@@ -791,7 +888,6 @@ fn exercise_file_tree_and_settings() {
             sample_rows(),
         ))],
         &file_tree,
-        &settings_panel,
     );
     let mut theme_pixels = Vec::new();
     for theme_id in ["astrodark", "catppuccin_frappe", "catppuccin_latte"] {
@@ -818,93 +914,13 @@ fn exercise_file_tree_and_settings() {
         "catppuccin_frappe and catppuccin_latte must render distinct surface colors"
     );
 
-    // 7. Settings panel never lands on a debug placeholder card and offers Open config.exs / Open Setup.
-    // Present with Settings closed by default.
-    assert!(!settings_panel.widget().is_visible());
-    let settings_btns_all = buttons_under(&settings_panel.widget());
-    assert!(settings_btns_all.is_empty(), "settings panel starts hidden");
-
-    // Verify the widget subtree inside Settings has the native action buttons and zero placeholder copy.
-    let all_settings_labels: Vec<String> = labels_under(&settings_panel.widget())
-        .into_iter()
-        .map(|l| l.text().to_string())
-        .collect();
-    assert!(
-        !all_settings_labels
-            .iter()
-            .any(|t| t.contains("does not draw it yet")),
-        "settings must never contain placeholder debug text: {all_settings_labels:?}"
-    );
-    assert!(
-        all_settings_labels.iter().any(|t| t == "Open config.exs"),
-        "settings must offer Open config.exs: {all_settings_labels:?}"
-    );
-    assert!(
-        all_settings_labels.iter().any(|t| t == "Open Setup"),
-        "settings must offer Open Setup: {all_settings_labels:?}"
-    );
-
-    // Trigger both Settings actions and verify outbound commands.
-    let mut settings_widgets = Vec::new();
-    collect_widgets(&settings_panel.widget(), &mut settings_widgets);
-    let settings_buttons: Vec<gtk::Button> = settings_widgets
-        .into_iter()
-        .filter_map(|w| w.downcast::<gtk::Button>().ok())
-        .collect();
-    let open_config_btn = settings_buttons
-        .iter()
-        .find(|b| b.label().as_deref() == Some("Open config.exs"))
-        .expect("Open config.exs button");
-    let open_setup_btn = settings_buttons
-        .iter()
-        .find(|b| b.label().as_deref() == Some("Open Setup"))
-        .expect("Open Setup button");
-    sent.borrow_mut().clear();
-    open_config_btn.emit_clicked();
-    open_setup_btn.emit_clicked();
-    flush();
-    assert!(
-        sent.borrow().iter().any(|msg| matches!(
-            msg,
-            Outbound::GuiAction(GuiAction::ExecuteCommand { name }) if name == b"open_config"
-        )),
-        "Open config.exs must emit ExecuteCommand(open_config), got {:?}",
-        sent.borrow()
-    );
-    assert!(
-        sent.borrow().iter().any(|msg| matches!(
-            msg,
-            Outbound::GuiAction(GuiAction::ExecuteCommand { name }) if name == b"open_setup"
-        )),
-        "Open Setup must emit ExecuteCommand(open_setup), got {:?}",
-        sent.borrow()
-    );
-
-    // 8. Hidden closes FileTree cleanly.
-    if std::env::var_os("MINGA_CAPTURE_DIR").is_some() {
-        for theme_id in ["astrodark", "catppuccin_frappe", "catppuccin_latte"] {
-            let theme = themes
-                .iter()
-                .find(|t| t.id == theme_id)
-                .expect("bundled theme");
-            stylesheet.set_roles(&theme.roles);
-            settings_panel.widget().set_visible(true);
-            settle(&window);
-            maybe_capture_png(
-                &window,
-                &settings_panel.widget(),
-                &format!("settings_{theme_id}.png"),
-            );
-            settings_panel.widget().set_visible(false);
-        }
-    }
+    // 7. Hidden closes FileTree cleanly.
     session.apply_cmds(
         vec![Command::GuiFileTree(GuiFileTree {
             tree_state: TreeState::Hidden,
             ..Default::default()
         })],
         &file_tree,
-        &settings_panel,
     );
     flush();
     assert!(!file_tree.widget().is_visible());

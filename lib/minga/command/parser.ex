@@ -62,6 +62,7 @@ defmodule Minga.Command.Parser do
   * `{:save_quit, []}` — save and close tab, or save and quit if last tab (`:wq`)
   * `{:save_quit_all, []}` — save all buffers and quit (`:wqa`)
   * `{:edit, filename}` — open a file (`:e filename`)
+  * `{:open_config, []}` opens the editor configuration (`:settings`)
   * `{:force_edit, []}` — reload current buffer from disk (`:e!`)
   * `{:new_buffer, []}` — create a new empty buffer (`:new` / `:enew`)
   * `{:buffers, []}` — list open buffers (`:buffers` / `:ls`)
@@ -92,6 +93,7 @@ defmodule Minga.Command.Parser do
           | {:save_all, []}
           | {:save_quit_all, []}
           | {:edit, String.t()}
+          | {:open_config, []}
           | {:force_edit, []}
           | {:checktime, []}
           | {:new_buffer, []}
@@ -303,6 +305,7 @@ defmodule Minga.Command.Parser do
   defp do_parse("checktime"), do: {:checktime, []}
   defp do_parse("new"), do: {:new_buffer, []}
   defp do_parse("enew"), do: {:new_buffer, []}
+  defp do_parse("settings"), do: {:open_config, []}
   defp do_parse("reload-highlights"), do: {:reload_highlights, []}
   defp do_parse("rh"), do: {:reload_highlights, []}
   defp do_parse("LspInfo"), do: {:lsp_info, []}

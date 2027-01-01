@@ -35,6 +35,10 @@ Linux has no menu bar and no menu button. The mode pill is the mouse path to eve
 
 Because nothing in the frame lists the commands, the mode pill, which-key, the act menu and the modeline segments are accessible widgets with labels and actions, so Orca reaches every command the way VoiceOver reaches the macOS menu bar.
 
+## Settings
+
+Run `:settings` or press `SPC f p` to open `config.exs` in the editor. To reopen guided setup, run `:setup` or press `SPC h s`. Linux does not open a separate Settings window.
+
 ## Messages and Warnings
 
 `SPC b m` opens Messages and `SPC b W` opens Warnings in a drawer below the editor. The shortcut for each filter appears beside its label. Click the filter or press its key with the drawer focused. Press `q` or click Close to return to the editor or drawer you were using.

@@ -406,7 +406,6 @@ struct TreeEntryItem {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct RowViewState {
-    generation: u32,
     selected_id: Vec<u8>,
     focused: bool,
 }
@@ -414,10 +413,17 @@ struct RowViewState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct InlineEditState {
     token: u32,
-    editing_type: EditingType,
     initial_text: String,
     lossy: bool,
 }
+
+struct EditDraft {
+    token: u32,
+    buffer: gtk::EntryBuffer,
+    selection: Cell<(i32, i32)>,
+}
+
+type SharedEditDraft = Rc<RefCell<Option<EditDraft>>>;
 
 struct RowWidgets {
     outer: gtk::Overlay,
@@ -436,9 +442,8 @@ struct RowWidgets {
     git_dot: gtk::Box,
     bound: RefCell<Option<TreeEntryItem>>,
     guides_state: Rc<RefCell<GuidesDrawState>>,
-    edit_state: Rc<RefCell<Option<InlineEditState>>>,
-    suppress_edit_change: Rc<Cell<bool>>,
-    active_edit_token: Rc<Cell<u32>>,
+    edit_state: RefCell<Option<InlineEditState>>,
+    edit_draft: SharedEditDraft,
 }
 
 #[derive(Default)]
@@ -449,7 +454,7 @@ struct GuidesDrawState {
 }
 
 impl RowWidgets {
-    fn new(active_edit_token: &Rc<Cell<u32>>) -> Self {
+    fn new(edit_draft: &SharedEditDraft) -> Self {
         let outer = gtk::Overlay::builder()
             .hexpand(true)
             .height_request(ROW_HEIGHT_PX)
@@ -630,8 +635,7 @@ impl RowWidgets {
         outer.add_overlay(&guides_draw);
 
         let bound: RefCell<Option<TreeEntryItem>> = RefCell::new(None);
-        let edit_state: Rc<RefCell<Option<InlineEditState>>> = RefCell::new(None).into();
-        let suppress_edit_change = Rc::new(Cell::new(false));
+        let edit_state = RefCell::new(None);
 
         Self {
             outer,
@@ -651,22 +655,20 @@ impl RowWidgets {
             bound,
             guides_state,
             edit_state,
-            suppress_edit_change,
-            active_edit_token: Rc::clone(active_edit_token),
+            edit_draft: Rc::clone(edit_draft),
         }
     }
 
-    fn wire(self_rc: &Rc<Self>, sink: &IntentSink, view_state: &Rc<RefCell<RowViewState>>) {
+    fn wire(self_rc: &Rc<Self>, sink: &IntentSink) {
         // Chevron click: always toggle directory.
         {
             let w = Rc::downgrade(self_rc);
             let sink = sink.clone();
-            let vs = Rc::clone(view_state);
             self_rc.chevron_btn.connect_clicked(move |_| {
                 let Some(row) = w.upgrade() else { return };
                 let bound = row.bound.borrow();
                 let Some(item) = bound.as_ref() else { return };
-                let generation = vs.borrow().generation.max(item.generation);
+                let generation = item.generation;
                 sink.action(GuiAction::SemanticItemActivate {
                     activation: SemanticActivation::FileTreeToggle,
                     generation,
@@ -679,7 +681,6 @@ impl RowWidgets {
         {
             let w = Rc::downgrade(self_rc);
             let sink = sink.clone();
-            let vs = Rc::clone(view_state);
             self_rc.primary_btn.connect_clicked(move |_| {
                 let Some(row) = w.upgrade() else { return };
                 let bound = row.bound.borrow();
@@ -687,7 +688,7 @@ impl RowWidgets {
                 if item.row.row_flags & ROW_FLAG_EDITING != 0 {
                     return;
                 }
-                let generation = vs.borrow().generation.max(item.generation);
+                let generation = item.generation;
                 let is_dir = item.row.row_flags & ROW_FLAG_DIR != 0;
                 let activation = if is_dir {
                     SemanticActivation::FileTreeToggle
@@ -702,13 +703,27 @@ impl RowWidgets {
             });
         }
 
+        for spacer in [&self_rc.depth_spacer, &self_rc.chevron_spacer] {
+            let click = gtk::GestureClick::new();
+            click.set_button(gdk::BUTTON_PRIMARY);
+            let button = self_rc.primary_btn.downgrade();
+            click.connect_released(move |gesture, count, _, _| {
+                if count == 1
+                    && let Some(button) = button.upgrade()
+                {
+                    gesture.set_state(gtk::EventSequenceState::Claimed);
+                    button.emit_clicked();
+                }
+            });
+            spacer.add_controller(click);
+        }
+
         // Right-click opens Act Menu for the row.
         {
             let secondary = gtk::GestureClick::new();
             secondary.set_button(gdk::BUTTON_SECONDARY);
             let w = Rc::downgrade(self_rc);
             let sink = sink.clone();
-            let vs = Rc::clone(view_state);
             secondary.connect_pressed(move |gesture, _, _, _| {
                 let Some(row) = w.upgrade() else { return };
                 let bound = row.bound.borrow();
@@ -717,7 +732,7 @@ impl RowWidgets {
                     return;
                 }
                 gesture.set_state(gtk::EventSequenceState::Claimed);
-                let generation = vs.borrow().generation.max(item.generation);
+                let generation = item.generation;
                 sink.action(GuiAction::ActMenuTarget(ActMenuTarget::FileTree {
                     generation: u64::from(generation),
                     item_id: item.row.id.clone(),
@@ -735,7 +750,12 @@ impl RowWidgets {
                 let Some(st) = row.edit_state.borrow().as_ref().cloned() else {
                     return;
                 };
-                if row.active_edit_token.get() != st.token {
+                if !row
+                    .edit_draft
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|d| d.token == st.token)
+                {
                     return;
                 }
                 let text = entry.text().to_string();
@@ -760,7 +780,7 @@ impl RowWidgets {
             keys.connect_key_pressed(move |_, keyval, _, state| {
                 if keyval == gdk::Key::Escape && !state.contains(gdk::ModifierType::SHIFT_MASK) {
                     if let Some(row) = w.upgrade() {
-                        row.active_edit_token.set(0);
+                        row.edit_draft.borrow_mut().take();
                     }
                     sink.action(GuiAction::FileTreeEditCancel);
                     return glib::Propagation::Stop;
@@ -775,7 +795,6 @@ impl RowWidgets {
             let keys = gtk::EventControllerKey::new();
             let w = Rc::downgrade(self_rc);
             let sink = sink.clone();
-            let vs = Rc::clone(view_state);
             keys.connect_key_pressed(move |_, keyval, _, state| {
                 let is_menu_key = keyval == gdk::Key::Menu
                     || (keyval == gdk::Key::F10 && state.contains(gdk::ModifierType::SHIFT_MASK));
@@ -789,7 +808,7 @@ impl RowWidgets {
                 let Some(item) = bound.as_ref() else {
                     return glib::Propagation::Proceed;
                 };
-                let generation = vs.borrow().generation.max(item.generation);
+                let generation = item.generation;
                 sink.action(GuiAction::ActMenuTarget(ActMenuTarget::FileTree {
                     generation: u64::from(generation),
                     item_id: item.row.id.clone(),
@@ -815,10 +834,16 @@ impl RowWidgets {
 
         self.chevron_btn.set_visible(is_dir);
         self.chevron_spacer.set_visible(!is_dir);
-        if is_dir {
-            self.chevron_btn
-                .set_label(if is_expanded { "▾" } else { "▸" });
-        }
+        toggle_class(
+            &self.chevron_btn,
+            "minga-file-tree-chevron-animated",
+            !reduce_motion(),
+        );
+        toggle_class(
+            &self.chevron_btn,
+            "minga-file-tree-chevron-expanded",
+            is_expanded,
+        );
 
         // Icon glyph + 24-bit color from BEAM theme palette.
         let icon_text = safe_text(&row.icon);
@@ -828,33 +853,34 @@ impl RowWidgets {
         if is_editing {
             let lossy = std::str::from_utf8(&row.editing_text).is_err();
             let initial_text = safe_text(&row.editing_text).into_owned();
-            let prev_token = self.edit_state.borrow().as_ref().map(|s| s.token);
             *self.edit_state.borrow_mut() = Some(InlineEditState {
                 token: row.editing_token,
-                editing_type: row.editing_type,
-                initial_text: initial_text.clone(),
+                initial_text,
                 lossy,
             });
             self.name_label.set_visible(false);
             self.status_box.set_visible(false);
             self.edit_entry.set_visible(true);
-            if prev_token != Some(row.editing_token)
-                || self.active_edit_token.get() != row.editing_token
+            if let Some(draft) = self.edit_draft.borrow().as_ref()
+                && draft.token == row.editing_token
+                && self.edit_entry.buffer() != draft.buffer
             {
-                self.active_edit_token.set(row.editing_token);
-                self.suppress_edit_change.set(true);
-                self.edit_entry.set_text(&initial_text);
-                self.suppress_edit_change.set(false);
-                let select_end = if row.editing_type == EditingType::Rename {
-                    rename_select_end_chars(&initial_text)
-                } else {
-                    initial_text.chars().count() as i32
-                };
-                let entry = self.edit_entry.clone();
+                self.edit_entry.set_buffer(&draft.buffer);
+                let entry = self.edit_entry.downgrade();
+                let draft_slot = Rc::clone(&self.edit_draft);
+                let token = draft.token;
                 glib::idle_add_local_once(move || {
-                    if WidgetExt::is_visible(&entry) && entry.is_mapped() {
+                    let Some(entry) = entry.upgrade() else { return };
+                    let selection = draft_slot
+                        .borrow()
+                        .as_ref()
+                        .filter(|draft| draft.token == token && entry.buffer() == draft.buffer)
+                        .map(|draft| draft.selection.get());
+                    if let Some((start, end)) = selection
+                        && entry.is_mapped()
+                    {
                         let _ = entry.grab_focus();
-                        entry.select_region(0, select_end);
+                        entry.select_region(start, end);
                     }
                 });
             }
@@ -999,7 +1025,10 @@ impl RowWidgets {
 
     fn unbind(&self) {
         *self.bound.borrow_mut() = None;
-        *self.edit_state.borrow_mut() = None;
+        if self.edit_state.borrow_mut().take().is_some() {
+            self.edit_entry
+                .set_buffer(&gtk::EntryBuffer::new(None::<&str>));
+        }
     }
 }
 
@@ -1374,7 +1403,7 @@ pub struct FileTree {
     error_subtitle: gtk::Label,
     user_width: Rc<Cell<Option<i32>>>,
     tree_width_cols: Rc<Cell<u16>>,
-    active_edit_token: Rc<Cell<u32>>,
+    edit_draft: SharedEditDraft,
     current: RefCell<Option<(Arc<FileTreeChrome>, String)>>,
     last_revealed: RefCell<Option<(u32, Vec<u8>)>>,
 }
@@ -1390,19 +1419,18 @@ impl FileTree {
         let widgets: RowWidgetMap = Rc::new(RefCell::new(HashMap::new()));
         let realized: Rc<RefCell<HashMap<Vec<u8>, usize>>> = Rc::new(RefCell::new(HashMap::new()));
         let view_state = Rc::new(RefCell::new(RowViewState::default()));
-        let active_edit_token = Rc::new(Cell::new(0u32));
+        let edit_draft = SharedEditDraft::default();
 
         {
             let widgets = Rc::clone(&widgets);
             let sink = sink.clone();
-            let view_state = Rc::clone(&view_state);
-            let active_edit_token = Rc::clone(&active_edit_token);
+            let edit_draft = Rc::clone(&edit_draft);
             factory.connect_setup(move |_, object| {
                 let item = object
                     .downcast_ref::<gtk::ListItem>()
                     .expect("file tree list item");
-                let rw = Rc::new(RowWidgets::new(&active_edit_token));
-                RowWidgets::wire(&rw, &sink, &view_state);
+                let rw = Rc::new(RowWidgets::new(&edit_draft));
+                RowWidgets::wire(&rw, &sink);
                 item.set_selectable(false);
                 item.set_activatable(false);
                 item.set_focusable(false);
@@ -1633,7 +1661,7 @@ impl FileTree {
             let frame_weak = frame.downgrade();
             drag.connect_drag_begin(move |gesture, _, _| {
                 capture.set(frame_weak.upgrade().map(|f| {
-                    let start_width = f.width().max(DEFAULT_WIDTH_PX);
+                    let start_width = f.width();
                     let surface_x = gesture
                         .current_event()
                         .and_then(|ev| ev.position())
@@ -1718,7 +1746,7 @@ impl FileTree {
             error_subtitle,
             user_width,
             tree_width_cols,
-            active_edit_token,
+            edit_draft,
             current: RefCell::new(None),
             last_revealed: RefCell::new(None),
         }
@@ -1727,26 +1755,6 @@ impl FileTree {
     /// Returns the resize divider widget (for tests).
     pub fn divider(&self) -> gtk::Widget {
         self.divider.clone().upcast()
-    }
-
-    /// Adjusts the sidebar width by `delta_x` pixels (for tests and keyboard accessibility).
-    pub fn drag_width(&self, delta_x: i32) -> i32 {
-        let start_width = self.frame.width().max(
-            self.user_width
-                .get()
-                .unwrap_or_else(|| preferred_width_px(self.tree_width_cols.get())),
-        );
-        let next = clamped_width_px(start_width, f64::from(delta_x), self.tree_width_cols.get());
-        self.user_width.set(Some(next));
-        self.frame.set_desired_width(next);
-        next
-    }
-
-    /// Resets any dragged sidebar width back to the BEAM default.
-    pub fn reset_width(&self) {
-        self.user_width.set(None);
-        self.frame
-            .set_desired_width(preferred_width_px(self.tree_width_cols.get()));
     }
 
     /// Returns true while an inline edit `gtk::Entry` owns GTK keyboard focus.
@@ -1780,6 +1788,46 @@ impl FileTree {
     /// Returns true while the File Tree is visible and holds a focusable interactive control.
     pub fn has_focusable_control(&self) -> bool {
         self.frame.is_visible() && find_first_focusable_control(self.frame.upcast_ref()).is_some()
+    }
+
+    fn sync_edit_draft(&self, tree: &GuiFileTree) {
+        let editing = tree
+            .rows
+            .iter()
+            .find(|row| row.row_flags & ROW_FLAG_EDITING != 0);
+        let mut draft = self.edit_draft.borrow_mut();
+        match (editing, draft.as_ref()) {
+            (None, _) => *draft = None,
+            (Some(row), Some(draft)) if draft.token == row.editing_token => {
+                // GTK may reset the selection before unbinding a recycled row.
+                if let Some((row, _)) = self
+                    .widgets
+                    .borrow()
+                    .values()
+                    .find(|(row, _)| row.edit_entry.buffer() == draft.buffer)
+                {
+                    let cursor = row.edit_entry.position();
+                    draft.selection.set(
+                        row.edit_entry
+                            .selection_bounds()
+                            .unwrap_or((cursor, cursor)),
+                    );
+                }
+            }
+            (Some(row), _) => {
+                let text = safe_text(&row.editing_text);
+                let end = if row.editing_type == EditingType::Rename {
+                    rename_select_end_chars(&text)
+                } else {
+                    text.chars().count() as i32
+                };
+                *draft = Some(EditDraft {
+                    token: row.editing_token,
+                    buffer: gtk::EntryBuffer::new(Some(text.as_ref())),
+                    selection: Cell::new((0, end)),
+                });
+            }
+        }
     }
 
     fn clear_empty(&self) {
@@ -1962,6 +2010,7 @@ impl Surface for FileTree {
         let Some(chrome) = model.chrome.file_tree().filter(|_| is_active_slot) else {
             *self.current.borrow_mut() = None;
             *self.last_revealed.borrow_mut() = None;
+            self.edit_draft.borrow_mut().take();
             self.loading_spinner.set_spinning(false);
             self.store.remove_all();
             self.clear_empty();
@@ -2001,13 +2050,13 @@ impl Surface for FileTree {
         self.header.update(tree, &branch_name);
 
         let next_view_state = RowViewState {
-            generation: tree.generation,
             selected_id: chrome.selected_id.clone(),
             focused: chrome.focused,
         };
         *self.view_state.borrow_mut() = next_view_state.clone();
 
         if !same_tree_arc || prev.is_none() {
+            self.sync_edit_draft(tree);
             if tree.rows.is_empty() && tree.tree_state != TreeState::Ready {
                 self.store.remove_all();
                 self.list_scroller.set_visible(false);
@@ -2049,15 +2098,6 @@ impl Surface for FileTree {
                 self.clear_empty();
                 self.error_box.set_visible(false);
                 self.list_scroller.set_visible(true);
-
-                // Reset active edit token if no row is editing.
-                if !tree
-                    .rows
-                    .iter()
-                    .any(|r| r.row_flags & ROW_FLAG_EDITING != 0)
-                {
-                    self.active_edit_token.set(0);
-                }
 
                 let items: Vec<glib::BoxedAnyObject> = tree
                     .rows

@@ -66,7 +66,6 @@ pub fn rules() -> String {
     css.push_str(&new_project_modal());
     css.push_str(&onboarding());
     css.push_str(&file_tree());
-    css.push_str(&settings());
     css
 }
 
@@ -3228,7 +3227,8 @@ button.minga-structured-list-footer-action:disabled {{
   padding: 0 {md}px;
   color: @minga_text;
 }}
-.minga-structured-list-setup button.minga-structured-list-row.minga-structured-list-selected {{
+.minga-structured-list-setup button.minga-structured-list-row.minga-structured-list-selected,
+.minga-file-tree-empty button.minga-structured-list-row.minga-structured-list-selected {{
   background-color: alpha(@minga_focus, 0.12);
   box-shadow: inset {edge}px 0 @minga_focus;
 }}
@@ -6381,6 +6381,12 @@ button.minga-file-tree-chevron {{
 button.minga-file-tree-chevron:hover {{
   color: @minga_text;
 }}
+button.minga-file-tree-chevron-animated > label {{
+  transition: transform 150ms ease-in-out;
+}}
+button.minga-file-tree-chevron-expanded > label {{
+  transform: rotate(90deg);
+}}
 button.minga-file-tree-row {{
   min-height: {row_h}px;
   padding: 0 {sm}px 0 0;
@@ -6477,58 +6483,11 @@ button.minga-file-tree-state-btn:hover {{
 .minga-file-tree-empty {{
   padding: {lg}px;
 }}
-"
-    )
-}
-
-fn settings() -> String {
-    let (md, lg, xl, panel) = (spacing::MD, spacing::LG, spacing::XL, spacing::PANEL);
-    let (md_r, lg_r) = (radius::MD, radius::LG);
-    let (body, emphasis) = (TypeStep::Body.px(), TypeStep::Emphasis.px());
-    format!(
-        "
-.minga-settings-card {{
-  margin: {lg}px;
-  padding: {panel}px;
-  border-radius: {lg_r}px;
-  border: 1px solid alpha(@minga_border, 0.55);
-  background-color: @minga_surface_raised;
-  color: @minga_text;
-  min-width: 340px;
+.minga-file-tree-empty button.minga-structured-list-row {{
+  min-height: {row_h}px;
+  padding: 0 {sm}px;
+  border-radius: {sm_r}px;
 }}
-.minga-settings-title {{
-  font-size: {emphasis}px;
-  font-weight: 600;
-  color: @minga_text;
-}}
-.minga-settings-subtitle {{
-  font-size: {body}px;
-  color: @minga_text_muted;
-}}
-.minga-settings-actions {{
-  margin-top: {md}px;
-}}
-button.minga-settings-primary {{
-  min-height: 28px;
-  padding: 0 {xl}px;
-  border-radius: {md_r}px;
-  background-color: @minga_focus;
-  color: @minga_surface;
-  font-size: {body}px;
-  font-weight: 600;
-}}
-button.minga-settings-primary:hover {{ opacity: 0.90; }}
-button.minga-settings-secondary {{
-  min-height: 28px;
-  padding: 0 {xl}px;
-  border-radius: {md_r}px;
-  background-color: alpha(@minga_text, 0.08);
-  border: 1px solid alpha(@minga_border, 0.45);
-  color: @minga_text;
-  font-size: {body}px;
-  font-weight: 500;
-}}
-button.minga-settings-secondary:hover {{ background-color: alpha(@minga_text, 0.14); }}
 "
     )
 }
