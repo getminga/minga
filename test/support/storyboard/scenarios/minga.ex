@@ -22,6 +22,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
   @provider_overload_response "Our servers are currently overloaded. Please try again later."
   @provider_overload_message "The model provider is overloaded. Try again shortly."
   @provider_overload_draft "Compare the layout with yesterday's build."
+  @starting_prompt "Show the plan limit and when it resets."
 
   # The queue scene starts with finished history. The working and stopped
   # conversation scenes deliver tool events to the actual active request below.
@@ -1960,6 +1961,21 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
           Check.new("the modeline shows no missing-file placeholder", fn model ->
             refute Enum.any?(Model.modeline_segments(model), &(&1.text == "[no file]"))
             model
+          end)
+        ]
+      ),
+      Entry.built("minga.conversation.starting",
+        start: [conversation: [open?: true, turn: :starting, prompt: @starting_prompt]],
+        reach: "",
+        recognize: fn model ->
+          chat = model.ui.agent_chat
+
+          match?(%{visible?: true, status: :thinking, stop_target: {_, _}}, chat) and
+            Enum.any?(chat.resident_messages, &(transcript_body(&1) == {:user, @starting_prompt}))
+        end,
+        checks: [
+          Check.new("the modeline counts the admitted turn as working", fn model ->
+            assert_state(model, :modeline, :working)
           end)
         ]
       ),

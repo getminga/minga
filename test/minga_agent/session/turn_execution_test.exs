@@ -27,7 +27,7 @@ defmodule MingaAgent.Session.TurnExecutionTest do
       idle: :idle,
       stopped: :stopped,
       admitting: :thinking,
-      starting: :idle,
+      starting: :thinking,
       thinking: :thinking,
       approval_waiting: :thinking,
       tool_execution: :tool_executing,
@@ -876,7 +876,7 @@ defmodule MingaAgent.Session.TurnExecutionTest do
     assert {:error, :invalid_phase} = TurnExecution.begin_completion(stopped)
     assert {:ok, started} = TurnExecution.begin_turn(stopped)
     assert TurnExecution.phase(started) == :starting
-    assert TurnExecution.status(started) == :idle
+    assert TurnExecution.status(started) == :thinking
   end
 
   test "reported errors preserve active work and fail inactive phases" do

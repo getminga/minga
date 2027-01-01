@@ -157,12 +157,9 @@ defmodule MingaAgent.SessionQueueTest do
         refute_received {:agent_event, ^session, :queues_recalled}
 
         Minga.Test.SessionSlowMockProvider.proceed(Session.get_provider(session))
-        assert_receive {:agent_event, _, {:status_changed, :thinking}}
+        assert_receive {:agent_event, ^session, :queues_recalled}
         assert Enum.any?(Session.messages(session), &match?({:user, ^text}, &1))
         assert Session.get_queued_messages(session) == {[], []}
-
-        # The queue left with the next turn: whoever shows the queue is told it changed.
-        assert_receive {:agent_event, ^session, :queues_recalled}
 
         finish_slow_turn(session)
       end
@@ -180,7 +177,7 @@ defmodule MingaAgent.SessionQueueTest do
       assert {:queued, :follow_up} = Session.queue_follow_up(session, "and follow up")
 
       Minga.Test.SessionSlowMockProvider.proceed(Session.get_provider(session))
-      assert_receive {:agent_event, _, {:status_changed, :thinking}}
+      assert_receive {:agent_event, ^session, :queues_recalled}
       assert Session.get_queued_messages(session) == {[], []}
 
       messages = Session.messages(session)
@@ -842,6 +839,7 @@ defmodule MingaAgent.SessionQueueTest do
       assert :ok = Session.send_prompt(session, "First")
       assert_receive {:agent_event, ^session, {:status_changed, :thinking}}
       id = Session.session_id(session)
+      %{active_request_id: first_request_id} = Session.metadata(session)
       assert {:queued, :steering} = Session.send_prompt(session, "initial instruction")
       assert {:queued, :follow_up} = Session.queue_follow_up(session, "remove this")
       assert {:queued, :follow_up} = Session.queue_follow_up(session, "keep this order")
@@ -866,7 +864,10 @@ defmodule MingaAgent.SessionQueueTest do
                Session.queued_input_summaries(session, id)
 
       SessionSlowMockProvider.proceed(Session.get_provider(session))
-      assert_receive {:agent_event, ^session, {:status_changed, :thinking}}
+
+      assert_receive {:agent_event, ^session, {:stop_target_changed, {^id, request_id}}}
+                     when request_id != first_request_id
+
       assert {:queued, :follow_up} = Session.queue_follow_up(session, "later")
 
       assert {:error, :already_consumed} =
@@ -901,7 +902,7 @@ defmodule MingaAgent.SessionQueueTest do
       assert {:queued, :follow_up} = Session.queue_follow_up(session, [caption, image])
 
       SessionSlowMockProvider.proceed(Session.get_provider(session))
-      assert_receive {:agent_event, ^session, {:status_changed, :thinking}}
+      assert_receive {:agent_event, ^session, :queues_recalled}
 
       assert {:ok, %{continuation: %{active_request: %{messages: admitted}}}} =
                SessionStore.load(Session.session_id(session), dir)

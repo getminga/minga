@@ -9058,7 +9058,7 @@ defmodule MingaAgent.Session do
 
   @spec finish_continue(state(), TurnExecution.t()) :: state()
   defp finish_continue(state, %TurnExecution{} = execution) do
-    state = announce_display_status(state, execution)
+    state = announce_turn_status(state, execution)
     %{state | turn_execution: execution}
   end
 
@@ -10457,7 +10457,7 @@ defmodule MingaAgent.Session do
   defp announce_maintenance_transition(previous, next) do
     next
     |> announce_continue_target_change(previous, next)
-    |> broadcast_maintenance_display_status(previous)
+    |> announce_display_status_change(previous)
     |> broadcast_maintenance_status(previous)
   end
 
@@ -10472,15 +10472,6 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec broadcast_maintenance_display_status(state(), state()) :: state()
-  defp broadcast_maintenance_display_status(state, previous) do
-    announce_display_status_change(
-      state,
-      TurnExecution.display_status(previous.turn_execution),
-      TurnExecution.display_status(state.turn_execution)
-    )
-  end
-
   @spec broadcast_maintenance_status(state(), state()) :: state()
   defp broadcast_maintenance_status(state, previous) do
     prev_status = TurnExecution.status(previous.turn_execution)
@@ -10491,6 +10482,15 @@ defmodule MingaAgent.Session do
     else
       state
     end
+  end
+
+  @spec announce_display_status_change(state(), state()) :: state()
+  defp announce_display_status_change(state, previous) do
+    announce_display_status_change(
+      state,
+      TurnExecution.display_status(previous.turn_execution),
+      TurnExecution.display_status(state.turn_execution)
+    )
   end
 
   @spec announce_display_status_change(
@@ -10861,8 +10861,12 @@ defmodule MingaAgent.Session do
         |> broadcast(:queues_recalled)
 
       case send_admitted_prompt(admitted, request, execution) do
-        {:ok, started} -> started
-        {:error, reason, failed} -> queued_send_failed(failed, execution, reason)
+        {:ok, started} ->
+          # The durable candidate already held the new execution so it could save the drained queue.
+          announce_display_status_change(started, prepared)
+
+        {:error, reason, failed} ->
+          queued_send_failed(failed, execution, reason)
       end
     else
       {:error, reason} -> retain_unconsumed_inputs(state, reason)
@@ -11904,11 +11908,7 @@ defmodule MingaAgent.Session do
 
       case send_admitted_prompt(admitted, request, started_execution) do
         {:ok, started} ->
-          started =
-            %{started | stopped_request_id: nil}
-            |> announce_turn_status(started_execution)
-
-          {:reply, :ok, started}
+          {:reply, :ok, %{started | stopped_request_id: nil}}
 
         {:error, reason, failed} ->
           failed =
@@ -12337,7 +12337,7 @@ defmodule MingaAgent.Session do
   defp send_admitted_prompt(state, request, execution) do
     case invoke_provider_turn(state, :send_prompt, request) do
       :ok ->
-        state = announce_display_status(state, execution)
+        state = announce_turn_status(state, execution)
 
         {:ok,
          watch_admitted_external_turn(%{state | turn_execution: execution}, request.request_id)}

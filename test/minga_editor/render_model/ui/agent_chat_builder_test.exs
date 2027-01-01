@@ -834,8 +834,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
       session = fake_session_pid()
       panel = %{synced_panel([{:assistant, "hi"}]) | input_focused: true}
 
-      # A turn in plan mode reports :plan, a turn that is starting reports :idle and a turn
-      # that reported an error and kept running reports :error. Stop works in all of them.
+      # The Stop offer follows the current request target, including when the editor still has an older status.
       for status <- [:thinking, :tool_executing, :plan, :idle, :error] do
         agent =
           %AgentState{}
