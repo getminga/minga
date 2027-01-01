@@ -307,6 +307,8 @@ IncompatibleFailureStaysLocalStep ==
 
 IncompatibleFailureStaysLocal == [][IncompatibleFailureStaysLocalStep]_vars
 
+PublishRequiresValidation == [][scenario \notin Admission!Scenarios \/ Admission!PublishRequiresValidation]_vars
+
 AdmissionSafe == scenario \notin Admission!Scenarios \/ Admission!Safe
 AdmissionTransitionsSafe == [][scenario \notin Admission!Scenarios \/ Admission!TransitionsSafe]_vars
 =============================================================================
