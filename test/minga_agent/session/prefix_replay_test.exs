@@ -1,8 +1,12 @@
 defmodule MingaAgent.Session.PrefixReplayTest do
   use MingaAgent.Test.PrefixSessionCase, async: true
 
+  alias Minga.Command
+  alias Minga.Command.Registry, as: CommandRegistry
   alias Minga.Config.Options
+  alias Minga.Keymap.Active
   alias Minga.Test.Call
+  alias Minga.Test.EditorCase
   alias MingaAgent.Checklist
   alias MingaAgent.Credentials
   alias MingaAgent.DraftAttachment
@@ -17,6 +21,10 @@ defmodule MingaAgent.Session.PrefixReplayTest do
   alias MingaAgent.Tool.Registry, as: ToolRegistry
   alias MingaAgent.ToolApproval.Public
   alias MingaAgent.ToolApproval.Target
+  alias MingaAgent.ToolCall
+  alias MingaEditor.Agent.{CommandHelp, UIState}
+  alias MingaEditor.Help.CommandFacts
+  alias MingaEditor.State.{Conversation, Conversations}
   alias ReqLLM.StreamChunk
 
   @moduletag :share_null_journal
@@ -1056,6 +1064,225 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     text = tool_text(messages, "revoked-help")
     assert text =~ "permission_denied"
     refute text =~ "count_nonblank"
+  end
+
+  test "blanket all approval runs native first-turn Help docs, continuations, and live facts without prompting",
+       context do
+    assert {:ok, :all} = Options.set(context.options_name, :agent_tool_approval, :all)
+    {:ok, reference} = Minga.Help.Reference.load()
+    id = "Minga.Config.command/3"
+    {:ok, entry} = Minga.Help.Reference.lookup(reference, id)
+    example = "```elixir\n" <> entry["examples"]["count_nonblank"] <> "```"
+
+    cmd_registry = :"native_help_cmd_registry_#{context.suffix}"
+    start_supervised!({CommandRegistry, name: cmd_registry}, id: cmd_registry)
+    keymap = start_supervised!({Active, name: nil})
+
+    %{editor: editor} =
+      EditorCase.start_editor("Disposable buffer sentinel",
+        backend: :tui,
+        rendering: :disabled,
+        project_root: context.project,
+        file_path: Path.join(context.project, "review.ex"),
+        command_registry: cmd_registry,
+        keymap_server: keymap
+      )
+
+    command = %Command{
+      name: :review_native_help,
+      description: "Inspect active native Help",
+      execute: fn next -> next end,
+      agent_help: true
+    }
+
+    assert :ok =
+             CommandRegistry.register_command(
+               cmd_registry,
+               :config,
+               command,
+               {:project, context.project}
+             )
+
+    assert :ok = Active.bind(keymap, :normal, "SPC h r", :review_native_help, command.description)
+
+    requests = :atomics.new(1, [])
+
+    client = fn model, messages, options ->
+      with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, options) do
+        chunks =
+          case :atomics.add_get(requests, 1, 1) do
+            1 ->
+              send(self(), {:first_turn_request, messages, options})
+
+              response_chunks(true, 1, tool_calls: [{"minga_help", %{"query" => id}, "help-doc"}])
+
+            2 ->
+              response_chunks(true, 2,
+                tool_calls: [
+                  {"minga_help", %{"query" => id <> "#example"}, "help-cont"},
+                  {"minga_help", %{"query" => "command:review_native_help"}, "help-live"}
+                ]
+              )
+
+            count ->
+              response_chunks(false, count, [])
+          end
+
+        stream_response(model, chunks)
+      end
+    end
+
+    owner = self()
+
+    wrapped_client = fn model, messages, options ->
+      send(owner, {:native_request_seen, :atomics.get(requests, 1) + 1, messages, options})
+      client.(model, messages, options)
+    end
+
+    session =
+      start_session(context,
+        provider_opts: [
+          working_folder: {:project, context.project},
+          llm_client: wrapped_client
+        ]
+      )
+
+    session_id = Session.session_id(session)
+    folder = {:project, context.project}
+
+    :sys.replace_state(editor, fn state ->
+      entry =
+        Conversation.new(session_id, UIState.new(), context.project)
+        |> Conversation.attach(session)
+
+      state = Conversations.open(state, entry)
+
+      state =
+        CommandHelp.record_start_origin(state, session_id, CommandFacts.capture(state))
+
+      origin = CommandHelp.capture(state, session_id, provider_opts: [working_folder: folder])
+      CommandHelp.bind(state, session_id, origin)
+    end)
+
+    # Synchronize behind the CommandHelp.attach/2 cast before starting the turn.
+    assert %{id: ^session_id} = Session.metadata(session)
+
+    assert :ok = Session.send_prompt(session, "Explain Minga.Config.command/3 and live keys")
+    assert_receive {:native_request_seen, 1, [system | _], options}
+    assert Enum.any?(options[:tools], &(&1.name == "minga_help"))
+    assert Enum.map_join(system.content, "", & &1.text) =~ @extending_minga
+
+    assert_receive {:native_request_seen, 2, round2_messages, _options}
+    assert tool_text(round2_messages, "help-doc") =~ id
+
+    assert_receive {:native_request_seen, 3, round3_messages, _options}
+    assert tool_text(round3_messages, "help-cont") =~ example
+    assert tool_text(round3_messages, "help-live") =~ "command:review_native_help"
+    assert tool_text(round3_messages, "help-live") =~ "SPC h r"
+
+    await_idle(session)
+    refute_received {:agent_event, ^session, {:approval_pending, _}}
+
+    tool_calls =
+      for {:tool_call, %ToolCall{name: "minga_help", status: :complete} = call} <-
+            Session.messages(session),
+          do: call.id
+
+    assert tool_calls == ["help-doc", "help-cont", "help-live"]
+
+    assert {:ok, saved} =
+             SessionStore.load(session_id, context.store_dir, artifact_runtime: context.runtime)
+
+    saved_results =
+      for %{role: :tool, tool_call_id: tool_id, metadata: %{is_error: false}} <-
+            saved.continuation.messages,
+          do: tool_id
+
+    assert saved_results == ["help-doc", "help-cont", "help-live"]
+  end
+
+  test "blanket all approval without a live editor grant reads static Help without prompting or leaking live state",
+       context do
+    assert {:ok, :all} = Options.set(context.options_name, :agent_tool_approval, :all)
+
+    session =
+      start_live_session(context,
+        tool_calls: [
+          {"minga_help", %{"query" => "Minga.API.content/0"}, "static-help"},
+          {"minga_help", %{"query" => "command:review_native_help"}, "no-grant-live"}
+        ]
+      )
+
+    assert :ok = Session.send_prompt(session, "Check Help without editor grant")
+    assert_receive {:transport_request, 1, _messages, _options}
+    assert_receive {:transport_request, 2, static_messages, _options}
+    assert tool_text(static_messages, "static-help") =~ "Minga.API.content/1"
+
+    assert tool_text(static_messages, "no-grant-live") =~
+             "No attached editor pane is available to inspect."
+
+    refute tool_text(static_messages, "no-grant-live") =~ "review_native_help"
+    await_live_turn(session)
+    refute_received {:agent_event, ^session, {:approval_pending, _}}
+  end
+
+  test "explicit ask restriction under all prompts on a Help continuation while a non-Help tool is refused",
+       context do
+    assert {:ok, :all} = Options.set(context.options_name, :agent_tool_approval, :all)
+
+    assert {:ok, _} =
+             Options.set(context.options_name, :agent_tool_permissions, %{"minga_help" => :ask})
+
+    File.write!(Path.join(context.project, "secret.txt"), "private content")
+
+    session =
+      start_live_session(context,
+        tool_calls: [
+          {"minga_help", %{"query" => "Minga.Config.command/3#example"}, "ask-help-cont"},
+          {"read_file", %{"path" => "secret.txt"}, "refused-read"}
+        ]
+      )
+
+    assert :ok = Session.send_prompt(session, "Follow Help continuation and read")
+    assert_receive {:transport_request, 1, _messages, _options}
+
+    assert_receive {:agent_event, ^session,
+                    {:approval_pending,
+                     %Public{name: "minga_help", target: %Target{} = help_target}}}
+
+    assert :ok = Session.respond_to_approval(session, help_target, :approve)
+
+    assert_receive {:agent_event, ^session,
+                    {:approval_pending,
+                     %Public{name: "read_file", target: %Target{} = read_target}}}
+
+    assert :ok = Session.respond_to_approval(session, read_target, :reject)
+
+    assert_receive {:transport_request, 2, restricted_messages, _options}
+    assert tool_text(restricted_messages, "ask-help-cont") =~ "count_nonblank"
+    assert tool_text(restricted_messages, "refused-read") =~ "Tool rejected by user"
+    refute tool_text(restricted_messages, "refused-read") =~ "private content"
+    await_live_turn(session)
+  end
+
+  test "removing Help from the session allowlist blocks it even under blanket all approval",
+       context do
+    assert {:ok, :all} = Options.set(context.options_name, :agent_tool_approval, :all)
+
+    session =
+      start_live_session(context,
+        provider_opts: [tool_allowlist: {:except, ["minga_help"]}],
+        tool_calls: [{"minga_help", %{"query" => "Minga.API.content/0"}, "disallowed-help"}]
+      )
+
+    assert :ok = Session.send_prompt(session, "Try disallowed Help")
+    assert_receive {:transport_request, 1, [system | _], options}
+    refute Enum.any?(options[:tools], &(&1.name == "minga_help"))
+    refute Enum.map_join(system.content, "", & &1.text) =~ @extending_minga
+    assert_receive {:transport_request, 2, disallowed_messages, _options}
+    assert tool_text(disallowed_messages, "disallowed-help") =~ "tool_call_identity_mismatch"
+    await_live_turn(session)
+    refute_received {:agent_event, ^session, {:approval_pending, _}}
   end
 
   @tag share_builtin_tool_registry: false

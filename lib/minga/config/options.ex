@@ -326,7 +326,7 @@ defmodule Minga.Config.Options do
     {:agent_model_favorites, :string_list, [],
      "Stable model-route ids or legacy provider:model ids pinned to the top of the picker."},
     {:agent_tool_approval, {:enum, [:destructive, :all, :none]}, :none,
-     "When agent tool calls require user approval."},
+     "When agent tool calls require user approval. :all asks before every tool except built-in read-only Minga Help unless an explicit rule restricts Help."},
     {:agent_destructive_tools, :string_list,
      [
        "write_file",

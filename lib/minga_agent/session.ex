@@ -7321,6 +7321,7 @@ defmodule MingaAgent.Session do
 
       level ->
         default_policy_requirement(
+          spec,
           approval,
           level == :ask or destructive_call?
         )
@@ -7332,11 +7333,19 @@ defmodule MingaAgent.Session do
   defp registry_approval(%ToolSpec{source: {:bundle, _}}), do: nil
   defp registry_approval(%ToolSpec{approval_level: level}), do: level
 
-  @spec default_policy_requirement(atom(), boolean()) :: {:ok, :ready | :approval_required}
-  defp default_policy_requirement(:none, _destructive?), do: {:ok, :ready}
-  defp default_policy_requirement(:all, _destructive?), do: {:ok, :approval_required}
-  defp default_policy_requirement(:destructive, true), do: {:ok, :approval_required}
-  defp default_policy_requirement(:destructive, false), do: {:ok, :ready}
+  @spec default_policy_requirement(ToolSpec.t(), atom(), boolean()) ::
+          {:ok, :ready | :approval_required}
+  defp default_policy_requirement(_spec, :none, _destructive?), do: {:ok, :ready}
+
+  defp default_policy_requirement(spec, :all, false) do
+    if MingaHelp.canonical_read_only?(spec),
+      do: {:ok, :ready},
+      else: {:ok, :approval_required}
+  end
+
+  defp default_policy_requirement(_spec, :all, true), do: {:ok, :approval_required}
+  defp default_policy_requirement(_spec, :destructive, true), do: {:ok, :approval_required}
+  defp default_policy_requirement(_spec, :destructive, false), do: {:ok, :ready}
 
   @spec validate_invocation_approval(map(), atom(), Options.version_stamp()) ::
           :ok | {:error, term()}

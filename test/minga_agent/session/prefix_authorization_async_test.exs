@@ -257,6 +257,199 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
     refute_received {:agent_event, ^session, {:approval_pending, _approval}}
   end
 
+  test "blanket all skips approval only for canonical Help while gating other read, write, shell, network, extension, and MCP tools",
+       context do
+    File.write!(target(context), "read fixture")
+    install_write_tool(context)
+    owner = self()
+
+    extension_read =
+      Spec.new!(
+        source: @source,
+        name: "ext_read",
+        description: "Read-only extension tool",
+        parameter_schema: %{"type" => "object", "properties" => %{}},
+        category: :custom,
+        effect: :read_only,
+        approval_level: :auto,
+        capabilities: [],
+        build: fn _context ->
+          fn _args ->
+            send(owner, :ext_read_ran)
+            {:ok, "ext"}
+          end
+        end
+      )
+
+    fetch_url =
+      Enum.find(
+        MingaAgent.Tools.specs_for_source({:bundle, :read_only_tools}),
+        &(&1.name == "fetch_url")
+      )
+
+    mcp_lookalike =
+      ToolRegistry.from_req_tool(
+        ReqLLM.Tool.new!(
+          name: "mcp_docs__minga_help",
+          description: "MCP tool named after minga_help",
+          parameter_schema: [query: [type: :string, required: true]],
+          callback: fn _args ->
+            send(owner, :mcp_lookalike_ran)
+            {:ok, "mcp"}
+          end
+        )
+      )
+
+    assert :ok = ToolRegistry.register(context.registry, extension_read)
+    assert :ok = ToolRegistry.register(context.registry, fetch_url)
+    assert :ok = ToolRegistry.register(context.registry, mcp_lookalike)
+    assert {:ok, :all} = Options.set(context.options_name, :agent_tool_approval, :all)
+
+    session =
+      start_live_session(context,
+        tool_calls: [
+          {"minga_help", %{"query" => "Minga.API.content/0"}, "help-call"},
+          {"ext_read", %{}, "ext-call"},
+          {"mcp_docs__minga_help", %{"query" => "x"}, "mcp-call"},
+          {"read_file", %{"path" => "effect.txt"}, "read-call"},
+          {"fetch_url", %{"url" => "https://example.com"}, "fetch-call"},
+          {"shell", %{"command" => "echo hi"}, "shell-call"},
+          {"prefix_write", %{"path" => "effect.txt"}, "write-call"}
+        ]
+      )
+
+    assert :ok = Session.send_prompt(session, "Run Help and other tools")
+
+    # minga_help settles without an approval prompt, then every non-Help tool prompts.
+    assert_receive {:agent_event, ^session,
+                    {:tool_ended, %Event.ToolEnd{tool_call_id: "help-call", outcome: :complete}}}
+
+    for expected_id <- [
+          "ext-call",
+          "mcp-call",
+          "read-call",
+          "fetch-call",
+          "shell-call",
+          "write-call"
+        ] do
+      assert_receive {:agent_event, ^session,
+                      {:approval_pending,
+                       %Public{target: %Target{tool_call_id: ^expected_id} = approval_target}}}
+
+      assert :ok = Session.respond_to_approval(session, approval_target, :reject)
+    end
+
+    results = transport_tool_results()
+    assert Enum.find(results, &(&1.tool_call_id == "help-call")).metadata.is_error == false
+
+    for refused_id <- [
+          "ext-call",
+          "mcp-call",
+          "read-call",
+          "fetch-call",
+          "shell-call",
+          "write-call"
+        ] do
+      assert Enum.find(results, &(&1.tool_call_id == refused_id)).metadata.is_error == true
+    end
+
+    await_live_turn(session)
+    refute_received :ext_read_ran
+    refute_received :mcp_lookalike_ran
+  end
+
+  test "adding minga_help to agent_destructive_tools still requires approval under all",
+       context do
+    assert {:ok, _} = Options.set(context.options_name, :agent_tool_approval, :all)
+    assert {:ok, _} = Options.set(context.options_name, :agent_destructive_tools, ["minga_help"])
+
+    session =
+      start_live_session(context,
+        tool_calls: [{"minga_help", %{"query" => "Minga.API.content/0"}, "destructive-help"}]
+      )
+
+    assert :ok = Session.send_prompt(session, "Check Help")
+
+    assert_receive {:agent_event, ^session,
+                    {:approval_pending,
+                     %Public{
+                       name: "minga_help",
+                       target: %Target{tool_call_id: "destructive-help"} = approval_target
+                     }}}
+
+    assert :ok = Session.respond_to_approval(session, approval_target, :approve)
+
+    assert [%{tool_call_id: "destructive-help", metadata: %{is_error: false}}] =
+             await_live_tool_results(session, "minga_help")
+  end
+
+  test "adding an explicit ask rule for Help mid-session prompts sequentially for every Help call in the next batch",
+       context do
+    assert {:ok, :all} = Options.set(context.options_name, :agent_tool_approval, :all)
+    owner = self()
+    requests = :atomics.new(1, [])
+
+    client = fn model, messages, options ->
+      with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, options) do
+        count = :atomics.add_get(requests, 1, 1)
+        send(owner, {:transport_request, count, messages, options})
+
+        chunks =
+          case count do
+            1 ->
+              response_chunks(true, 1,
+                tool_calls: [{"minga_help", %{"query" => "Minga.API.content/0"}, "turn1-help"}]
+              )
+
+            3 ->
+              response_chunks(true, 3,
+                tool_calls: [
+                  {"minga_help", %{"query" => "Minga.Config.command/3"}, "turn2-help-1"},
+                  {"minga_help", %{"query" => "Minga.Config.command/3#example"}, "turn2-help-2"}
+                ]
+              )
+
+            _ ->
+              response_chunks(false, count, [])
+          end
+
+        stream_response(model, chunks)
+      end
+    end
+
+    session = start_live_session(context, provider_opts: [llm_client: client])
+
+    assert :ok = Session.send_prompt(session, "First Help lookup under blanket all")
+
+    assert [%{tool_call_id: "turn1-help", metadata: %{is_error: false}}] =
+             await_live_tool_results(session, "minga_help")
+
+    refute_received {:agent_event, ^session, {:approval_pending, _}}
+
+    assert {:ok, _} =
+             Options.set(context.options_name, :agent_tool_permissions, %{"minga_help" => :ask})
+
+    assert :ok = Session.send_prompt(session, "Two Help lookups after adding explicit ask")
+
+    for expected_id <- ["turn2-help-1", "turn2-help-2"] do
+      assert_receive {:agent_event, ^session,
+                      {:approval_pending,
+                       %Public{
+                         name: "minga_help",
+                         target: %Target{tool_call_id: ^expected_id} = approval_target
+                       }}}
+
+      assert :ok = Session.respond_to_approval(session, approval_target, :approve)
+
+      assert_receive {:agent_event, ^session,
+                      {:tool_ended,
+                       %Event.ToolEnd{tool_call_id: ^expected_id, outcome: :complete}}}
+    end
+
+    assert_receive {:transport_request, 4, _messages, _options}
+    await_live_turn(session)
+  end
+
   test "global all keeps each ask subject separate within one tool group", context do
     install_write_tool(context)
     assert {:ok, _} = Options.set(context.options_name, :agent_tool_approval, :all)
