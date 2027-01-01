@@ -682,6 +682,78 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapterTest do
       assert [%ReqLLM.Message.ContentPart{type: :text, text: "Hello world."}] =
                result.message.content
     end
+
+    test "Anthropic keepalive pings (keepalive?: true) do not extend the idle window" do
+      test_pid = self()
+      clock = :atomics.new(1, [])
+
+      consumer =
+        Task.async(fn ->
+          owner = self()
+
+          ping_stream =
+            Stream.resource(
+              fn -> 0 end,
+              fn
+                2 ->
+                  send(test_pid, {:ping_stream_blocked, self()})
+
+                  receive do
+                    :cancel_stream -> {:halt, :done}
+                  end
+
+                step ->
+                  send(test_pid, {:ping_sent, step, self()})
+
+                  receive do
+                    {:next_ping, ^step} ->
+                      {[ReqLLM.StreamChunk.meta(%{keepalive?: true, provider_event: :ping})],
+                       step + 1}
+
+                    :cancel_stream ->
+                      {:halt, :done}
+                  end
+              end,
+              fn _ -> :ok end
+            )
+
+          {:ok, handle} = MetadataHandle.start_link(fn -> %{usage: %{}, finish_reason: :stop} end)
+
+          stream_response = %ReqLLM.StreamResponse{
+            stream: ping_stream,
+            metadata_handle: handle,
+            cancel: fn ->
+              send(owner, :cancel_stream)
+              :ok
+            end,
+            model: ModelSelectionFixture.selection().request_model,
+            context: ReqLLM.Context.new()
+          }
+
+          ReqLLMAdapter.process_stream(stream_response,
+            idle_timeout_ms: 1_000,
+            idle_clock: {test_pid, clock}
+          )
+        end)
+
+      consumer_pid = consumer.pid
+      assert_receive {^clock, :stream_clock_ready, watchdog_pid}
+
+      assert_receive {:ping_sent, 0, ^consumer_pid}
+      assert advance_stream_clock(watchdog_pid, clock, 400) == 600
+      send(consumer_pid, {:next_ping, 0})
+
+      assert_receive {:ping_sent, 1, ^consumer_pid}
+      assert advance_stream_clock(watchdog_pid, clock, 800) == 200
+      send(consumer_pid, {:next_ping, 1})
+
+      assert_receive {:ping_stream_blocked, ^consumer_pid}
+
+      # If the pings at t=400 and t=800 had extended the deadline, remaining would be 600/800; it must expire at t=1000.
+      assert advance_stream_clock(watchdog_pid, clock, 1_000) == :expired
+
+      assert {:error, {:stream_idle_timeout, 1_000}, ""} = Task.await(consumer)
+    end
   end
 
   defp selection do

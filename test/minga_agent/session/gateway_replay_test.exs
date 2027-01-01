@@ -371,7 +371,7 @@ defmodule MingaAgent.Session.GatewayReplayTest do
 
     {context, gateway_model, _other_model, _replace_installation} =
       gateway_replay_fixture(context, [
-        {:events, [{:finish, {:error, :timeout}}]},
+        {:events, [{:finish, {:error, :closed}}]},
         {:respond, partial_timeout},
         {:events, [{:text, "Second part."}, {:finish, :stop}]},
         {:events, [{:text, "Queued reply."}, {:finish, :stop}]}

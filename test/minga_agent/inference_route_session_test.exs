@@ -526,7 +526,7 @@ defmodule MingaAgent.InferenceRouteSessionTest do
       {:ok, _script} =
         FixtureInferenceRoute.script(model_id, [
           text("First reply."),
-          {:events, [{:finish, {:error, {:stream_idle_timeout, 300_000}}}]},
+          {:events, [{:finish, {:error, :timeout}}]},
           text("Recovered second reply."),
           text("Queued follow-up reply.")
         ])
@@ -568,7 +568,6 @@ defmodule MingaAgent.InferenceRouteSessionTest do
 
       assert error_text =~ "Fixture (subscription)"
       assert error_text =~ ctx.route_id
-      assert error_text =~ "stalled without progress for 300s"
       assert error_text =~ "timed out"
       assert Session.get_queued_messages(session) == {[], ["Queued after stall"]}
       refute_received {:fixture_route_request, ^model_id, _}
@@ -617,7 +616,7 @@ defmodule MingaAgent.InferenceRouteSessionTest do
           {:events,
            [
              {:text, "Partial after tool."},
-             {:finish, {:error, {:stream_idle_timeout, 300_000}}}
+             {:finish, {:error, :timeout}}
            ]},
           text("Continued after tool."),
           text("Follow-up done.")
@@ -631,7 +630,9 @@ defmodule MingaAgent.InferenceRouteSessionTest do
             tools: [echo],
             mcp_enabled?: false,
             model_resolver_opts: [inference_routes: ctx.registry, models: [], providers: []],
-            credential_opts: [credentials_reader: fn _path -> {:ok, %{}} end, env: %{}]
+            credential_opts: [credentials_reader: fn _path -> {:ok, %{}} end, env: %{}],
+            max_retries: 3,
+            retry_base_delay_ms: 1
           ]
         )
 
@@ -656,11 +657,12 @@ defmodule MingaAgent.InferenceRouteSessionTest do
 
       assert error_text =~ "Fixture (subscription)"
       assert error_text =~ ctx.route_id
-      assert error_text =~ "stalled without progress for 300s"
+      assert error_text =~ "timed out"
       assert error_text =~ "completed tool work"
       assert error_text =~ "partial response"
       assert error_text =~ "Select Continue"
       assert Session.get_queued_messages(session) == {[], ["Then follow up"]}
+      refute_received {:fixture_route_request, ^model_id, _}
 
       assert :ok = Session.retry_send_error(session, offer, msg_id)
       continue_request = assert_request(model_id)

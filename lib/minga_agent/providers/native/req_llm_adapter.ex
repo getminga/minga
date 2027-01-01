@@ -329,7 +329,7 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapter do
       result =
         StreamResponse.process_stream(stream_response,
           on_chunk: fn chunk ->
-            notify_watchdog_progress(watchdog)
+            if semantic_progress_chunk?(chunk), do: notify_watchdog_progress(watchdog)
             run_callback(callbacks, :on_chunk, chunk)
             record_content_chunk(accumulator, chunk)
           end,
@@ -354,6 +354,20 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapter do
       end
     end
   end
+
+  @doc false
+  @spec semantic_progress_chunk?(term()) :: boolean()
+  def semantic_progress_chunk?(%ReqLLM.StreamChunk{type: type})
+      when type in [:content, :content_part, :thinking, :tool_call],
+      do: true
+
+  def semantic_progress_chunk?(%ReqLLM.StreamChunk{type: :meta, metadata: metadata})
+      when is_map(metadata) do
+    map_size(metadata) > 0 and
+      Map.get(metadata, :keepalive?) != true and Map.get(metadata, "keepalive?") != true
+  end
+
+  def semantic_progress_chunk?(_chunk), do: false
 
   @spec record_content_chunk(pid(), ReqLLM.StreamChunk.t()) :: :ok
   defp record_content_chunk(_accumulator, %ReqLLM.StreamChunk{metadata: %{stream_only?: true}}),

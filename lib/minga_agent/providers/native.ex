@@ -2556,7 +2556,7 @@ defmodule MingaAgent.Providers.Native do
       {:error, reason, partial_text} ->
         already_published? = :atomics.get(published_text?, 1) == 1 or partial_text != ""
 
-        if already_published? or not retryable_stream_failure?(reason) do
+        if already_published? or not retryable_stream_failure?(lctx, reason) do
           {:error, {:no_retry_stream_error, partial_text, already_published?, reason}}
         else
           {:error, reason}
@@ -2571,26 +2571,46 @@ defmodule MingaAgent.Providers.Native do
         callbacks
 
       _timeout_ms ->
-        Keyword.put(callbacks, :on_chunk, fn _chunk ->
-          send(turn_pid, {worker_tag, :progress, native_stream_clock_now(lctx.stream_idle_clock)})
+        Keyword.put(callbacks, :on_chunk, fn chunk ->
+          if ReqLLMAdapter.semantic_progress_chunk?(chunk) do
+            send(
+              turn_pid,
+              {worker_tag, :progress, native_stream_clock_now(lctx.stream_idle_clock)}
+            )
+          end
         end)
     end
   end
 
-  @spec retryable_stream_failure?(term()) :: boolean()
-  defp retryable_stream_failure?({:incomplete_response, _finish_reason}), do: false
-  defp retryable_stream_failure?({:stream_idle_timeout, _timeout_ms}), do: false
-  defp retryable_stream_failure?(:stream_idle_timeout), do: false
+  # Contributed routes own their stall timers; surface route timeouts rather than repeating the wait.
+  @spec retryable_stream_failure?(loop_ctx(), term()) :: boolean()
+  defp retryable_stream_failure?(
+         %{selection: %{route: %{request_provider: :contributed}}},
+         %ReqLLM.Error.API.Stream{cause: :timeout}
+       ),
+       do: false
 
-  defp retryable_stream_failure?(%ReqLLM.Error.API.Stream{cause: {:stream_idle_timeout, _}}),
-    do: false
+  defp retryable_stream_failure?(
+         %{selection: %{route: %{request_provider: :contributed}}},
+         :timeout
+       ),
+       do: false
 
-  defp retryable_stream_failure?(%ReqLLM.Error.API.Stream{
+  defp retryable_stream_failure?(_lctx, {:incomplete_response, _finish_reason}), do: false
+  defp retryable_stream_failure?(_lctx, {:stream_idle_timeout, _timeout_ms}), do: false
+  defp retryable_stream_failure?(_lctx, :stream_idle_timeout), do: false
+
+  defp retryable_stream_failure?(_lctx, %ReqLLM.Error.API.Stream{
+         cause: {:stream_idle_timeout, _}
+       }),
+       do: false
+
+  defp retryable_stream_failure?(_lctx, %ReqLLM.Error.API.Stream{
          cause: {:request_admission_refused, _reason}
        }),
        do: false
 
-  defp retryable_stream_failure?(reason), do: Retry.retryable?(reason)
+  defp retryable_stream_failure?(_lctx, reason), do: Retry.retryable?(reason)
 
   # Streamed text is already projected to the user. Do not append an incomplete
   # assistant response to the model context as if it were a completed turn.

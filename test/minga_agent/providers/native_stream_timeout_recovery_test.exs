@@ -498,6 +498,74 @@ defmodule MingaAgent.Providers.NativeStreamTimeoutRecoveryTest do
       assert msg =~ "stalled"
     end
 
+    test "a stream that sends only Anthropic keepalive pings expires on the host idle timeout without retrying",
+         %{tmp_dir: dir} do
+      test_pid = self()
+      calls = :counters.new(1, [:atomics])
+      clock = :atomics.new(1, [])
+
+      client = fn _model, _messages, _opts ->
+        :counters.add(calls, 1, 1)
+
+        ping_stream =
+          Stream.resource(
+            fn -> 0 end,
+            fn
+              2 ->
+                send(test_pid, {:ping_stream_blocked, self()})
+
+                receive do
+                  :never -> {:halt, :done}
+                end
+
+              step ->
+                send(test_pid, {:ping_ready, step, self()})
+
+                receive do
+                  {:emit_ping, ^step} ->
+                    {[StreamChunk.meta(%{keepalive?: true, provider_event: :ping})], step + 1}
+                end
+            end,
+            fn _ -> :ok end
+          )
+
+        NativeProviderFixture.build_stream_response(ping_stream)
+      end
+
+      {:ok, pid} =
+        start_provider(
+          tmp_dir: dir,
+          llm_client: client,
+          max_retries: 3,
+          retry_base_delay_ms: 1,
+          stream_idle_timeout_ms: 1_000,
+          stream_idle_clock: {test_pid, clock}
+        )
+
+      assert :ok = send_prompt(pid, "Hello pings")
+      assert_receive {^clock, :stream_clock_ready, turn}
+
+      assert_receive {:ping_ready, 0, worker}
+      assert advance_native_clock(turn, clock, 400) == 600
+      send(worker, {:emit_ping, 0})
+
+      assert_receive {:ping_ready, 1, ^worker}
+      assert advance_native_clock(turn, clock, 800) == 200
+      send(worker, {:emit_ping, 1})
+
+      assert_receive {:ping_stream_blocked, ^worker}
+      assert advance_native_clock(turn, clock, 1_000) == :expired
+
+      events = collect_run_events()
+      assert :counters.get(calls, 1) == 1
+      refute Enum.any?(events, &match?(%Event.RetryScheduled{}, &1))
+
+      assert %Event.Error{kind: :timeout, message: msg} =
+               Enum.find(events, &match?(%Event.Error{}, &1))
+
+      assert msg == "The model stream stalled without progress for 1s."
+    end
+
     test "an Apple Intelligence idle stream timeout reports :timeout with stalled duration and Retry recovery instead of generic provider error",
          %{tmp_dir: dir} do
       test_pid = self()
