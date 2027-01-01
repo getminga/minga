@@ -51,6 +51,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
   alias MingaEditor.Window
 
   @retry_remedy %StartRemedy{kind: :retry, label: "Retry", key_hint: "r"}
+  @new_session_remedy %StartRemedy{kind: :retry, label: "Start new session", key_hint: "r"}
 
   test "visible pending discovery does not claim a missing model" do
     session = fake_session_pid()
@@ -322,11 +323,21 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
       session = fake_session_pid()
       request = StartRequest.default()
 
+      provider_connection = %ConnectionSnapshot{
+        target: ConnectionTarget.new(session, "session", nil, make_ref()),
+        credential_readiness: :configured,
+        model_selection: nil,
+        provider_phase: :terminal_failure,
+        operation: :idle,
+        problem: {:provider, :startup_failed}
+      }
+
       for {failure, remedy} <- [
             {StartFailure.catalog_unavailable(request), @retry_remedy},
             {StartFailure.timed_out(request), @retry_remedy},
             {StartFailure.session_error(:boom, request), @retry_remedy},
-            {StartFailure.session_crashed(self()), @retry_remedy},
+            {StartFailure.provider_startup_failed(provider_connection), @retry_remedy},
+            {StartFailure.session_crashed(self()), @new_session_remedy},
             {StartFailure.session_crashed(remote_pid()), nil},
             {StartFailure.missing_credentials(),
              %StartRemedy{kind: :set_up_provider, label: "Set up provider", key_hint: "r"}}

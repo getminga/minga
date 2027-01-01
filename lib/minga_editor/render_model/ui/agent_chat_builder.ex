@@ -671,6 +671,10 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   @spec start_remedy(StartFailure.remedy() | nil, AgentScope.start_remedy_focus()) ::
           StartRemedy.t() | nil
   defp start_remedy(nil, _focus), do: nil
+
+  defp start_remedy({:new_session, _request}, focus),
+    do: start_remedy(:retry, "Start new session", focus)
+
   defp start_remedy({:retry, _target}, focus), do: start_remedy(:retry, "Retry", focus)
 
   defp start_remedy(:set_up_provider, focus),

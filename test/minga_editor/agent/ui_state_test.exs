@@ -104,11 +104,23 @@ defmodule MingaEditor.Agent.UIStateTest do
 
   describe "start_remedy/1" do
     test "names the remedy only for a failed start" do
+      provider_failure =
+        StartFailure.provider_startup_failed(%ConnectionSnapshot{
+          target: ConnectionTarget.new(self(), "session", nil, make_ref()),
+          credential_readiness: :configured,
+          model_selection: nil,
+          provider_phase: :terminal_failure,
+          operation: :idle,
+          problem: {:provider, :startup_failed}
+        })
+
       for {lifecycle, remedy} <- [
             {:starting, nil},
             {:unavailable, nil},
             {{:conversation, self()}, nil},
             {{:failed, StartFailure.timed_out(StartRequest.default())}, :retry},
+            {{:failed, provider_failure}, :retry},
+            {{:failed, StartFailure.session_crashed(self())}, :retry},
             {{:failed, StartFailure.missing_credentials()}, :set_up_provider}
           ] do
         assert UIState.start_remedy(UIState.restore_chat(UIState.new(), lifecycle)) == remedy

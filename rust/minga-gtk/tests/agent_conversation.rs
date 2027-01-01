@@ -2471,5 +2471,73 @@ fn child() {
     assert!(!chat_impl.is_open());
     assert!(chat_impl.peek_footer_button().is_none());
 
+    // ── 9. Local crash vs provider retry remedy labels (#4229) ────────────────────────────
+    for (seq, headline, reason, expected_label) in [
+        (
+            22,
+            b"Agent session stopped".as_slice(),
+            b"The Agent session stopped unexpectedly.".as_slice(),
+            "Start new session",
+        ),
+        (
+            23,
+            b"Agent could not start".as_slice(),
+            b"The Agent provider could not start.".as_slice(),
+            "Retry",
+        ),
+    ] {
+        sent.borrow_mut().clear();
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            seq,
+            &frappe.roles,
+            vec![Command::GuiAgentChat(GuiAgentChat {
+                sections: vec![
+                    AgentChatSection::Header(GuiAgentChatHeader {
+                        visible: 1,
+                        status: 6,
+                    }),
+                    AgentChatSection::Lifecycle(ChatLifecycle {
+                        kind: LifecycleKind::Failed,
+                        reason: reason.to_vec(),
+                        remedy: LifecycleRemedy::Retry,
+                        action_label: expected_label.as_bytes().to_vec(),
+                        key_hint: b"r".to_vec(),
+                        headline: headline.to_vec(),
+                        note: b"Your draft is saved. SPC a n starts a new session.".to_vec(),
+                    }),
+                ],
+            })],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        assert!(chat_impl.lifecycle_banner().is_shown());
+
+        let remedy_lbl: gtk::Label = find_descendant(&widget, |l: &gtk::Label| {
+            l.css_classes()
+                .iter()
+                .any(|c| c == "minga-agent-remedy-label")
+        })
+        .expect("remedy label exists");
+        assert_eq!(remedy_lbl.text(), expected_label);
+
+        let remedy_btn: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
+            b.css_classes()
+                .iter()
+                .any(|c| c == "minga-agent-remedy-btn")
+        })
+        .expect("remedy button exists");
+        remedy_btn.emit_clicked();
+        assert_eq!(
+            sent.borrow().as_slice(),
+            &[Outbound::GuiAction(GuiAction::AgentStartRemedy {
+                remedy: StartRemedy::Retry,
+            })]
+        );
+    }
+
     window.destroy();
 }

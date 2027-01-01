@@ -247,12 +247,12 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
     %{state | agent_connection: connection}
   end
 
-  defp assert_start_request(id, hooks? \\ false) do
+  defp assert_start_request(id, hooks? \\ false, recover? \\ false) do
     subscriber = self()
     assert_receive {:"$gen_call", from, {:start_session, opts}}
     assert opts[:session_id] == id
     assert opts[:session_start_hook_enabled?] == hooks?
-    assert opts[:recover_interrupted_work?] == false
+    assert opts[:recover_interrupted_work?] == recover?
     assert [{^subscriber, [questions?: true]}] = opts[:subscribers]
     assert is_reference(opts[:start_token])
     {from, opts}
@@ -2204,8 +2204,14 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
       AgentSessionStart.settle(state, Application.fetch_env!(:ex_unit, :assert_receive_timeout))
     end
 
-    defp assert_retry_keeps_draft(retried, conversation, session) do
-      {from, _opts} = assert_start_request(conversation)
+    defp assert_retry_keeps_draft(
+           retried,
+           conversation,
+           session,
+           hooks? \\ false,
+           recover? \\ false
+         ) do
+      {from, _opts} = assert_start_request(conversation, hooks?, recover?)
       started = attach_started_session(retried, from, conversation, session)
 
       assert Conversations.focused_id(started) == conversation
@@ -2351,6 +2357,31 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
 
       assert MingaEditor.Agent.PromptBuffer.prompt_text(opened.workspace.agent_ui) ==
                "draft to keep"
+    end
+
+    test "a local session crash starts a new session on Enter or remedy click and keeps the draft" do
+      session = start_supervised!({ReadinessSession, self()})
+
+      {state, window, conversation} =
+        source_workspace_state()
+        |> with_start_requests(session)
+        |> with_starting_conversation()
+
+      failure = StartFailure.session_crashed(self())
+      assert {:new_session, %StartRequest{}} = failure.remedy
+
+      composer =
+        state
+        |> failed_composer(failure, "draft to keep")
+        |> AgentCommands.input_to_normal()
+
+      assert UIState.start_remedy(composer.workspace.agent_ui) == :retry
+
+      restarted = press_enter(composer)
+
+      assert restarted.workspace.agent_ui.chat_lifecycle == :starting
+      assert restarted.workspace.windows.active == window
+      assert_retry_keeps_draft(restarted, conversation, session, true, true)
     end
 
     test "a remote session crash offers no remedy and Enter is not taken over" do

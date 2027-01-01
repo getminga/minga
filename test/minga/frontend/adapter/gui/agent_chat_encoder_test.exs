@@ -198,6 +198,13 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoderTest do
       alias Minga.RenderModel.UI.AgentChat.StartRemedy
 
       retry = %StartRemedy{kind: :retry, label: "Retry", key_hint: "r"}
+
+      new_session = %StartRemedy{
+        kind: :retry,
+        label: "Start new session",
+        key_hint: "r"
+      }
+
       setup = %StartRemedy{kind: :set_up_provider, label: "Set up provider", key_hint: "s"}
       headline = "Agent héadline"
       note = "Your draft is saved. SPC a n starts a new session."
@@ -206,6 +213,8 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoderTest do
             {:starting, 1, "", 0, "", ""},
             {{:failed, "Could not connect to café.", retry}, 2, "Could not connect to café.", 1,
              "Retry", "r"},
+            {{:failed, "The Agent session stopped unexpectedly.", new_session}, 2,
+             "The Agent session stopped unexpectedly.", 1, "Start new session", "r"},
             {{:failed, "No Agent provider is set up yet.", setup}, 2,
              "No Agent provider is set up yet.", 2, "Set up provider", "s"},
             {{:failed, "The composer is unavailable.", nil}, 2, "The composer is unavailable.", 0,
