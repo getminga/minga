@@ -2444,10 +2444,14 @@ defmodule MingaEditor.Frontend.ManagerTest do
         assert Call.state(manager).input_drawer == :unknown
         assert Minga.Buffer.content(buffer) == "!base"
 
-        # Known input owners (SPC leader + Ctrl-G) retain priority during :unknown.
+        # Unwitnessed Space cannot start a new leader sequence during :unknown; in-progress sequences keep priority.
         send_port_data(manager, port, <<0x01, ?\s::32, 0::8, 2::32>>)
         state = await_card_key(ctx, 2)
-        assert Minga.Editing.key_sequence_pending?(state)
+        assert NoticeWorkflow.message(state) =~ "not accepted"
+        refute Minga.Editing.key_sequence_pending?(state)
+
+        Call.replace_state(editor, &MingaEditor.Input.Router.dispatch(&1, ?\s, 0, :unowned))
+        assert Minga.Editing.key_sequence_pending?(Call.state(editor))
 
         send_port_data(manager, port, <<0x01, ?g::32, 0x02::8, 3::32>>)
         state = await_card_key(ctx, 3)
@@ -2676,10 +2680,19 @@ defmodule MingaEditor.Frontend.ManagerTest do
         assert NoticeWorkflow.message(state2) =~ "not accepted"
         assert Minga.Buffer.content(buffer2) == "!fresh"
 
-        # Known input owners (SPC leader + Ctrl-G) retain priority before the replacement frame is acknowledged.
+        # Unwitnessed Space (:unknown) cannot start a new leader sequence before replacement ACK,
+        # while a verified Normal-mode witness and sequences already in progress retain priority.
         send_port_data(manager, port, <<0x01, ?\s::32, 0::8, 3::32>>)
         state2 = await_card_key(ctx2, 3)
-        assert Minga.Editing.key_sequence_pending?(state2)
+
+        if drawer_open? do
+          assert Minga.Editing.key_sequence_pending?(state2)
+        else
+          assert NoticeWorkflow.message(state2) =~ "not accepted"
+          refute Minga.Editing.key_sequence_pending?(state2)
+          Call.replace_state(editor2, &MingaEditor.Input.Router.dispatch(&1, ?\s, 0, :unowned))
+          assert Minga.Editing.key_sequence_pending?(Call.state(editor2))
+        end
 
         send_port_data(manager, port, <<0x01, ?g::32, 0x02::8, 4::32>>)
         state2 = await_card_key(ctx2, 4)
@@ -3244,6 +3257,85 @@ defmodule MingaEditor.Frontend.ManagerTest do
       send_port_data(manager, port, <<0x01, ?\s::32, 0::8, 5::32>>)
       _state2 = await_card_key(ctx2, 5)
       assert Minga.Buffer.content(buffer2) == "  fresh"
+    end
+
+    test "surviving Manager refuses raw Space from Vim Insert before replacement frame ACK" do
+      manager_name = unique_name()
+      {manager, port} = start_connected(manager_name)
+      mark_ready(manager, manager, port)
+
+      keymap = start_supervised!({Active, name: nil}, id: make_ref())
+      buffer1 = start_supervised!({Minga.Buffer.Process, content: "base"}, id: make_ref())
+      gen1_id = make_ref()
+
+      gen1 =
+        start_supervised!(
+          {MingaEditor,
+           name: nil,
+           backend: :gui,
+           port_manager: manager,
+           keymap_server: keymap,
+           buffer: buffer1,
+           editing_model: :vim,
+           rendering: :disabled,
+           redirect_console: false},
+          id: gen1_id
+        )
+
+      assert {:ok, editor1} = GenerationSupervisor.editor_owner(gen1)
+
+      assert :accepted =
+               Manager.send_render_commands(manager, frame_commands(30, 0, 1), nil, :unowned)
+
+      send_port_data(manager, port, <<0x0A, 1::32, 30::32>>)
+      _ = Call.state(manager)
+
+      # Old document enters Vim Insert before restarting.
+      send_port_data(manager, port, <<0x01, ?i::32, 0::8, 1::32>>)
+      assert Minga.Editing.mode(await_card_key(%{editor: editor1}, 1)) == :insert
+
+      stop_supervised!(gen1_id)
+      _ = Call.state(manager)
+      assert Call.state(manager).input_drawer == :unknown
+
+      buffer2 = start_supervised!({Minga.Buffer.Process, content: "fresh"}, id: make_ref())
+
+      gen2 =
+        start_supervised!(
+          {MingaEditor,
+           name: nil,
+           backend: :gui,
+           port_manager: manager,
+           keymap_server: keymap,
+           buffer: buffer2,
+           editing_model: :vim,
+           rendering: :disabled,
+           redirect_console: false},
+          id: make_ref()
+        )
+
+      assert {:ok, editor2} = GenerationSupervisor.editor_owner(gen2)
+      ctx2 = %{editor: editor2}
+
+      # Raw Space sent before replacement frame ACK cannot start a Normal leader sequence.
+      send_port_data(manager, port, <<0x01, ?\s::32, 0::8, 2::32>>)
+      state2 = await_card_key(ctx2, 2)
+      assert NoticeWorkflow.message(state2) =~ "waiting for display focus after restart"
+      refute Minga.Editing.key_sequence_pending?(state2)
+      assert Minga.Buffer.content(buffer1) == "base"
+      assert Minga.Buffer.content(buffer2) == "fresh"
+
+      # After the replacement frame ACK, Space starts the Normal-mode leader normally.
+      assert :accepted =
+               Manager.send_render_commands(manager, frame_commands(31, 0, 2), nil, :unowned)
+
+      send_port_data(manager, port, <<0x0A, 2::32, 31::32>>)
+      _ = Call.state(manager)
+      assert Call.state(manager).input_drawer == :unowned
+
+      send_port_data(manager, port, <<0x01, ?\s::32, 0::8, 3::32>>)
+      state2 = await_card_key(ctx2, 3)
+      assert Minga.Editing.key_sequence_pending?(state2)
     end
 
     test "old Editor's in-flight keyframe ACK arriving after replacement subscribe cannot reopen input" do

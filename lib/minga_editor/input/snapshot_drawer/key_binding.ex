@@ -7,7 +7,7 @@ defmodule MingaEditor.Input.SnapshotDrawer.KeyBinding do
   alias Minga.RenderModel.UI.StructuredList.{Control, Row}
 
   @enforce_keys [:offer, :selected_id, :row, :controls, :empty, :policy, :mode]
-  defstruct @enforce_keys ++ [:scoped_key]
+  defstruct [:scoped_key | @enforce_keys]
 
   @type policy ::
           {:visit | :first_action, %{non_neg_integer() => String.t()}}

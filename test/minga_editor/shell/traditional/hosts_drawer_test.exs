@@ -197,8 +197,16 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerTest do
 
     assert NoticeWorkflow.message(rejected_letter) =~ "not accepted"
 
-    assert {:passthrough, ^state} =
+    assert {:handled, rejected_space} =
              MingaEditor.Input.SnapshotDrawer.handle_native_key(state, ?\s, 0, :unknown)
+
+    assert NoticeWorkflow.message(rejected_space) =~ "not accepted"
+
+    pending = Router.dispatch(state, ?g, 0, :unowned)
+    assert MingaEditor.Input.key_sequence_pending?(pending)
+
+    assert {:passthrough, ^pending} =
+             MingaEditor.Input.SnapshotDrawer.handle_native_key(pending, ?\s, 0, :unknown)
 
     assert {:passthrough, ^state} =
              MingaEditor.Input.SnapshotDrawer.handle_native_key(state, ?:, 0, :unknown)

@@ -42,6 +42,16 @@ defmodule MingaEditor.Input.SnapshotDrawer do
 
   @spec native_key(State.t(), non_neg_integer(), non_neg_integer(), KeyBinding.displayed()) ::
           Handler.result()
+  # Without a verified display witness, Space cannot start a new leader sequence or type into a document.
+  # Sequences already in progress return early above in handle_native_key/4.
+  defp native_key(state, ?\s, 0, :unknown) do
+    {:handled,
+     NoticeWorkflow.publish(
+       state,
+       "Key not accepted yet; waiting for display focus after restart"
+     )}
+  end
+
   defp native_key(state, cp, mods, :unknown) do
     if KeyBinding.ambiguous?(cp, mods, Editing.binding_state(state)) do
       {:handled,
