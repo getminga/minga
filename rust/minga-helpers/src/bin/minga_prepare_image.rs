@@ -274,10 +274,8 @@ fn inspect_header(
     let cursor = Cursor::new(bytes);
     match format {
         ImageFormat::Png => {
-            let mut decoder = PngDecoder::new(cursor).map_err(map_image_error)?;
-            decoder
-                .set_limits(strict_limits())
-                .map_err(map_image_error)?;
+            let mut decoder =
+                PngDecoder::with_limits(cursor, strict_limits()).map_err(map_image_error)?;
             let (w, h) = decoder.dimensions();
             validate_dimensions(w, h, decoder.total_bytes())?;
             let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
@@ -378,7 +376,8 @@ fn decode_static(
     let mut limits = strict_limits();
     match format {
         ImageFormat::Png => {
-            let mut decoder = PngDecoder::new(cursor).map_err(map_image_error)?;
+            let mut decoder =
+                PngDecoder::with_limits(cursor, strict_limits()).map_err(map_image_error)?;
             validate_dimensions_from_decoder(&decoder, &mut limits)?;
             let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
             decoder.set_limits(limits).map_err(map_image_error)?;
@@ -972,6 +971,14 @@ mod tests {
         assert!(matches!(
             prepare_image(&bomb, DEFAULT_RAW_CAP, DEFAULT_OUT_CAP, DEFAULT_LONG_EDGE),
             PrepareOutcome::Bomb(_)
+        ));
+        assert!(matches!(
+            PngDecoder::with_limits(Cursor::new(&bomb), strict_limits()),
+            Err(ImageError::Limits(_))
+        ));
+        assert!(matches!(
+            decode_static(&bomb, ImageFormat::Png),
+            Err(PrepareOutcome::Bomb(_))
         ));
 
         let raw = make_solid_png(32, 32);

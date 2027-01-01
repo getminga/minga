@@ -216,17 +216,17 @@ struct RawImageDropTests {
     @Test("accepts raw image payloads between 5 MB and 25 MB and refuses payloads exceeding 25 MB")
     @MainActor
     func rawImageSizeCaps() {
-        let sixMegabytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) + Data(repeating: 0x11, count: 6 * 1024 * 1024)
+        let sevenMegabytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) + Data(repeating: 0x11, count: 7_081_647 - 8)
         let pbOk = Self.makePasteboard()
         pbOk.declareTypes([.png, NSPasteboard.PasteboardType("public.url-name")], owner: nil)
-        pbOk.setData(sixMegabytes, forType: .png)
+        pbOk.setData(sevenMegabytes, forType: .png)
         pbOk.setString("retina.png", forType: NSPasteboard.PasteboardType("public.url-name"))
 
         #expect(PasteboardImageDrop.extract(from: pbOk, sourceLabel: "Preview") == .image(DroppedImageData(
             mediaType: "image/png",
             suggestedName: "retina.png",
             sourceLabel: "Preview",
-            data: sixMegabytes
+            data: sevenMegabytes
         )))
 
         let pb = Self.makePasteboard()

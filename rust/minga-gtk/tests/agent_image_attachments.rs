@@ -1066,13 +1066,13 @@ fn child() {
         }
     }
 
-    // Large (6 MB) raw image data between 5 MB and 25 MB forwards cleanly to the BEAM for local downscaling.
+    // Large (~7 MB) raw image data between 5 MB and 25 MB forwards cleanly to the BEAM for local downscaling.
     outbound.borrow_mut().clear();
-    let six_mb = vec![0x89u8; 6 * 1024 * 1024];
-    assert!(chat.commit_drop_raw_image("image/png", "retina.png", "Firefox", &six_mb, None));
+    let seven_mb = vec![0x89u8; 7_081_647];
+    assert!(chat.commit_drop_raw_image("image/png", "retina.png", "Firefox", &seven_mb, None));
     assert!(matches!(
         outbound.borrow().last(),
-        Some(Outbound::GuiAction(GuiAction::DropImageData { data, .. })) if data.len() == 6 * 1024 * 1024
+        Some(Outbound::GuiAction(GuiAction::DropImageData { data, .. })) if data.len() == 7_081_647
     ));
 
     // Oversized (> 25 MB) raw image data is refused locally with flash and zero outbound actions.

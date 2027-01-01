@@ -722,45 +722,35 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       assert DraftImages.empty?(draft_images(ctx))
     end
 
-    test "attaching a resized image logs prepared format, prepared size, and original dimensions/size in Messages",
+    test "native raw image drop and path paste of a >5 MB Retina PNG downscale locally via minga-prepare-image and log provenance",
          %{editor_ctx: ctx, dir: dir} do
-      shot = write_png(dir, "retina.png")
-      origin_id = MingaEditor.State.Conversations.focused_id(editor_state(ctx))
-      buf = editor_state(ctx).workspace.agent_ui.panel.prompt_buffer
-      :ok = Minga.Buffer.set_local_mark_at(buf, "image-attach:resized", {0, 0})
+      retina_bytes = retina_noisy_png(1600, 1200)
+      assert byte_size(retina_bytes) > 5 * 1024 * 1024
 
-      resized_image = %{
-        path: shot,
-        bytes: @png,
-        media_type: "image/jpeg",
-        byte_size: round(1.2 * 1024 * 1024),
-        sha256: :crypto.hash(:sha256, @png) |> Base.encode16(case: :lower),
-        original_byte_size: round(8.4 * 1024 * 1024),
-        original_dimensions: {5120, 2880},
-        prepared_dimensions: {1568, 882},
-        resized?: true
-      }
-
-      attempt = %{
-        owner: origin_id,
-        buffer: buf,
-        mark: "image-attach:resized",
-        text: "",
-        paths: [shot],
-        mode: :insert,
-        drop: %{id: 99, skipped: [], source: :files}
-      }
-
-      send(ctx.editor, {:composer_images_read, attempt, [{shot, {:ok, resized_image}}]})
+      drop_data(ctx, 99, :transcript, %{
+        media_type: "image/png",
+        suggested_name: "retina-drop.png",
+        source_label: "Preview",
+        data: retina_bytes
+      })
 
       wait_until(ctx, fn _state ->
         Enum.any?(drop_results(ctx), &match?({99, :attached, _}, &1))
       end)
 
-      assert_logged(
-        :info,
-        "Attached #{shot} as Image 1 · JPEG · 1.2 MB (resized from 5120×2880, 8.4 MB)"
-      )
+      drop_line = assert_logged(:info, "Attached retina-drop.png from Preview as Image 1")
+      assert drop_line =~ "(resized from 1600×1200,"
+
+      [stored] = Map.values(draft_images(ctx).images)
+      assert stored.byte_size <= MingaAgent.ImageInput.max_bytes()
+
+      shot = Path.join(dir, "retina-paste.png")
+      File.write!(shot, retina_bytes)
+      send(ctx.editor, {:minga_input, {:paste_event, shot}})
+      await_markers(ctx, 2)
+
+      paste_line = assert_logged(:info, "Attached #{shot} as Image 2")
+      assert paste_line =~ "(resized from 1600×1200,"
     end
 
     test "refuses unsupported magic bytes with and without source_label", %{editor_ctx: ctx} do
@@ -1176,4 +1166,26 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
   end
 
   defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
+
+  defp retina_noisy_png(width, height) do
+    row_bytes = width * 3
+
+    scanlines =
+      for _y <- 0..(height - 1), into: <<>> do
+        <<0, :crypto.strong_rand_bytes(row_bytes)::binary>>
+      end
+
+    ihdr = <<width::32, height::32, 8, 2, 0, 0, 0>>
+    idat = :zlib.compress(scanlines)
+
+    <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A>> <>
+      png_chunk("IHDR", ihdr) <>
+      png_chunk("IDAT", idat) <>
+      png_chunk("IEND", <<>>)
+  end
+
+  defp png_chunk(type, data) do
+    crc = :erlang.crc32([type, data])
+    <<byte_size(data)::32, type::binary-size(4), data::binary, crc::32>>
+  end
 end

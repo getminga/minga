@@ -4943,18 +4943,20 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       assert Buffer.content(restored_buffer) =~ DraftImages.marker(oid3)
       assert {:ok, @webp_bytes} = SessionClient.read_image_bytes(session, img3.reference, driver)
 
-      # 4. Large Retina PNG shrinks locally to <= 3.5 MB before uploading over the remote link.
+      # 4. Large >5 MB Retina PNG enters as a raw wire drop_image_data frame, shrinks locally to <= 3.5 MB, and uploads over the remote link.
       retina_png = retina_noisy_png(1600, 1200)
-      assert byte_size(retina_png) > MingaAgent.ImageInput.max_bytes()
+      assert byte_size(retina_png) > 5 * 1024 * 1024
 
-      large_payload = %{
-        media_type: "image/png",
-        suggested_name: "large_retina.png",
-        source_label: "Preview",
-        data: retina_png
-      }
+      wire_frame =
+        <<Minga.Protocol.Opcodes.gui_action(),
+          Minga.Protocol.Opcodes.gui_action_drop_image_data(), 103::32, 1, 9::16, "image/png",
+          16::16, "large_retina.png", 7::16, "Preview", byte_size(retina_png)::32,
+          retina_png::binary>>
 
-      state = ImageAttach.drop_data(state, 103, large_payload, :cursor)
+      assert {:ok, {:gui_action, {:drop_image_data, 103, :transcript, _} = gui_action}} =
+               MingaEditor.Frontend.Protocol.decode_event(wire_frame)
+
+      state = MingaEditor.Handlers.GuiActionHandler.dispatch(state, gui_action)
       assert_receive {:composer_images_read, attempt4, results4}
       assert [{_, {:ok, prepared4}}] = results4
       assert prepared4.resized?

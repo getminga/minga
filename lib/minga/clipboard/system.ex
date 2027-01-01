@@ -47,6 +47,76 @@ defmodule Minga.Clipboard.System do
   }
   """
 
+  @read_macos_image """
+  ObjC.import("AppKit");
+  function run() {
+    const pb = $.NSPasteboard.generalPasteboard;
+    const types = [
+      ["public.png", "image/png", "image.png"],
+      ["org.webmproject.webp", "image/webp", "image.webp"],
+      ["com.compuserve.gif", "image/gif", "image.gif"],
+      ["public.jpeg", "image/jpeg", "image.jpg"]
+    ];
+    const out = $.NSFileHandle.fileHandleWithStandardOutput;
+    const maxBytes = 25 * 1024 * 1024;
+    for (const [uti, mt, fallbackName] of types) {
+      const data = pb.dataForType(uti);
+      if (ObjC.unwrap(data) != null && data.length > 0) {
+        if (data.length > maxBytes) {
+          out.writeData($("TOO_LARGE:" + data.length + "\\n").dataUsingEncoding($.NSUTF8StringEncoding));
+          return;
+        }
+        const rawName = ObjC.unwrap(pb.stringForType("public.url-name")) || fallbackName;
+        const cleanName = String(rawName).replace(/[\\r\\n]/g, "");
+        out.writeData($(mt + "\\n" + cleanName + "\\n").dataUsingEncoding($.NSUTF8StringEncoding));
+        out.writeData(data);
+        return;
+      }
+    }
+    const tiff = pb.dataForType("public.tiff");
+    if (ObjC.unwrap(tiff) != null && tiff.length > 0) {
+      if (tiff.length > 64 * 1024 * 1024) {
+        out.writeData($("TOO_LARGE:" + tiff.length + "\\n").dataUsingEncoding($.NSUTF8StringEncoding));
+        return;
+      }
+      const rep = $.NSBitmapImageRep.imageRepWithData(tiff);
+      if (ObjC.unwrap(rep) != null) {
+        const png = rep.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $({}));
+        if (ObjC.unwrap(png) != null && png.length > 0) {
+          if (png.length > maxBytes) {
+            out.writeData($("TOO_LARGE:" + png.length + "\\n").dataUsingEncoding($.NSUTF8StringEncoding));
+            return;
+          }
+          const rawName = ObjC.unwrap(pb.stringForType("public.url-name")) || "image.png";
+          const cleanName = String(rawName).replace(/[\\r\\n]/g, "");
+          out.writeData($("image/png\\n" + cleanName + "\\n").dataUsingEncoding($.NSUTF8StringEncoding));
+          out.writeData(png);
+        }
+      }
+    }
+  }
+  """
+
+  @max_image_clipboard_bytes 25 * 1024 * 1024
+  @image_mimes [
+    {"image/png", "image.png"},
+    {"image/webp", "image.webp"},
+    {"image/gif", "image.gif"},
+    {"image/jpeg", "image.jpg"}
+  ]
+
+  @typedoc "Raw image payload read from the system clipboard."
+  @type image_payload :: %{
+          media_type: String.t(),
+          suggested_name: String.t(),
+          source_label: String.t(),
+          data: binary()
+        }
+
+  @typedoc "Result of reading an image from the system clipboard."
+  @type image_read_result ::
+          {:ok, image_payload()} | :none | {:too_large, non_neg_integer()} | {:error, term()}
+
   # Cached tool info stores the resolved paths for both the read and write
   # executables. The clipboard tool doesn't change during a session, so we
   # detect once and cache in :persistent_term to avoid repeated PATH lookups.
@@ -60,6 +130,28 @@ defmodule Minga.Clipboard.System do
     case cached_tool_info() do
       %{read: {path, args}} -> run_read(path, args)
       :none -> nil
+    end
+  end
+
+  @doc "Reads raw image bytes from the system clipboard when an image item is present."
+  @spec read_image() :: image_read_result()
+  def read_image do
+    cond do
+      osascript = System.find_executable("osascript") ->
+        read_macos_image(osascript)
+
+      wl_paste = System.find_executable("wl-paste") ->
+        read_linux_image(wl_paste, ["--list-types"], &["--type", &1])
+
+      xclip = System.find_executable("xclip") ->
+        read_linux_image(
+          xclip,
+          ["-selection", "clipboard", "-t", "TARGETS", "-o"],
+          &["-selection", "clipboard", "-t", &1, "-o"]
+        )
+
+      true ->
+        :none
     end
   end
 
@@ -146,11 +238,19 @@ defmodule Minga.Clipboard.System do
     ArgumentError -> nil
   end
 
-  @spec collect_port_output(port(), [binary()]) :: String.t() | nil
-  defp collect_port_output(port, chunks) do
+  @spec collect_port_output(port(), [binary()], non_neg_integer(), pos_integer() | :infinity) ::
+          String.t() | {:too_large, non_neg_integer()} | nil
+  defp collect_port_output(port, chunks, total_bytes \\ 0, max_bytes \\ :infinity) do
     receive do
       {^port, {:data, data}} ->
-        collect_port_output(port, [data | chunks])
+        next_total = total_bytes + byte_size(data)
+
+        if max_bytes != :infinity and next_total > max_bytes do
+          Port.close(port)
+          {:too_large, next_total}
+        else
+          collect_port_output(port, [data | chunks], next_total, max_bytes)
+        end
 
       {^port, {:exit_status, 0}} ->
         chunks |> Enum.reverse() |> IO.iodata_to_binary()
@@ -162,6 +262,114 @@ defmodule Minga.Clipboard.System do
         Port.close(port)
         nil
     end
+  end
+
+  @spec read_macos_image(String.t()) :: image_read_result()
+  defp read_macos_image(osascript) do
+    port =
+      Port.open({:spawn_executable, osascript}, [
+        :binary,
+        :exit_status,
+        :use_stdio,
+        args: ["-l", "JavaScript", "-e", @read_macos_image]
+      ])
+
+    case collect_port_output(port, [], 0, @max_image_clipboard_bytes + 4096) do
+      nil -> :none
+      "" -> :none
+      {:too_large, size} -> {:too_large, size}
+      output -> parse_macos_image_output(output)
+    end
+  rescue
+    ErlangError -> :none
+    ArgumentError -> :none
+  end
+
+  @spec parse_macos_image_output(binary()) :: image_read_result()
+  defp parse_macos_image_output(output) do
+    case :binary.split(output, "\n", [:global]) do
+      ["TOO_LARGE:" <> len_str | _] ->
+        case Integer.parse(String.trim(len_str)) do
+          {size, _} -> {:too_large, size}
+          :error -> :none
+        end
+
+      _other ->
+        case :binary.split(output, "\n") do
+          [media_type, rest] ->
+            case :binary.split(rest, "\n") do
+              [suggested_name, data] when byte_size(data) > 0 ->
+                {:ok,
+                 %{
+                   media_type: media_type,
+                   suggested_name: suggested_name,
+                   source_label: "",
+                   data: data
+                 }}
+
+              _ ->
+                :none
+            end
+
+          _ ->
+            :none
+        end
+    end
+  end
+
+  @spec read_linux_image(String.t(), [String.t()], (String.t() -> [String.t()])) ::
+          image_read_result()
+  defp read_linux_image(tool, list_args, read_args_fn) do
+    case run_read(tool, list_args) do
+      nil ->
+        :none
+
+      targets_text ->
+        offered = targets_text |> String.split(~r/\r?\n/, trim: true) |> MapSet.new()
+
+        case Enum.find(@image_mimes, fn {mime, _name} -> MapSet.member?(offered, mime) end) do
+          {mime, default_name} ->
+            read_linux_image_bytes(tool, read_args_fn.(mime), mime, default_name)
+
+          nil ->
+            :none
+        end
+    end
+  end
+
+  @spec read_linux_image_bytes(String.t(), [String.t()], String.t(), String.t()) ::
+          image_read_result()
+  defp read_linux_image_bytes(tool, args, mime, default_name) do
+    port =
+      Port.open({:spawn_executable, tool}, [
+        :binary,
+        :exit_status,
+        :use_stdio,
+        args: args
+      ])
+
+    case collect_port_output(port, [], 0, @max_image_clipboard_bytes) do
+      nil ->
+        :none
+
+      "" ->
+        :none
+
+      {:too_large, size} ->
+        {:too_large, size}
+
+      data ->
+        {:ok,
+         %{
+           media_type: mime,
+           suggested_name: default_name,
+           source_label: "",
+           data: data
+         }}
+    end
+  rescue
+    ErlangError -> :none
+    ArgumentError -> :none
   end
 
   @spec run_write(String.t(), [String.t()], String.t(), pos_integer()) :: :ok | {:error, term()}

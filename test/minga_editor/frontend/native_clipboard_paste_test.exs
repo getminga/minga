@@ -465,6 +465,113 @@ defmodule MingaEditor.Frontend.NativeClipboardPasteTest do
     assert buffer_content(ctx) == "document"
   end
 
+  @tag :tmp_dir
+  test "image-only clipboard paste in focused agent composer prepares >5 MB PNG locally and attaches marker",
+       %{tmp_dir: dir} do
+    Minga.Events.subscribe(:log_message)
+    on_exit(fn -> Minga.Events.unsubscribe(:log_message) end)
+
+    retina_png = retina_noisy_png(1600, 1200)
+    assert byte_size(retina_png) > 5 * 1024 * 1024
+
+    stub(Minga.Clipboard.Mock, :read, fn -> nil end)
+
+    image_clipboard =
+      start_supervised!(
+        Supervisor.child_spec(
+          {Minga.Clipboard,
+           name: nil,
+           image_reader: fn ->
+             {:ok,
+              %{
+                media_type: "image/png",
+                suggested_name: "clipboard-retina.png",
+                source_label: "",
+                data: retina_png
+              }}
+           end},
+          id: make_ref()
+        )
+      )
+
+    Mox.allow(Minga.Clipboard.Mock, self(), image_clipboard)
+    manager = MingaAgent.ArtifactRuntimeCase.start_session_manager()
+
+    ctx =
+      start_editor("document",
+        project_root: dir,
+        clipboard_server: image_clipboard,
+        agent_provider_module: Minga.Test.SessionSlowMockProvider,
+        agent_session_manager: manager
+      )
+
+    send_keys_sync(ctx, "<SPC>av")
+
+    wait_until(ctx, fn state ->
+      session = MingaEditor.State.Conversations.session(state)
+
+      is_pid(session) and
+        match?(
+          %{
+            connection: %{provider_phase: :running, target: %{session: ^session}},
+            draft_save: %{target: {^session, _}, request: {:ready, _, _}}
+          },
+          state.workspace.agent_ui
+        )
+    end)
+
+    Minga.Test.AgentWorkflowDriver.focus_prompt(ctx)
+
+    paste(ctx)
+
+    wait_until(ctx, fn state ->
+      not MingaAgent.DraftImages.empty?(state.workspace.agent_ui.panel.draft_images)
+    end)
+
+    agent_ui = editor_state(ctx).workspace.agent_ui
+    [stored] = Map.values(agent_ui.panel.draft_images.images)
+    assert stored.byte_size <= MingaAgent.ImageInput.max_bytes()
+
+    [oid] =
+      MingaAgent.DraftImages.live_ids(
+        agent_ui.panel.draft_images,
+        PromptBuffer.input_text(agent_ui)
+      )
+
+    assert PromptBuffer.input_text(agent_ui) =~ MingaAgent.DraftImages.marker(oid)
+    assert buffer_content(ctx) == "document"
+
+    assert_receive {:minga_event, :log_message,
+                    %Minga.Events.LogMessageEvent{
+                      level: :info,
+                      text: "[agent/info] Attached clipboard-retina.png as Image 1" <> details
+                    }}
+
+    assert details =~ "(resized from 1600×1200,"
+  end
+
+  defp retina_noisy_png(width, height) do
+    row_bytes = width * 3
+
+    scanlines =
+      for _y <- 0..(height - 1), into: <<>> do
+        <<0, :crypto.strong_rand_bytes(row_bytes)::binary>>
+      end
+
+    ihdr = <<width::32, height::32, 8, 2, 0, 0, 0>>
+    idat = :zlib.compress(scanlines)
+
+    <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A>> <>
+      png_chunk("IHDR", ihdr) <>
+      png_chunk("IDAT", idat) <>
+      png_chunk("IEND", <<>>)
+  end
+
+  defp png_chunk(type, data) do
+    crc = :erlang.crc32([type, data])
+    <<byte_size(data)::32, type::binary-size(4), data::binary, crc::32>>
+  end
+
   # The project-add command seeds the prompt from the shared project's active root.
   defp open_empty_project_prompt(state), do: PromptUI.open(state, ProjectAdd)
 

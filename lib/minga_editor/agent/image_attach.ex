@@ -200,18 +200,61 @@ defmodule MingaEditor.Agent.ImageAttach do
     end
   end
 
+  @doc """
+  Starts attaching raw image bytes pasted from the system clipboard into the composer at its cursor.
+
+  Follows the same off-editor preparation and refusal path as `drop_data/4`, without sending a `gui_drop_result` acknowledgement.
+  """
+  @spec paste_data(State.t(), ProtocolGUI.dropped_image_data()) :: State.t()
+  def paste_data(
+        %State{} = state,
+        %{
+          media_type: media_type,
+          suggested_name: suggested_name,
+          source_label: source_label,
+          data: data
+        } = image_data
+      )
+      when is_binary(media_type) and is_binary(suggested_name) and is_binary(source_label) and
+             is_binary(data) do
+    display_name = ImageInput.raw_display_name(suggested_name, media_type, data)
+
+    case SessionsSidebarWorkflow.read_only_peek_notice(state) do
+      {:read_only, message} ->
+        refuse_read_only_peek(state, [display_name], nil, message)
+
+      :writable ->
+        start_data_drop(state, display_name, image_data, nil, :cursor)
+    end
+  end
+
+  @doc "Refuses an oversized image-only clipboard paste whose byte count exceeded 25 MB before decoding."
+  @spec refuse_pasted_too_large(State.t(), non_neg_integer()) :: State.t()
+  def refuse_pasted_too_large(%State{} = state, size) when is_integer(size) and size > 0 do
+    notice = ImageInput.refusal_message("image", {:too_large, size, ImageInput.max_raw_bytes()})
+    Minga.Log.message(:warning, :agent, notice)
+    NoticeWorkflow.publish(state, notice)
+  end
+
   @spec start_data_drop(
           State.t(),
           String.t(),
           ProtocolGUI.dropped_image_data(),
-          drop(),
+          drop() | nil,
           Buffer.position() | :cursor
         ) :: State.t()
   defp start_data_drop(state, display_name, image_data, drop, at) do
+    mode = if(Minga.Editing.mode(state) == :insert, do: :insert, else: :normal)
+
     with %UIState{panel: %{prompt_buffer: buffer}} when is_pid(buffer) <-
            state.workspace.agent_ui,
          owner when is_binary(owner) <- DraftWorkflow.front_owner(state),
-         {:ok, mark} <- mark_drop_point(buffer, draft_drop_position(state, at)) do
+         position =
+           case {draft_drop_position(state, at), drop} do
+             {:cursor, nil} -> insert_position(buffer, mode)
+             {resolved, _drop} -> resolved
+           end,
+         {:ok, mark} <- mark_drop_point(buffer, position) do
       validate_data_off_editor(
         state,
         %{
@@ -220,7 +263,7 @@ defmodule MingaEditor.Agent.ImageAttach do
           mark: mark,
           text: "",
           paths: [display_name],
-          mode: if(Minga.Editing.mode(state) == :insert, do: :insert, else: :normal),
+          mode: mode,
           drop: drop
         },
         display_name,
@@ -237,7 +280,7 @@ defmodule MingaEditor.Agent.ImageAttach do
     end
   end
 
-  @spec refuse_read_only_peek(State.t(), [String.t()], drop(), String.t()) :: State.t()
+  @spec refuse_read_only_peek(State.t(), [String.t()], drop() | nil, String.t()) :: State.t()
   defp refuse_read_only_peek(state, paths, drop, message) do
     Enum.each(paths, fn path ->
       Minga.Log.message(
@@ -247,8 +290,9 @@ defmodule MingaEditor.Agent.ImageAttach do
       )
     end)
 
+    state = if drop, do: answer(state, drop, :refused, message), else: state
+
     state
-    |> answer(drop, :refused, message)
     |> Notifications.conversation_read_only(message)
     |> NoticeWorkflow.publish(message)
   end
