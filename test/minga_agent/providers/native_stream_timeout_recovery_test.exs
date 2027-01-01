@@ -449,8 +449,6 @@ defmodule MingaAgent.Providers.NativeStreamTimeoutRecoveryTest do
       client = fn _model, _messages, _opts ->
         :counters.add(calls, 1, 1)
 
-        owner = self()
-
         stream =
           Stream.resource(
             fn -> :emit end,
@@ -462,22 +460,13 @@ defmodule MingaAgent.Providers.NativeStreamTimeoutRecoveryTest do
                 send(test_pid, {:stream_blocked, self()})
 
                 receive do
-                  :cancel_stream -> {:halt, :block}
+                  :never -> {:halt, :block}
                 end
             end,
             fn _ -> :ok end
           )
 
-        {:ok, response} = NativeProviderFixture.build_stream_response(stream)
-
-        {:ok,
-         %{
-           response
-           | cancel: fn ->
-               send(owner, :cancel_stream)
-               :ok
-             end
-         }}
+        NativeProviderFixture.build_stream_response(stream)
       end
 
       {:ok, pid} =
@@ -518,8 +507,6 @@ defmodule MingaAgent.Providers.NativeStreamTimeoutRecoveryTest do
       client = fn _model, _messages, _opts ->
         :counters.add(calls, 1, 1)
 
-        owner = self()
-
         ping_stream =
           Stream.resource(
             fn -> 0 end,
@@ -528,7 +515,7 @@ defmodule MingaAgent.Providers.NativeStreamTimeoutRecoveryTest do
                 send(test_pid, {:ping_stream_blocked, self()})
 
                 receive do
-                  :cancel_stream -> {:halt, :done}
+                  :never -> {:halt, :done}
                 end
 
               step ->
@@ -537,24 +524,12 @@ defmodule MingaAgent.Providers.NativeStreamTimeoutRecoveryTest do
                 receive do
                   {:emit_ping, ^step} ->
                     {[StreamChunk.meta(%{keepalive?: true, provider_event: :ping})], step + 1}
-
-                  :cancel_stream ->
-                    {:halt, :done}
                 end
             end,
             fn _ -> :ok end
           )
 
-        {:ok, response} = NativeProviderFixture.build_stream_response(ping_stream)
-
-        {:ok,
-         %{
-           response
-           | cancel: fn ->
-               send(owner, :cancel_stream)
-               :ok
-             end
-         }}
+        NativeProviderFixture.build_stream_response(ping_stream)
       end
 
       {:ok, pid} =
@@ -683,8 +658,6 @@ defmodule MingaAgent.Providers.NativeStreamTimeoutRecoveryTest do
         :counters.add(calls, 1, 1)
 
         if attempt == 0 do
-          owner = self()
-
           stream =
             Stream.resource(
               fn -> :block end,
@@ -692,22 +665,13 @@ defmodule MingaAgent.Providers.NativeStreamTimeoutRecoveryTest do
                 send(test_pid, {:apple_stream_blocked, self()})
 
                 receive do
-                  :cancel_stream -> {:halt, :block}
+                  :never -> {:halt, :block}
                 end
               end,
               fn _ -> :ok end
             )
 
-          {:ok, response} = NativeProviderFixture.build_stream_response(stream)
-
-          {:ok,
-           %{
-             response
-             | cancel: fn ->
-                 send(owner, :cancel_stream)
-                 :ok
-               end
-           }}
+          NativeProviderFixture.build_stream_response(stream)
         else
           NativeProviderFixture.build_stream_response([StreamChunk.text("Apple recovered.")])
         end
@@ -871,8 +835,6 @@ defmodule MingaAgent.Providers.NativeStreamTimeoutRecoveryTest do
             NativeProviderFixture.build_stream_response([StreamChunk.text("First reply.")])
 
           1 ->
-            owner = self()
-
             stream =
               Stream.resource(
                 fn -> :block end,
@@ -880,22 +842,13 @@ defmodule MingaAgent.Providers.NativeStreamTimeoutRecoveryTest do
                   send(test_pid, {:http_stream_blocked, self()})
 
                   receive do
-                    :cancel_stream -> {:halt, :block}
+                    :never -> {:halt, :block}
                   end
                 end,
                 fn _ -> :ok end
               )
 
-            {:ok, response} = NativeProviderFixture.build_stream_response(stream)
-
-            {:ok,
-             %{
-               response
-               | cancel: fn ->
-                   send(owner, :cancel_stream)
-                   :ok
-                 end
-             }}
+            NativeProviderFixture.build_stream_response(stream)
 
           2 ->
             NativeProviderFixture.build_stream_response([StreamChunk.text("Recovered reply.")])
