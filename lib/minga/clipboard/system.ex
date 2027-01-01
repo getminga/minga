@@ -320,21 +320,18 @@ defmodule Minga.Clipboard.System do
   @spec read_linux_image(String.t(), [String.t()], (String.t() -> [String.t()])) ::
           image_read_result()
   defp read_linux_image(tool, list_args, read_args_fn) do
-    case run_read(tool, list_args) do
-      nil ->
-        :none
-
-      targets_text ->
-        offered = targets_text |> String.split(~r/\r?\n/, trim: true) |> MapSet.new()
-
-        case Enum.find(@image_mimes, fn {mime, _name} -> MapSet.member?(offered, mime) end) do
-          {mime, default_name} ->
-            read_linux_image_bytes(tool, read_args_fn.(mime), mime, default_name)
-
-          nil ->
-            :none
-        end
+    with targets_text when is_binary(targets_text) <- run_read(tool, list_args),
+         {mime, default_name} <- pick_image_mime(targets_text) do
+      read_linux_image_bytes(tool, read_args_fn.(mime), mime, default_name)
+    else
+      _none -> :none
     end
+  end
+
+  @spec pick_image_mime(String.t()) :: {String.t(), String.t()} | nil
+  defp pick_image_mime(targets_text) do
+    offered = targets_text |> String.split(~r/\r?\n/, trim: true) |> MapSet.new()
+    Enum.find(@image_mimes, fn {mime, _name} -> MapSet.member?(offered, mime) end)
   end
 
   @spec read_linux_image_bytes(String.t(), [String.t()], String.t(), String.t()) ::

@@ -249,11 +249,7 @@ defmodule MingaEditor.Agent.ImageAttach do
     with %UIState{panel: %{prompt_buffer: buffer}} when is_pid(buffer) <-
            state.workspace.agent_ui,
          owner when is_binary(owner) <- DraftWorkflow.front_owner(state),
-         position =
-           case {draft_drop_position(state, at), drop} do
-             {:cursor, nil} -> insert_position(buffer, mode)
-             {resolved, _drop} -> resolved
-           end,
+         position = resolve_data_position(state, buffer, mode, drop, at),
          {:ok, mark} <- mark_drop_point(buffer, position) do
       validate_data_off_editor(
         state,
@@ -307,6 +303,20 @@ defmodule MingaEditor.Agent.ImageAttach do
        do: :cursor
 
   defp draft_drop_position(_state, at), do: at
+
+  @spec resolve_data_position(
+          State.t(),
+          pid(),
+          :insert | :normal,
+          drop() | nil,
+          Buffer.position() | :cursor
+        ) :: Buffer.position() | :cursor
+  defp resolve_data_position(state, buffer, mode, drop, at) do
+    case {draft_drop_position(state, at), drop} do
+      {:cursor, nil} -> insert_position(buffer, mode)
+      {resolved, _drop} -> resolved
+    end
+  end
 
   @spec mark_drop_point(pid(), Buffer.position() | :cursor) ::
           {:ok, String.t()} | :read_only | :gone

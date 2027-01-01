@@ -4943,7 +4943,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       assert Buffer.content(restored_buffer) =~ DraftImages.marker(oid3)
       assert {:ok, @webp_bytes} = SessionClient.read_image_bytes(session, img3.reference, driver)
 
-      # 4. Large >5 MB Retina PNG enters as a raw wire drop_image_data frame, shrinks locally to <= 3.5 MB, and uploads over the remote link.
+      # 4. >5 MB Retina PNG enters via drop_image_data wire frame, shrinks to <= 3.5 MB, and uploads remotely.
       retina_png = retina_noisy_png(1600, 1200)
       assert byte_size(retina_png) > 5 * 1024 * 1024
 

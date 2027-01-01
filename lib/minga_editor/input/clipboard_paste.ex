@@ -88,7 +88,7 @@ defmodule MingaEditor.Input.ClipboardPaste do
         ) ::
           {:handled, State.t()} | :unrelated
   defp resolve(state, %__MODULE__{ref: ref, target: source}, {:text, text}),
-    do: resolve(state, %__MODULE__{ref: ref, target: source, request: nil}, text)
+    do: resolve_text(state, ref, source, text)
 
   defp resolve(state, %__MODULE__{ref: ref, target: source}, {:image, image_data}) do
     Ordered.complete(state, {:clipboard, ref}, fn state ->
@@ -110,7 +110,17 @@ defmodule MingaEditor.Input.ClipboardPaste do
     end)
   end
 
-  defp resolve(state, %__MODULE__{ref: ref, target: source}, text) do
+  defp resolve(state, %__MODULE__{ref: ref, target: source}, text),
+    do: resolve_text(state, ref, source, text)
+
+  @spec resolve_text(
+          State.t(),
+          reference(),
+          tuple() | :unavailable,
+          Minga.Clipboard.read_result()
+        ) ::
+          {:handled, State.t()}
+  defp resolve_text(state, ref, source, text) do
     Ordered.complete(state, {:clipboard, ref}, fn state ->
       state = put(state, nil)
 
