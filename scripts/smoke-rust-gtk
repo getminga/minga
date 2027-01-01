@@ -227,11 +227,6 @@ elif mode == "focused":
     ok = any(state_has(n, pyatspi.STATE_SHOWING) and focused_within(n) for n in nodes)
 elif mode == "unfocused":
     ok = all(not (state_has(n, pyatspi.STATE_SHOWING) and focused_within(n)) for n in nodes)
-elif mode == "text_equals":
-    ok = any(
-        state_has(n, pyatspi.STATE_SHOWING) and n.queryText().getText(0, -1) == extra
-        for n in nodes
-    )
 elif mode == "dump":
     print(f"AT-SPI dump for pid={pid} name={name!r}: {len(nodes)} matches", file=sys.stderr)
     for n in nodes:
@@ -243,10 +238,6 @@ elif mode == "dump":
             f"  role={role!r} showing={state_has(n, pyatspi.STATE_SHOWING)} focused_within={focused_within(n)}",
             file=sys.stderr,
         )
-        try:
-            print(f"  text={n.queryText().getText(0, -1)!r}", file=sys.stderr)
-        except (GLib.Error, NotImplementedError):
-            pass
     ok = True
 elif mode == "text_contains":
     expected = chr(int(extra, 16))
@@ -385,21 +376,17 @@ open_file_tree_row_menu() {
 }
 xdotool key --clearmodifiers shift+r
 poll_atspi focused "$gtk_pid" "Item name"
-xdotool key --clearmodifiers ctrl+a
-xdotool type --clearmodifiers "draft.txt"
-poll_atspi text_equals "$gtk_pid" "Item name" draft.txt
-echo 'Prepared the File Tree rename draft.'
+xdotool key --clearmodifiers --delay 70 ctrl+a d r a f t period t x t
 
 open_file_tree_row_menu
 xdotool key --clearmodifiers Escape
 poll_atspi hidden "$gtk_pid" "Copy path"
-poll_atspi text_equals "$gtk_pid" "Item name" draft.txt
-echo 'Escape dismissed the Act Menu without changing the draft.'
+poll_atspi showing "$gtk_pid" "Item name"
 
 open_file_tree_row_menu
 xdotool key --clearmodifiers p
 poll_atspi hidden "$gtk_pid" "Copy path"
-poll_atspi text_equals "$gtk_pid" "Item name" draft.txt
+poll_atspi showing "$gtk_pid" "Item name"
 
 # The menu hands keys to a BEAM confirmation, not back to the draft.
 delete_prompt="Delete 'b.txt'? (y/n)"
@@ -409,14 +396,19 @@ for cancel_key in n Escape; do
   poll_atspi showing "$gtk_pid" "$delete_prompt"
   xdotool key --clearmodifiers "$cancel_key"
   poll_atspi hidden "$gtk_pid" "$delete_prompt"
-  poll_atspi text_equals "$gtk_pid" "Item name" draft.txt
+  poll_atspi showing "$gtk_pid" "Item name"
 done
-test -f a.txt
-test -f b.txt
-test ! -e draft.txt
 
-xdotool key --clearmodifiers Escape
+# Verify the draft by submitting it through GTK after the modal owners yield.
+# None of the menu or prompt keys may change the filename actually written.
+test -f a.txt
+test ! -e draft.txt
+xdotool key --clearmodifiers Return
 poll_atspi hidden "$gtk_pid" "Item name"
+poll_atspi showing "$gtk_pid" "File: draft.txt, current file"
+printf 'rename source\n' | cmp - draft.txt
+printf 'menu target\n' | cmp - b.txt
+test ! -e a.txt
 xdotool key --clearmodifiers q
 poll_atspi hidden "$gtk_pid" "File: b.txt"
 xdotool key --clearmodifiers --delay 150 colon q a Return
@@ -441,7 +433,7 @@ SMOKE
     fi
   done < <(find "$cua_profile" -name 'minga.log' -print0)
   echo 'The Rust GTK app kept CUA Home composition from submitting, opened and closed Find a File, and created and cancelled a project.'
-  echo 'The File Tree Act Menu handled Escape and Copy path, and its delete prompt handled n and Escape. The rename draft and both files were unchanged.'
+  echo 'The File Tree Act Menu handled Escape and Copy path, and its delete prompt handled n and Escape. The preserved rename draft then committed as draft.txt.'
 }
 
 smoke_cua_home_new_project
