@@ -158,6 +158,7 @@ pub(crate) struct Shell {
     picker: picker::Picker,
     home_panel: Option<Rc<panels::Panel>>,
     sidebar_panel: Option<Rc<panels::Panel>>,
+    file_tree: Rc<file_tree::FileTree>,
     edit_timeline_panel: Option<Rc<panels::Panel>>,
     extension_panels: Option<Rc<panels::Panel>>,
     extension_focus: RefCell<ExtensionFocusStream>,
@@ -277,7 +278,8 @@ impl Shell {
             }
             surfaces.push(Box::new(panel));
         }
-        surfaces.push(Box::new(file_tree::FileTree::new(sink.clone())));
+        let file_tree = Rc::new(file_tree::FileTree::new(sink.clone()));
+        surfaces.push(Box::new(Rc::clone(&file_tree)));
         let mut list_drawers = Vec::new();
         for kind in drawers::KINDS {
             let drawer = Rc::new(drawers::StructuredListDrawer::new(kind, sink.clone()));
@@ -374,6 +376,7 @@ impl Shell {
             picker,
             home_panel,
             sidebar_panel,
+            file_tree,
             edit_timeline_panel,
             extension_panels,
             extension_focus: RefCell::default(),
@@ -923,7 +926,8 @@ impl Shell {
             .panel_focus_targets()
             .into_iter()
             .flatten()
-            .any(panels::Panel::focus_inside);
+            .any(panels::Panel::focus_inside)
+            || self.file_tree.focus_inside();
         let (switcher_open, picker_owns_focus, focus_surface) = {
             let model = self.model.borrow();
             let chrome = self.chrome.borrow();
@@ -1431,7 +1435,58 @@ impl Shell {
             ) {
                 return propagation;
             }
-            if !shell.committed_owner_blocks_panel_focus()
+            if shell
+                .file_tree
+                .owns_edit_keyboard(shell.chrome.borrow().focus())
+            {
+                if keyval == gdk::Key::Escape && !state.contains(gdk::ModifierType::SHIFT_MASK) {
+                    shell.sink.action(GuiAction::FileTreeEditCancel);
+                    return glib::Propagation::Stop;
+                }
+                return glib::Propagation::Proceed;
+            }
+            let panel_keys_allowed = !shell.committed_owner_blocks_panel_focus();
+            if panel_keys_allowed && shell.file_tree.focus_inside() {
+                let has_chord = state.intersects(
+                    gdk::ModifierType::CONTROL_MASK
+                        | gdk::ModifierType::ALT_MASK
+                        | gdk::ModifierType::SUPER_MASK,
+                );
+                if !has_chord {
+                    if keyval == gdk::Key::F6
+                        || (keyval == gdk::Key::Escape
+                            && !state.contains(gdk::ModifierType::SHIFT_MASK))
+                    {
+                        shell.restore_focus_from_panel();
+                        return glib::Propagation::Stop;
+                    }
+                    if shell.file_tree.beam_focused()
+                        && matches!(
+                            keyval,
+                            gdk::Key::j | gdk::Key::k | gdk::Key::h | gdk::Key::l
+                        )
+                    {
+                        // Vim motion chooses a BEAM row, not a GTK header control.
+                        shell.restore_primary_focus();
+                    }
+                    if panels::panel_keeps_key(keyval, state)
+                        || (keyval == gdk::Key::space
+                            && !state.contains(gdk::ModifierType::SHIFT_MASK))
+                    {
+                        return glib::Propagation::Proceed;
+                    }
+                    if !shell.file_tree.beam_focused()
+                        && (keyval.to_unicode().is_some()
+                            || matches!(
+                                keyval,
+                                gdk::Key::BackSpace | gdk::Key::Delete | gdk::Key::KP_Delete
+                            ))
+                    {
+                        return glib::Propagation::Stop;
+                    }
+                }
+            }
+            if panel_keys_allowed
                 && let Some(propagation) = drawers::route_query_entry_key_press(
                     &shell.list_drawers,
                     || {
@@ -1508,9 +1563,21 @@ impl Shell {
                 || shell.restore_focus_from_panel(),
                 keyval,
                 state,
-                extension_focused || !shell.committed_owner_blocks_panel_focus(),
+                extension_focused || panel_keys_allowed,
             ) {
                 return propagation;
+            }
+            if keyval == gdk::Key::F6
+                && !state.intersects(
+                    gdk::ModifierType::CONTROL_MASK
+                        | gdk::ModifierType::ALT_MASK
+                        | gdk::ModifierType::SUPER_MASK,
+                )
+                && panel_keys_allowed
+                && shell.file_tree.has_focusable_control()
+                && shell.file_tree.focus_first_control()
+            {
+                return glib::Propagation::Stop;
             }
             if !extension_focused
                 && let Some(event) = controller.current_event()
@@ -2023,6 +2090,7 @@ fn layout(
         .hexpand(true)
         .vexpand(true)
         .build();
+    file_tree::install_sidebar_split_layout(&body_box);
     let panes = gtk::Overlay::builder().hexpand(true).vexpand(true).build();
     let mut sidebars = Vec::new();
     let mut strips = Vec::new();

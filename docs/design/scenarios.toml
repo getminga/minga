@@ -3752,7 +3752,7 @@ journey = "files"
 title = "File tree"
 surfaces = ["sidebar:file_tree"]
 states = []
-frontends = ["macos", "tui"]
+frontends = ["macos", "gtk", "tui"]
 status = "existing-only"
 list = true
 empty_state = "files.tree.empty"
@@ -3768,9 +3768,9 @@ journey = "files"
 title = "File tree for an empty folder"
 surfaces = ["drawer:file_tree"]
 states = []
-frontends = ["macos", "tui"]
+frontends = ["macos", "gtk", "tui"]
 status = "designed"
-boards = { macos = "Batch4_files_empty.dc.html", tui = "Batch4_files_empty.dc.html" }
+boards = { macos = "Batch4_files_empty.dc.html", gtk = "Batch4_files_empty.dc.html", tui = "Batch4_files_empty.dc.html" }
 exits = [
   { key = "a", click = "New file row", to = "files.tree", note = "new file prompt (dired convention)" },
   { key = "A", click = "New folder row", to = "files.tree", note = "new folder prompt" },
@@ -3976,7 +3976,7 @@ title = "Settings window"
 surfaces = ["settings_window"]
 states = []
 frontends = ["macos"]
-platform_only_reason = "Native Settings window; the TUI edits the config file (SPC f p)."
+platform_only_reason = "Native Settings window on macOS. GTK and the TUI open the config file with :settings or SPC f p."
 status = "existing-only"
 exits = [
   { key = "⌘W", click = "close", to = "edit.plain", back = true },
