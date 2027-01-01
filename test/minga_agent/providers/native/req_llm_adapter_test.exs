@@ -80,32 +80,82 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapterTest do
     assert opts[:provider_options][:anthropic_prompt_cache] == true
     assert opts[:provider_options][:anthropic_cache_messages] == true
     assert opts[:reasoning_effort] == :high
-    assert opts[:stream_idle_timeout] == :infinity
-    assert opts[:receive_timeout] == 305_000
+    refute Keyword.has_key?(opts, :stream_idle_timeout)
+    refute Keyword.has_key?(opts, :receive_timeout)
 
-    assert {:ok, raised_opts} =
-             ReqLLMAdapter.stream_opts(
-               selection,
-               [],
-               %AgentConfig{stream_idle_timeout_ms: 150},
-               receive_timeout: 30
-             )
+    budgeted = ReqLLMAdapter.put_idle_budget([receive_timeout: 30], 150)
+    assert budgeted[:stream_idle_timeout] == :infinity
+    assert budgeted[:receive_timeout] == 5_150
 
-    assert raised_opts[:stream_idle_timeout] == :infinity
-    assert raised_opts[:receive_timeout] == 5_150
+    unlimited = ReqLLMAdapter.put_idle_budget([], :infinity)
+    assert unlimited[:stream_idle_timeout] == :infinity
+    assert unlimited[:receive_timeout] == :infinity
+  end
 
-    contributed =
+  test "server_compaction_client retains ReqLLM receive_timeout deadline on SSE keepalive comments" do
+    {:ok, listener} =
+      :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
+
+    {:ok, port} = :inet.port(listener)
+    on_exit(fn -> :gen_tcp.close(listener) end)
+    test_pid = self()
+
+    server_task =
+      Task.async(fn ->
+        case :gen_tcp.accept(listener, 5_000) do
+          {:ok, socket} ->
+            {:ok, _req} = :gen_tcp.recv(socket, 0, 5_000)
+
+            :ok =
+              :gen_tcp.send(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n\r\n: keepalive\n\n"
+              )
+
+            send(test_pid, :sse_headers_sent)
+
+            receive do
+              :close_sse -> :gen_tcp.close(socket)
+            after
+              5_000 -> :gen_tcp.close(socket)
+            end
+
+          {:error, _reason} ->
+            :ok
+        end
+      end)
+
+    on_exit(fn ->
+      if Process.alive?(server_task.pid), do: send(server_task.pid, :close_sse)
+    end)
+
+    selection =
       ModelSelectionFixture.selection(
-        request_provider: :contributed,
-        origin: {:contributed, "fixture", "model"},
-        route_id: "fixture/model",
-        model_provider: "fixture",
-        model_id: "model"
+        request_provider: :openai,
+        model_provider: "openai",
+        model_id: "gpt-5.4",
+        family: "openai_responses_compatible",
+        wire_protocol: "openai_responses",
+        path: "/responses",
+        base_url: "http://127.0.0.1:#{port}/v1"
       )
 
-    assert {:ok, contributed_opts} = ReqLLMAdapter.stream_opts(contributed, [], config, [])
-    refute Keyword.has_key?(contributed_opts, :stream_idle_timeout)
-    refute Keyword.has_key?(contributed_opts, :receive_timeout)
+    compact =
+      ReqLLMAdapter.server_compaction_client(
+        &ReqLLM.stream_text/3,
+        selection,
+        %AgentConfig{stream_idle_timeout_ms: 300_000},
+        fn -> {:ok, [api_key: "sk-test"]} end,
+        [],
+        fn -> [receive_timeout: 200] end
+      )
+
+    assert {:error, reason} = compact.([ReqLLM.Context.user("hi")])
+    assert_receive :sse_headers_sent
+    assert reason == :timeout or match?(%ReqLLM.Error.API.Stream{cause: :timeout}, reason)
+
+    send(server_task.pid, :close_sse)
+    Task.await(server_task)
   end
 
   test "reasoning levels become semantic request options across provider protocols" do
