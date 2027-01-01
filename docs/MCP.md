@@ -264,7 +264,7 @@ The prefix is based on the configured server name. Minga sanitizes characters th
 
 Minga keeps the original MCP tool name internally. When the LLM calls `mcp_workspace__find_symbols`, Minga sends `tools/call` to the `workspace` MCP server with the original name, `find symbols`, and the arguments from the model.
 
-MCP tools run without asking by default. The approval system is a beta you can opt into by setting `:agent_tool_approval` to `:destructive` or `:all`; in `:destructive` mode, MCP tools are destructive by default, so Minga asks before running them unless you add per-tool permissions.
+MCP tools run without asking by default. The approval system is a beta you can opt into by setting `:agent_tool_approval` to `:destructive` or `:all`; in `:destructive` mode, MCP tools are destructive by default, so Minga asks before running them unless you add per-tool permissions. Any MCP tool call whose path arguments target a protected configuration, plugin, skill, instruction, or Git hook path still requires explicit per-call approval; however, because a configured stdio MCP server runs outside the agent command sandbox as your own user account, Minga cannot intercept file writes an external server performs internally without declaring the path in its tool arguments.
 
 ### Worked example
 

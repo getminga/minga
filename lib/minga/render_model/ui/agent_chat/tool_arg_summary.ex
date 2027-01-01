@@ -43,7 +43,9 @@ defmodule Minga.RenderModel.UI.AgentChat.ToolArgSummary do
               "edit_file",
               "delete_file",
               "multi_edit_file",
-              "apply_diff"
+              "apply_diff",
+              "rename",
+              "code_actions"
             ],
        do: arg(args, ["path", :path, "Path", :Path, "TargetFile", :TargetFile])
 
@@ -201,9 +203,9 @@ defmodule Minga.RenderModel.UI.AgentChat.ToolArgSummary do
 
   @spec drop_at_userinfo(String.t()) :: String.t()
   defp drop_at_userinfo(authority) do
-    case String.split(authority, "@") do
-      [_only] -> authority
-      parts -> List.last(parts)
+    case :string.find(authority, "@", :trailing) do
+      "@" <> host -> host
+      :nomatch -> authority
     end
   end
 

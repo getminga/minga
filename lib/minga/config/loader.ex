@@ -87,6 +87,7 @@ defmodule Minga.Config.Loader do
            options_server: options_server(),
            cleanup_callbacks: %{atom() => ContributionCleanup.cleanup_fun()} | nil,
            config_home: String.t() | nil,
+           path_opts: [config_path_opt()],
            gateway_registry: GenServer.server() | nil,
            project_root: String.t() | nil,
            load_extensions?: boolean() | nil,
@@ -115,6 +116,19 @@ defmodule Minga.Config.Loader do
   @type project_refusal :: Trust.config_refusal() | :extensions_need_restart
 
   @typep config_source :: :config | :config_managed | :project | :gui_settings | :after
+  @type config_source_kind :: :cli | :config_home | :xdg | :default
+  @type selected_config :: %{
+          path: String.t(),
+          source: config_source_kind(),
+          config_dir: String.t(),
+          modules_dir: String.t()
+        }
+  @type config_path_opt ::
+          {:loader, GenServer.server() | nil}
+          | {:config_home, String.t() | nil}
+          | {:cli_startup_flags, map() | nil}
+          | {:xdg_config_home, String.t() | nil}
+          | {:home, String.t() | nil}
   @type semantic_ui_declarations :: %{{Publication.semantic_surface(), String.t()} => term()}
   @type sidebar_declarations :: %{
           entries: %{String.t() => term()},
@@ -199,6 +213,7 @@ defmodule Minga.Config.Loader do
       options_server: options_server,
       cleanup_callbacks: Keyword.get(opts, :cleanup_callbacks),
       config_home: Keyword.get(opts, :config_home),
+      path_opts: Keyword.take(opts, [:config_home, :cli_startup_flags, :xdg_config_home, :home]),
       gateway_registry: Keyword.get(opts, :gateway_registry, default_gateway_registry(name)),
       project_root: Keyword.get(opts, :project_root),
       load_extensions?: Keyword.get(opts, :load_extensions),
@@ -414,6 +429,41 @@ defmodule Minga.Config.Loader do
   @spec config_path(GenServer.server()) :: String.t()
   def config_path, do: config_path(__MODULE__)
   def config_path(server), do: Agent.get(server, & &1.report.config_path)
+
+  @doc """
+  Resolves the active user configuration path using `Minga.Config.Loader` path selection (`--config`, `:config_home`, `$XDG_CONFIG_HOME`, or `~/.config/minga/config.exs`).
+
+  Accepts `:loader` (defaulting to `Minga.Config.Loader` when running) and isolated overrides (`:cli_startup_flags`, `:config_home`, `:xdg_config_home`, `:home`) so callers and tests agree on one selection rule without mutating global state.
+  """
+  @spec selected_config_path() :: String.t()
+  @spec selected_config_path([config_path_opt()] | GenServer.server()) :: String.t()
+  def selected_config_path(opts_or_server \\ [])
+  def selected_config_path(opts) when is_list(opts), do: selected_config(opts).path
+  def selected_config_path(server), do: selected_config(server).path
+
+  @doc """
+  Returns the active user configuration selection (`:path`, `:source`, and `:config_dir`) using the same rules as startup and reload.
+  """
+  @spec selected_config() :: selected_config()
+  @spec selected_config([config_path_opt()] | GenServer.server()) :: selected_config()
+  def selected_config(opts_or_server \\ [])
+
+  def selected_config(opts) when is_list(opts) do
+    cond do
+      has_path_override?(opts) ->
+        resolve_selected_config(opts)
+
+      server = Keyword.get(opts, :loader, __MODULE__) ->
+        fetch_or_resolve_selected_config(server, opts)
+
+      true ->
+        resolve_selected_config(opts)
+    end
+  end
+
+  def selected_config(server) when is_pid(server) or (is_atom(server) and not is_nil(server)) do
+    fetch_or_resolve_selected_config(server, [])
+  end
 
   @doc """
   Returns the last global config load error, or `nil` if config loaded cleanly
@@ -872,7 +922,7 @@ defmodule Minga.Config.Loader do
     root = target_root(target, inputs.project_root)
 
     with {:ok, verified_config} <-
-           read_verified_config(inputs.config_home, expected_config_digest),
+           read_verified_config(inputs, expected_config_digest),
          nil <- user_module_restart_required(report),
          nil <- global_declaration_restart_required(report, verified_bytes(verified_config)),
          {:ok, project} <- admit_project(trusted_project(root), root, startup) do
@@ -1158,12 +1208,12 @@ defmodule Minga.Config.Loader do
     {:rejected, message}
   end
 
-  @spec read_verified_config(String.t() | nil, binary() | nil) ::
+  @spec read_verified_config(inputs(), binary() | nil) ::
           {:ok, {String.t(), binary()} | nil} | {:error, String.t()}
-  defp read_verified_config(_config_home, nil), do: {:ok, nil}
+  defp read_verified_config(_inputs, nil), do: {:ok, nil}
 
-  defp read_verified_config(config_home, expected_digest) do
-    config_path = resolve_config_path(config_home)
+  defp read_verified_config(inputs, expected_digest) do
+    config_path = resolve_config_path(inputs)
 
     case File.read(config_path) do
       {:ok, bytes} ->
@@ -1341,7 +1391,7 @@ defmodule Minga.Config.Loader do
 
       Process.put(@semantic_ui_key, {:ok, %{}})
 
-      config_path = resolve_config_path(inputs.config_home)
+      %{path: config_path, source: config_source} = selected_from_inputs(inputs)
       config_dir = Path.dirname(config_path)
 
       # 0. Register default popup rules (before user config so overrides work)
@@ -1365,7 +1415,7 @@ defmodule Minga.Config.Loader do
         StartupTimer.mark(:config_user_themes)
 
         # 3. Eval global config
-        custom_config? = cli_config_file() != nil
+        custom_config? = config_source == :cli
 
         config_eval_failure =
           with_config_source(:config, fn ->
@@ -2123,21 +2173,116 @@ defmodule Minga.Config.Loader do
       {:error, msg}
   end
 
-  @spec resolve_config_path(String.t() | nil) :: String.t()
-  defp resolve_config_path(config_home) do
-    case cli_config_file() do
-      path when is_binary(path) -> path
-      nil -> default_config_path(config_home)
+  @spec has_path_override?([config_path_opt()]) :: boolean()
+  defp has_path_override?(opts) do
+    Enum.any?(
+      [:cli_startup_flags, :config_home, :xdg_config_home, :home],
+      &Keyword.has_key?(opts, &1)
+    )
+  end
+
+  @spec fetch_or_resolve_selected_config(GenServer.server(), [config_path_opt()]) ::
+          selected_config()
+  defp fetch_or_resolve_selected_config(server, opts) do
+    case GenServer.whereis(server) do
+      nil ->
+        resolve_selected_config(opts)
+
+      pid ->
+        try do
+          {path, inputs} = Agent.get(pid, &{&1.report.config_path, &1.inputs})
+          selected = selected_from_inputs(inputs)
+          %{selected | path: path, modules_dir: Path.join(Path.dirname(path), "modules")}
+        catch
+          :exit, _reason -> resolve_selected_config(opts)
+        end
     end
   end
 
-  # Checks CLI startup flags for a --config override.
-  @spec cli_config_file() :: String.t() | nil
-  defp cli_config_file do
-    case Application.get_env(:minga, :cli_startup_flags) do
-      %{config_file: path} when is_binary(path) -> path
-      _ -> nil
+  @spec selected_from_inputs(inputs()) :: selected_config()
+  defp selected_from_inputs(%{path_opts: path_opts}), do: resolve_selected_config(path_opts)
+
+  @spec resolve_selected_config([config_path_opt()]) :: selected_config()
+  defp resolve_selected_config(opts) do
+    cli_flags =
+      if Keyword.has_key?(opts, :cli_startup_flags),
+        do: Keyword.get(opts, :cli_startup_flags),
+        else: Application.get_env(:minga, :cli_startup_flags)
+
+    config_home = Keyword.get(opts, :config_home)
+
+    xdg =
+      if Keyword.has_key?(opts, :xdg_config_home),
+        do: Keyword.get(opts, :xdg_config_home),
+        else: System.get_env("XDG_CONFIG_HOME")
+
+    home =
+      if Keyword.has_key?(opts, :home),
+        do: Keyword.get(opts, :home),
+        else: System.user_home()
+
+    minga_dir = resolve_minga_config_dir(config_home, xdg, home)
+
+    case cli_flags do
+      %{config_file: path} when is_binary(path) and path != "" ->
+        expanded = Path.expand(path)
+
+        %{
+          path: expanded,
+          source: :cli,
+          config_dir: minga_dir,
+          modules_dir: Path.join(Path.dirname(expanded), "modules")
+        }
+
+      _no_cli_config ->
+        {path, source} = resolve_default_config(config_home, xdg, home, minga_dir)
+
+        %{
+          path: path,
+          source: source,
+          config_dir: minga_dir,
+          modules_dir: Path.join(Path.dirname(path), "modules")
+        }
     end
+  end
+
+  @spec resolve_minga_config_dir(String.t() | nil, String.t() | nil, String.t() | nil) ::
+          String.t()
+  defp resolve_minga_config_dir(config_home, _xdg, _home)
+       when is_binary(config_home) and config_home != "",
+       do: Path.join(Path.expand(config_home), "minga")
+
+  defp resolve_minga_config_dir(_config_home, xdg, home) when is_binary(xdg) do
+    if Path.type(xdg) == :absolute,
+      do: Path.join(Path.expand(xdg), "minga"),
+      else: resolve_minga_config_dir(nil, nil, home)
+  end
+
+  defp resolve_minga_config_dir(_config_home, _xdg, home) when is_binary(home) and home != "",
+    do: Path.join([Path.expand(home), ".config", "minga"])
+
+  defp resolve_minga_config_dir(_config_home, _xdg, _home), do: Minga.UserPaths.config_dir!()
+
+  @spec resolve_default_config(String.t() | nil, String.t() | nil, String.t() | nil, String.t()) ::
+          {String.t(), config_source_kind()}
+  defp resolve_default_config(config_home, _xdg, _home, minga_dir)
+       when is_binary(config_home) and config_home != "",
+       do: {Path.join(minga_dir, "config.exs"), :config_home}
+
+  defp resolve_default_config(_config_home, xdg, _home, minga_dir) when is_binary(xdg) do
+    if Path.type(xdg) == :absolute,
+      do: {Path.join(minga_dir, "config.exs"), :xdg},
+      else: {Path.join(minga_dir, "config.exs"), :default}
+  end
+
+  defp resolve_default_config(_config_home, _xdg, _home, minga_dir),
+    do: {Path.join(minga_dir, "config.exs"), :default}
+
+  @spec resolve_config_path(inputs() | String.t() | nil) :: String.t()
+  defp resolve_config_path(inputs) when is_map(inputs), do: selected_from_inputs(inputs).path
+
+  defp resolve_config_path(config_home) do
+    resolve_selected_config(if(config_home, do: [config_home: config_home], else: [])).path
   end
 
   @spec default_gui_settings_path(String.t() | nil) :: String.t()

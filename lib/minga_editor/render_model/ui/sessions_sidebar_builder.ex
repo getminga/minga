@@ -1609,6 +1609,13 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
   defp approval_offer(_other), do: 0
 
   @spec approval_detail(PendingApproval.t() | nil) :: String.t()
+  defp approval_detail(%PendingApproval{
+         approval: %{offer: %{access_lines: [first | _]}}
+       })
+       when is_binary(first) and first != "" do
+    first
+  end
+
   defp approval_detail(%PendingApproval{approval: %{preview: %Preview{} = preview, name: name}}) do
     case preview do
       %Preview{lines: [first | _]} when is_binary(first) and first != "" -> first
