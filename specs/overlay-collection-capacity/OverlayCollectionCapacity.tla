@@ -3,7 +3,7 @@ EXTENDS Naturals, FiniteSets, Sequences
 
 (* Action/source map (new behavior is specified, not implemented here):
    Refresh/Withdraw  Publication.handle_call({:mutate, ...}) before commit; one owner
-   Split/Scroll      Movement.split_window and ExtensionOverlayBuilder's captured visual rows
+   Split/Scroll/Rebind  Movement.split_window and ExtensionOverlayBuilder's captured rows and presentation IDs
    Stage             Frontend.Emit, Manager.OutputHandler; one write/credit, then native ingress
    Ingress/Classify  connection reader and macOS PacketAssembler/ProtocolReader; command spans via minga-wire
    Assemble          connection Assembler; ordinary TransactionLimits and limits.rs::FrameLimits
@@ -11,9 +11,11 @@ EXTENDS Naturals, FiniteSets, Sequences
    Observe           GTK app, FramePreparer.prepare and committed macOS install
 *)
 CONSTANT Bug
-VARIABLES layout, sources, revision, publicationStatus, committed, wanted, shownLayout, wantedLayout,
+VARIABLES layout, presentations, sources, revision, publicationStatus,
+          committed, committedBindings, wanted, wantedBindings, shownLayout, wantedLayout,
           pending, hasBase, status, step
-vars == <<layout, sources, revision, publicationStatus, committed, wanted, shownLayout, wantedLayout,
+vars == <<layout, presentations, sources, revision, publicationStatus,
+          committed, committedBindings, wanted, wantedBindings, shownLayout, wantedLayout,
           pending, hasBase, status, step>>
 
 MaxSources == 128
@@ -111,69 +113,101 @@ Geometry(l) == CASE l = "single" -> {A, B, D}
 Expected(l, s) == {p \in Geometry(l): p[1] \in s}
 SourceOrder == <<"old", "other", "new">>
 SourceIndex(id) == CHOOSE n \in 1..3: SourceOrder[n] = id
-Encode(image) == [pane \in 1..2 |->
-    {<<SourceIndex(p[1]), p[3], p[4]>> : p \in {x \in image: x[2] = pane}}]
-Decode(panes) == UNION {{Placement(SourceOrder[p[1]], pane, p[2], p[3]) : p \in panes[pane]} :
-                       pane \in 1..2}
-Empty == [mode |-> "none", fault |-> "none", image |-> {}, payload |-> Encode({}),
+InitialPresentations == <<101, 102>>
+PaneIDs(image) == {p[2] : p \in image}
+Bindings(image, ids) == {<<pane, ids[pane]>> : pane \in PaneIDs(image)}
+Encode(image, ids) ==
+    [pane \in PaneIDs(image) |-> [presentation |-> ids[pane],
+        positions |-> {<<SourceIndex(p[1]), p[3], p[4]>> : p \in {x \in image: x[2] = pane}}]]
+Decode(panes) == UNION {{Placement(SourceOrder[p[1]], pane, p[2], p[3]) : p \in panes[pane].positions} :
+                       pane \in DOMAIN panes}
+DecodeBindings(panes) == {<<pane, panes[pane].presentation>> : pane \in DOMAIN panes}
+BindingsFit(bindings, ids) == \A binding \in bindings: ids[binding[1]] = binding[2]
+Empty == [mode |-> "none", fault |-> "none", image |-> {}, bindings |-> {},
+          payload |-> Encode({}, InitialPresentations), presentations |-> InitialPresentations,
           layout |-> "none", packet |-> NoCollection]
 Faults == {"none", "truncated", "trailing", "duplicate", "bad-reference", "bad-coordinate",
            "bad-utf8", "mixed-form", "wrong-base", "wrong-commit"}
 
-Init == /\ layout = "single" /\ sources = {"old", "other"}
+Init == /\ layout = "single" /\ presentations = InitialPresentations /\ sources = {"old", "other"}
         /\ revision = 0 /\ publicationStatus = "idle"
-        /\ committed = {} /\ wanted = {} /\ shownLayout = "none" /\ wantedLayout = "none"
+        /\ committed = {} /\ committedBindings = {} /\ wanted = {} /\ wantedBindings = {}
+        /\ shownLayout = <<"none", InitialPresentations>> /\ wantedLayout = shownLayout
         /\ pending = Empty /\ hasBase = FALSE /\ status = "idle" /\ step = 0
 
-PreserveReceiver == UNCHANGED <<committed, wanted, shownLayout, wantedLayout, pending, hasBase, status>>
-Split == /\ layout = "single" /\ layout' = "split" /\ UNCHANGED <<sources, revision, publicationStatus>> /\ PreserveReceiver
-Scroll == /\ layout = "split" /\ layout' = "scroll" /\ UNCHANGED <<sources, revision, publicationStatus>> /\ PreserveReceiver
+PreserveReceiver == UNCHANGED <<committed, committedBindings, wanted, wantedBindings,
+                                shownLayout, wantedLayout, pending, hasBase, status>>
+Split == /\ layout = "single" /\ layout' = "split"
+         /\ UNCHANGED <<presentations, sources, revision, publicationStatus>> /\ PreserveReceiver
+Scroll == /\ layout = "split" /\ layout' = "scroll"
+          /\ UNCHANGED <<presentations, sources, revision, publicationStatus>> /\ PreserveReceiver
+\* An offscreen edit rebinds pane 2's presentation without changing its positions.
+Rebind == /\ layout = "scroll" /\ presentations = InitialPresentations
+          /\ presentations' = [presentations EXCEPT ![2] = 103]
+          /\ UNCHANGED <<layout, sources, revision, publicationStatus>> /\ PreserveReceiver
 Refresh(n, bytes) ==
     /\ "old" \in sources
     /\ LET accepted == SourceAdmission(n, bytes) \/ Bug = "admit-over-quota"
        IN /\ sources' = IF accepted THEN (sources \ {"old"}) \cup {"new"} ELSE sources
           /\ revision' = IF accepted THEN revision + 1 ELSE revision
           /\ publicationStatus' = IF accepted THEN "accepted" ELSE "rejected"
-    /\ UNCHANGED layout /\ PreserveReceiver
-Withdraw == /\ sources # {} /\ sources' = {}
-            /\ revision' = revision + 1 /\ publicationStatus' = "accepted"
-            /\ UNCHANGED layout /\ PreserveReceiver
-Change == Split \/ Scroll \/ Refresh(MaxSources, MaxSourceBytes) \/ Withdraw
+    /\ UNCHANGED <<layout, presentations>> /\ PreserveReceiver
+Owner(id) == IF id = "other" THEN "second-source" ELSE "first-source"
+Withdraw(owner) ==
+    /\ owner \in {Owner(id) : id \in sources}
+    /\ sources' = IF Bug = "withdraw-all" THEN {} ELSE {id \in sources: Owner(id) # owner}
+    /\ revision' = revision + 1 /\ publicationStatus' = "accepted"
+    /\ UNCHANGED <<layout, presentations>> /\ PreserveReceiver
+Change == Split \/ Scroll \/ Rebind \/ Refresh(MaxSources, MaxSourceBytes)
+              \/ (\E owner \in {"first-source", "second-source"}: Withdraw(owner))
 
 Stage(mode, fault, packet) ==
     LET image == Expected(layout, sources)
         payload == Encode(CASE Bug = "drop-second-pane" -> {p \in image: p[2] = 1}
                             [] Bug = "last-command-wins" /\ layout # "single" -> {p \in image: p[2] = 2}
-                            [] OTHER -> image)
+                            [] OTHER -> image, presentations)
     IN /\ pending = Empty /\ mode \in {"keyframe", "replace", "omit"}
        /\ ((mode # "keyframe" /\ fault = "none") => hasBase)
        /\ ((mode = "omit" /\ fault = "none" /\ Bug # "omit-changed") => image = committed)
        /\ pending' = [mode |-> mode, fault |-> fault, image |-> image, payload |-> payload,
+                      bindings |-> Bindings(image, presentations), presentations |-> presentations,
                       layout |-> layout, packet |-> packet]
        /\ committed' = IF Bug = "stage-visible" THEN Decode(payload) ELSE committed
-       /\ shownLayout' = IF Bug = "stage-layout-visible" THEN layout ELSE shownLayout
-       /\ UNCHANGED <<layout, sources, revision, publicationStatus, wanted, wantedLayout, hasBase, status>>
+       /\ committedBindings' = IF Bug = "stage-visible" THEN DecodeBindings(payload) ELSE committedBindings
+       /\ shownLayout' = IF Bug = "stage-layout-visible" THEN <<layout, presentations>> ELSE shownLayout
+       /\ UNCHANGED <<layout, presentations, sources, revision, publicationStatus,
+                      wanted, wantedBindings, wantedLayout, hasBase, status>>
 
 SmallStage(mode, fault) ==
     Stage(mode, fault, IF mode = "omit" THEN NoCollection ELSE Packet(BeginBytes + CommitBytes, 0, 65))
 
+RenderDelta ==
+    LET image == Expected(layout, sources)
+        sameBindings == Bindings(image, presentations) = committedBindings
+        unchanged == image = committed /\ (sameBindings \/ Bug = "omit-rebound-pane")
+    IN SmallStage(IF unchanged THEN "omit" ELSE "replace", "none")
+
 Finish == /\ pending # Empty
-          /\ LET valid == pending.fault = "none" /\ Assemble(pending.packet)
+          /\ LET ordinary == Classify(pending.packet) = "ordinary"
+                 receivedBindings == IF ordinary THEN committedBindings ELSE DecodeBindings(pending.payload)
+                 goodPacket == pending.fault = "none" /\ Assemble(pending.packet)
+                 bound == BindingsFit(receivedBindings, pending.presentations)
+                 valid == goodPacket /\ bound
                  admitted == valid \/ Bug = "accept-fault"
-             IN /\ committed' = IF admitted
-                                  THEN IF pending.mode = "omit" \/ Classify(pending.packet) = "ordinary"
-                                       THEN committed ELSE Decode(pending.payload)
-                                  ELSE committed
+                                \/ (Bug = "accept-stale-pane-binding" /\ goodPacket /\ ordinary)
+             IN /\ committed' = IF admitted /\ ~ordinary THEN Decode(pending.payload) ELSE committed
+                /\ committedBindings' = IF admitted THEN receivedBindings ELSE committedBindings
                 /\ wanted' = IF valid THEN pending.image ELSE wanted
-                /\ shownLayout' = IF admitted THEN pending.layout ELSE shownLayout
-                /\ wantedLayout' = IF valid THEN pending.layout ELSE wantedLayout
+                /\ wantedBindings' = IF valid THEN pending.bindings ELSE wantedBindings
+                /\ shownLayout' = IF admitted THEN <<pending.layout, pending.presentations>> ELSE shownLayout
+                /\ wantedLayout' = IF valid THEN <<pending.layout, pending.presentations>> ELSE wantedLayout
                 /\ hasBase' = (hasBase \/ admitted)
                 /\ status' = IF admitted THEN "applied" ELSE "rejected"
-          /\ pending' = Empty /\ UNCHANGED <<layout, sources, revision, publicationStatus>>
+          /\ pending' = Empty /\ UNCHANGED <<layout, presentations, sources, revision, publicationStatus>>
 
 Abort == /\ pending # Empty /\ pending' = Empty /\ status' = "aborted"
-         /\ UNCHANGED <<layout, sources, revision, publicationStatus, committed, wanted,
-                       shownLayout, wantedLayout, hasBase>>
+         /\ UNCHANGED <<layout, presentations, sources, revision, publicationStatus,
+                       committed, committedBindings, wanted, wantedBindings, shownLayout, wantedLayout, hasBase>>
 
 Explore == /\ step < 5 /\ step' = step + 1
            /\ (Change \/ (\E mode \in {"keyframe", "replace", "omit"}, fault \in Faults: SmallStage(mode, fault))
@@ -182,8 +216,8 @@ Spec == Init /\ [][Explore]_vars
 
 \* Deadlock checking forces this script to reach the settled empty delta.
 Ordered ==
-    \/ /\ step = 22 /\ UNCHANGED vars
-    \/ /\ step < 22 /\ step' = step + 1
+    \/ /\ step = 30 /\ UNCHANGED vars
+    \/ /\ step < 30 /\ step' = step + 1
        /\ CASE step = 0 -> SmallStage("keyframe", "none")
             [] step = 1 -> Finish
             [] step = 2 -> Split
@@ -201,22 +235,36 @@ Ordered ==
             [] step = 14 -> Finish
             [] step = 15 -> SmallStage("replace", "none")
             [] step = 16 -> Finish
-            [] step = 17 -> Withdraw
-            [] step = 18 -> SmallStage("replace", "none")
+            [] step = 17 -> Withdraw("first-source")
+            [] step = 18 -> RenderDelta
             [] step = 19 -> Finish
-            [] step = 20 -> SmallStage("omit", "none")
-            [] step = 21 -> Finish
+            [] step = 20 -> Rebind
+            [] step = 21 -> SmallStage("omit", "none")  \* Inject an omission despite the new ID.
+            [] step = 22 -> Finish
+            [] step = 23 -> RenderDelta
+            [] step = 24 -> Finish
+            [] step = 25 -> Withdraw("second-source")
+            [] step = 26 -> RenderDelta
+            [] step = 27 -> Finish
+            [] step = 28 -> RenderDelta
+            [] step = 29 -> Finish
 OrderedSpec == Init /\ [][Ordered]_vars
 
-ExactCommit == committed = wanted /\ shownLayout = wantedLayout
+ExactCommit == committed = wanted /\ committedBindings = wantedBindings /\ shownLayout = wantedLayout
 OrderedObservations ==
     /\ (step \in {2, 3, 4} => committed = {A, B})
-    /\ (step \in 5..14 => committed = {A, B, C} /\ shownLayout = "split")
+    /\ (step \in 5..14 => committed = {A, B, C} /\ shownLayout[1] = "split")
     /\ (step \in {10, 11} => status = "aborted")
     /\ (step \in 12..14 => status = "rejected")
-    /\ (step \in {15, 16} => committed = {A, B, F} /\ shownLayout = "scroll")
+    /\ (step \in {15, 16} => committed = {A, B, F} /\ shownLayout[1] = "scroll")
     /\ (step \in 17..19 => committed = {D, B, F})
-    /\ (step \in 20..22 => committed = {})
+    /\ (step \in 18..25 => sources = {"other"})
+    /\ (step \in 20..27 => committed = {B, F})
+    /\ (step \in 20..24 => committedBindings = {<<1, 101>>, <<2, 102>>})
+    /\ (step \in 23..24 => status = "rejected" /\ shownLayout = <<"scroll", InitialPresentations>>)
+    /\ (step \in 25..27 => committedBindings = {<<1, 101>>, <<2, 103>>}
+                          /\ shownLayout = <<"scroll", <<101, 103>> >> /\ status = "applied")
+    /\ (step \in 28..30 => committed = {} /\ committedBindings = {} /\ status = "applied")
 
 \* Oversized refreshes preserve authority, then the later split commits once at both full ordinary limits.
 BudgetTrace ==
@@ -240,7 +288,7 @@ BudgetTrace ==
 BudgetSpec == Init /\ [][BudgetTrace]_vars
 BudgetObservations ==
     /\ (step \in 3..14 => sources = {"old", "other"} /\ revision = 0 /\ publicationStatus = "rejected")
-    /\ (step \in 7..15 => committed = {A, B, C} /\ shownLayout = "split")
+    /\ (step \in 7..15 => committed = {A, B, C} /\ shownLayout[1] = "split")
     /\ (step \in 7..9 => status = "applied")
     /\ (step \in 10..15 => status = "rejected")
     /\ (step = 15 => sources = {"new", "other"} /\ revision = 1 /\ publicationStatus = "accepted")
