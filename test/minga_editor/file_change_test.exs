@@ -16,14 +16,19 @@ defmodule MingaEditor.FileChangeTest do
   alias MingaEditor.Input.CUA.SpaceLeader
   alias MingaEditor.Input.Router
   alias MingaEditor.Input.TextCommit
+  alias MingaEditor.MinibufferData
   alias MingaEditor.RenderModel.UI.StatusBarBuilder
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Traditional.ModalWorkflow
+  alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Buffers
+  alias MingaEditor.State.Feedback
   alias MingaEditor.State.FileTree, as: FileTreeState
   alias MingaEditor.State.ModalOverlay.Conflict
+  alias MingaEditor.State.OperationFeedback
   alias MingaEditor.StatusBar.Data, as: StatusBarData
+  alias MingaEditor.Target
   alias MingaEditor.UI.Panel.MessageStore
 
   @tag :tmp_dir
@@ -183,7 +188,13 @@ defmodule MingaEditor.FileChangeTest do
     send(ctx.editor, {:file_changed_on_disk, path})
 
     assert {:ok, %{grid: grid}} = HeadlessPort.collect_frame(frame)
-    assert Enum.any?(grid, &(Enum.map_join(&1, fn cell -> cell.char end) =~ "[r]eload / [k]eep"))
+
+    assert Enum.any?(
+             grid,
+             &(Enum.map_join(&1, fn cell -> cell.char end) =~ "Changed on disk: conflict.txt")
+           )
+
+    assert notice_message(ctx) == nil
 
     assert [%{text: "External change detected: conflict.txt", has_source: true}] =
              Enum.filter(
@@ -242,20 +253,30 @@ defmodule MingaEditor.FileChangeTest do
   end
 
   @tag :tmp_dir
-  test "failed conflict reload keeps prompt active", %{tmp_dir: tmp_dir} do
+  test "failed reload leaves the rendered question and the same choices available for retry", %{
+    tmp_dir: tmp_dir
+  } do
     path = Path.join(tmp_dir, "vanished.txt")
     File.write!(path, "original")
-    ctx = start_editor("original", file_path: path)
+    ctx = start_editor("original", file_path: path, rendering: :enabled)
     send_keys_sync(ctx, "ix<Esc>")
 
     File.write!(path, "external")
     notify_file_changed(ctx, path)
+    first = MinibufferData.from_state(editor_state(ctx))
     File.rm!(path)
-    send_key_sync(ctx, ?r)
+    send_key(ctx, ?r)
 
     assert conflict_open?(ctx)
-    assert String.contains?(buffer_content(ctx), "x")
+    assert buffer_content(ctx) == "xoriginal"
     assert notice_message(ctx) =~ "reload failed"
+    assert screen_contains?(ctx, "Changed on disk: vanished.txt")
+    assert MinibufferData.from_state(editor_state(ctx)) == first
+
+    File.write!(path, "external again")
+    send_key(ctx, ?r)
+    assert buffer_content(ctx) == "external again"
+    refute screen_contains?(ctx, "Changed on disk: vanished.txt")
   end
 
   @tag :tmp_dir
@@ -311,21 +332,118 @@ defmodule MingaEditor.FileChangeTest do
   end
 
   @tag :tmp_dir
-  test "other keys during conflict prompt leave the prompt active", %{tmp_dir: tmp_dir} do
+  test "the rendered question survives ignored input, notice changes, and background feedback", %{
+    tmp_dir: tmp_dir
+  } do
     path = Path.join(tmp_dir, "ignore.txt")
     File.write!(path, "original")
-    ctx = start_editor("original", file_path: path)
+    ctx = start_editor("original", file_path: path, rendering: :enabled)
     send_keys_sync(ctx, "ix<Esc>")
 
     File.write!(path, "external modification")
     notify_file_changed(ctx, path)
-    send_key_sync(ctx, ?j)
+    first = MinibufferData.from_state(editor_state(ctx))
+    send_keys(ctx, "jf")
 
-    assert conflict_open?(ctx)
+    assert File.read!(path) == "external modification"
+    assert buffer_content(ctx) == "xoriginal"
+    assert screen_contains?(ctx, "Changed on disk: ignore.txt")
+
+    first_notice = :sys.replace_state(ctx.editor, &NoticeWorkflow.publish(&1, "Fetching…"))
+    replacement = :sys.replace_state(ctx.editor, &NoticeWorkflow.publish(&1, "Fetch complete"))
+    send(ctx.editor, {:notice_timeout, first_notice.shell_runtime.state.notice.id})
+    send_key(ctx, ?j)
+
+    assert notice_message(ctx) == "Fetch complete"
+    assert screen_contains?(ctx, "Changed on disk: ignore.txt")
+
+    send(ctx.editor, {:notice_timeout, replacement.shell_runtime.state.notice.id})
+    send_key(ctx, ?j)
+
+    assert notice_message(ctx) == nil
+    assert screen_contains?(ctx, "Changed on disk: ignore.txt")
+
+    :sys.replace_state(ctx.editor, fn state ->
+      {feedback, _operation} =
+        OperationFeedback.start(
+          state.feedback.operation_feedback,
+          :external_format,
+          "buffer:test",
+          "Formatting"
+        )
+
+      %{state | feedback: Feedback.accept_operation_feedback(state.feedback, feedback)}
+    end)
+
+    send_key(ctx, ?j)
+    assert rendered_footer_message(editor_state(ctx)) == "Formatting"
+    assert screen_contains?(ctx, "Changed on disk: ignore.txt")
+    assert MinibufferData.from_state(editor_state(ctx)) == first
+
+    send_keys(ctx, "k0rX")
+
+    refute conflict_open?(ctx)
+    refute screen_contains?(ctx, "Changed on disk: ignore.txt")
+    assert buffer_content(ctx) == "Xoriginal"
+    assert BufferProcess.dirty?(ctx.buffer)
+    assert File.read!(path) == "external modification"
   end
 
   @tag :tmp_dir
-  test "a second disk conflict does not overwrite the active conflict modal or its notice", %{
+  test "a long Unicode filename keeps both choices and clicks can only answer the current offer",
+       %{
+         tmp_dir: tmp_dir
+       } do
+    name = String.duplicate("界", 80) <> ".txt"
+    path = Path.join(tmp_dir, name)
+    File.write!(path, "original")
+    ctx = start_editor("original", file_path: path, rendering: :enabled, width: 60)
+    send_keys_sync(ctx, "ilocal<Esc>")
+
+    File.write!(path, "first external edit")
+    notify_file_changed(ctx, path)
+    wait_until_screen(ctx, fn -> screen_contains?(ctx, "Changed on disk:") end)
+
+    assert %{visible?: true, prompt: prompt} = HeadlessPort.minibuffer(ctx.port)
+    assert String.valid?(prompt)
+    assert String.ends_with?(prompt, "…")
+    assert byte_size(prompt) <= 255
+
+    first = MinibufferData.from_state(editor_state(ctx))
+    assert minibuffer_choices(first) == [{"Reload", "r"}, {"Keep edits", "k"}]
+    send_gui_action(ctx, conflict_target(first.generation, "Keep edits"))
+
+    refute conflict_open?(ctx)
+    assert buffer_content(ctx) == "localoriginal"
+    assert File.read!(path) == "first external edit"
+
+    File.write!(path, "second external edit")
+    notify_file_changed(ctx, path)
+    current = MinibufferData.from_state(editor_state(ctx))
+    refute current.generation == first.generation
+
+    send_gui_action(ctx, conflict_target(first.generation, "Reload"))
+    send_gui_action(ctx, conflict_target(current.generation, "Force save"))
+    assert conflict_open?(ctx)
+    assert buffer_content(ctx) == "localoriginal"
+    assert File.read!(path) == "second external edit"
+
+    send_gui_action(ctx, conflict_target(current.generation, "Reload"))
+    refute conflict_open?(ctx)
+    assert buffer_content(ctx) == "second external edit"
+    refute BufferProcess.dirty?(ctx.buffer)
+  end
+
+  defp conflict_target(generation, id) do
+    %Target{surface: :command_completion, intent: :accept, generation: generation, item_id: id}
+  end
+
+  defp minibuffer_choices(minibuffer) do
+    Enum.map(minibuffer.candidates, &{&1.label, &1.annotation})
+  end
+
+  @tag :tmp_dir
+  test "a second disk conflict does not overwrite the active modal or its question", %{
     tmp_dir: tmp_dir
   } do
     path1 = Path.join(tmp_dir, "first.txt")
@@ -349,12 +467,12 @@ defmodule MingaEditor.FileChangeTest do
 
     first_state = FileWatcherHelpers.handle_file_change(state, path1)
     assert {:conflict, first_conflict} = first_state.shell_runtime.state.modal
-    first_notice = MingaEditor.Shell.Traditional.NoticeWorkflow.message(first_state)
-    assert first_notice =~ "first.txt"
+    first_question = MinibufferData.from_state(first_state)
+    assert first_question.prompt =~ "first.txt"
 
     second_state = FileWatcherHelpers.handle_file_change(first_state, path2)
     assert {:conflict, ^first_conflict} = second_state.shell_runtime.state.modal
-    assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(second_state) == first_notice
+    assert MinibufferData.from_state(second_state) == first_question
   end
 
   @tag :tmp_dir
@@ -448,9 +566,9 @@ defmodule MingaEditor.FileChangeTest do
 
     _ = editor_state(ctx)
     assert conflict_open?(ctx)
-    notice = notice_message(ctx)
-    assert notice =~ "[f]orce save / [r]eload"
-    refute notice =~ "[k]eep"
+    prompt = MinibufferData.from_state(editor_state(ctx))
+    assert prompt.prompt == "Changed on disk during auto-save: autosave-conflict.txt"
+    assert minibuffer_choices(prompt) == [{"Force save", "f"}, {"Reload", "r"}]
 
     send_keys_sync(ctx, "k")
     assert conflict_open?(ctx)
@@ -483,8 +601,17 @@ defmodule MingaEditor.FileChangeTest do
 
     _ = editor_state(ctx)
     assert conflict_open?(ctx)
-    assert notice_message(ctx) =~ "[f]orce save / [k]eep"
+    prompt = MinibufferData.from_state(editor_state(ctx))
+    assert prompt.prompt == "Deleted on disk during auto-save: autosave-deleted-conflict.txt"
+    assert minibuffer_choices(prompt) == [{"Force save", "f"}, {"Keep edits", "k"}]
 
+    File.write!(path, "restored on disk\n")
+    send_keys_sync(ctx, "r")
+    assert buffer_content(ctx) == "user before\n"
+    assert File.read!(path) == "restored on disk\n"
+    assert conflict_open?(ctx)
+
+    File.rm!(path)
     send_keys_sync(ctx, "k")
     refute conflict_open?(ctx)
     refute File.exists?(path)
@@ -513,7 +640,7 @@ defmodule MingaEditor.FileChangeTest do
   end
 
   @tag :tmp_dir
-  test "failed reload updates the existing conflict banner in the rendered footer even during macro recording",
+  test "a conflict error stays in the rendered footer during macro recording and the question stays in the minibuffer",
        %{tmp_dir: tmp_dir} do
     path = Path.join(tmp_dir, "failed-reload-conflict.txt")
     File.write!(path, "before\n")
@@ -522,7 +649,8 @@ defmodule MingaEditor.FileChangeTest do
     File.write!(path, "external\n")
     notify_file_changed(ctx, path)
     assert conflict_open?(ctx)
-    assert rendered_footer_message(editor_state(ctx)) =~ "[r]eload / [k]eep"
+    assert rendered_footer_message(editor_state(ctx)) == "recording @q"
+    assert MinibufferData.from_state(editor_state(ctx)).prompt =~ "failed-reload-conflict.txt"
 
     File.rm!(path)
     send_keys_sync(ctx, "r")
@@ -548,7 +676,7 @@ defmodule MingaEditor.FileChangeTest do
     opened =
       ModalWorkflow.open(state, {:conflict, Conflict.new(self(), "slow.txt")})
 
-    assert {:handled, after_key} = MingaEditor.Input.ConflictPrompt.handle_key(opened, ?f, 0)
+    assert {:handled, after_key} = MingaEditor.Input.ConflictPrompt.handle_key(opened, ?r, 0)
     assert {:conflict, %Conflict{buffer: pid}} = after_key.shell_runtime.state.modal
     assert pid == self()
     assert rendered_footer_message(after_key) =~ "conflict check failed"
@@ -585,7 +713,7 @@ defmodule MingaEditor.FileChangeTest do
 
     state_after_a = editor_state(ctx)
     assert {:conflict, %Conflict{buffer: ^buf_a}} = state_after_a.shell_runtime.state.modal
-    assert rendered_footer_message(state_after_a) =~ "first-conflict.txt"
+    assert MinibufferData.from_state(state_after_a).prompt =~ "first-conflict.txt"
 
     # Put B into save_conflict_blocked? and emit its BufferSaveConflictEvent while A holds the modal.
     :sys.replace_state(buf_b, &Minga.Buffer.State.block_save_conflict/1)
@@ -602,13 +730,13 @@ defmodule MingaEditor.FileChangeTest do
 
     still_a = editor_state(ctx)
     assert {:conflict, %Conflict{buffer: ^buf_a}} = still_a.shell_runtime.state.modal
-    assert rendered_footer_message(still_a) =~ "first-conflict.txt"
+    assert MinibufferData.from_state(still_a).prompt =~ "first-conflict.txt"
 
     # Resolving A frees the slot and surfaces B's unresolved conflict.
     send_keys_sync(ctx, "f")
     state_after_resolve = editor_state(ctx)
     assert {:conflict, %Conflict{buffer: ^buf_b}} = state_after_resolve.shell_runtime.state.modal
-    assert rendered_footer_message(state_after_resolve) =~ "second-conflict.txt"
+    assert MinibufferData.from_state(state_after_resolve).prompt =~ "second-conflict.txt"
 
     # Resolve B cleanly so no conflict remains.
     send_keys_sync(ctx, "f")
@@ -659,7 +787,7 @@ defmodule MingaEditor.FileChangeTest do
     # Paste when A is already dead retires A, promotes B, and never leaks pasted text into buf_doc.
     after_paste = Router.route_paste(state, "INJECTED")
     assert {:conflict, %Conflict{buffer: ^buf_b}} = after_paste.shell_runtime.state.modal
-    assert rendered_footer_message(after_paste) =~ "deferred-live-b.txt"
+    assert MinibufferData.from_state(after_paste).prompt =~ "deferred-live-b.txt"
     assert Minga.Buffer.content(buf_doc) == "doc"
     assert Minga.Buffer.content(buf_b) == "dirty beta"
 
@@ -667,7 +795,7 @@ defmodule MingaEditor.FileChangeTest do
     for key <- [?x, ?r] do
       routed = Router.route_key(state, key, 0)
       assert {:conflict, %Conflict{buffer: ^buf_b}} = routed.shell_runtime.state.modal
-      assert rendered_footer_message(routed) =~ "deferred-live-b.txt"
+      assert MinibufferData.from_state(routed).prompt =~ "deferred-live-b.txt"
       assert Minga.Buffer.content(buf_doc) == "doc"
       assert Minga.Buffer.content(buf_b) == "dirty beta"
     end
@@ -722,14 +850,14 @@ defmodule MingaEditor.FileChangeTest do
     routed = Router.route_key(state, ?r, 0)
     refute Process.alive?(dying_a)
     assert {:conflict, %Conflict{buffer: ^buf_b}} = routed.shell_runtime.state.modal
-    assert rendered_footer_message(routed) =~ "deferred-b-during-answer.txt"
+    assert MinibufferData.from_state(routed).prompt =~ "deferred-b-during-answer.txt"
     assert Minga.Buffer.content(buf_b) == "dirty beta"
     assert Minga.Buffer.content(buf_doc) == "doc"
 
     # A multi-character native text commit stops once ?r promotes B, so ?f never force-saves B.
     committed = TextCommit.handle(state, :ordered, "rf")
     assert {:conflict, %Conflict{buffer: ^buf_b}} = committed.shell_runtime.state.modal
-    assert rendered_footer_message(committed) =~ "deferred-b-during-answer.txt"
+    assert MinibufferData.from_state(committed).prompt =~ "deferred-b-during-answer.txt"
     assert Minga.Buffer.content(buf_b) == "dirty beta"
     assert File.read!(path_b) == "disk beta"
     assert Minga.Buffer.content(buf_doc) == "doc"
@@ -779,7 +907,7 @@ defmodule MingaEditor.FileChangeTest do
     for text <- ["rf", "xf", "rk"] do
       after_commit = TextCommit.handle(state, :ordered, text)
       assert {:conflict, %Conflict{buffer: ^buf_b}} = after_commit.shell_runtime.state.modal
-      assert rendered_footer_message(after_commit) =~ "commit-deferred-b.txt"
+      assert MinibufferData.from_state(after_commit).prompt =~ "commit-deferred-b.txt"
       assert Minga.Buffer.content(buf_b) == "dirty beta"
       assert File.read!(path_b) == "disk beta"
       assert Minga.Buffer.content(buf_doc) == "doc"

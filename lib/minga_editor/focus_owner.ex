@@ -15,6 +15,7 @@ defmodule MingaEditor.FocusOwner do
   alias MingaEditor.Shell.Traditional.State, as: ShellState
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.ModalOverlay
+  alias MingaEditor.State.ModalOverlay.Conflict
   alias MingaEditor.State.Search
 
   @typedoc "Exclusive modal currently owning keyboard and GUI action admission, or `:none`."
@@ -184,8 +185,8 @@ defmodule MingaEditor.FocusOwner do
   @spec active_exclusive_modal(:none | ModalOverlay.variant(), ModalOverlay.t(), EditorState.t()) ::
           {exclusive_modal(), {FocusOwner.responder(), FocusOwner.surface(), non_neg_integer()}}
           | :none
-  defp active_exclusive_modal(:conflict, _modal, _state),
-    do: {:conflict, {:editor_view, :conflict, 0}}
+  defp active_exclusive_modal(:conflict, {:conflict, %Conflict{generation: generation}}, _state),
+    do: {:conflict, {:editor_view, :conflict, generation}}
 
   defp active_exclusive_modal(:new_project, {:new_project, _payload}, _state),
     do: {:new_project, {:editor_view, :prompt, 0}}

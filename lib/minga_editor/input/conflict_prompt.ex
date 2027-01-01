@@ -2,14 +2,7 @@ defmodule MingaEditor.Input.ConflictPrompt do
   @moduledoc """
   Input handler for the file-changed-on-disk conflict prompt.
 
-  When a buffer's file has been modified externally and the user hasn't
-  responded yet, this handler intercepts all keys. `f` force-saves the
-  buffer, `r` reloads the buffer from disk, `k` keeps the local version,
-  and all other keys are swallowed.
-
-  The conflict prompt lives on `state.shell_runtime.state.modal` as
-  `{:conflict, %ModalOverlay.Conflict{}}`. While active, the gate's
-  conflict-sticky rule prevents other modals from opening on top.
+  When a buffer's file has been modified externally and the user hasn't responded yet, this handler consumes input and answers the active conflict. Keyboard shortcuts and clicks on offered minibuffer choices use the same buffer operations.
   """
 
   @behaviour MingaEditor.Input.Handler
@@ -49,7 +42,7 @@ defmodule MingaEditor.Input.ConflictPrompt do
         mods
       ) do
     if Process.alive?(buf) do
-      answer(state, conflict, cp, mods)
+      handle_conflict_key(state, conflict, cp, mods)
     else
       retire_and_route(state, buf, cp, mods)
     end
@@ -59,23 +52,31 @@ defmodule MingaEditor.Input.ConflictPrompt do
     {:passthrough, state}
   end
 
-  defp answer(state, conflict, cp, mods) do
-    request =
-      case cp do
-        ?f -> :force_save
-        ?r -> :reload
-        ?k when conflict.allow_keep? -> :acknowledge_disk_change
-        _ -> nil
-      end
+  @doc "Executes a choice already resolved for the active conflict by the semantic target path."
+  @spec activate(state(), ConflictPayload.t(), ConflictPayload.request()) :: state()
+  def activate(state, conflict, request) do
+    {_disposition, next} = answer(state, conflict, request)
+    next
+  end
 
-    if request && band(mods, @chord_mods) == 0 do
-      case conflict_storage(conflict.buffer) do
-        :local -> handle_live_conflict_key(state, conflict, cp, mods)
-        {:remote, _, _} -> remote_conflict_key(state, conflict, request)
-        {:error, reason} -> handle_conflict_call_exit(state, conflict, reason)
-      end
-    else
-      {:handled, state}
+  @spec handle_conflict_key(state(), ConflictPayload.t(), non_neg_integer(), non_neg_integer()) ::
+          MingaEditor.Input.Handler.result()
+  defp handle_conflict_key(state, conflict, cp, mods) when band(mods, @chord_mods) == 0 do
+    case ConflictPayload.key_request(conflict, cp) do
+      nil -> {:handled, state}
+      request -> answer(state, conflict, request)
+    end
+  end
+
+  defp handle_conflict_key(state, _conflict, _cp, _mods), do: {:handled, state}
+
+  @spec answer(state(), ConflictPayload.t(), ConflictPayload.request()) ::
+          MingaEditor.Input.Handler.result()
+  defp answer(state, conflict, request) do
+    case conflict_storage(conflict.buffer) do
+      :local -> handle_local_request(state, conflict, request)
+      {:remote, _, _} -> remote_conflict_key(state, conflict, request)
+      {:error, reason} -> handle_conflict_call_exit(state, conflict, reason)
     end
   end
 
@@ -96,14 +97,9 @@ defmodule MingaEditor.Input.ConflictPrompt do
     {:handled, next}
   end
 
-  @spec handle_live_conflict_key(
-          state(),
-          ConflictPayload.t(),
-          non_neg_integer(),
-          non_neg_integer()
-        ) :: MingaEditor.Input.Handler.result()
-  defp handle_live_conflict_key(state, %ConflictPayload{buffer: buf} = conflict, ?f, mods)
-       when band(mods, @chord_mods) == 0 do
+  @spec handle_local_request(state(), ConflictPayload.t(), ConflictPayload.request()) ::
+          MingaEditor.Input.Handler.result()
+  defp handle_local_request(state, %ConflictPayload{buffer: buf} = conflict, :force_save) do
     resolve_conflict_buffer(state, conflict, fn name ->
       case Buffer.force_save(buf) do
         :ok ->
@@ -119,8 +115,7 @@ defmodule MingaEditor.Input.ConflictPrompt do
     end)
   end
 
-  defp handle_live_conflict_key(state, %ConflictPayload{buffer: buf} = conflict, ?r, mods)
-       when band(mods, @chord_mods) == 0 do
+  defp handle_local_request(state, %ConflictPayload{buffer: buf} = conflict, :reload) do
     resolve_conflict_buffer(state, conflict, fn name ->
       case Buffer.reload(buf) do
         :ok ->
@@ -136,13 +131,11 @@ defmodule MingaEditor.Input.ConflictPrompt do
     end)
   end
 
-  defp handle_live_conflict_key(
+  defp handle_local_request(
          state,
-         %ConflictPayload{buffer: buf, allow_keep?: true} = conflict,
-         ?k,
-         mods
-       )
-       when band(mods, @chord_mods) == 0 do
+         %ConflictPayload{buffer: buf} = conflict,
+         :acknowledge_disk_change
+       ) do
     Buffer.acknowledge_disk_change(buf)
 
     {:handled,
@@ -170,7 +163,7 @@ defmodule MingaEditor.Input.ConflictPrompt do
           MingaEditor.Input.Handler.result()
   defp handle_conflict_call_exit(state, %ConflictPayload{buffer: buf} = conflict, reason) do
     if is_pid(buf) and Process.alive?(buf) do
-      name = Path.basename(conflict.message)
+      name = Path.basename(conflict.path)
       publish_conflict_error(state, conflict, "#{name} conflict check failed: #{inspect(reason)}")
     else
       retire_and_route(state, buf, 0, 0)

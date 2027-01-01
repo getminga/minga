@@ -720,6 +720,7 @@ defmodule Minga.Test.Storyboard.Render do
 
   defp extra_targets(id)
        when id in [
+              "edit.external_conflict",
               "edit.modeline.essential",
               "edit.modeline.checker_failed",
               "edit.modeline.inspect"

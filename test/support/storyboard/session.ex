@@ -166,6 +166,8 @@ defmodule Minga.Test.Storyboard.Session do
 
   `:input_command` supplies `{name, binding, callback}` in a private command registry and keymap. The scenario invokes the callback through the live editor's config-command path.
 
+  `:external_conflict` opens and edits the private fixture file, writes the supplied replacement and delivers its watcher notification.
+
   `:open` (default false) opens the start file with `1` and waits for its syntax before the first key, for key paths that need the parser's folds or text objects on their first key.
 
   The storyboard renderer (#4036) adds four more: `:root` (a fixed project directory, so the path the chrome shows is the same on every machine; the caller keeps it unique among concurrent sessions in one run, and the directory is written atomically and never deleted, so concurrent runs on one machine can share it), `:theme` (a built-in theme name such as `:astrodark`, set on a private options server before the editor starts), `:capabilities` (the `MingaEditor.Frontend.Capabilities` the frontend would report), and `:record_packets` (keep every packet for `packets/1`).
@@ -192,7 +194,8 @@ defmodule Minga.Test.Storyboard.Session do
         opts[:root],
         file_name,
         content,
-        opts[:review_created] != nil or private_edit? or opts[:home_fixture] == true,
+        opts[:review_created] != nil or opts[:external_conflict] != nil or private_edit? or
+          opts[:home_fixture] == true,
         fixture_files
       )
 
@@ -439,6 +442,7 @@ defmodule Minga.Test.Storyboard.Session do
     |> await_project_inventory(project_opts[:project_server], opts[:project_inventory])
     |> seed_log_messages(Keyword.get(opts, :log_messages, []))
     |> open_start_file(Keyword.get(opts, :open, false))
+    |> seed_external_conflict(opts[:external_conflict])
   end
 
   @spec seed_log_messages(t(), [LogMessageEvent.t()]) :: t()
@@ -555,6 +559,18 @@ defmodule Minga.Test.Storyboard.Session do
 
   defp open_start_file(session, true),
     do: if(file_open?(session), do: settle(session), else: open_file(session))
+
+  @spec seed_external_conflict(t(), String.t() | nil) :: t()
+  defp seed_external_conflict(session, nil), do: session
+
+  defp seed_external_conflict(session, replacement) do
+    session = open_start_file(session, true)
+    EditorCase.send_keys_sync(session.ctx, "ilocal <Esc>")
+    atomic_write!(session.file, replacement)
+    send(session.ctx.editor, {:file_changed_on_disk, session.file})
+    _ = EditorCase.editor_state(session.ctx)
+    session
+  end
 
   @spec seed_diagnostics(
           t(),

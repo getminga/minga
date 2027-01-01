@@ -1489,6 +1489,9 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   defp apply_semantic_target(state, %Target{}, :accept, {:prompt, generation, id}),
     do: MingaEditor.PromptUI.activate(state, generation, id)
 
+  defp apply_semantic_target(state, %Target{}, :accept, {:conflict_prompt, conflict, request}),
+    do: MingaEditor.Input.ConflictPrompt.activate(state, conflict, request)
+
   defp apply_semantic_target(state, %Target{}, :accept, {:quit_prompt, choice}),
     do: Commands.execute(state, MingaEditor.State.QuitPrompt.command(choice))
 

@@ -64,6 +64,18 @@ defmodule MingaEditor.Shell.Traditional.ModalWorkflow do
     end
   end
 
+  @doc "Opens a buffer conflict with its own choice identity."
+  @spec open_conflict(EditorState.t(), pid(), String.t(), ConflictPayload.reason()) ::
+          EditorState.t()
+  def open_conflict(state, buffer, path, reason) do
+    conflict =
+      ConflictPayload.new(buffer, path, reason: reason, generation: next_offer_generation())
+
+    state
+    |> EditorState.clear_deferred_conflict(buffer)
+    |> open({:conflict, conflict})
+  end
+
   @doc "Transitions to an exact modal value, preserving conflict stickiness and mode preconditions."
   @spec transition(EditorState.t(), ModalOverlay.active()) :: EditorState.t()
   def transition(
@@ -434,7 +446,7 @@ defmodule MingaEditor.Shell.Traditional.ModalWorkflow do
           &1,
           trigger,
           active_tab_id,
-          next_completion_generation(),
+          next_offer_generation(),
           active_window_id,
           active_buffer
         )
@@ -483,12 +495,12 @@ defmodule MingaEditor.Shell.Traditional.ModalWorkflow do
   def new_completion_payload(active_tab_id, opts \\ []) do
     CompletionPayload.new(
       active_tab_id,
-      Keyword.put(opts, :presentation_generation, next_completion_generation())
+      Keyword.put(opts, :presentation_generation, next_offer_generation())
     )
   end
 
-  @spec next_completion_generation() :: pos_integer()
-  defp next_completion_generation,
+  @spec next_offer_generation() :: pos_integer()
+  defp next_offer_generation,
     do: Integer.mod(System.unique_integer([:positive, :monotonic]), 4_294_967_295) + 1
 
   @doc "Builds command completion, retaining identity only while its input and candidates match."
@@ -508,7 +520,7 @@ defmodule MingaEditor.Shell.Traditional.ModalWorkflow do
           generation
 
         _ ->
-          next_completion_generation()
+          next_offer_generation()
       end
 
     CommandCompletionPayload.new(Keyword.put(opts, :generation, generation))

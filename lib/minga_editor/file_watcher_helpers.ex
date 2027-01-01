@@ -14,9 +14,9 @@ defmodule MingaEditor.FileWatcherHelpers do
   alias MingaEditor.EffectScheduler
   alias MingaEditor.FileTree.WatcherSync
   alias MingaEditor.Shell.Traditional.InFileReview
+  alias MingaEditor.Shell.Traditional.ModalWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.FileTree, as: FileTreeState
-  alias MingaEditor.State.ModalOverlay.Conflict, as: ConflictPayload
 
   @type state :: EditorState.t()
   @type change_source :: :native | :bulk
@@ -90,16 +90,8 @@ defmodule MingaEditor.FileWatcherHelpers do
        ),
        do: EditorState.defer_conflict(state, buf, path, :external)
 
-  defp open_conflict_modal(state, buf, path) do
-    notice = "#{Path.basename(path)} changed on disk. [r]eload / [k]eep"
-
-    state
-    |> EditorState.clear_deferred_conflict(buf)
-    |> MingaEditor.Shell.Traditional.ModalWorkflow.open(
-      {:conflict, ConflictPayload.new(buf, path, notice: notice)}
-    )
-    |> MingaEditor.Shell.Traditional.NoticeWorkflow.publish(notice)
-  end
+  defp open_conflict_modal(state, buf, path),
+    do: ModalWorkflow.open_conflict(state, buf, path, :external)
 
   @doc "Restores the watcher subscriber and complete intent from the current editor snapshot."
   @spec restore_authority(state(), pid() | nil) :: state()
