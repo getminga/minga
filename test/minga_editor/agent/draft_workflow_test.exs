@@ -147,6 +147,36 @@ defmodule MingaEditor.Agent.DraftWorkflowTest do
   end
 
   @tag :tmp_dir
+  test "a text fallback from a paste in history is discarded after the selection changes",
+       %{tmp_dir: dir} do
+    alias MingaEditor.Agent.ImageAttach
+    alias MingaEditor.Commands.Agent
+    alias MingaEditor.Shell.Traditional.Workflow
+
+    {id, state} =
+      start_draft_conversation(dir, "history-image-paste", "Unsent draft", :ready_dirty)
+
+    assert {:ok, %{ui: ui}} = Conversations.fetch(state, id)
+
+    ui =
+      ui |> UIState.remember_prompt("Older prompt") |> UIState.remember_prompt("Earlier prompt")
+
+    state = state |> Conversations.remember(id) |> Workflow.install_agent_ui(ui)
+    browsing = Agent.scope_input_up(state)
+
+    assert {:ok, pasting} = ImageAttach.paste(browsing, Path.join(dir, "missing.png"))
+    assert_receive {:composer_images_read, attempt, results}
+
+    returned = pasting |> Agent.scope_input_up() |> Agent.scope_input_down()
+    assert PromptBuffer.input_text(returned.workspace.agent_ui) == "Earlier prompt"
+    settled = ImageAttach.read(returned, attempt, results)
+
+    assert PromptBuffer.input_text(settled.workspace.agent_ui) == "Earlier prompt"
+    restored = Agent.scope_input_down(settled)
+    assert PromptBuffer.input_text(restored.workspace.agent_ui) == "Unsent draft"
+  end
+
+  @tag :tmp_dir
   test "a remote submission acknowledged during preview cannot resurrect the submitted draft", %{
     tmp_dir: dir
   } do

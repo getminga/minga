@@ -39,6 +39,7 @@ defmodule MingaEditor.Agent.ImageAttach do
 
   @typedoc "A paste or drop being read: whose composer, where the markers go and what was pasted. `drop` is nil for a paste."
   @type attempt :: %{
+          optional(:history_paste) => PromptBuffer.history_paste_target() | nil,
           owner: String.t(),
           buffer: pid(),
           mark: String.t(),
@@ -104,7 +105,8 @@ defmodule MingaEditor.Agent.ImageAttach do
         text: text,
         paths: paths,
         mode: mode,
-        drop: nil
+        drop: nil,
+        history_paste: history_paste_target(state.workspace.agent_ui.panel, mode)
       })
 
       {:ok, state}
@@ -306,6 +308,14 @@ defmodule MingaEditor.Agent.ImageAttach do
     end
   end
 
+  @spec history_paste_target(UIState.Panel.t(), :insert | :normal) ::
+          PromptBuffer.history_paste_target() | nil
+  defp history_paste_target(%{history_preview: preview, history_selection: selection}, mode)
+       when is_pid(preview),
+       do: {selection, Buffer.version(preview), insert_position(preview, mode)}
+
+  defp history_paste_target(_panel, _mode), do: nil
+
   @spec read_off_editor(State.t(), attempt()) :: :ok
   defp read_off_editor(%State{effect_scheduler: scheduler}, attempt) when scheduler != nil do
     editor = self()
@@ -402,6 +412,22 @@ defmodule MingaEditor.Agent.ImageAttach do
 
   # A path that names no file means this was typed or copied text, not a drop.
   @spec paste_as_text(State.t(), attempt()) :: State.t()
+  defp paste_as_text(state, %{
+         buffer: buffer,
+         mark: mark,
+         text: text,
+         history_paste: {_, _, _} = target
+       }) do
+    case take_mark(buffer, mark) do
+      {:ok, _position} ->
+        ui = PromptBuffer.insert_history_paste(state.workspace.agent_ui, target, text)
+        Workflow.install_agent_ui(state, ui)
+
+      :unset ->
+        state
+    end
+  end
+
   defp paste_as_text(state, %{buffer: buffer, mark: mark, text: text}) do
     case take_mark(buffer, mark) do
       {:ok, position} ->

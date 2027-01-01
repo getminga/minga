@@ -558,6 +558,59 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
     end
   end
 
+  test "a missing image path pastes into the recalled text as an edit",
+       %{editor_ctx: ctx, dir: dir} do
+    send_keys_sync(ctx, "Unsent draft")
+
+    Call.replace_state(ctx.editor, fn state ->
+      Workflow.install_agent_ui(
+        state,
+        UIState.remember_prompt(state.workspace.agent_ui, "Earlier prompt")
+      )
+    end)
+
+    send_key_sync(ctx, 0xF700, 0)
+    send_key_sync(ctx, 0xF703, 0)
+    assert prompt(ctx) == "Earlier prompt"
+
+    missing = Path.join(dir, "missing.png")
+    send(ctx.editor, {:minga_input, {:paste_event, missing}})
+    expected = "E" <> missing <> "arlier prompt"
+
+    wait_until(ctx, fn state -> PromptBuffer.input_text(state.workspace.agent_ui) == expected end)
+
+    send_key_sync(ctx, 0xF701, 0)
+    assert prompt(ctx) == expected
+    assert prompt_cursor(ctx) == {0, 1 + byte_size(missing)}
+    assert DraftImages.empty?(draft_images(ctx))
+  end
+
+  test "pasting an existing image during recall attaches it to the draft at its caret",
+       %{editor_ctx: ctx, dir: dir} do
+    send_keys_sync(ctx, "Unsent draft")
+    send_key_sync(ctx, 0xF702, 0)
+
+    Call.replace_state(ctx.editor, fn state ->
+      Workflow.install_agent_ui(
+        state,
+        UIState.remember_prompt(state.workspace.agent_ui, "Earlier prompt")
+      )
+    end)
+
+    send_key_sync(ctx, 0xF700, 0)
+    path = write_png(dir, "existing.png")
+    send(ctx.editor, {:minga_input, {:paste_event, path}})
+
+    wait_until(ctx, fn state ->
+      not DraftImages.empty?(state.workspace.agent_ui.panel.draft_images)
+    end)
+
+    assert prompt(ctx) == "Earlier prompt"
+    send_key_sync(ctx, 0xF701, 0)
+    [image_id] = DraftImages.live_ids(draft_images(ctx), prompt(ctx))
+    assert prompt(ctx) == "Unsent draf" <> DraftImages.marker(image_id) <> " t"
+  end
+
   describe "dropping raw image data" do
     @tag :rendered
     test "on the composer with a source app, attaches at the drop point and logs provenance", %{
