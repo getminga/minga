@@ -37,6 +37,19 @@ private struct TranscriptObservationProbe: View {
     }
 }
 
+/// Reports each processed transcript revision, including in-place streaming updates.
+@MainActor
+private struct TranscriptRevisionObservationProbe: View {
+    let state: AgentChatState
+    let changed: AsyncStream<UInt64>.Continuation
+
+    var body: some View {
+        Color.clear.onChange(of: state.transcriptRevision) { _, revision in
+            changed.yield(revision)
+        }
+    }
+}
+
 @Suite("Agent conversation list invalidation")
 struct AgentConversationListInvalidationTests {
     @Test("Composer updates do not re-evaluate the conversation list", arguments: [0, 100, 10_000])
@@ -149,6 +162,89 @@ struct AgentConversationListInvalidationTests {
         var labels: [String] = []
         collectLabels(hostingView, into: &labels)
         #expect(!labels.contains("Jump to prompt: Brand new follow up"), "Sticky prompt bar must not stay stuck when the new prompt is visible on screen")
+    }
+
+    @Test("Streaming revisions and live rail collapse keep auto-follow active without showing Follow output")
+    @MainActor func streamingAndRailCollapseStaysAnchored() async throws {
+        let state = AgentChatState(visible: true, model: "test-model")
+        var seedEntries: [ChatMessageEntry] = [.user(id: 1, text: "Inspect the parser and fix the bug")]
+        for id in 2...20 {
+            seedEntries.append(.assistant(id: id, text: "Previous turn context line \(id) that fills the scroll viewport."))
+        }
+        seedEntries.append(.thinking(id: 21, text: "Line 1\nLine 2\nLine 3", collapsed: false, durationMs: 0))
+        seedEntries.append(.toolCall(
+            id: 22, name: "read_file", summary: "lib/parser.ex", status: 0, isError: false,
+            collapsed: true, autoApprovedScope: 1, durationMs: 0, result: "", previewKind: 0, previewLines: [],
+            step: .init(text: "Reading lib/parser.ex", state: 1)
+        ))
+        state.update(
+            visible: true, status: .executingTool, model: "test-model", thinkingLevel: "medium",
+            prompt: "", promptLineCount: 1, promptCursorLine: 0, promptCursorCol: 0,
+            promptMode: .normal, promptVisibleRows: 1, promptCompletion: nil
+        )
+        state.publishTranscript(AgentTranscriptMessages(entries: seedEntries), epoch: 1, truncated: false)
+
+        let revisionValues = AsyncStream.makeStream(of: UInt64.self, bufferingPolicy: .bufferingNewest(16))
+        var revisions = revisionValues.stream.makeAsyncIterator()
+        defer { revisionValues.continuation.finish() }
+
+        let root = AgentChatView(state: state, isInsertMode: false, sendAction: { _ in })
+            .environment(\.themeColors, ThemeColors())
+            .environment(\.motionPaused, true)
+            .background(TranscriptRevisionObservationProbe(state: state, changed: revisionValues.continuation))
+        let hostingView = NSHostingView(rootView: AnyView(root))
+        hostingView.frame = CGRect(origin: .zero, size: CGSize(width: 760, height: 420))
+        let window = NSWindow(contentRect: hostingView.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = hostingView
+        defer {
+            window.orderOut(nil)
+            window.contentView = nil
+            hostingView.rootView = AnyView(EmptyView())
+        }
+        hostingView.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(50))
+        hostingView.layoutSubtreeIfNeeded()
+
+        // Finish the tool rail and stream prose chunks, collapsing the live rail height while growing the reply.
+        seedEntries[seedEntries.count - 2] = .thinking(id: 21, text: "Line 1\nLine 2\nLine 3", collapsed: true, durationMs: 420)
+        seedEntries[seedEntries.count - 1] = .toolCall(
+            id: 22, name: "read_file", summary: "lib/parser.ex", status: 1, isError: false,
+            collapsed: true, autoApprovedScope: 1, durationMs: 120, result: "ok", previewKind: 0, previewLines: [],
+            step: .init(text: "Read lib/parser.ex", state: 6)
+        )
+        state.update(
+            visible: true, status: .thinking, model: "test-model", thinkingLevel: "medium",
+            prompt: "", promptLineCount: 1, promptCursorLine: 0, promptCursorCol: 0,
+            promptMode: .normal, promptVisibleRows: 1, promptCompletion: nil
+        )
+        var streamed = seedEntries
+        streamed.append(.assistant(id: 23, text: "First streamed chunk."))
+        state.publishTranscript(AgentTranscriptMessages(entries: streamed), epoch: 1, truncated: false)
+        _ = await revisions.next()
+        hostingView.layoutSubtreeIfNeeded()
+
+        streamed[streamed.count - 1] = .assistant(id: 23, text: "First streamed chunk.\n\nSecond paragraph with final conclusion.")
+        state.update(
+            visible: true, status: .idle, model: "test-model", thinkingLevel: "medium",
+            prompt: "", promptLineCount: 1, promptCursorLine: 0, promptCursorCol: 0,
+            promptMode: .normal, promptVisibleRows: 1, promptCompletion: nil
+        )
+        state.publishTranscript(AgentTranscriptMessages(entries: streamed), epoch: 1, truncated: false)
+        _ = await revisions.next()
+        try await Task.sleep(for: .milliseconds(100))
+        hostingView.layoutSubtreeIfNeeded()
+
+        func collectLabels(_ element: AnyObject, into out: inout [String]) {
+            if let label = (element as? NSAccessibilityProtocol)?.accessibilityLabel(), !label.isEmpty {
+                out.append(label)
+            }
+            if let children = (element as? NSAccessibilityProtocol)?.accessibilityChildren() as? [AnyObject] {
+                for child in children { collectLabels(child, into: &out) }
+            }
+        }
+        var labels: [String] = []
+        collectLabels(hostingView, into: &labels)
+        #expect(!labels.contains("Follow output"), "Streaming and rail collapse must stay anchored without falsely showing Follow output")
     }
 }
 

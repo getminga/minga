@@ -214,6 +214,68 @@ struct TranscriptFollowTests {
         #expect(TranscriptFollow.decide(following: true, turnActive: false, from: before, to: overshot) == .following(catchUp: true))
     }
 
+    @Test("negative distanceFromBottom past overshootThreshold snaps back when not rubber-banding, while ignoring rounding jitter and active rubber-banding")
+    func negativeDistanceOvershootAndRubberBand() {
+        let atBottom = geometry(offset: 1_400, visible: 600, content: 2_000, rows: 20)
+        let roundingJitter = geometry(offset: 1_402, visible: 600, content: 2_000, rows: 20)
+        let smallOvershoot = geometry(offset: 1_412, visible: 600, content: 2_000, rows: 20)
+
+        #expect(!TranscriptFollow.isBottomOvershoot(atBottom, isRubberBanding: false))
+        #expect(!TranscriptFollow.isBottomOvershoot(roundingJitter, isRubberBanding: false))
+        #expect(TranscriptFollow.decide(following: true, turnActive: true, from: atBottom, to: roundingJitter) == .following(catchUp: false))
+
+        #expect(smallOvershoot.distanceFromBottom == -12)
+        #expect(TranscriptFollow.isBottomOvershoot(smallOvershoot, isRubberBanding: false))
+        #expect(TranscriptFollow.decide(following: true, turnActive: true, from: atBottom, to: smallOvershoot) == .following(catchUp: true))
+
+        // Active trackpad rubber-banding does not trigger programmatic snap-back mid-gesture, then snaps back once released if still overshot.
+        #expect(!TranscriptFollow.isBottomOvershoot(smallOvershoot, isRubberBanding: true))
+        #expect(TranscriptFollow.decide(following: true, turnActive: true, isRubberBanding: true, from: atBottom, to: smallOvershoot) == .following(catchUp: false))
+        #expect(TranscriptFollow.decide(following: true, turnActive: true, isRubberBanding: false, from: smallOvershoot, to: smallOvershoot) == .following(catchUp: true))
+    }
+
+    @Test("rail collapse shrinking content shorter than the viewport still recovers from positive offset overshoot")
+    func railCollapseShorterThanViewportRecoversFromOvershoot() {
+        let expandedAtBottom = geometry(offset: 1_400, visible: 600, content: 2_000, rows: 24)
+        let collapsedStuckPastEnd = geometry(offset: 1_400, visible: 600, content: 450, rows: 25)
+        let settledShort = geometry(offset: 0, visible: 600, content: 450, rows: 25)
+
+        #expect(collapsedStuckPastEnd.bottomOvershoot == 1_400)
+        #expect(TranscriptFollow.isBottomOvershoot(collapsedStuckPastEnd, isRubberBanding: false))
+        #expect(TranscriptFollow.decide(following: true, turnActive: true, from: expandedAtBottom, to: collapsedStuckPastEnd) == .following(catchUp: true))
+        #expect(!TranscriptFollow.isBottomOvershoot(settledShort, isRubberBanding: false))
+        #expect(TranscriptFollow.decide(following: true, turnActive: true, from: collapsedStuckPastEnd, to: settledShort) == .following(catchUp: false))
+    }
+
+    @Test("rapid streaming and rail-collapse geometry sequence recovers without falsely holding")
+    func rapidStreamingAndRailCollapseSequence() {
+        let result = replay([
+            (geometry(offset: 900, visible: 600, content: 1_500, rows: 12), true),
+            (geometry(offset: 900, visible: 600, content: 2_100, rows: 18), true),
+            (geometry(offset: 1_500, visible: 600, content: 2_100, rows: 18), true),
+            (geometry(offset: 2_000, visible: 600, content: 2_600, rows: 22), true),
+            // Live rail collapses as prose begins: content shrinks from 2600 to 1900 while offsetY is still 2000.
+            (geometry(offset: 2_000, visible: 600, content: 1_900, rows: 23), true),
+            // Non-animated snap-back pulls offsetY up from 2000 to 1300; must not trigger upward-scroll hold.
+            (geometry(offset: 1_300, visible: 600, content: 1_900, rows: 23), true),
+            // Streaming prose continues growing cleanly.
+            (geometry(offset: 1_300, visible: 600, content: 2_080, rows: 23), true),
+            (geometry(offset: 1_480, visible: 600, content: 2_080, rows: 23), false),
+        ])
+
+        #expect(result.following)
+        #expect(result.catchUps == 3)
+    }
+
+    @Test("overshoot while holding snaps back unless deliberate navigation holds position")
+    func overshootWhileHoldingVsDeliberateNavigation() {
+        let scrolledNearEnd = geometry(offset: 1_300, visible: 600, content: 2_000, rows: 20)
+        let shrunkPastOffset = geometry(offset: 1_300, visible: 600, content: 1_500, rows: 20)
+
+        #expect(TranscriptFollow.decide(following: false, turnActive: false, from: scrolledNearEnd, to: shrunkPastOffset) == .following(catchUp: true))
+        #expect(TranscriptFollow.decide(following: false, turnActive: false, holdingForNavigation: true, from: scrolledNearEnd, to: shrunkPastOffset) == .holding)
+    }
+
     @Test("resuming follow across unmaterialized lazy rows catches up instead of holding mid-transcript")
     func resumingFollowMaterializesLazyRowsAndCatchesUp() {
         // Turn already finished while scrolled at the top; clicking Follow output moves downward and LazyVStack expands contentHeight as skipped rows materialize.

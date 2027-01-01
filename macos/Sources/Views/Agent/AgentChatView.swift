@@ -5,9 +5,12 @@
 /// formatting, tool calls as collapsible cards, thinking blocks as muted
 /// expandable sections, and a prompt input area at the bottom.
 
+import os
 import SwiftUI
 import MingaProtocol
 import Synchronization
+
+private let agentChatLog = Logger(subsystem: PortLogger.subsystem, category: "AgentChat")
 
 /// Test hook that records each evaluation of the conversation list body.
 /// Production leaves it nil; tests install it to prove which state changes
@@ -519,6 +522,8 @@ struct AgentConversationList: View {
         }
     }
 
+    private static let bottomSentinelID = "agent-transcript-bottom-sentinel"
+
     private struct FollowTrigger: Equatable {
         let transcriptRevision: UInt64
         let messageCount: Int
@@ -531,6 +536,7 @@ struct AgentConversationList: View {
         var scrollOffsetY: CGFloat = 0
         var scrollContentHeight: CGFloat = 0
         var transcriptViewportHeight: CGFloat = 0
+        var lastScrollGeometry: TranscriptScrollGeometry?
         var navigableItemFrames: [AgentTranscriptSegmentation.NavigableItemFrame] = []
         var anchorDebounceTask: Task<Void, Never>?
         var lastReportedAnchor: ReportedAnchor?
@@ -540,7 +546,10 @@ struct AgentConversationList: View {
         var jumpSettleTask: Task<Void, Never>?
         var jumpingToPrompt: Bool = false
         var promptJumpSettleTask: Task<Void, Never>?
+        var pendingFollowTask: Task<Void, Never>?
+        var pendingFollowLastSegmentID: AgentTranscriptSegment.ID?
         var isUserScrolling: Bool = false
+        var isRecoveringOvershoot: Bool = false
         var hoverGate = TranscriptHoverGate<AgentTranscriptSegment.ID>()
     }
 
@@ -603,9 +612,13 @@ struct AgentConversationList: View {
                         .id(segment.id)
                         .zIndex(isHovered ? 1 : 0)
                     }
+
+                    Color.clear
+                        .frame(height: Spacing.xl)
+                        .id(Self.bottomSentinelID)
+                        .accessibilityHidden(true)
                 }
                 .padding(.top, Spacing.lg)
-                .padding(.bottom, Spacing.xl)
                 .conversationColumn()
                 .modernOverlayScrollbars()
             }
@@ -683,11 +696,14 @@ struct AgentConversationList: View {
                 cancelPendingAnchorReport()
                 cancelJumpToBottom()
                 cancelJumpToPrompt()
+                cancelCoalescedFollow()
                 if hasMeasuredActivePrompt { hasMeasuredActivePrompt = false }
                 scrollBookkeeping.lastReportedAnchor = nil
                 scrollBookkeeping.scrollHandledFocusTarget = nil
                 scrollBookkeeping.navigableItemFrames = []
                 scrollBookkeeping.pendingInitialAnchorReport = false
+                scrollBookkeeping.lastScrollGeometry = nil
+                scrollBookkeeping.isRecoveringOvershoot = false
                 if scrollBookkeeping.hoverGate.reset() {
                     syncDisplayedHover()
                 }
@@ -697,9 +713,12 @@ struct AgentConversationList: View {
                     cancelPendingAnchorReport()
                     cancelJumpToBottom()
                     cancelJumpToPrompt()
+                    cancelCoalescedFollow()
                     scrollBookkeeping.lastReportedAnchor = nil
                     scrollBookkeeping.scrollHandledFocusTarget = nil
                     scrollBookkeeping.pendingInitialAnchorReport = false
+                    scrollBookkeeping.lastScrollGeometry = nil
+                    scrollBookkeeping.isRecoveringOvershoot = false
                     if scrollBookkeeping.hoverGate.reset() {
                         syncDisplayedHover()
                     }
@@ -709,6 +728,7 @@ struct AgentConversationList: View {
                 cancelPendingAnchorReport()
                 cancelJumpToBottom()
                 cancelJumpToPrompt()
+                cancelCoalescedFollow()
             }
             .onPreferenceChange(NavigableItemFramesKey.self) { frames in
                 scrollBookkeeping.navigableItemFrames = frames
@@ -752,7 +772,18 @@ struct AgentConversationList: View {
                 }
             }
             .onScrollPhaseChange { _, newPhase in
-                scrollBookkeeping.isUserScrolling = newPhase == .tracking || newPhase == .interacting || newPhase == .decelerating
+                let userScrolling = newPhase == .tracking || newPhase == .interacting || newPhase == .decelerating
+                scrollBookkeeping.isUserScrolling = userScrolling
+                if userScrolling {
+                    cancelCoalescedFollow()
+                } else if shouldAutoScroll,
+                          !scrollBookkeeping.jumpingToPrompt,
+                          let lastGeometry = scrollBookkeeping.lastScrollGeometry,
+                          TranscriptFollow.isBottomOvershoot(lastGeometry, isRubberBanding: false) {
+                    reportOvershootIncidentIfNeeded(lastGeometry)
+                    cancelCoalescedFollow()
+                    scrollToBottom(proxy: proxy)
+                }
             }
             .onScrollGeometryChange(for: TranscriptScrollGeometry.self) { geometry in
                 TranscriptScrollGeometry(
@@ -765,6 +796,7 @@ struct AgentConversationList: View {
                 scrollBookkeeping.transcriptViewportHeight = new.visibleHeight
                 scrollBookkeeping.scrollOffsetY = new.offsetY
                 scrollBookkeeping.scrollContentHeight = new.contentHeight
+                scrollBookkeeping.lastScrollGeometry = new
                 let overflowing = new.contentHeight > new.visibleHeight + Spacing.xl
                 if overflowing != isTranscriptOverflowing {
                     isTranscriptOverflowing = overflowing
@@ -773,12 +805,20 @@ struct AgentConversationList: View {
                 if pastSticky != hasScrolledPastStickyThreshold {
                     hasScrolledPastStickyThreshold = pastSticky
                 }
+                let overshot = !scrollBookkeeping.jumpingToPrompt
+                    && TranscriptFollow.isBottomOvershoot(new, isRubberBanding: scrollBookkeeping.isUserScrolling)
+                if overshot {
+                    reportOvershootIncidentIfNeeded(new)
+                } else if !TranscriptFollow.isBottomOvershoot(new, isRubberBanding: false) {
+                    scrollBookkeeping.isRecoveringOvershoot = false
+                }
                 let decision = TranscriptFollow.decide(
                     following: shouldAutoScroll,
                     turnActive: state.hasActiveTurn,
                     jumpingToBottom: scrollBookkeeping.jumpingToBottom,
                     allowUpwardHold: scrollBookkeeping.isUserScrolling,
                     holdingForNavigation: scrollBookkeeping.jumpingToPrompt,
+                    isRubberBanding: scrollBookkeeping.isUserScrolling,
                     from: old,
                     to: new
                 )
@@ -799,14 +839,15 @@ struct AgentConversationList: View {
                 case .following(let catchUp):
                     setScrolledUp(false)
                     if catchUp {
-                        if scrollBookkeeping.jumpingToBottom {
-                            scrollToBottom(proxy: proxy, lastSegmentID: segmentation.segments.last?.id)
-                        } else {
-                            scrollToBottom()
-                        }
+                        cancelCoalescedFollow()
+                        scrollToBottom(
+                            proxy: proxy,
+                            lastSegmentID: scrollBookkeeping.jumpingToBottom ? segmentation.segments.last?.id : nil
+                        )
                     }
                 case .holding:
                     cancelJumpToBottom()
+                    cancelCoalescedFollow()
                     let wasScrolledUp = userHasScrolledUp
                     setScrolledUp(true)
                     if wasScrolledUp {
@@ -823,11 +864,14 @@ struct AgentConversationList: View {
                 transcriptRevision: state.transcriptRevision,
                 messageCount: state.messages.count
             )) { old, new in
-                // Follow once per transcript revision: new rows always follow, and in-place streaming growth follows during an active turn without starting overlapping AppKit animated scrolls.
-                guard shouldAutoScroll else { return }
+                // Coalesce revision-driven follow scrolls until after SwiftUI finishes measuring updated rows so LazyVStack estimates cannot overshoot past the bottom.
+                guard shouldAutoScroll, !scrollBookkeeping.jumpingToPrompt, !scrollBookkeeping.isUserScrolling else { return }
                 let rowAdded = new.messageCount != old.messageCount
                 if rowAdded || state.hasActiveTurn || followStreamingRevisions {
-                    scrollToBottom()
+                    scheduleCoalescedScrollToBottom(
+                        proxy: proxy,
+                        lastSegmentID: rowAdded ? segmentation.segments.last?.id : nil
+                    )
                 }
             }
 
@@ -2129,6 +2173,7 @@ struct AgentConversationList: View {
         guard scrolledUp != userHasScrolledUp else { return }
         userHasScrolledUp = scrolledUp
         if scrolledUp {
+            cancelCoalescedFollow()
             sendAction?(.chatScrolledAwayFromBottom)
             if scrollBookkeeping.navigableItemFrames.isEmpty {
                 scrollBookkeeping.pendingInitialAnchorReport = true
@@ -2265,10 +2310,52 @@ struct AgentConversationList: View {
         scrollBookkeeping.jumpingToPrompt = false
     }
 
+    private func cancelCoalescedFollow() {
+        scrollBookkeeping.pendingFollowTask?.cancel()
+        scrollBookkeeping.pendingFollowTask = nil
+        scrollBookkeeping.pendingFollowLastSegmentID = nil
+    }
+
+    private func scheduleCoalescedScrollToBottom(
+        proxy: ScrollViewProxy,
+        lastSegmentID: AgentTranscriptSegment.ID?
+    ) {
+        if let lastSegmentID {
+            scrollBookkeeping.pendingFollowLastSegmentID = lastSegmentID
+        }
+        guard scrollBookkeeping.pendingFollowTask == nil else { return }
+        let capturedEpoch = state.transcriptEpoch
+        let bookkeeping = scrollBookkeeping
+        bookkeeping.pendingFollowTask = Task { @MainActor in
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            let targetSegmentID = bookkeeping.pendingFollowLastSegmentID
+            bookkeeping.pendingFollowTask = nil
+            bookkeeping.pendingFollowLastSegmentID = nil
+            guard shouldAutoScroll,
+                  state.transcriptEpoch == capturedEpoch,
+                  !bookkeeping.jumpingToPrompt,
+                  !bookkeeping.isUserScrolling
+            else { return }
+            scrollToBottom(proxy: proxy, lastSegmentID: targetSegmentID)
+        }
+    }
+
+    private func reportOvershootIncidentIfNeeded(_ geometry: TranscriptScrollGeometry) {
+        guard !scrollBookkeeping.isRecoveringOvershoot else { return }
+        scrollBookkeeping.isRecoveringOvershoot = true
+        PortLogger.report(
+            .warning,
+            "Agent chat transcript overshot bottom (offsetY=\(Int(geometry.offsetY)), visible=\(Int(geometry.visibleHeight)), content=\(Int(geometry.contentHeight)), rows=\(geometry.rowCount)); snapping back",
+            to: agentChatLog
+        )
+    }
+
     /// Marks Jump to prompt as deliberate navigation and holds reading position while the animated scroll crosses bottom slack.
     private func startJumpToPrompt() {
         cancelJumpToBottom()
         cancelJumpToPrompt()
+        cancelCoalescedFollow()
         scrollBookkeeping.jumpingToPrompt = true
         let bookkeeping = scrollBookkeeping
         bookkeeping.promptJumpSettleTask = Task { @MainActor in
@@ -2284,6 +2371,7 @@ struct AgentConversationList: View {
     private func jumpToBottom(proxy: ScrollViewProxy, lastSegmentID: AgentTranscriptSegment.ID?) {
         cancelJumpToPrompt()
         cancelJumpToBottom()
+        cancelCoalescedFollow()
         scrollBookkeeping.jumpingToBottom = true
         let bookkeeping = scrollBookkeeping
         bookkeeping.jumpSettleTask = Task { @MainActor in
@@ -2296,15 +2384,19 @@ struct AgentConversationList: View {
         scrollToBottom(proxy: proxy, lastSegmentID: lastSegmentID)
     }
 
-    /// Snaps to the bottom edge without starting an AppKit `NSClipView` animation, preventing overlapping scroll animations during streaming, tool bursts, and lazy-stack jumps.
+    /// Snaps to the bottom sentinel without starting an AppKit `NSClipView` animation, preventing overlapping scroll animations and LazyVStack height-estimate overshoot during streaming, tool bursts, and lazy-stack jumps.
     private func scrollToBottom(
-        proxy: ScrollViewProxy? = nil,
+        proxy: ScrollViewProxy,
         lastSegmentID: AgentTranscriptSegment.ID? = nil
     ) {
-        if let proxy, let lastSegmentID {
-            proxy.scrollTo(lastSegmentID, anchor: .bottom)
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            if let lastSegmentID {
+                proxy.scrollTo(lastSegmentID, anchor: .bottom)
+            }
+            proxy.scrollTo(Self.bottomSentinelID, anchor: .bottom)
         }
-        position.scrollTo(edge: .bottom)
     }
 }
 
