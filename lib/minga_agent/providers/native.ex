@@ -95,7 +95,6 @@ defmodule MingaAgent.Providers.Native do
   alias MingaAgent.Tool.Registry, as: ToolRegistry
   alias MingaAgent.Tool.Spec, as: ToolSpec
   alias MingaAgent.Tools
-  alias MingaAgent.Tools.MingaHelp
   alias MingaAgent.Tools.ProcessBackend.System, as: SystemProcessBackend
   alias MingaAgent.Tools.SandboxBackend.Resolver, as: SandboxResolver
   alias MingaAgent.Tools.SandboxPolicy
@@ -3463,15 +3462,7 @@ defmodule MingaAgent.Providers.Native do
 
   @spec global_mode_requires_approval?(map(), loop_ctx(), approval_mode()) :: boolean()
   defp global_mode_requires_approval?(_tool_call, _lctx, :none), do: false
-
-  defp global_mode_requires_approval?(tool_call, lctx, :ask_all) do
-    not (canonical_help_spec?(tool_call.name, lctx) and
-           not Tools.destructive?(
-             tool_call.name,
-             tool_call.arguments || %{},
-             lctx.config.destructive_tools
-           ))
-  end
+  defp global_mode_requires_approval?(_tool_call, _lctx, :ask_all), do: true
 
   defp global_mode_requires_approval?(tool_call, lctx, :ask) do
     registered_tool_approval(tool_call.name, lctx) == :ask or
@@ -3480,14 +3471,6 @@ defmodule MingaAgent.Providers.Native do
         tool_call.arguments || %{},
         lctx.config.destructive_tools
       )
-  end
-
-  @spec canonical_help_spec?(String.t(), loop_ctx()) :: boolean()
-  defp canonical_help_spec?(tool_name, lctx) do
-    case resolve_tool_spec(tool_name, lctx) do
-      {:ok, %ToolSpec{} = spec} -> MingaHelp.canonical_read_only?(spec)
-      :error -> false
-    end
   end
 
   @spec registered_tool_approval(String.t(), loop_ctx()) :: ToolSpec.approval_level() | nil
