@@ -855,6 +855,41 @@ extension PreviewRegistry {
         return productionAgentChatView(state: state, width: width, height: 600, themeSlots: themeSlots)
     }
 
+    static func agentChatFolderLongPathPopoverPreview(
+        themeSlots: [(UInt8, UInt8, UInt8, UInt8)],
+        narrow: Bool = false
+    ) -> some View {
+        let state = AgentChatState()
+        state.update(
+            visible: true,
+            status: .idle,
+            model: "anthropic:claude-sonnet-4",
+            thinkingLevel: "medium",
+            prompt: "Keep working on the working-folder popover layout",
+            promptLineCount: 1,
+            promptCursorLine: 0,
+            promptCursorCol: 50,
+            promptMode: .insert,
+            promptVisibleRows: 1,
+            promptCompletion: nil
+        )
+        state.setModelPill("Sonnet 4 · Medium")
+        state.setWorkingFolder(AgentWorkingFolder(
+            kind: .project,
+            label: "Project · fix-6688-skill-completion",
+            path: "/Users/jsmestad/code/self/minga-worktrees/fix-6688-skill-completion",
+            detail: "",
+            canMove: true
+        ))
+        state.seed(messages: [
+            .user(id: 1, text: "Check the working-folder popover on a long worktree path."),
+            .assistant(id: 2, text: "The folder name sits in the heading, the full path wraps inside a bounded width, and Move chat to project stays reachable."),
+        ])
+        let width: CGFloat = narrow ? 320 : 760
+        return productionAgentChatView(state: state, width: width, height: 600, themeSlots: themeSlots)
+            .environment(\.storyboardWorkingFolderPopoverOpen, true)
+    }
+
     static func agentChatSendErrorRecoveryPreview(
         themeSlots: [(UInt8, UInt8, UInt8, UInt8)],
         pending: Bool = false

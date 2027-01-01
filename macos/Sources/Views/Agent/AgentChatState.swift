@@ -278,6 +278,24 @@ nonisolated public struct AgentWorkingFolder: Equatable, Sendable {
         return suffix.isEmpty ? nil : suffix
     }
 
+    /// Primary heading shown inside the working-folder popover: the folder name when available, falling back to the badge label or kind prefix for Scratch and unavailable states.
+    public var popoverHeading: String {
+        if let nameSuffix, !nameSuffix.isEmpty {
+            return nameSuffix
+        }
+        if !label.isEmpty {
+            return label
+        }
+        return kindPrefix
+    }
+
+    /// Technical kind tag shown beside the popover heading when the heading already displays the folder name.
+    public var popoverKindTag: String? {
+        guard kind == .project || kind == .folder else { return nil }
+        guard let nameSuffix, !nameSuffix.isEmpty else { return nil }
+        return kindPrefix
+    }
+
     /// Remote host and status text when attached to a headless server, e.g. `"devbox"` or `"devbox (reconnecting)"`.
     public var remoteSummary: String? {
         guard isRemote else { return nil }

@@ -8,11 +8,13 @@ public struct AgentChatControls: View {
         case executeCommand(name: String)
     }
 
-    public init(state: AgentChatState, sendAction: ViewActionHandler<Action>?) {
+    public init(state: AgentChatState, maxPopoverWidth: CGFloat? = nil, sendAction: ViewActionHandler<Action>?) {
         self.state = state
+        self.maxPopoverWidth = maxPopoverWidth
         self.sendAction = sendAction
     }
     public let state: AgentChatState
+    public let maxPopoverWidth: CGFloat?
     public let sendAction: ViewActionHandler<Action>?
     @Environment(\.themeColors) private var theme
     @Environment(\.motionPaused) private var motionPaused
@@ -30,6 +32,7 @@ public struct AgentChatControls: View {
                 AgentWorkingFolderBadge(
                     state: state,
                     folder: folder,
+                    maxPopoverWidth: maxPopoverWidth,
                     onMoveToProject: sendAction.map { send in
                         { send(.executeCommand(name: "agent_move_to_project")) }
                     },
@@ -282,15 +285,28 @@ private struct AgentHeaderControlPointingHandModifier: ViewModifier {
     }
 }
 
+private struct StoryboardWorkingFolderPopoverOpenKey: EnvironmentKey {
+    static let defaultValue: Bool = false
+}
+
+extension EnvironmentValues {
+    package var storyboardWorkingFolderPopoverOpen: Bool {
+        get { self[StoryboardWorkingFolderPopoverOpenKey.self] }
+        set { self[StoryboardWorkingFolderPopoverOpenKey.self] = newValue }
+    }
+}
+
 /// Persistent working-folder and remote-host badge, shared by the active composer and disconnected chats where the prompt is hidden.
 public struct AgentWorkingFolderBadge: View {
     public let state: AgentChatState
     public let folder: AgentWorkingFolder
+    public let maxPopoverWidth: CGFloat?
     public let onMoveToProject: (() -> Void)?
     public var onOpenPopover: (() -> Void)?
 
     @Environment(\.themeColors) private var theme
     @Environment(\.editorFocusPolicy) private var editorFocusPolicy
+    @Environment(\.storyboardWorkingFolderPopoverOpen) private var storyboardPopoverOpen
     @State private var isFolderHovered: Bool = false
     @State private var isFolderFocused: Bool = false
     @State private var showFolderPopover: Bool = false
@@ -298,13 +314,22 @@ public struct AgentWorkingFolderBadge: View {
     public init(
         state: AgentChatState,
         folder: AgentWorkingFolder,
+        maxPopoverWidth: CGFloat? = nil,
         onMoveToProject: (() -> Void)?,
         onOpenPopover: (() -> Void)? = nil
     ) {
         self.state = state
         self.folder = folder
+        self.maxPopoverWidth = maxPopoverWidth
         self.onMoveToProject = onMoveToProject
         self.onOpenPopover = onOpenPopover
+    }
+
+    private var resolvedPopoverMaxWidth: CGFloat {
+        guard let maxPopoverWidth, maxPopoverWidth > 0 else {
+            return ConversationMetrics.workingFolderPopoverWidth
+        }
+        return min(ConversationMetrics.workingFolderPopoverWidth, maxPopoverWidth)
     }
 
     public var body: some View {
@@ -402,12 +427,25 @@ public struct AgentWorkingFolderBadge: View {
         .onChange(of: state.workingFolder) { _, next in
             if next == nil { showFolderPopover = false }
         }
-        .popover(isPresented: $showFolderPopover, arrowEdge: .top) {
-            AgentWorkingFolderPopover(folder: folder) {
-                showFolderPopover = false
-                onMoveToProject?()
+        .onAppear {
+            if storyboardPopoverOpen {
+                showFolderPopover = true
             }
+        }
+        .onChange(of: storyboardPopoverOpen) { _, open in
+            if open { showFolderPopover = true }
+        }
+        .popover(isPresented: $showFolderPopover, arrowEdge: .top) {
+            AgentWorkingFolderPopover(
+                folder: folder,
+                maxWidth: resolvedPopoverMaxWidth,
+                onMoveToProject: {
+                    showFolderPopover = false
+                    onMoveToProject?()
+                }
+            )
             .environment(\.themeColors, theme)
+            .presentationBackground(theme.popupBg)
             .onExitCommand {
                 showFolderPopover = false
             }
@@ -545,78 +583,287 @@ struct AgentModelHoverCard: View {
     }
 }
 
-/// Popover showing the chat's full confirmed working folder path, Scratch isolation explanation, remote status, and Move chat to project action.
+/// Popover showing the chat's folder name as heading, secondary selectable and copyable path in a compact bounded width, Scratch isolation explanation, remote status, and Move chat to project action.
 struct AgentWorkingFolderPopover: View {
     let folder: AgentWorkingFolder
+    let maxWidth: CGFloat
+    let onCopyPath: ((String) -> Void)?
     let onMoveToProject: () -> Void
+
     @Environment(\.themeColors) private var theme
+    @Environment(\.motionPaused) private var motionPaused
+    @State private var copiedPath: Bool = false
+    @State private var copiedResetTask: Task<Void, Never>?
+    @State private var isCopyHovered: Bool = false
+    @State private var isMoveHovered: Bool = false
+
+    init(
+        folder: AgentWorkingFolder,
+        maxWidth: CGFloat = ConversationMetrics.workingFolderPopoverWidth,
+        onCopyPath: ((String) -> Void)? = nil,
+        onMoveToProject: @escaping () -> Void
+    ) {
+        self.folder = folder
+        self.maxWidth = maxWidth
+        self.onCopyPath = onCopyPath
+        self.onMoveToProject = onMoveToProject
+    }
+
+    private var boundedWidth: CGFloat {
+        min(ConversationMetrics.workingFolderPopoverWidth, max(Spacing.pixel, maxWidth))
+    }
+
+    private var boundedMinWidth: CGFloat {
+        min(ConversationMetrics.workingFolderPopoverMinWidth, boundedWidth)
+    }
+
+    private var isRemoteAlert: Bool {
+        folder.isRemote && folder.remoteStatus != .connected
+    }
+
+    private var iconName: String {
+        switch (folder.isRemote, folder.kind) {
+        case (true, _): "server.rack"
+        case (false, .scratch): "doc"
+        case (false, .project), (false, .folder): "folder"
+        case (false, .unavailable): "exclamationmark.triangle"
+        }
+    }
+
+    private var accentTint: Color {
+        switch (isRemoteAlert, folder.kind) {
+        case (true, _):
+            folder.remoteStatus == .ended ? theme.roleColor(.textMuted) : theme.roleColor(.warning)
+        case (false, .scratch):
+            theme.roleColor(.textMuted)
+        case (false, .project), (false, .folder):
+            theme.roleColor(.focus)
+        case (false, .unavailable):
+            theme.roleColor(.warning)
+        }
+    }
+
+    private var hasBodyContent: Bool {
+        !folder.path.isEmpty || !folder.detail.isEmpty
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.md) {
-            VStack(alignment: .leading, spacing: Spacing.xs) {
-                Text(folder.label.isEmpty ? folder.kindPrefix : folder.label)
-                    .font(Typography.font(.emphasis, weight: .semibold))
-                    .foregroundStyle(theme.popupFg)
-                    .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 0) {
+            headerSection
 
-                if let remoteSummary = folder.remoteSummary {
-                    let disconnected = folder.remoteStatus != .connected
-                    Text("Remote · \(remoteSummary)")
-                        .font(Typography.font(.small, weight: .medium))
-                        .foregroundStyle(disconnected ? theme.roleColor(.warning) : theme.popupMutedFg)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+            if hasBodyContent {
+                Rectangle()
+                    .fill(theme.popupBorder.opacity(HomeMetrics.dialogHeaderDividerOpacity))
+                    .frame(height: Spacing.pixel)
 
-                if !folder.path.isEmpty {
-                    Text(folder.path)
-                        .font(Typography.font(.small, design: .monospaced))
-                        .foregroundStyle(theme.popupMutedFg)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                if !folder.detail.isEmpty {
-                    Text(folder.detail)
-                        .font(Typography.font(.small))
-                        .foregroundStyle(theme.popupMutedFg)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                bodySection
             }
 
             if folder.canMove {
                 Rectangle()
-                    .fill(theme.popupBorder.opacity(0.45))
+                    .fill(theme.popupBorder.opacity(HomeMetrics.dialogFooterDividerOpacity))
                     .frame(height: Spacing.pixel)
 
-                Button(action: onMoveToProject) {
-                    HStack(spacing: Spacing.sm) {
-                        Image(systemName: "folder.badge.plus")
-                            .font(Typography.font(.body))
-                        Text("Move chat to project…")
-                            .font(Typography.font(.body, weight: .medium))
-                        Spacer(minLength: Spacing.md)
-                        Text("SPC m p")
-                            .font(Typography.font(.small, weight: .medium, design: .monospaced))
-                            .foregroundStyle(theme.popupMutedFg)
-                    }
-                    .foregroundStyle(theme.popupFg)
-                    .padding(.horizontal, Spacing.sm)
-                    .padding(.vertical, Spacing.xs)
-                    .contentShape(RoundedRectangle(cornerRadius: Radius.sm))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Move chat to project")
-                .accessibilityHint("Moves this chat into a new or existing project (SPC m p)")
+                footerSection
             }
         }
-        .padding(Spacing.lg)
-        .frame(minWidth: ConversationMetrics.hoverCardWidth, alignment: .leading)
+        .frame(minWidth: boundedMinWidth, idealWidth: boundedWidth, maxWidth: boundedWidth, alignment: .leading)
         .background(theme.popupBg)
         .clipShape(RoundedRectangle(cornerRadius: ConversationMetrics.cardRadius))
         .overlay(
             RoundedRectangle(cornerRadius: ConversationMetrics.cardRadius)
                 .strokeBorder(theme.popupBorder, lineWidth: Spacing.pixel)
         )
+        .onDisappear {
+            copiedResetTask?.cancel()
+            copiedResetTask = nil
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(folder.popoverHeading)
+    }
+
+    private var headerSection: some View {
+        VStack(alignment: .leading, spacing: Spacing.xs) {
+            HStack(alignment: .center, spacing: Spacing.sm) {
+                Image(systemName: iconName)
+                    .font(Typography.font(.body, weight: .medium))
+                    .foregroundStyle(accentTint)
+                    .accessibilityHidden(true)
+
+                Text(folder.popoverHeading)
+                    .font(Typography.font(.title, weight: .semibold))
+                    .foregroundStyle(theme.popupFg)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Spacer(minLength: Spacing.xs)
+
+                if let kindTag = folder.popoverKindTag {
+                    Text(kindTag)
+                        .font(Typography.font(.caption, weight: .semibold))
+                        .foregroundStyle(accentTint)
+                        .padding(.horizontal, Spacing.sm)
+                        .padding(.vertical, Spacing.hairline)
+                        .background(
+                            accentTint.opacity(HomeMetrics.badgeFillOpacity),
+                            in: RoundedRectangle(cornerRadius: Radius.sm)
+                        )
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+            }
+
+            if let remoteSummary = folder.remoteSummary {
+                let disconnected = folder.remoteStatus != .connected
+                let statusTint: Color = if disconnected {
+                    folder.remoteStatus == .ended ? theme.popupMutedFg : theme.roleColor(.warning)
+                } else {
+                    theme.roleColor(.done)
+                }
+
+                HStack(spacing: Spacing.xs) {
+                    Circle()
+                        .fill(statusTint)
+                        .frame(width: HomeMetrics.statusDotSize, height: HomeMetrics.statusDotSize)
+                        .accessibilityHidden(true)
+                    Text("Remote · \(remoteSummary)")
+                        .font(Typography.font(.small, weight: .medium))
+                        .foregroundStyle(disconnected && folder.remoteStatus != .ended ? theme.roleColor(.warning) : theme.popupMutedFg)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .padding(Spacing.lg)
+    }
+
+    private var bodySection: some View {
+        VStack(alignment: .leading, spacing: Spacing.md) {
+            if !folder.path.isEmpty {
+                VStack(alignment: .leading, spacing: Spacing.xs) {
+                    HStack(spacing: Spacing.sm) {
+                        Text("Path")
+                            .font(Typography.font(.caption, weight: .semibold))
+                            .foregroundStyle(theme.popupMutedFg)
+                        Spacer(minLength: 0)
+                        Button {
+                            copyPath(folder.path)
+                        } label: {
+                            HStack(spacing: Spacing.xs) {
+                                Image(systemName: copiedPath ? "checkmark" : "doc.on.doc")
+                                    .font(Typography.font(.caption, weight: .semibold))
+                                    .accessibilityHidden(true)
+                                Text(copiedPath ? "Copied" : "Copy")
+                                    .font(Typography.font(.small, weight: .medium))
+                            }
+                            .foregroundStyle(copiedPath ? theme.roleColor(.done) : theme.popupFg)
+                            .padding(.horizontal, Spacing.sm)
+                            .frame(height: ConversationMetrics.composerControlHeight)
+                            .background(
+                                theme.roleColor(.surface).opacity(isCopyHovered || copiedPath ? 1 : 0.75),
+                                in: RoundedRectangle(cornerRadius: Radius.md)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: Radius.md).strokeBorder(
+                                    copiedPath
+                                        ? theme.roleColor(.done).opacity(HomeMetrics.attentionRowBorderOpacity)
+                                        : theme.popupBorder.opacity(isCopyHovered ? HomeMetrics.borderOpacity : HomeMetrics.subtleBorderOpacity),
+                                    lineWidth: Spacing.pixel
+                                )
+                            )
+                            .contentShape(RoundedRectangle(cornerRadius: Radius.md))
+                        }
+                        .buttonStyle(.plain)
+                        .onHover { isCopyHovered = $0 }
+                        .modifier(AgentHeaderControlPointingHandModifier(isEnabled: true))
+                        .help("Copy working folder path")
+                        .accessibilityLabel(copiedPath ? "Copied path" : "Copy path")
+                        .accessibilityValue(folder.path)
+                    }
+
+                    Text(folder.path)
+                        .font(Typography.font(.small, design: .monospaced))
+                        .foregroundStyle(theme.popupSecondaryFg)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityLabel("Working folder path")
+                        .accessibilityValue(folder.path)
+                }
+                .padding(Spacing.md)
+                .background(
+                    theme.roleColor(.surfaceBar),
+                    in: RoundedRectangle(cornerRadius: Radius.md)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: Radius.md)
+                        .strokeBorder(theme.popupBorder.opacity(HomeMetrics.subtleBorderOpacity), lineWidth: Spacing.pixel)
+                )
+            }
+
+            if !folder.detail.isEmpty {
+                Text(folder.detail)
+                    .font(Typography.font(.small))
+                    .foregroundStyle(theme.popupMutedFg)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(Spacing.lg)
+    }
+
+    private var footerSection: some View {
+        HStack(spacing: 0) {
+            Button(action: onMoveToProject) {
+                HStack(spacing: Spacing.sm) {
+                    Image(systemName: "folder.badge.plus")
+                        .font(Typography.font(.body))
+                        .foregroundStyle(theme.popupMutedFg)
+                        .accessibilityHidden(true)
+                    Text("Move chat to project…")
+                        .font(Typography.font(.body, weight: .medium))
+                        .foregroundStyle(theme.popupFg)
+                    Spacer(minLength: Spacing.md)
+                    Text("SPC m p")
+                        .font(Typography.monospacedSmall)
+                        .foregroundStyle(theme.popupMutedFg)
+                }
+                .padding(.horizontal, Spacing.sm)
+                .frame(minHeight: EmptyStateMetrics.actionPitch)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    theme.agentTextFg.opacity(isMoveHovered ? HomeMetrics.washOpacity : 0),
+                    in: RoundedRectangle(cornerRadius: Radius.md)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: Radius.md))
+            }
+            .buttonStyle(.plain)
+            .onHover { isMoveHovered = $0 }
+            .modifier(AgentHeaderControlPointingHandModifier(isEnabled: true))
+            .help("Move chat to project (SPC m p)")
+            .accessibilityLabel("Move chat to project")
+            .accessibilityHint("Moves this chat into a new or existing project (SPC m p)")
+        }
+        .padding(.horizontal, Spacing.md)
+        .padding(.vertical, Spacing.sm)
+        .background(theme.roleColor(.surfaceBar))
+    }
+
+    private func copyPath(_ path: String) {
+        if let onCopyPath {
+            onCopyPath(path)
+        } else {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(path, forType: .string)
+        }
+        copiedResetTask?.cancel()
+        copiedPath = true
+        if !motionPaused {
+            copiedResetTask = Task { @MainActor in
+                try? await Task.sleep(for: ConversationMetrics.copiedPathHoldDuration)
+                guard !Task.isCancelled else { return }
+                copiedPath = false
+            }
+        }
     }
 }
 

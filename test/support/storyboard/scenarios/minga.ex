@@ -2038,6 +2038,8 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
               )
             ]
       ),
+      Entry.frontend("minga.conversation.working_folder", "minga.conversation"),
+      Entry.frontend("minga.conversation.working_folder.narrow", "minga.subagent.peek"),
       Entry.built("minga.conversation.stopped",
         start: [conversation: turn_scene(:stopped)],
         reach: "esc",

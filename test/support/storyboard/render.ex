@@ -117,6 +117,7 @@ defmodule Minga.Test.Storyboard.Render do
   def desktop_only?(id) when is_binary(id),
     do:
       String.starts_with?(id, "start.onboarding.") or
+        String.starts_with?(id, "minga.conversation.working_folder") or
         id in ["settings.extension_sidebar", "settings.extension_sidebar.reordered"]
 
   @doc "The supported desktop frontends for `id`: `:macos`, plus `:gtk4` when `id` is platform-dependent."
@@ -283,6 +284,20 @@ defmodule Minga.Test.Storyboard.Render do
   It is unique per capture name, frontend and size, so concurrent captures never share it; the themes of one size run one after another.
   """
   @spec project_root(String.t(), target()) :: Path.t()
+  def project_root(name, target)
+      when name in [
+             "minga.conversation.working_folder",
+             "minga.conversation.working_folder.narrow"
+           ] do
+    Path.join([
+      "/tmp/minga-storyboard",
+      "#{target.frontend}-#{target.size}",
+      name,
+      "minga-worktrees",
+      "fix-6688-skill-completion"
+    ])
+  end
+
   def project_root(name, target),
     do: Path.join(["/tmp/minga-storyboard", "#{target.frontend}-#{target.size}", name])
 

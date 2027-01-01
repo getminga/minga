@@ -61,7 +61,13 @@ public struct AgentPromptView: View {
     public let maximumHeight: CGFloat
     @Environment(\.agentPromptSurface) private var surface
     @State private var measuredHeight: CGFloat = 0
+    @State private var capsuleWidth: CGFloat = 0
     @State private var isAttachmentsHovered: Bool = false
+
+    private var maxPopoverWidth: CGFloat? {
+        guard capsuleWidth > 0 else { return nil }
+        return max(Spacing.panel, capsuleWidth - Spacing.lg)
+    }
 
     private var textHeight: CGFloat {
         guard state.promptRowPitch > 0 else { return ConversationMetrics.composerFallbackRowHeight }
@@ -191,7 +197,7 @@ public struct AgentPromptView: View {
             // attachments, model selector, and overflow on the left, send and stop buttons on the right.
             HStack(spacing: Spacing.sm) {
                 attachmentsButton
-                AgentChatControls(state: state, sendAction: sendAction.map { send in
+                AgentChatControls(state: state, maxPopoverWidth: maxPopoverWidth, sendAction: sendAction.map { send in
                     { (action: AgentChatControls.Action) in
                         switch action {
                         case .executeCommand(let name): send(.executeCommand(name))
@@ -238,6 +244,7 @@ public struct AgentPromptView: View {
             RoundedRectangle(cornerRadius: ConversationMetrics.composerRadius)
                 .strokeBorder(capsuleBorderColor, lineWidth: 1)
         )
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { capsuleWidth = $0 }
         .background { Color.clear.anatomyPart("conversation.capsule").accessibilityHidden(true).allowsHitTesting(false) }
     }
 }

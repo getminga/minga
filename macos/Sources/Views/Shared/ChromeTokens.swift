@@ -147,6 +147,12 @@ public enum ConversationMetrics {
     public static let hoverLabelWidth: CGFloat = 70
     /// 340pt: ideal width of the model hover card.
     public static let hoverCardWidth: CGFloat = 340
+    /// 320pt: default bounded width of the working-folder popover so long paths wrap instead of stretching offscreen.
+    public static let workingFolderPopoverWidth: CGFloat = 320
+    /// 220pt: minimum width of the working-folder popover in narrow splits.
+    public static let workingFolderPopoverMinWidth: CGFloat = 220
+    /// 1500ms: duration to show `Copied` feedback after copying the working-folder path.
+    public static let copiedPathHoldDuration: Duration = .milliseconds(1500)
     /// 3pt: vertical padding inside model hover card rows.
     public static let hoverRowPaddingV: CGFloat = Spacing.xs - Spacing.pixel
     /// 380pt: ideal width of the composer Changes popover.
