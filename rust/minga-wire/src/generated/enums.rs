@@ -909,6 +909,7 @@ pub enum StructuredListPlacement {
     Drawer,
     Sidebar,
     Strip,
+    SidebarRight,
 }
 
 impl StructuredListPlacement {
@@ -918,6 +919,7 @@ impl StructuredListPlacement {
             0 => Some(StructuredListPlacement::Drawer),
             1 => Some(StructuredListPlacement::Sidebar),
             2 => Some(StructuredListPlacement::Strip),
+            3 => Some(StructuredListPlacement::SidebarRight),
             _ => None,
         }
     }
@@ -928,6 +930,7 @@ impl StructuredListPlacement {
             StructuredListPlacement::Drawer => 0,
             StructuredListPlacement::Sidebar => 1,
             StructuredListPlacement::Strip => 2,
+            StructuredListPlacement::SidebarRight => 3,
         }
     }
 }

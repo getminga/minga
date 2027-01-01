@@ -2000,6 +2000,13 @@ pub fn golden_gui_message_images(value: &GuiMessageImages) -> GoldenValue {
     ])
 }
 
+pub fn golden_gui_sidebar_layout_context(value: &GuiSidebarLayoutContext) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("WindowToken", GoldenValue::Int(value.window_token)),
+        ("LayoutEpoch", GoldenValue::Int(value.layout_epoch)),
+    ])
+}
+
 pub fn golden_gui_subagent_peek_details(value: &GuiSubagentPeekDetails) -> GoldenValue {
     GoldenValue::Map(vec![
         ("WindowID", GoldenValue::Int(u64::from(value.window_id))),
@@ -2191,6 +2198,7 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
         "GuiPickerQuery" => decode_gui_picker_query(&mut cursor).map(|v| golden_gui_picker_query(&v)),
         "GuiPopoverCardFields" => decode_gui_popover_card(&mut cursor).map(|v| golden_gui_popover_card(&v)),
         "GuiSearchStateFields" => decode_gui_search_state(&mut cursor).map(|v| golden_gui_search_state(&v)),
+        "GuiSidebarLayoutContextFields" => decode_gui_sidebar_layout_context(&mut cursor).map(|v| golden_gui_sidebar_layout_context(&v)),
         "GuiSplitSeparatorsFields" => decode_gui_split_separators_prefix(&mut cursor).map(|v| golden_gui_split_separators_prefix(&v)),
         "GuiStatusBarCursor" => decode_gui_status_bar_cursor(&mut cursor).map(|v| golden_gui_status_bar_cursor(&v)),
         "GuiStatusBarDiagnostics" => decode_gui_status_bar_diagnostics(&mut cursor).map(|v| golden_gui_status_bar_diagnostics(&v)),
@@ -3049,6 +3057,18 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
                 } else {
                     let mut again = Cursor::new(&out);
                     decode_gui_search_state(&mut again) == Ok(v) && again.is_at_end()
+                }
+            }
+            Err(_) => false,
+        }),
+        "GuiSidebarLayoutContextFields" => Some(match decode_gui_sidebar_layout_context(&mut Cursor::new(bytes)) {
+            Ok(v) => {
+                let mut out = Vec::new();
+                if encode_gui_sidebar_layout_context(&v, &mut out).is_err() {
+                    false
+                } else {
+                    let mut again = Cursor::new(&out);
+                    decode_gui_sidebar_layout_context(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,

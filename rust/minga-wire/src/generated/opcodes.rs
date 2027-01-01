@@ -5,7 +5,7 @@
 use crate::framing::Framing;
 
 /// The exact wire-contract version the frontend sends in `ready`. The BEAM admits only an exact match.
-pub const PROTOCOL_VERSION: u16 = 157;
+pub const PROTOCOL_VERSION: u16 = 158;
 
 /// `key_press`, frontend_to_beam.
 pub const KEY_PRESS: u8 = 0x01;
@@ -47,6 +47,8 @@ pub const TEXT_PRESENTATION_STATE: u8 = 0x1F;
 pub const HORIZONTAL_PAN: u8 = 0x12;
 /// `input_barrier`, frontend_to_beam.
 pub const INPUT_BARRIER: u8 = 0x5E;
+/// `sidebar_capacity`, frontend_to_beam.
+pub const SIDEBAR_CAPACITY: u8 = 0x5F;
 /// `log_message`, frontend_to_beam.
 pub const LOG_MESSAGE: u8 = 0x60;
 /// `terminal_report`, frontend_to_beam.
@@ -277,6 +279,8 @@ pub const GUI_INLINE_OBJECT_PREVIEW: u8 = 0xC2;
 pub const GUI_MESSAGE_IMAGES: u8 = 0xC3;
 /// `gui_subagent_peek_details`, beam_to_frontend.
 pub const GUI_SUBAGENT_PEEK_DETAILS: u8 = 0xC4;
+/// `gui_sidebar_layout_context`, beam_to_frontend.
+pub const GUI_SIDEBAR_LAYOUT_CONTEXT: u8 = 0xC5;
 
 /// The `toggle_panel` GUI action.
 pub const GUI_ACTION_TOGGLE_PANEL: u8 = 0x07;
@@ -442,7 +446,7 @@ pub const GUI_ACTION_ONBOARDING_AI_INPUT_FOCUS: u8 = 0xAE;
 pub const GUI_ACTION_DROP_IMAGE_DATA: u8 = 0xB1;
 
 /// Every `beam_to_frontend` opcode, in numeric order. `minga-wire` consumes each one: `Command` has a variant for every entry.
-pub const BEAM_TO_FRONTEND: [u8; 72] = [
+pub const BEAM_TO_FRONTEND: [u8; 73] = [
     BEGIN_FRAME,
     COMMIT_FRAME,
     RENDERER_SHUTDOWN,
@@ -515,6 +519,7 @@ pub const BEAM_TO_FRONTEND: [u8; 72] = [
     GUI_INLINE_OBJECT_PREVIEW,
     GUI_MESSAGE_IMAGES,
     GUI_SUBAGENT_PEEK_DETAILS,
+    GUI_SIDEBAR_LAYOUT_CONTEXT,
 ];
 
 /// The `beam_to_frontend` opcodes whose decoder is hand-written, in a module under `crate::hand`. The rest are decoded by generated code.
@@ -641,6 +646,7 @@ pub fn beam_to_frontend_name(opcode: u8) -> Option<&'static str> {
         GUI_INLINE_OBJECT_PREVIEW => Some("gui_inline_object_preview"),
         GUI_MESSAGE_IMAGES => Some("gui_message_images"),
         GUI_SUBAGENT_PEEK_DETAILS => Some("gui_subagent_peek_details"),
+        GUI_SIDEBAR_LAYOUT_CONTEXT => Some("gui_sidebar_layout_context"),
         _ => None,
     }
 }
@@ -720,6 +726,7 @@ pub fn framing_of(opcode: u8) -> Option<Framing> {
         GUI_INLINE_OBJECT_PREVIEW => Some(Framing::Len16),
         GUI_MESSAGE_IMAGES => Some(Framing::Len32),
         GUI_SUBAGENT_PEEK_DETAILS => Some(Framing::Len32),
+        GUI_SIDEBAR_LAYOUT_CONTEXT => Some(Framing::Len16),
         _ => None,
     }
 }

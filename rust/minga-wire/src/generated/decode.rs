@@ -8796,6 +8796,22 @@ pub fn decode_gui_message_images(cursor: &mut Cursor<'_>) -> Result<GuiMessageIm
     })
 }
 
+/// Decodes one `GuiSidebarLayoutContext`.
+pub fn decode_gui_sidebar_layout_context(cursor: &mut Cursor<'_>) -> Result<GuiSidebarLayoutContext, ErrorKind> {
+    let f_window_token = match cursor.read_u64() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_layout_epoch = match cursor.read_u64() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(GuiSidebarLayoutContext {
+        window_token: f_window_token,
+        layout_epoch: f_layout_epoch,
+    })
+}
+
 /// Decodes one `GuiSubagentPeekDetails`.
 pub fn decode_gui_subagent_peek_details(cursor: &mut Cursor<'_>) -> Result<GuiSubagentPeekDetails, ErrorKind> {
     let f_window_id = match cursor.read_u16() {

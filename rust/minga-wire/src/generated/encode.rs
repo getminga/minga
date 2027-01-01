@@ -5188,6 +5188,13 @@ pub fn encode_gui_message_images(value: &GuiMessageImages, out: &mut Vec<u8>) ->
     Ok(())
 }
 
+/// Encodes one `GuiSidebarLayoutContext`.
+pub fn encode_gui_sidebar_layout_context(value: &GuiSidebarLayoutContext, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    write_u64(out, value.window_token);
+    write_u64(out, value.layout_epoch);
+    Ok(())
+}
+
 /// Encodes one `GuiSubagentPeekDetails`.
 pub fn encode_gui_subagent_peek_details(value: &GuiSubagentPeekDetails, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     write_u16(out, value.window_id);

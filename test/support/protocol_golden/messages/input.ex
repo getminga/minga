@@ -35,6 +35,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Input do
       native_ipc(),
       editor_text_event(),
       text_presentation_state(),
+      sidebar_capacity(),
       scrolling(),
       input_barrier(),
       log_message(),
@@ -45,6 +46,22 @@ defmodule Minga.Test.ProtocolGolden.Messages.Input do
 
   defp fixture(message, case_name, body, beam),
     do: Messages.outbound(message, case_name, body, &Protocol.decode_event/1, {:ok, beam})
+
+  defp sidebar_capacity do
+    for {name, slots} <- [{"no_room", 0}, {"both_edges", 2}] do
+      fixture(
+        "sidebar_capacity",
+        name,
+        record(
+          window_token: u64(0x1_0000_0001),
+          layout_epoch: u64(3),
+          sample_seq: u64(7),
+          slots: u8(slots)
+        ),
+        {:sidebar_capacity, 0x1_0000_0001, 3, 7, slots}
+      )
+    end
+  end
 
   defp key_press do
     [

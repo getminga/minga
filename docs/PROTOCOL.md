@@ -134,6 +134,7 @@ The cell-paradigm render opcodes (`draw_text`, `set_cursor`, `clear`, and the re
 | `0x05` | capabilities_updated | 9 or 23 | Updated versioned capabilities after async detection |
 | `0x13` | frontend_foreground | 2 | Whether the frontend is in the foreground: terminal window focus, or the macOS app's active state |
 | `0x5E` | input_barrier | 5 | Ask for a frame that echoes this input correlation sequence once every earlier event is handled |
+| `0x5F` | sidebar_capacity | 26 | Measured sidebar fit before allocating either sidebar, for an exact committed shell layout context |
 | `0x62` | terminal_report | 4 + 3 per feature | The terminal frontend's snapshot of its host terminal's features |
 | `0x08` | request_keyframe | 9 | Ask the BEAM to start a fresh recovery generation (last_good_frame_seq + failed generation) |
 | `0x09` | scroll_batch | 41 | Pane-targeted vertical wheel or trackpad intent |
@@ -520,6 +521,12 @@ The frontend reports the exact composed boundary, including the exclusive row en
 ### `0x1F` text_presentation_state
 
 Fixed 12 bytes: `opcode:u8, window_id:u16, presentation_id:u64, state:u8`. State 1 activates the presentation used for subsequent text input; state 0 discards a presentation that the frontend can no longer use. These messages are durable and ordered with pointer input. They are distinct from `frame_applied`, which acknowledges semantic publication before native drawing completes. A client must retain a presentation while its committed candidate, native drawing attempts, or visible input model can still use it.
+
+### `0x5F` sidebar_capacity
+
+Version 158 reserves `opcode:u8, window_token:u64, layout_epoch:u64, sample_seq:u64, slots:u8`. Each token, epoch and sample sequence is nonzero. `slots` is the number of minimum-width sidebar columns that fit after protecting content and unrelated reservations, from 0 to 2. Zero is a real measurement; no report is not zero. The frontend measures before subtracting either sidebar, so the post-chrome `resize` grid never drives sidebar fit.
+
+A sample refers to the acknowledged `gui_sidebar_layout_context` (`0xC5`) on the active transport and follows that frame's `frame_applied`. Within that context, sample sequences increase at measurement, and a stale context or sequence cannot change fit. The reservation decodes the event but no production frontend sends it or Editor handler applies it until #6728.
 
 ### Frame recovery status (`0x08`, `0x0A`–`0x0C`)
 

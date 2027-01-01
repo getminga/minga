@@ -234,6 +234,7 @@ defmodule Minga.Protocol.Encode do
   def encode_structured_list_placement(:drawer), do: 0
   def encode_structured_list_placement(:sidebar), do: 1
   def encode_structured_list_placement(:strip), do: 2
+  def encode_structured_list_placement(:sidebar_right), do: 3
   def encode_structured_list_placement(_), do: 0
 
   @spec encode_structured_list_status(atom()) :: non_neg_integer()
@@ -3693,6 +3694,17 @@ defmodule Minga.Protocol.Encode do
     [
       (fn value -> validate_uint!(command, [:surface | path], value, 255); <<value::8>> end).(Map.fetch!(model, :surface)),
       (fn items -> count = Enum.count(items); validate_uint!(command, [:entries | path], count, 4294967295); [<<count::32>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_message_image_entry(value, command, [index | [:entries | path]]) end)] end).(Map.fetch!(model, :entries)),
+    ]
+  end
+
+  @spec encode_gui_sidebar_layout_context(map()) :: iodata()
+  def encode_gui_sidebar_layout_context(model), do: encode_gui_sidebar_layout_context(model, :gui_sidebar_layout_context, [])
+
+  @spec encode_gui_sidebar_layout_context(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_gui_sidebar_layout_context(model, command, path) do
+    [
+      (fn value -> validate_uint!(command, [:window_token | path], value, 18446744073709551615); <<value::64>> end).(Map.fetch!(model, :window_token)),
+      (fn value -> validate_uint!(command, [:layout_epoch | path], value, 18446744073709551615); <<value::64>> end).(Map.fetch!(model, :layout_epoch)),
     ]
   end
 

@@ -86,6 +86,11 @@ The BEAM-side encoder must use a documented length-prefixed envelope for all new
 | 0xC2 | gui_inline_object_preview | Opens (`object_id > 0`, with keyboard focus) or dismisses (`object_id == 0`) an inline object preview popover (`len16`, #5298, #5300; consumed by macOS and Linux GTK). |
 | 0xC3 | gui_message_images | Replaces inline image attachment spans and stored-copy availability for sent transcript messages (`surface = 0`) or queued messages (`surface = 1`) (`len32`, #5299, #5300; consumed by macOS and Linux GTK). Outbound `open_image` uses `surface_action_payload` (`0x8A`) on singleton `surface_id = 195`, `offer = 1`, `row_id = message_id`, `aux_id = surface`, `payload = sha256`. |
 | 0xC4 | gui_subagent_peek_details | Window- and token-matched subagent peek details carrying the child's assignment, effective model and thinking level with explicit source enums, and structured assignment-first `brief_blocks` including v150 GFM tables (`len32`, protocol version 155, #6521; consumed by macOS and Linux GTK). |
+| 0xC5 | gui_sidebar_layout_context | Committed shell identity for measuring sidebar fit before allocating either edge (`len16`, protocol version 158). |
+
+### 0xC5 — gui_sidebar_layout_context
+
+Inside a frame transaction, the BEAM can publish `window_token(u64) + layout_epoch(u64)`, both nonzero, independent of any sidebar instance. The token identifies a window incarnation on the active transport. The epoch identifies the acknowledged layout root, unrelated reservations and sizing contract. Sidebar visibility and ordinary frame churn do not change it. Both native clients use this context for [`sidebar_capacity`](PROTOCOL.md#0x5f-sidebar_capacity) observations. This is a wire reservation; production publication and observation start in #6728.
 
 ### 0xA3 — gui_extension_runtime
 
@@ -627,7 +632,7 @@ The envelope is `opcode(1) + payload_length(4, big-endian) + payload`, with fiel
 
 **Enums.**
 - `structured_list_surface`: `0` `diagnostics`, `1` `quickfix`, `2` `output`, `3` `install_output`, `4` `observatory`, `5` `edit_timeline`, `7` `extension_sidebar`, `8` `snapshot_drawer` (reserved in v142; `6` `git_status` remains retired).
-- `structured_list_placement`: `0` `drawer`, `1` `sidebar`, `2` `strip`.
+- `structured_list_placement`: `0` `drawer`, `1` `sidebar` (left), `2` `strip`, `3` `sidebar_right` (version 158, only for surface `7`). Placement does not participate in action identity. Neither client should infer it from an instance ID, offer, or focus. Production right placement starts in #6728.
 - `structured_list_status`: `0` `ready`, `1` `loading`, `2` `empty`, `3` `error`, `4` `waiting`, `5` `working`.
 - `structured_list_control_kind`: `0` `toolbar`, `1` `filter`, `2` `footer`, `3` `row_action`.
 - `structured_list_tone`: `0` `none`, `1` `accent`, `2` `error`, `3` `warning`, `4` `info`, `5` `hint`, `6` `success`, `7` `muted`.

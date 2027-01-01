@@ -155,6 +155,8 @@ pub enum Command {
     GuiMessageImages(messages::GuiMessageImages),
     /// `gui_subagent_peek_details` (0xC4).
     GuiSubagentPeekDetails(messages::GuiSubagentPeekDetails),
+    /// `gui_sidebar_layout_context` (0xC5).
+    GuiSidebarLayoutContext(messages::GuiSidebarLayoutContext),
 }
 
 impl Command {
@@ -233,6 +235,7 @@ impl Command {
             Command::GuiInlineObjectPreview(_) => opcodes::GUI_INLINE_OBJECT_PREVIEW,
             Command::GuiMessageImages(_) => opcodes::GUI_MESSAGE_IMAGES,
             Command::GuiSubagentPeekDetails(_) => opcodes::GUI_SUBAGENT_PEEK_DETAILS,
+            Command::GuiSidebarLayoutContext(_) => opcodes::GUI_SIDEBAR_LAYOUT_CONTEXT,
         }
     }
 
@@ -311,6 +314,7 @@ impl Command {
             Command::GuiInlineObjectPreview(_) => "gui_inline_object_preview",
             Command::GuiMessageImages(_) => "gui_message_images",
             Command::GuiSubagentPeekDetails(_) => "gui_subagent_peek_details",
+            Command::GuiSidebarLayoutContext(_) => "gui_sidebar_layout_context",
         }
     }
 }
@@ -453,6 +457,7 @@ pub fn decode_command(packet: &[u8], offset: usize) -> Result<(Command, usize), 
         opcodes::GUI_INLINE_OBJECT_PREVIEW => decode_gui_inline_object_preview_command(packet, offset, opcode),
         opcodes::GUI_MESSAGE_IMAGES => decode_gui_message_images_command(packet, offset, opcode),
         opcodes::GUI_SUBAGENT_PEEK_DETAILS => decode_gui_subagent_peek_details_command(packet, offset, opcode),
+        opcodes::GUI_SIDEBAR_LAYOUT_CONTEXT => decode_gui_sidebar_layout_context_command(packet, offset, opcode),
         _ => Err(fail(opcode, offset, ErrorKind::UnknownOpcode)),
     }
 }
@@ -1569,6 +1574,22 @@ fn decode_gui_subagent_peek_details_command(packet: &[u8], offset: usize, opcode
     }
 }
 
+/// Decodes the `gui_sidebar_layout_context` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_sidebar_layout_context_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 3,
+    };
+    match decode::decode_gui_sidebar_layout_context(&mut body) {
+        Ok(message) => finish(Command::GuiSidebarLayoutContext(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
 /// The offset where the command that starts at `offset` in `packet` ends. A custom-framed opcode is sized by its decoder or, until that lands, by its hand-written `size`.
 pub fn command_end(packet: &[u8], offset: usize) -> Result<usize, DecodeError> {
     let mut head = Cursor {
@@ -1977,6 +1998,17 @@ pub fn encode_command(command: &Command, out: &mut Vec<u8>) -> Result<(), Encode
                 return Err(too_large(opcode, out.len()));
             }
             if crate::codec::patch_len32(out, start + 1).is_err() {
+                return Err(too_large(opcode, out.len()));
+            }
+            Ok(())
+        }
+        Command::GuiSidebarLayoutContext(message) => {
+            out.push(opcode);
+            out.extend_from_slice(&[0, 0]);
+            if encode::encode_gui_sidebar_layout_context(message, out).is_err() {
+                return Err(too_large(opcode, out.len()));
+            }
+            if crate::codec::patch_len16(out, start + 1).is_err() {
                 return Err(too_large(opcode, out.len()));
             }
             Ok(())

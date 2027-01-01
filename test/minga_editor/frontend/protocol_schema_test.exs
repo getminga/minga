@@ -63,6 +63,7 @@ defmodule MingaEditor.Frontend.ProtocolSchemaTest do
       operation_native_result: 0x0F,
       horizontal_pan: 0x12,
       input_barrier: 0x5E,
+      sidebar_capacity: 0x5F,
       frontend_foreground: 0x13,
       native_presentation_observation: 0x1D,
       editor_text_event: 0x1E,
@@ -209,7 +210,8 @@ defmodule MingaEditor.Frontend.ProtocolSchemaTest do
       gui_inline_object_assets: 0xC1,
       gui_inline_object_preview: 0xC2,
       gui_message_images: 0xC3,
-      gui_subagent_peek_details: 0xC4
+      gui_subagent_peek_details: 0xC4,
+      gui_sidebar_layout_context: 0xC5
     )
   end
 
