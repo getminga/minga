@@ -1529,6 +1529,39 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     assert ModalWorkflow.completion(result) == nil
   end
 
+  test "clicking a candidate scrolled out of the current offer does not edit the buffer", %{
+    sidebar_registry: table
+  } do
+    items = for i <- 10..21, do: CompletionItem.from_fields(:test, %{label: "candidate_#{i}"})
+    completion = Completion.new(items, {0, 0})
+    state = base_state(table)
+    payload = completion_payload(state, completion)
+    {[first | _], _offset} = Completion.visible_items(completion)
+
+    state =
+      %{state | workspace: SessionState.transition_mode(state.workspace, :insert)}
+      |> ModalWorkflow.open({:completion, payload})
+      |> ModalWorkflow.update_completion(&Completion.move_up/1)
+
+    {visible, _offset} = state |> ModalWorkflow.completion() |> Completion.visible_items()
+    refute first in visible
+    original_text = Minga.Buffer.content(state.workspace.buffers.active)
+
+    result =
+      GuiActionHandler.dispatch(
+        state,
+        %MingaEditor.Target{
+          surface: :completion,
+          intent: :accept,
+          generation: CompletionPayload.presentation_generation(payload),
+          item_id: CompletionItem.wire_id(first)
+        }
+      )
+
+    assert Minga.Buffer.content(result.workspace.buffers.active) == original_text
+    assert ModalWorkflow.completion(result) == ModalWorkflow.completion(state)
+  end
+
   defp completion_payload(state, completion) do
     ModalWorkflow.new_completion_payload(1,
       buffer: state.workspace.buffers.active,

@@ -163,9 +163,9 @@ impl SurfacePlacement for SurfaceKind {
             | K::SnapshotDrawer => Placement::Drawer,
             // Notifications supply a clamped rectangle to the overlay itself.
             K::Notifications => over(A::Fill, A::Fill),
-            K::Hover | K::SignatureHelp | K::FloatPopup | K::Completion => {
-                over(A::Center, A::Start)
-            }
+            K::Hover | K::SignatureHelp | K::FloatPopup => over(A::Center, A::Start),
+            // The completion overlay computes the full rectangle, not just its anchor.
+            K::Completion => over(A::Fill, A::Fill),
             K::ActMenu => Placement::Window,
         }
     }

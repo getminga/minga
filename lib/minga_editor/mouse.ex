@@ -34,6 +34,7 @@ defmodule MingaEditor.Mouse do
   alias Minga.Core.Decorations
   alias Minga.Core.Unicode
   alias MingaEditor.BufferDecorations
+  alias MingaEditor.CompletionHandling
   alias MingaEditor.FocusTree.Node, as: FocusNode
   alias MingaEditor.FoldMap
   alias MingaEditor.Frontend.Protocol.ScrollBatch
@@ -292,8 +293,13 @@ defmodule MingaEditor.Mouse do
   @spec handle_text_left_press(state(), TextEvent.t(), TextTarget.t()) :: state()
   defp handle_text_left_press(original, event, target) do
     case validate_target(target) do
-      {:ok, _position} -> route_valid_text_press(original, event, target)
-      {:error, _reason} -> original
+      {:ok, _position} ->
+        original
+        |> CompletionHandling.dismiss()
+        |> route_valid_text_press(event, target)
+
+      {:error, _reason} ->
+        original
     end
   catch
     :exit, _reason -> original

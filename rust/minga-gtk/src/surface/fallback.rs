@@ -1,6 +1,6 @@
 //! The fallback a surface shows while the Linux app does not draw it.
 //!
-//! No board draws a missing surface, so the fallback uses the design's empty-state anatomy (`docs/design/surfaces.md`, "Empty states and notices with actions"). Keys still go to the BEAM, and a popup can add a close button when the protocol gives it a dismiss action. The modeline's fallback is a single line.
+//! No board draws a missing surface, so the fallback uses the design's empty-state anatomy (`docs/design/surfaces.md`, "Empty states and notices with actions"). Keys still go to the BEAM. The modeline's fallback is a single line.
 //!
 //! It is shown exactly while the BEAM says the surface is open, never blank and never left behind after it closes.
 
@@ -20,14 +20,6 @@ pub struct Fallback {
 impl Fallback {
     /// The empty-state card for a surface that opens over the editor.
     pub fn card(kind: SurfaceKind) -> Fallback {
-        Self::popup_card(kind, WHY, None)
-    }
-
-    pub(super) fn popup_card(
-        kind: SurfaceKind,
-        why: &str,
-        close: Option<&gtk::Button>,
-    ) -> Fallback {
         let root = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .css_classes(["minga-fallback"])
@@ -40,26 +32,15 @@ impl Fallback {
             .css_classes(["minga-fallback-title"])
             .build();
         let detail = gtk::Label::builder()
-            .label(why)
+            .label(WHY)
             .xalign(0.0)
             .wrap(true)
             .css_classes(["minga-fallback-why"])
             .build();
-        if let Some(close) = close {
-            let header = gtk::Box::new(
-                gtk::Orientation::Horizontal,
-                crate::style::metrics::spacing::MD as i32,
-            );
-            heading.set_hexpand(true);
-            header.append(&heading);
-            header.append(close);
-            root.append(&header);
-        } else {
-            root.append(&heading);
-        }
+        root.append(&heading);
         root.append(&detail);
         root.update_property(&[gtk::accessible::Property::Label(&format!(
-            "{} {why}",
+            "{} {WHY}",
             title(kind)
         ))]);
         Fallback { root }

@@ -7,6 +7,8 @@ defmodule MingaEditor.MouseTest do
 
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Core.Decorations
+  alias Minga.Editing.Completion
+  alias Minga.Editing.Completion.Item, as: CompletionItem
   alias Minga.Editing.Fold.Range, as: FoldRange
   alias Minga.Mode.VisualState
   alias MingaEditor.Commands.BufferManagement
@@ -19,6 +21,7 @@ defmodule MingaEditor.MouseTest do
   alias MingaEditor.Mouse
   alias MingaEditor.Mouse.TextEvent
   alias MingaEditor.Mouse.Target.Text, as: TextTarget
+  alias MingaEditor.Shell.Traditional.ModalWorkflow
   alias MingaEditor.Startup
   alias MingaEditor.State.Windows
   alias MingaEditor.Session.State, as: SessionState
@@ -1934,6 +1937,25 @@ defmodule MingaEditor.MouseTest do
 
       assert state.workspace.editing.mode == :normal
       assert {:active, {0, 2}, ^second_window, 1} = MouseState.active_drag(state.workspace.mouse)
+    end
+
+    test "clicking editor text retires completion before moving the caret" do
+      {state, buffer} = start_mouse_state("alpha\nbeta")
+      item = CompletionItem.from_fields(:test, %{label: "alphabet"})
+      completion = Completion.new([item], {0, 0})
+      payload = ModalWorkflow.new_completion_payload(1, buffer: buffer, completion: completion)
+
+      state =
+        %{state | workspace: SessionState.transition_mode(state.workspace, :insert)}
+        |> ModalWorkflow.open({:completion, payload})
+
+      revision = BufferProcess.sync_revision(buffer)
+      target = text_target(state, buffer, revision, {1, 1})
+      clicked = Mouse.handle_text_event(state, text_event(state, :press), target)
+
+      assert BufferProcess.cursor(buffer) == {1, 1}
+      assert ModalWorkflow.completion(clicked) == nil
+      assert BufferProcess.content(buffer) == "alpha\nbeta"
     end
 
     test "a stale release still terminates the drag gesture" do

@@ -602,6 +602,11 @@ impl Chrome {
         self.completion.as_deref()
     }
 
+    /// Retain the committed completion without copying its items or documentation.
+    pub fn completion_arc(&self) -> Option<Arc<CompletionChrome>> {
+        self.completion.clone()
+    }
+
     /// The `gui_completion_selection` sent since the last completion command, as sent.
     pub fn completion_selection(&self) -> Option<&CompletionSelection> {
         self.completion_selection.as_deref()
