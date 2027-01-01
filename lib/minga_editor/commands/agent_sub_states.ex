@@ -12,6 +12,7 @@ defmodule MingaEditor.Commands.AgentSubStates do
   alias MingaAgent.Session
   alias MingaAgent.ToolApproval.Public, as: PublicApproval
   alias MingaAgent.ToolApproval.Target, as: ApprovalTarget
+  alias MingaEditor.Agent.ChatSearch
   alias MingaEditor.Agent.ConnectionAction
   alias MingaEditor.Agent.MentionCompletion
   alias MingaEditor.Agent.MentionRanking
@@ -21,16 +22,19 @@ defmodule MingaEditor.Commands.AgentSubStates do
   alias MingaEditor.Agent.SlashCommand
   alias MingaEditor.Agent.SlashModelCompletion
   alias MingaEditor.Agent.SlashSkillCompletion
+  alias MingaEditor.Agent.TranscriptNav
   alias MingaEditor.Agent.UIState
   alias MingaEditor.Agent.UIState.Panel
   alias MingaEditor.Agent.UIState.TranscriptProjection
   alias MingaEditor.Remote.SessionClient
+  alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.SessionsSidebarWorkflow
   alias Minga.Buffer
   alias MingaEditor.Commands.Agent, as: AgentCommands
   alias MingaEditor.Commands.AgentSession
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Agent, as: AgentState
+  alias MingaEditor.State.Windows
   alias MingaEditor.State.{Conversation, Conversations}
 
   import Bitwise
@@ -40,30 +44,265 @@ defmodule MingaEditor.Commands.AgentSubStates do
   @doc "Starts search mode in the chat."
   @spec start_search(state()) :: state()
   def start_search(state) do
-    scroll = state.workspace.agent_ui.panel.scroll.offset
-    update_agent_ui(state, &UIState.start_search(&1, scroll))
+    update_agent_ui(state, &UIState.start_transcript_search/1)
+  end
+
+  @doc "Runs incremental conversation search as the user types in the `/` prompt."
+  @spec incremental_transcript_search(state(), String.t()) :: {state(), boolean()}
+  def incremental_transcript_search(state, "") do
+    {clear_incremental_search(state, ""), true}
+  end
+
+  def incremental_transcript_search(state, query) when is_binary(query) do
+    state = ensure_search_started(state)
+    entries = TranscriptProjection.presentation(state.workspace.agent_ui.panel.transcript)
+    nav_items = TranscriptNav.items(entries)
+    matches = ChatSearch.find_matches(entries, query)
+
+    case matches do
+      [] ->
+        {clear_incremental_search(state, query), false}
+
+      [first_match | _rest] ->
+        state =
+          state
+          |> update_agent_ui(fn ui ->
+            ui
+            |> UIState.update_search_query(query)
+            |> UIState.set_search_matches(matches)
+          end)
+          |> focus_search_match(entries, nav_items, first_match, query)
+
+        {state, true}
+    end
+  end
+
+  @spec clear_incremental_search(state(), String.t()) :: state()
+  defp clear_incremental_search(state, query) do
+    state
+    |> update_agent_ui(&restore_incremental_origin(&1, query))
+    |> maybe_repin_window()
+  end
+
+  @spec restore_incremental_origin(UIState.t(), String.t()) :: UIState.t()
+  defp restore_incremental_origin(ui, query) do
+    {restored_panel, re_pin_bottom?} = Panel.restore_search_origin(ui.panel)
+
+    updated = %{
+      ui
+      | panel:
+          restored_panel
+          |> Panel.update_search_query(query)
+          |> Panel.set_search_matches([])
+    }
+
+    if re_pin_bottom?,
+      do: UIState.trigger_scroll_command(updated, :bottom),
+      else: updated
+  end
+
+  @doc "Confirms the active conversation search, keeping matches for `n`/`N` navigation."
+  @spec confirm_transcript_search(state(), String.t()) :: state()
+  def confirm_transcript_search(state, ""), do: cancel_transcript_search(state)
+
+  def confirm_transcript_search(state, query) when is_binary(query) do
+    state = ensure_search_started(state)
+    entries = TranscriptProjection.presentation(state.workspace.agent_ui.panel.transcript)
+    nav_items = TranscriptNav.items(entries)
+    matches = ChatSearch.find_matches(entries, query)
+
+    case matches do
+      [] ->
+        state
+        |> cancel_transcript_search()
+        |> NoticeWorkflow.publish("No matches for “#{query}” in this conversation")
+
+      [first_match | _rest] ->
+        state
+        |> update_agent_ui(fn ui ->
+          ui
+          |> UIState.update_search_query(query)
+          |> UIState.set_search_matches(matches)
+          |> UIState.confirm_search()
+        end)
+        |> focus_search_match(entries, nav_items, first_match, query)
+    end
+  end
+
+  @doc "Cancels the active conversation search and restores pre-search scroll and focus."
+  @spec cancel_transcript_search(state()) :: state()
+  def cancel_transcript_search(state) do
+    state
+    |> maybe_repin_window()
+    |> update_agent_ui(&UIState.restore_search_origin/1)
   end
 
   @doc "Jumps to the next search match."
   @spec next_match(state()) :: state()
-  def next_match(state) do
-    if state.workspace.agent_ui.panel.search.input_active do
-      state
-    else
-      state = update_agent_ui(state, &UIState.next_search_match/1)
-      scroll_to_current_match(state)
-    end
-  end
+  def next_match(state), do: step_transcript_search(state, :next)
 
   @doc "Jumps to the previous search match."
   @spec prev_match(state()) :: state()
-  def prev_match(state) do
-    if state.workspace.agent_ui.panel.search.input_active do
+  def prev_match(state), do: step_transcript_search(state, :prev)
+
+  @doc "Advances or rewinds to the next/previous match in the active conversation."
+  @spec step_transcript_search(state(), :next | :prev) :: state()
+  def step_transcript_search(state, direction) when direction in [:next, :prev] do
+    state = settle_abandoned_search_prompt(state)
+
+    case state.workspace.agent_ui.panel.search do
+      nil ->
+        NoticeWorkflow.publish(state, "No previous search pattern")
+
+      %{query: ""} ->
+        NoticeWorkflow.publish(state, "No previous search pattern")
+
+      %{input_active: true} ->
+        state
+
+      %{query: query, current: prev_current} ->
+        advance_transcript_search(state, query, prev_current, direction)
+    end
+  end
+
+  @spec settle_abandoned_search_prompt(state()) :: state()
+  defp settle_abandoned_search_prompt(
+         %{
+           workspace: %{
+             editing: %{mode: mode},
+             agent_ui: %{panel: %{search: %{input_active: true}}}
+           }
+         } =
+           state
+       )
+       when mode != :search do
+    cancel_transcript_search(state)
+  end
+
+  defp settle_abandoned_search_prompt(state), do: state
+
+  @spec advance_transcript_search(state(), String.t(), non_neg_integer(), :next | :prev) ::
+          state()
+  defp advance_transcript_search(state, query, prev_current, direction) do
+    entries = TranscriptProjection.presentation(state.workspace.agent_ui.panel.transcript)
+    nav_items = TranscriptNav.items(entries)
+
+    case ChatSearch.find_matches(entries, query) do
+      [] ->
+        NoticeWorkflow.publish(state, "Pattern not found: #{query}")
+
+      matches ->
+        clamped_current = min(prev_current, length(matches) - 1)
+
+        state =
+          update_agent_ui(state, fn ui ->
+            search = %{ui.panel.search | matches: matches, current: clamped_current}
+            %{ui | panel: %{ui.panel | search: search}}
+          end)
+
+        {updated_ui, wrapped?} =
+          UIState.step_search_match(state.workspace.agent_ui, direction)
+
+        idx = updated_ui.panel.search.current
+        match = Enum.at(matches, idx)
+
+        state
+        |> update_agent_ui(fn _ -> updated_ui end)
+        |> focus_search_match(entries, nav_items, match, query)
+        |> publish_search_step_notice(direction, wrapped?, idx, length(matches))
+    end
+  end
+
+  @spec ensure_search_started(state()) :: state()
+  defp ensure_search_started(state) do
+    if UIState.search_input_active?(state.workspace.agent_ui) do
       state
     else
-      state = update_agent_ui(state, &UIState.prev_search_match/1)
-      scroll_to_current_match(state)
+      start_search(state)
     end
+  end
+
+  @spec focus_search_match(
+          state(),
+          [TranscriptProjection.Index.item()],
+          [TranscriptNav.item()],
+          ChatSearch.match(),
+          String.t()
+        ) :: state()
+  defp focus_search_match(state, entries, nav_items, match, query) do
+    {entry_id, _start, _end} = match
+    target = ChatSearch.resolve_target(entries, nav_items, match, query)
+    scroll_entry_id = if target, do: elem(target, 0), else: entry_id
+
+    state
+    |> update_agent_ui(fn ui ->
+      ui
+      |> UIState.focus_transcript_item(target)
+      |> sync_scroll_to_entry(scroll_entry_id)
+    end)
+    |> unpin_agent_chat_window()
+  end
+
+  @spec sync_scroll_to_entry(UIState.t(), pos_integer()) :: UIState.t()
+  defp sync_scroll_to_entry(ui, entry_id) do
+    case TranscriptProjection.start_line(ui.panel.transcript, entry_id) do
+      nil -> ui
+      line_idx -> UIState.set_scroll(ui, line_idx)
+    end
+  end
+
+  @spec unpin_agent_chat_window(state()) :: state()
+  defp unpin_agent_chat_window(state), do: set_agent_chat_window_pinned(state, false)
+
+  @spec maybe_repin_window(state()) :: state()
+  defp maybe_repin_window(state) do
+    case state.workspace.agent_ui.panel.search do
+      %{saved_pinned: true} -> set_agent_chat_window_pinned(state, true)
+      _other -> state
+    end
+  end
+
+  @spec set_agent_chat_window_pinned(state(), boolean()) :: state()
+  defp set_agent_chat_window_pinned(state, pinned?) do
+    case Windows.active_struct(state.workspace.windows) do
+      %{id: win_id, content: {:agent_chat, _id}} ->
+        %{
+          state
+          | workspace:
+              MingaEditor.Session.State.set_windows(
+                state.workspace,
+                Windows.set_pinned(state.workspace.windows, win_id, pinned?)
+              )
+        }
+
+      _other ->
+        state
+    end
+  end
+
+  @spec publish_search_step_notice(
+          state(),
+          :next | :prev,
+          boolean(),
+          non_neg_integer(),
+          pos_integer()
+        ) :: state()
+  defp publish_search_step_notice(state, :next, true, idx, count) do
+    NoticeWorkflow.publish(
+      state,
+      "Search hit BOTTOM, continuing at TOP (#{idx + 1} of #{count})"
+    )
+  end
+
+  defp publish_search_step_notice(state, :prev, true, idx, count) do
+    NoticeWorkflow.publish(
+      state,
+      "Search hit TOP, continuing at BOTTOM (#{idx + 1} of #{count})"
+    )
+  end
+
+  defp publish_search_step_notice(state, _direction, false, idx, count) do
+    NoticeWorkflow.publish(state, "Match #{idx + 1} of #{count}")
   end
 
   # ── Mention completion handling ────────────────────────────────────────────
@@ -1715,28 +1954,6 @@ defmodule MingaEditor.Commands.AgentSubStates do
     end
 
     state
-  end
-
-  @spec scroll_to_current_match(state()) :: state()
-  defp scroll_to_current_match(state) do
-    case state.workspace.agent_ui.panel.search do
-      nil ->
-        state
-
-      search ->
-        case Enum.at(search.matches, search.current) do
-          nil -> state
-          {id, _start, _end} -> scroll_to_message(state, id)
-        end
-    end
-  end
-
-  @spec scroll_to_message(state(), pos_integer()) :: state()
-  defp scroll_to_message(state, id) do
-    case TranscriptProjection.start_line(state.workspace.agent_ui.panel.transcript, id) do
-      nil -> state
-      line_idx -> update_agent_ui(state, &UIState.set_scroll(&1, line_idx))
-    end
   end
 
   # ── State update helpers (delegated to AA) ─────────────────────────────────

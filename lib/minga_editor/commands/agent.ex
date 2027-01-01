@@ -2709,6 +2709,85 @@ defmodule MingaEditor.Commands.Agent do
     end
   end
 
+  @doc "Focuses the next fenced code block in the transcript, wrapping cleanly."
+  @spec scope_next_code_block(state()) :: state()
+  def scope_next_code_block(state), do: step_code_block(state, :next)
+
+  @doc "Focuses the previous fenced code block in the transcript, wrapping cleanly."
+  @spec scope_prev_code_block(state()) :: state()
+  def scope_prev_code_block(state), do: step_code_block(state, :prev)
+
+  @spec step_code_block(state(), :next | :prev) :: state()
+  defp step_code_block(state, direction) do
+    ui = state.workspace.agent_ui
+    items = TranscriptNav.items(ui.panel.transcript)
+
+    seed =
+      cond do
+        ui.panel.focused_transcript_item != nil ->
+          ui.panel.focused_transcript_item
+
+        ui.panel.scroll.pinned ->
+          nil
+
+        ui.panel.viewport_anchor != nil ->
+          TranscriptNav.resolve_anchor(items, ui.panel.transcript, ui.panel.viewport_anchor)
+
+        true ->
+          TranscriptNav.item_at_scroll(ui.panel.transcript, items, ui.panel.scroll)
+      end
+
+    case TranscriptNav.step_code_block(items, seed, direction) do
+      {nil, _wrapped?} ->
+        NoticeWorkflow.publish(state, "No code blocks in conversation")
+
+      {{entry_id, _block_idx} = target, wrapped?} ->
+        state
+        |> update_agent_ui(fn agent_ui ->
+          agent_ui
+          |> UIState.focus_transcript_item(target)
+          |> sync_scroll_to_transcript_entry(entry_id)
+        end)
+        |> unpin_agent_chat_window()
+        |> maybe_publish_code_block_wrap(direction, wrapped?)
+    end
+  end
+
+  @spec maybe_publish_code_block_wrap(state(), :next | :prev, boolean()) :: state()
+  defp maybe_publish_code_block_wrap(state, _direction, false), do: state
+
+  defp maybe_publish_code_block_wrap(state, :next, true),
+    do: NoticeWorkflow.publish(state, "Wrapped to first code block")
+
+  defp maybe_publish_code_block_wrap(state, :prev, true),
+    do: NoticeWorkflow.publish(state, "Wrapped to last code block")
+
+  @spec sync_scroll_to_transcript_entry(UIState.t(), pos_integer()) :: UIState.t()
+  defp sync_scroll_to_transcript_entry(ui, entry_id) do
+    case TranscriptProjection.start_line(ui.panel.transcript, entry_id) do
+      line when is_integer(line) -> UIState.set_scroll(ui, line)
+      nil -> ui
+    end
+  end
+
+  @spec unpin_agent_chat_window(state()) :: state()
+  defp unpin_agent_chat_window(state) do
+    case MingaEditor.State.Windows.active_struct(state.workspace.windows) do
+      %{id: win_id, content: {:agent_chat, _id}} ->
+        %{
+          state
+          | workspace:
+              MingaEditor.Session.State.set_windows(
+                state.workspace,
+                MingaEditor.State.Windows.set_pinned(state.workspace.windows, win_id, false)
+              )
+        }
+
+      _other ->
+        state
+    end
+  end
+
   @doc "Toggles the focused activity rail via the one-shot rail toggle signal; no-op on non-rail items."
   @spec scope_toggle_focused_rail(state()) :: state()
   def scope_toggle_focused_rail(state) do
@@ -3187,6 +3266,8 @@ defmodule MingaEditor.Commands.Agent do
   # longer need internal guards.
   @scoped_agent_commands [
     {:agent_nav_top, "Focus first transcript item", :scope_focus_first_item},
+    {:agent_next_code_block, "Focus next code block", :scope_next_code_block},
+    {:agent_prev_code_block, "Focus previous code block", :scope_prev_code_block},
     {:agent_toggle_focused_rail, "Toggle focused activity rail", :scope_toggle_focused_rail},
     {:agent_activate_focused, "Activate focused item or focus input", :scope_activate_focused},
     {:agent_toggle_all_collapse, "Toggle all collapsible agent blocks",

@@ -50,6 +50,17 @@ defmodule MingaEditor.Agent.TranscriptNavTest do
                {3, -1, :rail}
              ]
     end
+
+    test "counts indented code blocks alongside fenced code blocks in render order" do
+      entries = [
+        {4, {:assistant, "Intro:\n\n    indented_code()\n\nThen:\n```elixir\nfenced_code()\n```"}}
+      ]
+
+      items = TranscriptNav.items(entries)
+      assert items == [{4, -1, :reply}, {4, 0, :code_block}, {4, 1, :code_block}]
+      assert TranscriptNav.step_code_block(items, nil, :next) == {{4, 0}, false}
+      assert TranscriptNav.step_code_block(items, {4, 0}, :next) == {{4, 1}, false}
+    end
   end
 
   describe "step/3" do
@@ -65,6 +76,36 @@ defmodule MingaEditor.Agent.TranscriptNavTest do
       assert TranscriptNav.step(items, {5, 0}, :next) == {5, 0}
       assert TranscriptNav.step(items, {99, -1}, :next) == {1, -1}
       assert TranscriptNav.step(items, {99, -1}, :prev) == {5, 0}
+    end
+  end
+
+  describe "step_code_block/3" do
+    test "returns {nil, false} when no code blocks exist" do
+      items = [{1, -1, :user}, {2, -1, :rail}, {3, -1, :reply}]
+      assert TranscriptNav.step_code_block(items, nil, :next) == {nil, false}
+      assert TranscriptNav.step_code_block(items, {1, -1}, :prev) == {nil, false}
+    end
+
+    test "steps forward and backward across fenced code blocks and wraps cleanly" do
+      items = [
+        {1, -1, :user},
+        {2, -1, :reply},
+        {2, 0, :code_block},
+        {2, 1, :code_block},
+        {3, -1, :rail},
+        {4, -1, :reply},
+        {4, 0, :code_block}
+      ]
+
+      assert TranscriptNav.step_code_block(items, nil, :next) == {{2, 0}, false}
+      assert TranscriptNav.step_code_block(items, nil, :prev) == {{4, 0}, false}
+      assert TranscriptNav.step_code_block(items, {2, -1}, :next) == {{2, 0}, false}
+      assert TranscriptNav.step_code_block(items, {2, 0}, :next) == {{2, 1}, false}
+      assert TranscriptNav.step_code_block(items, {2, 1}, :next) == {{4, 0}, false}
+      assert TranscriptNav.step_code_block(items, {4, 0}, :next) == {{2, 0}, true}
+      assert TranscriptNav.step_code_block(items, {2, 0}, :prev) == {{4, 0}, true}
+      assert TranscriptNav.step_code_block(items, {4, 0}, :prev) == {{2, 1}, false}
+      assert TranscriptNav.step_code_block(items, {3, -1}, :prev) == {{2, 1}, false}
     end
   end
 

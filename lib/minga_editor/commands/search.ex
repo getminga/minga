@@ -20,6 +20,7 @@ defmodule MingaEditor.Commands.Search do
   alias Minga.Core.Plural
   alias Minga.Core.Unicode
   alias Minga.Editing.Search.Match
+  alias MingaEditor.Commands.AgentSubStates
   alias MingaEditor.RenderModel.UI.EmptyStateBuilder
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.TodoSearchWorkflow
@@ -44,11 +45,11 @@ defmodule MingaEditor.Commands.Search do
             [String.t()]}
 
   @command_specs [
-    {:incremental_search, "Start incremental search", true},
-    {:confirm_search, "Confirm search", true},
-    {:cancel_search, "Cancel search", true},
-    {:search_next, "Next search match", true},
-    {:search_prev, "Previous search match", true},
+    {:incremental_search, "Start incremental search", false},
+    {:confirm_search, "Confirm search", false},
+    {:cancel_search, "Cancel search", false},
+    {:search_next, "Next search match", false},
+    {:search_prev, "Previous search match", false},
     {:search_word_under_cursor_forward, "Search word under cursor (forward)", true},
     {:search_word_under_cursor_backward, "Search word under cursor (backward)", true},
     {:confirm_project_search, "Confirm project search", true},
@@ -60,10 +61,25 @@ defmodule MingaEditor.Commands.Search do
   @spec execute(state(), Mode.command()) :: state()
 
   def execute(
+        %{
+          workspace: %{
+            keymap_scope: :agent,
+            agent_ui: %{panel: %{input_focused: false}},
+            editing: %{mode_state: %SearchState{} = ms}
+          }
+        } = state,
+        :incremental_search
+      ) do
+    {state, found?} = AgentSubStates.incremental_transcript_search(state, ms.input)
+    record_incremental_match(state, found?)
+  end
+
+  def execute(
         %{workspace: %{buffers: %{active: buf}, editing: %{mode_state: %SearchState{} = ms}}} =
           state,
         :incremental_search
-      ) do
+      )
+      when is_pid(buf) do
     if ms.input == "" do
       Buffer.move_to(buf, ms.original_cursor)
       # An empty query matches nothing and misses nothing.
@@ -88,11 +104,25 @@ defmodule MingaEditor.Commands.Search do
   end
 
   def execute(
+        %{workspace: %{editing: %{mode_state: %SearchState{}}}} = state,
+        :incremental_search
+      ),
+      do: state
+
+  def execute(
         %{workspace: %{editing: %{mode_state: %SearchState{} = ms}}} = state,
         command
       )
       when command in [:confirm_search, :cancel_search] do
     execute(state, command, ms)
+  end
+
+  def execute(
+        %{workspace: %{keymap_scope: :agent, agent_ui: %{panel: %{input_focused: false}}}} =
+          state,
+        :search_next
+      ) do
+    AgentSubStates.step_transcript_search(state, :next)
   end
 
   def execute(
@@ -104,7 +134,7 @@ defmodule MingaEditor.Commands.Search do
         } = state,
         :search_next
       )
-      when is_binary(pattern) do
+      when is_binary(pattern) and is_pid(buf) do
     content = Buffer.content(buf)
     cursor = Buffer.cursor(buf)
 
@@ -132,6 +162,14 @@ defmodule MingaEditor.Commands.Search do
   end
 
   def execute(
+        %{workspace: %{keymap_scope: :agent, agent_ui: %{panel: %{input_focused: false}}}} =
+          state,
+        :search_prev
+      ) do
+    AgentSubStates.step_transcript_search(state, :prev)
+  end
+
+  def execute(
         %{
           workspace: %{
             buffers: %{active: buf},
@@ -140,7 +178,7 @@ defmodule MingaEditor.Commands.Search do
         } = state,
         :search_prev
       )
-      when is_binary(pattern) do
+      when is_binary(pattern) and is_pid(buf) do
     reverse = if dir == :forward, do: :backward, else: :forward
     content = Buffer.content(buf)
     cursor = Buffer.cursor(buf)
@@ -278,6 +316,15 @@ defmodule MingaEditor.Commands.Search do
   @doc "Executes a leaving search or search-prompt command with its originating mode state."
   @spec execute(state(), Mode.command(), SearchState.t() | SearchPromptState.t()) :: state()
   def execute(
+        %{workspace: %{keymap_scope: :agent, agent_ui: %{panel: %{input_focused: false}}}} =
+          state,
+        :confirm_search,
+        %SearchState{} = ms
+      ) do
+    AgentSubStates.confirm_transcript_search(state, ms.input)
+  end
+
+  def execute(
         %{workspace: %{buffers: %{active: buf}}} = state,
         :confirm_search,
         %SearchState{} = ms
@@ -293,6 +340,17 @@ defmodule MingaEditor.Commands.Search do
     apply_search_result(position, state, buf, ms.input, ms.direction)
   end
 
+  def execute(state, :confirm_search, %SearchState{}), do: state
+
+  def execute(
+        %{workspace: %{keymap_scope: :agent, agent_ui: %{panel: %{input_focused: false}}}} =
+          state,
+        :cancel_search,
+        %SearchState{}
+      ) do
+    AgentSubStates.cancel_transcript_search(state)
+  end
+
   def execute(
         %{workspace: %{buffers: %{active: buf}}} = state,
         :cancel_search,
@@ -302,6 +360,8 @@ defmodule MingaEditor.Commands.Search do
     Buffer.move_to(buf, ms.original_cursor)
     state
   end
+
+  def execute(state, :cancel_search, %SearchState{}), do: state
 
   def execute(state, :confirm_project_search, %SearchPromptState{input: query})
       when is_binary(query) and query != "" do
@@ -798,16 +858,38 @@ defmodule MingaEditor.Commands.Search do
   )
 
   command(:search_buffer, "Search in buffer",
-    requires_buffer: true,
-    execute: fn state ->
-      %{
+    requires_buffer: false,
+    execute: fn
+      %{workspace: %{keymap_scope: :agent, agent_ui: %{panel: %{input_focused: false}}}} = state ->
         state
-        | workspace:
-            MingaEditor.Session.State.transition_mode(state.workspace, :search, %SearchState{
-              direction: :forward,
-              original_cursor: Buffer.cursor(state.workspace.buffers.active)
-            })
-      }
+        |> AgentSubStates.start_search()
+        |> then(fn started ->
+          %{
+            started
+            | workspace:
+                MingaEditor.Session.State.transition_mode(
+                  started.workspace,
+                  :search,
+                  %SearchState{
+                    direction: :forward,
+                    original_cursor: {0, 0}
+                  }
+                )
+          }
+        end)
+
+      %{workspace: %{buffers: %{active: buf}}} = state when is_pid(buf) ->
+        %{
+          state
+          | workspace:
+              MingaEditor.Session.State.transition_mode(state.workspace, :search, %SearchState{
+                direction: :forward,
+                original_cursor: Buffer.cursor(buf)
+              })
+        }
+
+      state ->
+        NoticeWorkflow.publish(state, "No file open")
     end
   )
 

@@ -1210,6 +1210,7 @@ impl AgentChatSurface {
             std::borrow::Cow::Borrowed("")
         };
         self.transcript.set_stop_key_hint(stop_key_hint.as_ref());
+        self.transcript.set_input_focused(chat.input_focused);
         self.transcript
             .update(transcript, turn_active, show_working_tail, actions_enabled);
         self.transcript.apply_transcript_focus(

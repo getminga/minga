@@ -551,6 +551,8 @@ struct AgentConversationList: View {
         var anchorDebounceTask: Task<Void, Never>?
         var lastReportedAnchor: ReportedAnchor?
         var scrollHandledFocusTarget: AgentTranscriptSegmentation.FocusedTranscriptTarget?
+        var preFocusOffsetY: CGFloat?
+        var preFocusAnchor: (entryID: UInt32, blockIndex: Int32)?
         var pendingInitialAnchorReport: Bool = false
         var jumpingToBottom: Bool = false
         var jumpSettleTask: Task<Void, Never>?
@@ -667,6 +669,8 @@ struct AgentConversationList: View {
                 let animation: Animation? = animationsDisabled ? nil : .easeOut(duration: 0.15)
                 switch cmd {
                 case .pageDown:
+                    scrollBookkeeping.preFocusOffsetY = nil
+                    scrollBookkeeping.preFocusAnchor = nil
                     let delta = (scrollBookkeeping.transcriptViewportHeight * 0.5).rounded()
                     guard delta > 0 else { return }
                     let maxY = max(0, scrollBookkeeping.scrollContentHeight - scrollBookkeeping.transcriptViewportHeight)
@@ -679,6 +683,8 @@ struct AgentConversationList: View {
                     }
                     scheduleDebouncedAnchorReport()
                 case .pageUp:
+                    scrollBookkeeping.preFocusOffsetY = nil
+                    scrollBookkeeping.preFocusAnchor = nil
                     let delta = (scrollBookkeeping.transcriptViewportHeight * 0.5).rounded()
                     guard delta > 0 else { return }
                     let nextY = max(0, scrollBookkeeping.scrollOffsetY - delta)
@@ -690,9 +696,13 @@ struct AgentConversationList: View {
                     }
                     scheduleDebouncedAnchorReport()
                 case .bottom:
+                    scrollBookkeeping.preFocusOffsetY = nil
+                    scrollBookkeeping.preFocusAnchor = nil
                     scrollBookkeeping.scrollHandledFocusTarget = focusedTarget.entryID > 0 ? focusedTarget : nil
                     jumpToBottom(proxy: proxy, lastSegmentID: segmentation.segments.last?.id)
                 case .top:
+                    scrollBookkeeping.preFocusOffsetY = nil
+                    scrollBookkeeping.preFocusAnchor = nil
                     scrollBookkeeping.scrollHandledFocusTarget = focusedTarget.entryID > 0 ? focusedTarget : nil
                     cancelJumpToBottom()
                     setScrolledUp(true)
@@ -710,6 +720,8 @@ struct AgentConversationList: View {
                 if hasMeasuredActivePrompt { hasMeasuredActivePrompt = false }
                 scrollBookkeeping.lastReportedAnchor = nil
                 scrollBookkeeping.scrollHandledFocusTarget = nil
+                scrollBookkeeping.preFocusOffsetY = nil
+                scrollBookkeeping.preFocusAnchor = nil
                 scrollBookkeeping.navigableItemFrames = []
                 scrollBookkeeping.pendingInitialAnchorReport = false
                 scrollBookkeeping.lastScrollGeometry = nil
@@ -726,6 +738,8 @@ struct AgentConversationList: View {
                     cancelCoalescedFollow()
                     scrollBookkeeping.lastReportedAnchor = nil
                     scrollBookkeeping.scrollHandledFocusTarget = nil
+                    scrollBookkeeping.preFocusOffsetY = nil
+                    scrollBookkeeping.preFocusAnchor = nil
                     scrollBookkeeping.pendingInitialAnchorReport = false
                     scrollBookkeeping.lastScrollGeometry = nil
                     scrollBookkeeping.isRecoveringOvershoot = false
@@ -747,45 +761,30 @@ struct AgentConversationList: View {
                     reportVisibleAnchorNow()
                 }
             }
-            .onChange(of: focusedTarget) { _, target in
-                guard !AgentTranscriptSegmentation.shouldSkipFocusScroll(
-                    target: target,
-                    handledByScrollCommand: &scrollBookkeeping.scrollHandledFocusTarget
-                ) else {
-                    return
+            .onChange(of: state.promptFocused) { _, promptFocused in
+                if promptFocused {
+                    scrollBookkeeping.preFocusOffsetY = nil
+                    scrollBookkeeping.preFocusAnchor = nil
                 }
-                let decision = AgentTranscriptSegmentation.focusScrollDecision(
-                    entryID: target.entryID,
-                    blockIndex: target.blockIndex,
-                    following: shouldAutoScroll,
-                    in: segmentation.segments,
+            }
+            .onChange(of: focusedTarget) { oldTarget, target in
+                handleFocusedTargetChange(
+                    from: oldTarget,
+                    to: target,
+                    proxy: proxy,
+                    segmentation: segmentation,
                     messages: messages
                 )
-                switch decision {
-                case .keepFollowing:
-                    return
-                case .resumeFollowAndScrollToBottom:
-                    jumpToBottom(proxy: proxy, lastSegmentID: segmentation.segments.last?.id)
-                case .pauseFollowAndCenter:
-                    setScrolledUp(true)
-                    let targetInt = Int(target.entryID)
-                    let segmentID: AgentTranscriptSegment.ID = segmentation.segments.contains(where: { $0.id == .rail(targetInt) })
-                        ? .rail(targetInt)
-                        : .message(targetInt)
-                    let animation: Animation? = animationsDisabled ? nil : .easeOut(duration: 0.15)
-                    withAnimation(animation) {
-                        position.scrollTo(id: segmentID, anchor: .center)
-                        if target.blockIndex >= 0 {
-                            proxy.scrollTo("code-\(target.entryID)-\(target.blockIndex)", anchor: .center)
-                        }
-                    }
-                }
             }
             .onScrollPhaseChange { _, newPhase in
                 let userScrolling = newPhase == .tracking || newPhase == .interacting || newPhase == .decelerating
                 scrollBookkeeping.isUserScrolling = userScrolling
                 if userScrolling {
                     cancelCoalescedFollow()
+                    if focusedTarget.entryID > 0 {
+                        scrollBookkeeping.preFocusOffsetY = nil
+                        scrollBookkeeping.preFocusAnchor = nil
+                    }
                 } else if shouldAutoScroll,
                           !scrollBookkeeping.jumpingToPrompt,
                           let lastGeometry = scrollBookkeeping.lastScrollGeometry,
@@ -847,7 +846,7 @@ struct AgentConversationList: View {
                 // Output that outruns the view is not a scroll, so it never shows the pill or tells the BEAM that you scrolled away.
                 switch decision {
                 case .following(let catchUp):
-                    setScrolledUp(false)
+                    setScrolledUp(false, preservePreFocus: focusedTarget.entryID > 0)
                     if catchUp {
                         cancelCoalescedFollow()
                         scrollToBottom(
@@ -959,7 +958,7 @@ struct AgentConversationList: View {
     ) -> some View {
         let placement = segment.placement
         if placement.speaker == .system {
-            systemSegmentView(segment, messages: messages)
+            systemSegmentView(segment, messages: messages, focusedTarget: focusedTarget)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.top, placement.gap.height)
         } else if placement.speaker == .you {
@@ -1117,7 +1116,7 @@ struct AgentConversationList: View {
                         isFocused: isRailFocused,
                         sendAction: toolCallAction
                     )
-                case .milestoneGroup(_, let labels):
+                case .milestoneGroup(_, _, let labels):
                     milestoneDivider(labels: labels)
                 case .timeDivider:
                     EmptyView()
@@ -1198,15 +1197,45 @@ struct AgentConversationList: View {
     }
 
     @ViewBuilder
-    private func systemSegmentView(_ segment: AgentTranscriptSegment, messages: AgentTranscriptMessages) -> some View {
+    private func systemSegmentView(
+        _ segment: AgentTranscriptSegment,
+        messages: AgentTranscriptMessages,
+        focusedTarget: AgentTranscriptSegmentation.FocusedTranscriptTarget
+    ) -> some View {
         switch segment.kind {
-        case .milestoneGroup(_, let labels):
+        case .milestoneGroup(_, let memberIDs, let labels):
+            let isFocused = AgentTranscriptSegmentation.isMilestoneGroupFocused(
+                memberIDs: memberIDs,
+                target: focusedTarget
+            )
+            let shape = RoundedRectangle(cornerRadius: Radius.md)
             milestoneDivider(labels: labels)
+                .padding(.horizontal, isFocused ? Spacing.lg : 0)
+                .background {
+                    if isFocused {
+                        shape.fill(theme.roleColor(.focus).opacity(ConversationMetrics.focusWashOpacity))
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .overlay(alignment: .leading) {
+                    if isFocused {
+                        Rectangle()
+                            .fill(theme.roleColor(.focus))
+                            .frame(width: ConversationMetrics.focusBarWidth)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .clipShape(isFocused ? AnyShape(shape) : AnyShape(Rectangle()))
         case .timeDivider(let occurredAtUnixMs):
             AgentTimeDividerView(occurredAtUnixMs: occurredAtUnixMs)
         case .message(let offset):
             if case .system(let id, let text, let isError) = messages[offset] {
-                systemMessage(messageID: id, text: text, isError: isError)
+                let isFocused = focusedTarget.entryID > 0
+                    && focusedTarget.blockIndex == -1
+                    && Int(focusedTarget.entryID) == id
+                systemMessage(messageID: id, text: text, isError: isError, isFocused: isFocused)
             }
         default:
             EmptyView()
@@ -1355,7 +1384,10 @@ struct AgentConversationList: View {
         case .approvalToolCall(_, let name, let summary, let toolCallId, let sessionId, let requestId, let previewKind, let previewLines, let offer):
             AgentApprovalCard(name: name, summary: summary, toolCallId: toolCallId, sessionId: sessionId, requestId: requestId, previewKind: previewKind, previewLines: previewLines, offer: offer, sendAction: childAction { .toolApproval($0) })
         case .system(let id, let text, let isError):
-            systemMessage(messageID: id, text: text, isError: isError)
+            let isFocused = focusedTarget.entryID > 0
+                && focusedTarget.blockIndex == -1
+                && Int(focusedTarget.entryID) == id
+            systemMessage(messageID: id, text: text, isError: isError, isFocused: isFocused)
         case .usage:
             EmptyView()
         }
@@ -1980,9 +2012,9 @@ struct AgentConversationList: View {
     static let scratchFolderNoticeText = "Minga is working in a scratch folder. Move it to a project anytime with SPC m p."
 
     @ViewBuilder
-    private func systemMessage(messageID: Int, text: String, isError: Bool) -> some View {
+    private func systemMessage(messageID: Int, text: String, isError: Bool, isFocused: Bool = false) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Radius.md)
         if isError {
-            let shape = RoundedRectangle(cornerRadius: Radius.md)
             let recovery = state.sendErrorRecovery.flatMap { offer in
                 Int(offer.messageID) == messageID ? offer : nil
             }
@@ -2004,18 +2036,61 @@ struct AgentConversationList: View {
             .padding(.vertical, Spacing.md)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(theme.roleColor(.failure).opacity(0.075), in: shape)
-            .overlay(shape.strokeBorder(theme.roleColor(.failure).opacity(0.28), lineWidth: Spacing.pixel))
+            .overlay(
+                shape.strokeBorder(
+                    isFocused
+                        ? theme.roleColor(.focus).opacity(ConversationMetrics.focusBorderOpacity)
+                        : theme.roleColor(.failure).opacity(0.28),
+                    lineWidth: Spacing.pixel
+                )
+            )
         } else if text == Self.scratchFolderNoticeText {
             VStack(alignment: .leading, spacing: Spacing.xs) {
                 systemInfoRow(text)
                 scratchMoveToProjectButton
             }
-            .padding(.horizontal, Spacing.xs)
+            .padding(.horizontal, isFocused ? Spacing.lg : Spacing.xs)
+            .padding(.vertical, isFocused ? Spacing.sm : 0)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                if isFocused {
+                    shape.fill(theme.roleColor(.focus).opacity(ConversationMetrics.focusWashOpacity))
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .overlay(alignment: .leading) {
+                if isFocused {
+                    Rectangle()
+                        .fill(theme.roleColor(.focus))
+                        .frame(width: ConversationMetrics.focusBarWidth)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .clipShape(isFocused ? AnyShape(shape) : AnyShape(Rectangle()))
         } else {
             systemInfoRow(text)
-                .padding(.horizontal, Spacing.xs)
+                .padding(.horizontal, isFocused ? Spacing.lg : Spacing.xs)
+                .padding(.vertical, isFocused ? Spacing.sm : 0)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .background {
+                    if isFocused {
+                        shape.fill(theme.roleColor(.focus).opacity(ConversationMetrics.focusWashOpacity))
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .overlay(alignment: .leading) {
+                    if isFocused {
+                        Rectangle()
+                            .fill(theme.roleColor(.focus))
+                            .frame(width: ConversationMetrics.focusBarWidth)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .clipShape(isFocused ? AnyShape(shape) : AnyShape(Rectangle()))
         }
     }
 
@@ -2179,7 +2254,7 @@ struct AgentConversationList: View {
     /// pin intent to the BEAM so it owns the authoritative pin state (#2654).
     /// The frontend keeps presenting its local scroll same-frame; the report just
     /// pauses or resumes BEAM-side auto-follow of streaming output.
-    private func setScrolledUp(_ scrolledUp: Bool) {
+    private func setScrolledUp(_ scrolledUp: Bool, preservePreFocus: Bool = false) {
         guard scrolledUp != userHasScrolledUp else { return }
         userHasScrolledUp = scrolledUp
         if scrolledUp {
@@ -2191,11 +2266,107 @@ struct AgentConversationList: View {
                 reportVisibleAnchorNow()
             }
         } else {
+            if !preservePreFocus {
+                scrollBookkeeping.preFocusOffsetY = nil
+                scrollBookkeeping.preFocusAnchor = nil
+            }
             cancelPendingAnchorReport()
             scrollBookkeeping.lastReportedAnchor = nil
             scrollBookkeeping.navigableItemFrames = []
             scrollBookkeeping.pendingInitialAnchorReport = false
             sendAction?(.chatReturnedToBottom)
+        }
+    }
+
+    private func handleFocusedTargetChange(
+        from oldTarget: AgentTranscriptSegmentation.FocusedTranscriptTarget,
+        to target: AgentTranscriptSegmentation.FocusedTranscriptTarget,
+        proxy: ScrollViewProxy,
+        segmentation: AgentTranscriptSegmentation.Result,
+        messages: AgentTranscriptMessages
+    ) {
+        let hasSavedPreFocus = scrollBookkeeping.preFocusOffsetY != nil
+            || scrollBookkeeping.preFocusAnchor != nil
+        if AgentTranscriptSegmentation.shouldRestorePreFocus(
+            from: oldTarget,
+            to: target,
+            inputFocused: state.promptFocused,
+            hasSavedPreFocus: hasSavedPreFocus
+        ) {
+            scrollBookkeeping.scrollHandledFocusTarget = nil
+            let savedY = scrollBookkeeping.preFocusOffsetY
+            let savedAnchor = scrollBookkeeping.preFocusAnchor
+            scrollBookkeeping.preFocusOffsetY = nil
+            scrollBookkeeping.preFocusAnchor = nil
+            setScrolledUp(true)
+            let animation: Animation? = animationsDisabled ? nil : .easeOut(duration: 0.15)
+            if let savedY {
+                withAnimation(animation) {
+                    position.scrollTo(y: savedY)
+                }
+                scheduleDebouncedAnchorReport()
+            } else if let anchor = savedAnchor {
+                let segmentID = AgentTranscriptSegmentation.scrollSegmentID(
+                    forEntryID: Int(anchor.entryID),
+                    in: segmentation.segments
+                )
+                withAnimation(animation) {
+                    position.scrollTo(id: segmentID, anchor: .center)
+                    if anchor.blockIndex >= 0 {
+                        proxy.scrollTo("code-\(anchor.entryID)-\(anchor.blockIndex)", anchor: .center)
+                    }
+                }
+                scheduleDebouncedAnchorReport()
+            }
+            return
+        }
+        guard !AgentTranscriptSegmentation.shouldSkipFocusScroll(
+            target: target,
+            handledByScrollCommand: &scrollBookkeeping.scrollHandledFocusTarget
+        ) else {
+            if target.entryID == 0 {
+                scrollBookkeeping.preFocusOffsetY = nil
+                scrollBookkeeping.preFocusAnchor = nil
+            }
+            return
+        }
+        if oldTarget.entryID == 0 && !shouldAutoScroll && !state.promptFocused {
+            scrollBookkeeping.preFocusOffsetY = scrollBookkeeping.scrollOffsetY
+            if let reported = scrollBookkeeping.lastReportedAnchor {
+                scrollBookkeeping.preFocusAnchor = (reported.entryID, reported.blockIndex)
+            } else {
+                let visibleHeight = scrollBookkeeping.lastScrollGeometry?.visibleHeight ?? 0
+                scrollBookkeeping.preFocusAnchor = AgentTranscriptSegmentation.selectCenterNavigableItem(
+                    frames: scrollBookkeeping.navigableItemFrames,
+                    viewportHeight: visibleHeight
+                )
+            }
+        }
+        let decision = AgentTranscriptSegmentation.focusScrollDecision(
+            entryID: target.entryID,
+            blockIndex: target.blockIndex,
+            following: shouldAutoScroll,
+            in: segmentation.segments,
+            messages: messages
+        )
+        switch decision {
+        case .keepFollowing:
+            return
+        case .resumeFollowAndScrollToBottom:
+            jumpToBottom(proxy: proxy, lastSegmentID: segmentation.segments.last?.id, preservePreFocus: true)
+        case .pauseFollowAndCenter:
+            setScrolledUp(true)
+            let segmentID = AgentTranscriptSegmentation.scrollSegmentID(
+                forEntryID: Int(target.entryID),
+                in: segmentation.segments
+            )
+            let animation: Animation? = animationsDisabled ? nil : .easeOut(duration: 0.15)
+            withAnimation(animation) {
+                position.scrollTo(id: segmentID, anchor: .center)
+                if target.blockIndex >= 0 {
+                    proxy.scrollTo("code-\(target.entryID)-\(target.blockIndex)", anchor: .center)
+                }
+            }
         }
     }
 
@@ -2378,7 +2549,11 @@ struct AgentConversationList: View {
     }
 
     /// Resumes following and forces `LazyVStack` to materialize the last segment so jumping from scrolled-up across unlaid-out rows does not stop in an estimated gap.
-    private func jumpToBottom(proxy: ScrollViewProxy, lastSegmentID: AgentTranscriptSegment.ID?) {
+    private func jumpToBottom(
+        proxy: ScrollViewProxy,
+        lastSegmentID: AgentTranscriptSegment.ID?,
+        preservePreFocus: Bool = false
+    ) {
         cancelJumpToPrompt()
         cancelJumpToBottom()
         cancelCoalescedFollow()
@@ -2390,7 +2565,7 @@ struct AgentConversationList: View {
             bookkeeping.jumpingToBottom = false
             bookkeeping.jumpSettleTask = nil
         }
-        setScrolledUp(false)
+        setScrolledUp(false, preservePreFocus: preservePreFocus)
         scrollToBottom(proxy: proxy, lastSegmentID: lastSegmentID)
     }
 
@@ -2734,7 +2909,7 @@ struct AgentTranscriptSegment: Identifiable {
     enum Kind {
         case message(offset: Int)
         case rail(range: Range<Int>, isActivePhase: Bool, followedByProse: Bool)
-        case milestoneGroup(firstID: Int, labels: [String])
+        case milestoneGroup(firstID: Int, memberIDs: [Int], labels: [String])
         case timeDivider(occurredAtUnixMs: UInt64)
         case workingPlaceholder
     }
@@ -2754,6 +2929,15 @@ struct AgentTranscriptSegment: Identifiable {
         case .rail(_, let active, _): active
         case .workingPlaceholder: true
         default: false
+        }
+    }
+
+    func matchesFocusedEntryID(_ entryID: Int) -> Bool {
+        switch kind {
+        case .milestoneGroup(_, let memberIDs, _):
+            memberIDs.contains(entryID)
+        default:
+            id == .rail(entryID) || id == .message(entryID)
         }
     }
 }
@@ -2884,6 +3068,38 @@ enum AgentTranscriptSegmentation {
         return .pauseFollowAndCenter
     }
 
+    /// Returns whether clearing transcript focus (`nonzero -> 0`) should restore the pre-focus manual scroll anchor.
+    nonisolated static func shouldRestorePreFocus(
+        from oldTarget: FocusedTranscriptTarget,
+        to newTarget: FocusedTranscriptTarget,
+        inputFocused: Bool,
+        hasSavedPreFocus: Bool
+    ) -> Bool {
+        oldTarget.entryID > 0 && newTarget.entryID == 0 && !inputFocused && hasSavedPreFocus
+    }
+
+    /// Resolves the scroll target segment ID for a focused entry ID, handling `.rail`, `.milestoneGroup` (any member ID), and `.message`.
+    @MainActor
+    static func scrollSegmentID(
+        forEntryID entryID: Int,
+        in segments: [AgentTranscriptSegment]
+    ) -> AgentTranscriptSegment.ID {
+        if let segment = segments.first(where: { $0.matchesFocusedEntryID(entryID) }) {
+            return segment.id
+        }
+        return .message(entryID)
+    }
+
+    /// Returns whether a collapsed milestone group owns the currently focused transcript target.
+    nonisolated static func isMilestoneGroupFocused(
+        memberIDs: [Int],
+        target: FocusedTranscriptTarget
+    ) -> Bool {
+        target.entryID > 0
+            && target.blockIndex == -1
+            && memberIDs.contains(Int(target.entryID))
+    }
+
     private static func countFencedCodeBlocks(in text: String) -> Int {
         var count = 0
         var open = false
@@ -2930,6 +3146,7 @@ enum AgentTranscriptSegmentation {
         var railOccurredAtMs: UInt64 = 0
         var railFooter: Wire.AgentReplyFooter?
         var milestoneFirstID: Int?
+        var milestoneMemberIDs: [Int] = []
         var milestoneLabels: [String] = []
         var lastMessage: ChatMessageEntry?
 
@@ -2957,9 +3174,10 @@ enum AgentTranscriptSegmentation {
                 id: .milestoneGroup(firstID),
                 anchorMessageID: firstID,
                 speaker: .system,
-                kind: .milestoneGroup(firstID: firstID, labels: milestoneLabels)
+                kind: .milestoneGroup(firstID: firstID, memberIDs: milestoneMemberIDs, labels: milestoneLabels)
             ))
             milestoneFirstID = nil
+            milestoneMemberIDs = []
             milestoneLabels = []
         }
 
@@ -3035,6 +3253,7 @@ enum AgentTranscriptSegmentation {
                 if case .system(let id, let text, let isError) = msg {
                     if let label = shortMilestoneLabel(for: text, isError: isError) {
                         milestoneFirstID = milestoneFirstID ?? id
+                        milestoneMemberIDs.append(id)
                         milestoneLabels.append(label)
                     } else {
                         flushMilestones()

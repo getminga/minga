@@ -81,6 +81,68 @@ defmodule MingaEditor.Agent.TranscriptNav do
     end
   end
 
+  @doc """
+  Steps focus to the next or previous `:code_block` item in `items`, wrapping cleanly at the ends.
+
+  Returns `{target, wrapped?}` where `target` is nil if the transcript has no fenced code blocks.
+  """
+  @spec step_code_block([item()], target() | nil, :next | :prev) :: {target() | nil, boolean()}
+  def step_code_block(items, current, direction) when direction in [:next, :prev] do
+    blocks =
+      items
+      |> Enum.with_index()
+      |> Enum.filter(fn {{_id, _blk, kind}, _idx} -> kind == :code_block end)
+
+    case blocks do
+      [] ->
+        {nil, false}
+
+      [{{first_id, first_blk, :code_block}, _} | _] ->
+        first_target = {first_id, first_blk}
+        last_target = last_code_block(blocks)
+        current_pos = find_item_position(items, current)
+
+        pick_code_block(blocks, current_pos, direction, first_target, last_target)
+    end
+  end
+
+  @spec last_code_block([{item(), non_neg_integer()}]) :: target()
+  defp last_code_block([{{id, blk, :code_block}, _}]), do: {id, blk}
+  defp last_code_block([_ | rest]), do: last_code_block(rest)
+
+  @spec find_item_position([item()], target() | nil) :: non_neg_integer() | nil
+  defp find_item_position(_items, nil), do: nil
+
+  defp find_item_position(items, {target_id, target_block}) do
+    Enum.find_index(items, fn {id, block, _kind} ->
+      id == target_id and block == target_block
+    end)
+  end
+
+  @spec pick_code_block(
+          [{item(), non_neg_integer()}],
+          non_neg_integer() | nil,
+          :next | :prev,
+          target(),
+          target()
+        ) :: {target(), boolean()}
+  defp pick_code_block(_blocks, nil, :next, first_target, _last_target), do: {first_target, false}
+  defp pick_code_block(_blocks, nil, :prev, _first_target, last_target), do: {last_target, false}
+
+  defp pick_code_block(blocks, current_pos, :next, first_target, _last_target) do
+    case Enum.find(blocks, fn {_item, idx} -> idx > current_pos end) do
+      {{id, blk, :code_block}, _idx} -> {{id, blk}, false}
+      nil -> {first_target, true}
+    end
+  end
+
+  defp pick_code_block(blocks, current_pos, :prev, _first_target, last_target) do
+    case blocks |> Enum.reverse() |> Enum.find(fn {_item, idx} -> idx < current_pos end) do
+      {{id, blk, :code_block}, _idx} -> {{id, blk}, false}
+      nil -> {last_target, true}
+    end
+  end
+
   @doc "Returns the kind of `target` within `items`, or nil if absent."
   @spec kind_for([item()], target() | nil) :: kind() | nil
   def kind_for(_items, nil), do: nil
@@ -171,27 +233,14 @@ defmodule MingaEditor.Agent.TranscriptNav do
 
   @spec code_block_index_at_offset(String.t(), non_neg_integer()) :: non_neg_integer()
   defp code_block_index_at_offset(text, offset) do
-    text
-    |> :binary.split("\n", [:global])
-    |> Enum.take(offset + 1)
-    |> walk_code_block_fences(0, false)
-  end
+    case Markdown.code_block_index_at_line(text, offset) do
+      idx when idx >= 0 ->
+        idx
 
-  @spec walk_code_block_fences([String.t()], non_neg_integer(), boolean()) :: non_neg_integer()
-  defp walk_code_block_fences([], block_idx, _open?), do: block_idx
-
-  defp walk_code_block_fences([line], block_idx, _open?) do
-    _ = line
-    block_idx
-  end
-
-  defp walk_code_block_fences([line | rest], block_idx, open?) do
-    if String.starts_with?(String.trim_leading(line), "```") do
-      if open?,
-        do: walk_code_block_fences(rest, block_idx + 1, false),
-        else: walk_code_block_fences(rest, block_idx, true)
-    else
-      walk_code_block_fences(rest, block_idx, open?)
+      -1 ->
+        text
+        |> Markdown.code_block_line_ranges()
+        |> Enum.count(fn {_start_line, end_line, _idx} -> end_line < offset end)
     end
   end
 
@@ -310,7 +359,8 @@ defmodule MingaEditor.Agent.TranscriptNav do
   @spec code_block_items(pos_integer(), String.t()) :: [item()]
   defp code_block_items(entry_id, text) do
     text
-    |> Markdown.extract_code_blocks()
+    |> Markdown.parse_blocks()
+    |> Enum.filter(&match?(%{kind: :code_block}, &1))
     |> Enum.with_index(fn _block, idx -> {entry_id, idx, :code_block} end)
   end
 end

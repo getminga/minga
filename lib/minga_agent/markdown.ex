@@ -634,6 +634,131 @@ defmodule MingaAgent.Markdown do
     |> Enum.reverse()
   end
 
+  @doc """
+  Returns 0-based `{start_line, end_line, block_index}` ranges for every code block
+  produced by `parse_blocks/1` (both fenced and indented blocks) in render order.
+  """
+  @spec code_block_line_ranges(String.t()) :: [
+          {non_neg_integer(), non_neg_integer(), non_neg_integer()}
+        ]
+  def code_block_line_ranges(text) when is_binary(text) do
+    text
+    |> String.split("\n")
+    |> collect_code_block_ranges(0, {:prose, false}, 0, [])
+    |> Enum.reverse()
+  end
+
+  @doc """
+  Returns the 0-based `parse_blocks/1` code block ordinal covering `target_line`, or `-1`.
+  """
+  @spec code_block_index_at_line(String.t(), non_neg_integer()) :: integer()
+  def code_block_index_at_line(text, target_line)
+      when is_binary(text) and is_integer(target_line) and target_line >= 0 do
+    text
+    |> code_block_line_ranges()
+    |> Enum.find_value(-1, fn {start_line, end_line, block_idx} ->
+      if target_line >= start_line and target_line <= end_line, do: block_idx
+    end)
+  end
+
+  @spec collect_code_block_ranges(
+          [String.t()],
+          non_neg_integer(),
+          {:prose, boolean()} | {:fence, non_neg_integer()},
+          non_neg_integer(),
+          [{non_neg_integer(), non_neg_integer(), non_neg_integer()}]
+        ) :: [{non_neg_integer(), non_neg_integer(), non_neg_integer()}]
+  defp collect_code_block_ranges([], _line_idx, {:prose, _continuation?}, _code_count, acc),
+    do: acc
+
+  defp collect_code_block_ranges([], line_idx, {:fence, start_line}, code_count, acc) do
+    [{start_line, max(start_line, line_idx - 1), code_count} | acc]
+  end
+
+  defp collect_code_block_ranges(
+         [line | rest],
+         line_idx,
+         {:fence, start_line},
+         code_count,
+         acc
+       ) do
+    if fence_line?(line) do
+      range = {start_line, line_idx, code_count}
+
+      collect_code_block_ranges(rest, line_idx + 1, {:prose, false}, code_count + 1, [range | acc])
+    else
+      collect_code_block_ranges(rest, line_idx + 1, {:fence, start_line}, code_count, acc)
+    end
+  end
+
+  defp collect_code_block_ranges(
+         [line | rest],
+         line_idx,
+         {:prose, continuation?},
+         code_count,
+         acc
+       ) do
+    case block_line_kind(line, String.trim(line), continuation?) do
+      {:code_fence, _language} ->
+        collect_code_block_ranges(rest, line_idx + 1, {:fence, line_idx}, code_count, acc)
+
+      :spacer ->
+        collect_code_block_ranges(rest, line_idx + 1, {:prose, false}, code_count, acc)
+
+      {:indented_code, code_line} ->
+        {_code_lines, rest_after} = collect_indented_code_lines(rest, [code_line])
+        consumed = 1 + length(rest) - length(rest_after)
+        range = {line_idx, line_idx + consumed - 1, code_count}
+
+        collect_code_block_ranges(
+          rest_after,
+          line_idx + consumed,
+          {:prose, false},
+          code_count + 1,
+          [range | acc]
+        )
+
+      :paragraph ->
+        advance_paragraph_or_table_lines(line, rest, line_idx, continuation?, code_count, acc)
+
+      %{kind: kind} ->
+        collect_code_block_ranges(
+          rest,
+          line_idx + 1,
+          {:prose, kind == :list_item},
+          code_count,
+          acc
+        )
+    end
+  end
+
+  @spec advance_paragraph_or_table_lines(
+          String.t(),
+          [String.t()],
+          non_neg_integer(),
+          boolean(),
+          non_neg_integer(),
+          [{non_neg_integer(), non_neg_integer(), non_neg_integer()}]
+        ) :: [{non_neg_integer(), non_neg_integer(), non_neg_integer()}]
+  defp advance_paragraph_or_table_lines(line, rest, line_idx, continuation?, code_count, acc) do
+    case parse_table(line, rest) do
+      {:ok, _table_block, remaining} ->
+        consumed = 1 + length(rest) - length(remaining)
+
+        collect_code_block_ranges(
+          remaining,
+          line_idx + consumed,
+          {:prose, false},
+          code_count,
+          acc
+        )
+
+      :not_table ->
+        next_cont? = continuation? and indent_width(line) >= 2
+        collect_code_block_ranges(rest, line_idx + 1, {:prose, next_cont?}, code_count, acc)
+    end
+  end
+
   @spec extract_blocks([String.t()], [String.t()], String.t() | nil, [code_block()]) :: [
           code_block()
         ]

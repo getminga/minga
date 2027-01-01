@@ -3807,8 +3807,9 @@ struct AgentChatViewTests {
         #expect(result.segments.count == 5)
         #expect(result.segments.map(\.placement.speaker) == [.system, .you, .minga, .system, .you])
 
-        if case .milestoneGroup(let firstID, let labels) = result.segments[0].kind {
+        if case .milestoneGroup(let firstID, let memberIDs, let labels) = result.segments[0].kind {
             #expect(firstID == 1)
+            #expect(memberIDs == [1, 2])
             #expect(labels == ["Stopped", "Switched agent provider to Antigravity"])
         } else {
             Issue.record("Expected merged .milestoneGroup for consecutive short milestones")
