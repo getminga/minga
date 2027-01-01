@@ -2201,12 +2201,23 @@ defmodule MingaAgent.Providers.Native do
       {:stream_idle_timeout, effective_stream_idle_timeout(lctx)}}}
   end
 
-  # Contributed routes (such as Claude Bridge) buffer tool-argument fragments locally and own their own progress timers.
+  # Extension-contributed routes (such as Claude Bridge) buffer fragments locally and own their stall timers.
+  # Built-in Model Gateways ("gateway-*") stay governed by the host idle timer and retryable HTTP timeouts.
   @spec effective_stream_idle_timeout(loop_ctx()) :: ReqLLMAdapter.stream_idle_timeout()
-  defp effective_stream_idle_timeout(%{selection: %{route: %{request_provider: :contributed}}}),
-    do: :infinity
+  defp effective_stream_idle_timeout(lctx) do
+    if extension_contributed_route?(lctx), do: :infinity, else: lctx.stream_idle_timeout_ms
+  end
 
-  defp effective_stream_idle_timeout(%{stream_idle_timeout_ms: timeout_ms}), do: timeout_ms
+  @spec extension_contributed_route?(loop_ctx()) :: boolean()
+  defp extension_contributed_route?(%{
+         selection: %{
+           route: %{request_provider: :contributed, origin: {:contributed, route_id, _}}
+         }
+       }) do
+    not String.starts_with?(route_id, "gateway-")
+  end
+
+  defp extension_contributed_route?(_lctx), do: false
 
   @spec safe_cancel_stream((-> term())) :: :ok
   defp safe_cancel_stream(cancel_fn) when is_function(cancel_fn, 0) do
@@ -2582,19 +2593,15 @@ defmodule MingaAgent.Providers.Native do
     end
   end
 
-  # Contributed routes own their stall timers; surface route timeouts rather than repeating the wait.
+  # Extension-contributed routes own their stall timers; surface route timeouts rather than repeating the wait.
   @spec retryable_stream_failure?(loop_ctx(), term()) :: boolean()
-  defp retryable_stream_failure?(
-         %{selection: %{route: %{request_provider: :contributed}}},
-         %ReqLLM.Error.API.Stream{cause: :timeout}
-       ),
-       do: false
+  defp retryable_stream_failure?(lctx, %ReqLLM.Error.API.Stream{cause: :timeout}) do
+    not extension_contributed_route?(lctx)
+  end
 
-  defp retryable_stream_failure?(
-         %{selection: %{route: %{request_provider: :contributed}}},
-         :timeout
-       ),
-       do: false
+  defp retryable_stream_failure?(lctx, :timeout) do
+    not extension_contributed_route?(lctx)
+  end
 
   defp retryable_stream_failure?(_lctx, {:incomplete_response, _finish_reason}), do: false
   defp retryable_stream_failure?(_lctx, {:stream_idle_timeout, _timeout_ms}), do: false
