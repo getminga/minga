@@ -27,7 +27,8 @@ defmodule MingaEditor.Frontend.Manager.OutputPressure do
           frame_seq: non_neg_integer(),
           base_frame_seq: non_neg_integer(),
           panel_binding: PanelOffers.frame_binding(),
-          drawer_binding: KeyBinding.frame_binding()
+          drawer_binding: KeyBinding.frame_binding(),
+          editor_epoch: non_neg_integer()
         }
   @type recovery_context ::
           {generation :: pos_integer(), next_frame_seq :: pos_integer()}
@@ -279,7 +280,8 @@ defmodule MingaEditor.Frontend.Manager.OutputPressure do
       frame_seq: current.frame_seq,
       base_frame_seq: current.base_frame_seq,
       panel_binding: current.panel_binding,
-      drawer_binding: current.drawer_binding
+      drawer_binding: current.drawer_binding,
+      editor_epoch: current.editor_epoch
     }
 
     {current,

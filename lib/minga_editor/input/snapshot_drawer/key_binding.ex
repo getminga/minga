@@ -62,10 +62,12 @@ defmodule MingaEditor.Input.SnapshotDrawer.KeyBinding do
 
   @doc "Keys that can act in or be swallowed by an unknown surviving snapshot drawer, outside established modal input."
   @spec ambiguous?(non_neg_integer(), non_neg_integer(), atom()) :: boolean()
-  def ambiguous?(cp, mods, mode \\ :normal) do
-    navigation?(cp, mods) or mode not in [:normal, :cua] or
-      (mods == 0 and cp != ?\s and (cp != ?: or mode != :normal))
-  end
+  def ambiguous?(cp, mods, mode \\ :normal), do: not known_passthrough?(cp, mods, mode)
+
+  @spec known_passthrough?(non_neg_integer(), non_neg_integer(), atom()) :: boolean()
+  defp known_passthrough?(?\s, 0, mode) when mode in [:normal, :cua], do: true
+  defp known_passthrough?(?:, 0, :normal), do: true
+  defp known_passthrough?(_cp, _mods, _mode), do: false
 
   @doc "Passive navigation advances the ordered selection without acting on a row."
   @spec navigation?(non_neg_integer(), non_neg_integer()) :: boolean()
@@ -88,8 +90,7 @@ defmodule MingaEditor.Input.SnapshotDrawer.KeyBinding do
   @spec owns_key?(t(), non_neg_integer(), non_neg_integer()) :: boolean()
   def owns_key?(binding, cp, mods) do
     binding.scoped_key not in [nil, :not_found] or active_filter?(binding.controls) or
-      navigation?(cp, mods) or binding.mode not in [:normal, :cua] or
-      (mods == 0 and cp != ?\s and (cp != ?: or binding.mode != :normal))
+      ambiguous?(cp, mods, binding.mode)
   end
 
   @doc "Allows ordered filter completion only with the archived field's own offer."

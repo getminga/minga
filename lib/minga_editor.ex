@@ -1751,9 +1751,12 @@ defmodule MingaEditor do
   end
 
   # ── Payload-bearing paste event (terminal bracketed paste and IME) ──
-  def handle_info({:minga_input, {:paste_event, text}}, state) do
+  def handle_info({:minga_input, {:paste_event, text}}, state),
+    do: handle_info({:minga_input, {:paste_event, text, :legacy}}, state)
+
+  def handle_info({:minga_input, {:paste_event, text, witness}}, state) do
     state = Input.CUA.SpaceLeader.clear_held_space(state)
-    {:noreply, Input.Router.dispatch_paste(admit_interaction(state), text)}
+    {:noreply, Input.Router.dispatch_paste(admit_interaction(state), text, witness)}
   end
 
   # ── File watcher notification ──

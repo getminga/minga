@@ -153,6 +153,30 @@ defmodule MingaEditor.Input.SnapshotDrawer do
     end
   end
 
+  @doc "Routes a native paste against its archived projection after overlay owners pass."
+  @spec handle_native_paste(State.t(), String.t(), KeyBinding.displayed()) :: Handler.result()
+  def handle_native_paste(state, text, witness) when witness in [:legacy, :unowned],
+    do: handle_paste(state, text)
+
+  def handle_native_paste(state, _text, :unknown) do
+    {:handled,
+     NoticeWorkflow.publish(
+       state,
+       "Key not accepted yet; waiting for display focus after restart"
+     )}
+  end
+
+  def handle_native_paste(state, text, %KeyBinding{}) do
+    case focused_handler(state) do
+      nil ->
+        {:handled,
+         NoticeWorkflow.publish(state, "Key not accepted; its drawer is no longer open")}
+
+      handler ->
+        handler.handle_paste(state, text)
+    end
+  end
+
   @impl true
   @spec handle_paste(State.t(), String.t()) :: Handler.result()
   def handle_paste(state, text) do

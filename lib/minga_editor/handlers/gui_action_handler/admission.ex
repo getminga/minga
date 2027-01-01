@@ -52,6 +52,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler.Admission do
   def action_scope({:notification_dismiss, _}), do: :global
 
   def action_scope({:text_commit, :ordered, _}), do: :keyboard_input
+  def action_scope({:text_commit, {:ordered, _}, _}), do: :keyboard_input
   def action_scope({:space_leader_gesture, _}), do: :keyboard_input
 
   def action_scope({:act_menu_action, _, _}), do: {:modal, :act_menu}

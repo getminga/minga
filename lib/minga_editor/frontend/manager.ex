@@ -328,7 +328,11 @@ defmodule MingaEditor.Frontend.Manager do
   def handle_call({:subscribe, pid}, _from, state) do
     Process.monitor(pid)
     subscribers = [pid | state.subscribers] |> Enum.uniq()
-    new_state = %{state | subscribers: subscribers}
+
+    editor_epoch =
+      if state.subscribers == [], do: state.editor_epoch + 1, else: state.editor_epoch
+
+    new_state = %{state | subscribers: subscribers, editor_epoch: editor_epoch}
 
     # Replay the ready event to late subscribers. In connected mode
     # (GUI frontend), the frontend may send the ready event before any
@@ -647,9 +651,12 @@ defmodule MingaEditor.Frontend.Manager do
     state = MingaEditor.Frontend.Manager.AgentNotifications.owner_down(state, pid, ref)
     had_subscriber? = Enum.member?(state.subscribers, pid)
     subscribers = Enum.reject(state.subscribers, &(&1 == pid))
+    dropped_last? = had_subscriber? and subscribers == []
+
+    editor_epoch = if dropped_last?, do: state.editor_epoch + 1, else: state.editor_epoch
 
     {input_drawer, input_frame} =
-      if had_subscriber? and subscribers == [] and state.input_drawer == :unowned do
+      if dropped_last? and state.input_drawer == :unowned do
         {:unknown, nil}
       else
         {state.input_drawer, state.input_frame}
@@ -659,6 +666,7 @@ defmodule MingaEditor.Frontend.Manager do
      %{
        state
        | subscribers: subscribers,
+         editor_epoch: editor_epoch,
          input_drawer: input_drawer,
          input_frame: input_frame
      }}
@@ -1096,6 +1104,20 @@ defmodule MingaEditor.Frontend.Manager do
     {:noreply, deliver_or_queue_input(state, {:key_press, cp, mods, seq, offer, displayed})}
   end
 
+  defp handle_decoded_event({:paste_event, text}, %{input_drawer: displayed} = state)
+       when displayed != :legacy do
+    {:noreply, deliver_or_queue_input(state, {:paste_event, text, displayed})}
+  end
+
+  defp handle_decoded_event(
+         {:gui_action, {:text_commit, :ordered, text}},
+         %{input_drawer: displayed} = state
+       )
+       when displayed != :legacy do
+    {:noreply,
+     deliver_or_queue_input(state, {:gui_action, {:text_commit, {:ordered, displayed}, text}})}
+  end
+
   defp handle_decoded_event(
          {:gui_action, {:extension_focus, surface, :enter, offer}},
          %{output_pressure: %{in_flight: in_flight}} = state
@@ -1255,6 +1277,16 @@ defmodule MingaEditor.Frontend.Manager do
   @spec sanitize_replayed_input(term()) :: term()
   defp sanitize_replayed_input({:minga_input, {:key_press, cp, mods, seq, offer, :unowned}}) do
     {:minga_input, {:key_press, cp, mods, seq, offer, :unknown}}
+  end
+
+  defp sanitize_replayed_input({:minga_input, {:paste_event, text, :unowned}}) do
+    {:minga_input, {:paste_event, text, :unknown}}
+  end
+
+  defp sanitize_replayed_input(
+         {:minga_input, {:gui_action, {:text_commit, {:ordered, :unowned}, text}}}
+       ) do
+    {:minga_input, {:gui_action, {:text_commit, {:ordered, :unknown}, text}}}
   end
 
   defp sanitize_replayed_input(msg), do: msg
