@@ -3451,6 +3451,106 @@ struct ContentViewTests {
         #expect(editorView.accessibilityFocusedUIElement == nil)
     }
 
+    @Test("post-reconnect lower-generation keyframe restores fresh pane accessibility elements and excludes retired connection")
+    @MainActor
+    func editorPaneAccessibilityRestoresAfterReconnect() async throws {
+        let gui = GUIState()
+        let dispatcher = CoreFrameHarness().makeDispatcher(cols: 80, rows: 24, guiState: gui)
+        dispatcher.replaceConnection(with: 1)
+        let oldEncoder = SpyEncoder()
+        let editorView = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: oldEncoder)
+
+        let frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+        editorView.frame = frame
+        let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = editorView
+        window.makeKeyAndOrderFront(nil)
+        #expect(window.makeFirstResponder(editorView))
+        defer {
+            window.orderOut(nil)
+            window.contentView = nil
+        }
+
+        dispatcher.deliver(.beginFrame(frameSeq: 90, baseFrameSeq: 0, generation: 40))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
+        dispatcher.deliver(.guiWindowContent(data: try nativeFoldInteractionContent(
+            prefix: "before-reconnect", foldLine: 10, contentEpoch: 10, windowId: 1, paneCol: 0, paneWidth: 80
+        )))
+        dispatcher.deliver(.guiGutter(data: nativeFoldGutter(foldLine: 10, windowId: 1, paneCol: 0, paneWidth: 80, isActive: true)))
+        dispatcher.deliver(.commitFrame(frameSeq: 90, seq: 0))
+        dispatcher.promoteVisibleEditorPresentation(
+            snapshot: try #require(dispatcher.committedEditorSnapshot),
+            localTransform: nil,
+            connectionID: 1
+        )
+
+        let initialPane = try #require(editorView.accessibilityChildren()?.first as? EditorPaneAccessibilityElement)
+        #expect(initialPane.isAccessibilityEnabled())
+        #expect(initialPane.accessibilityIdentifier() == "minga.editor.1.1.10")
+        #expect((initialPane.accessibilityValue() as? String)?.contains("before-reconnect row 0") == true)
+        #expect(initialPane.isAccessibilityFocused() == (NSApp.isActive && window.isKeyWindow))
+        if NSApp.isActive && window.isKeyWindow {
+            #expect(editorView.accessibilityFocusedUIElement as? EditorPaneAccessibilityElement === initialPane)
+        } else {
+            #expect(editorView.accessibilityFocusedUIElement == nil)
+        }
+
+        editorView.invalidateConnection()
+        dispatcher.replaceConnection(with: 2)
+        let replacementEncoder = SpyEncoder()
+        editorView.installConnectionEncoder(replacementEncoder)
+
+        #expect(!initialPane.isAccessibilityEnabled())
+        #expect(initialPane.accessibilityValue() == nil)
+        #expect(editorView.accessibilityFocusedUIElement == nil)
+        let duringDisconnectChildren = try #require(editorView.accessibilityChildren() as? [EditorPaneAccessibilityElement])
+        #expect(duringDisconnectChildren.isEmpty)
+
+        // Commit a lower frameSeq/generation keyframe on connection 2; committed-but-unpresented state must not leak before promotion.
+        dispatcher.deliver(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
+        dispatcher.deliver(.guiWindowContent(data: try nativeFoldInteractionContent(
+            prefix: "after-reconnect", foldLine: 20, contentEpoch: 1, windowId: 1, paneCol: 0, paneWidth: 80, cursorRow: 1, cursorCol: 3
+        )))
+        dispatcher.deliver(.guiGutter(data: nativeFoldGutter(foldLine: 20, windowId: 1, paneCol: 0, paneWidth: 80, isActive: true)))
+        dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
+        #expect(dispatcher.lastCommittedGeneration == 1)
+        #expect(dispatcher.lastCommittedFrameSeq == 1)
+        #expect((editorView.accessibilityChildren() as? [EditorPaneAccessibilityElement])?.isEmpty == true)
+        #expect(editorView.accessibilityFocusedUIElement == nil)
+
+        dispatcher.promoteVisibleEditorPresentation(
+            snapshot: try #require(dispatcher.committedEditorSnapshot),
+            localTransform: nil,
+            connectionID: 2
+        )
+
+        let restoredChildren = try #require(editorView.accessibilityChildren() as? [EditorPaneAccessibilityElement])
+        #expect(restoredChildren.count == 1)
+        let restoredPane = try #require(restoredChildren.first)
+        #expect(restoredPane !== initialPane)
+        #expect(restoredPane.isAccessibilityEnabled())
+        #expect(restoredPane.accessibilityRole() == .textArea)
+        #expect(restoredPane.accessibilityIdentifier() == "minga.editor.2.1.1")
+        #expect(!restoredChildren.contains { $0.accessibilityIdentifier()?.hasPrefix("minga.editor.1.") == true })
+        #expect((restoredPane.accessibilityValue() as? String)?.contains("after-reconnect row 0") == true)
+        #expect(restoredPane.accessibilityInsertionPointLineNumber() == 1)
+        #expect(!initialPane.isAccessibilityEnabled())
+        #expect(initialPane.accessibilityValue() == nil)
+        #expect(restoredPane.isAccessibilityFocused() == (NSApp.isActive && window.isKeyWindow))
+        if NSApp.isActive && window.isKeyWindow {
+            #expect(editorView.accessibilityFocusedUIElement as? EditorPaneAccessibilityElement === restoredPane)
+        } else {
+            #expect(editorView.accessibilityFocusedUIElement == nil)
+        }
+
+        let actionsBeforeStaleFocus = replacementEncoder.actions.count
+        initialPane.setAccessibilityFocused(true)
+        await Task.yield()
+        await Task.yield()
+        #expect(replacementEncoder.actions.count == actionsBeforeStaleFocus)
+    }
+
     @Test(
         "shell-only commit preserves mounted EditorNSView interaction ownership",
         .timeLimit(.minutes(1))
