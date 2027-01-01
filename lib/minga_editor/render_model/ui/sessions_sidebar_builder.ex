@@ -763,6 +763,8 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
               do: "session:#{session_id}",
               else: "live:#{inspect(entry.pid)}"
 
+          parent_archived? = live_archived?(entry, saved_by_id)
+
           icon =
             cond do
               ro? -> "lock"
@@ -779,7 +781,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
             project_path: entry_project_path,
             cross_project?: cross?,
             read_only?: ro?,
-            archived?: live_archived?(entry, saved_by_id),
+            archived?: parent_archived?,
             state: state_kind,
             session_id: session_id,
             pid: entry.pid,
@@ -812,7 +814,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
                 project_path: entry_project_path,
                 cross_project?: cross?,
                 read_only?: ro?,
-                archived?: false,
+                archived?: parent_archived?,
                 state: child_state,
                 session_id: child.task_id,
                 pid: child.pid,

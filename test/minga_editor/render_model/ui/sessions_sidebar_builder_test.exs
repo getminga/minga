@@ -157,7 +157,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilderTest do
       }
     ]
 
-    for scope <- [:all, :active] do
+    for scope <- [:all, :active, :archived] do
       sidebar = %SessionsSidebar{
         visible?: true,
         offer: 1,
@@ -172,7 +172,11 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilderTest do
       assert idx.needs_you_count == 1
       assert idx.active_count == 1
       assert Enum.any?(idx.entries, &(&1.session_id == "arch-parent"))
-      assert Enum.any?(idx.entries, &(&1.session_id == "arch-child"))
+
+      assert Enum.any?(
+               idx.entries,
+               &(&1.session_id == "arch-child" and &1.archived? == true)
+             )
     end
   end
 end

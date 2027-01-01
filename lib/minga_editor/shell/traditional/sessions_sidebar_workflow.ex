@@ -518,7 +518,12 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   @doc "Opens the Sessions sidebar focused on the task entry owning `alert_id`, or opens normally."
   @spec open_alert(EditorState.t(), binary(), keyword()) :: EditorState.t()
   def open_alert(%EditorState{} = editor, alert_id, opts \\ []) when is_binary(alert_id) do
-    opts = Keyword.put(opts, :origin_kind, :notification)
+    now_ms = Keyword.get_lazy(opts, :now_ms, fn -> System.monotonic_time(:millisecond) end)
+
+    opts =
+      opts
+      |> Keyword.put(:origin_kind, :notification)
+      |> Keyword.put_new(:armed_until_ms, now_ms + @arming_ms)
 
     case alert_id do
       <<_::128>> ->
@@ -534,7 +539,14 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
   @spec reveal_without_target(EditorState.t(), keyword()) :: EditorState.t()
   defp reveal_without_target(editor, opts) do
-    context = %{item_id: nil, origin: Keyword.get(opts, :origin_kind, :navigation)}
+    base = %{item_id: nil, origin: Keyword.get(opts, :origin_kind, :navigation)}
+
+    context =
+      case opts[:armed_until_ms] do
+        armed when is_integer(armed) -> Map.put(base, :armed_until_ms, armed)
+        _none -> base
+      end
+
     route_activation(editor, "reveal", context, &do_open(&1, opts))
   end
 

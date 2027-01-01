@@ -6977,13 +6977,102 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
         opened =
           SessionsSidebarWorkflow.open_alert(state, stale_id,
             now: now,
-            saved_sessions: []
+            saved_sessions: [],
+            now_ms: 5_000
           )
 
+        sidebar = SessionsSidebarWorkflow.state(opened)
         assert SessionsSidebarWorkflow.focused?(opened)
+        assert SessionsSidebar.armed?(sidebar, 5_100)
+        refute SessionsSidebar.armed?(sidebar, 5_400)
+
+        # Bare approve shortcut is suppressed during the 300 ms arming guard even if fallback selected p_waiting.
+        assert SessionsSidebarWorkflow.run(opened, :sessions_approve,
+                 now: now,
+                 saved_sessions: [],
+                 now_ms: 5_100
+               ) == opened
+
         assert opened.agent_connection.tasks.entries[p_waiting].approval == waiting_approval
         refute_received {:unexpected_approval, _target, _decision}
       end
+    end
+
+    @tag :state_only
+    test "reveals a subagent of an archived parent session when its withdrawn alert is clicked late" do
+      alias MingaEditor.Agent.Tasks
+
+      now = 1_700_000_000_000
+      alert_id = <<105::128>>
+      p_other = spawn(fn -> receive do: (:stop -> :ok) end)
+      p_parent = spawn(fn -> receive do: (:stop -> :ok) end)
+      p_child = spawn(fn -> receive do: (:stop -> :ok) end)
+
+      on_exit(fn ->
+        send(p_other, :stop)
+        send(p_parent, :stop)
+        send(p_child, :stop)
+      end)
+
+      approval = fake_approval(p_child, "mix test")
+
+      tasks =
+        Tasks.new()
+        |> Tasks.follow(p_other, now - 5_000,
+          session_id: "t-active-other-sub",
+          title: "Other active task"
+        )
+        |> Tasks.observe(
+          p_other,
+          {:approval_pending, fake_approval(p_other, "mix format").approval},
+          now - 1_000
+        )
+        |> Tasks.follow(p_parent, now - 10_000,
+          session_id: "arch-parent-withdrawn",
+          title: "Archived parent"
+        )
+        |> Tasks.follow(p_child, now - 8_000,
+          session_id: "arch-child-withdrawn",
+          title: "Archived child resolved",
+          parent: p_parent
+        )
+        |> Tasks.observe(p_child, {:approval_pending, approval.approval}, now - 4_000)
+        |> Tasks.post_alert(p_child, alert_id)
+        |> Tasks.resolve_approval(p_child, approval.approval.target)
+        |> Tasks.withdraw_alert(p_child)
+        |> Tasks.observe(p_child, {:status_changed, :idle}, now - 2_000)
+
+      saved = [
+        %{
+          id: "arch-parent-withdrawn",
+          title: "Archived parent",
+          archived?: true,
+          last_message_at: now - 60_000
+        }
+      ]
+
+      state = %{
+        sidebar_state()
+        | agent_connection: %MingaEditor.State.AgentConnection{tasks: tasks}
+      }
+
+      opened =
+        SessionsSidebarWorkflow.open_alert(state, alert_id,
+          now: now,
+          saved_sessions: saved,
+          now_ms: 6_000
+        )
+
+      sidebar = SessionsSidebarWorkflow.state(opened)
+      assert SessionsSidebarWorkflow.focused?(opened)
+      assert sidebar.scope == :archived
+      assert sidebar.selected_key == "subagent:session:arch-parent-withdrawn:arch-child-withdrawn"
+
+      list =
+        SessionsSidebarBuilder.build_for_editor(opened, true, now: now, saved_sessions: saved)
+
+      selected_row = Enum.find(list.rows, &(&1.id == list.selected_id))
+      assert selected_row.title == "Archived child resolved"
     end
 
     @tag :tmp_dir
