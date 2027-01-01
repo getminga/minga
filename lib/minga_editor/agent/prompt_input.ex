@@ -92,7 +92,8 @@ defmodule MingaEditor.Agent.PromptInput do
     ui = state.workspace.agent_ui
 
     with %{responder: :editor_view, surface: :agent} <- FocusOwner.derive(state),
-         %Panel{input_focused: true, prompt_buffer: buffer} <- ui.panel,
+         %Panel{input_focused: true} <- ui.panel,
+         buffer when is_pid(buffer) <- Panel.input_buffer(ui.panel),
          %MingaEditor.Window{content: {:agent_chat, _conversation_id}} <-
            Windows.active_struct(state.workspace.windows),
          reader when reader != nil <- state.render.text_interaction_reader,
@@ -111,7 +112,7 @@ defmodule MingaEditor.Agent.PromptInput do
     with reader when reader != nil <- state.render.text_interaction_reader,
          {:ok, {buffer, revision, owner}} <-
            Reader.prompt_source(reader, 65_534, generation),
-         ^buffer <- state.workspace.agent_ui.panel.prompt_buffer,
+         ^buffer <- Panel.input_buffer(state.workspace.agent_ui.panel),
          ^owner <- current_owner(state),
          %{content: {:agent_chat, _conversation_id}} <-
            Windows.active_struct(state.workspace.windows),
@@ -233,11 +234,14 @@ defmodule MingaEditor.Agent.PromptInput do
   @doc "Focuses the actual agent pane while retaining the exact prompt-buffer owner."
   @spec focus(state(), Text.t()) :: {:ok, state()} | {:error, atom()}
   def focus(
-        %{workspace: %{agent_ui: %{panel: %{prompt_buffer: buffer}}}} = state,
+        %State{workspace: %{agent_ui: %{panel: panel}}} = state,
         %Text{window_id: 65_534, buffer: buffer}
       ) do
-    with {:ok, id} <- agent_window(state) do
+    with ^buffer <- Panel.input_buffer(panel),
+         {:ok, id} <- agent_window(state) do
       focus_window(state, id)
+    else
+      _stale -> {:error, :target_mismatch}
     end
   end
 
@@ -336,7 +340,7 @@ defmodule MingaEditor.Agent.PromptInput do
   @spec current_source?(state(), Text.t()) :: boolean()
   def current_source?(state, %Text{window_id: 65_534, buffer: buffer}),
     do:
-      state.workspace.agent_ui.panel.prompt_buffer == buffer and
+      Panel.input_buffer(state.workspace.agent_ui.panel) == buffer and
         match?({:ok, _id}, agent_window(state))
 
   def current_source?(_state, %Text{}), do: false
@@ -344,7 +348,8 @@ defmodule MingaEditor.Agent.PromptInput do
   @spec admit(state(), pos_integer(), pos_integer(), :fit | :scroll | :focus) ::
           {:ok, Panel.t(), pos_integer()} | {:error, atom()}
   defp admit(state, 65_534, generation, action) do
-    %Panel{prompt_buffer: buffer} = panel = state.workspace.agent_ui.panel
+    panel = state.workspace.agent_ui.panel
+    buffer = Panel.input_buffer(panel)
 
     with reader when reader != nil <- state.render.text_interaction_reader,
          {:ok, {^buffer, _version}} <- source_for_action(reader, generation, action),

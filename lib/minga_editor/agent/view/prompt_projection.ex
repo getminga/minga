@@ -80,7 +80,8 @@ defmodule MingaEditor.Agent.View.PromptProjection do
   @spec build(Panel.t(), pos_integer(), keyword()) :: t()
   def build(%Panel{} = panel, fallback_columns, opts \\ []) do
     # The range is clamped by Buffer's line store, not allocated at this size.
-    snapshot = Buffer.render_snapshot(panel.prompt_buffer, 0, 0xFFFFFFFF)
+    buffer = Panel.input_buffer(panel)
+    snapshot = Buffer.render_snapshot(buffer, 0, 0xFFFFFFFF)
     {columns, capacity} = PromptViewport.capacity(panel.prompt_viewport, fallback_columns)
     oracle = Keyword.get(opts, :oracle, %Monospace{})
 
@@ -143,7 +144,7 @@ defmodule MingaEditor.Agent.View.PromptProjection do
     visible = max(1, min(row_count, min(capacity, @max_visible_rows)))
 
     projection = %__MODULE__{
-      buffer: panel.prompt_buffer,
+      buffer: buffer,
       version: snapshot.version,
       sequence: snapshot.change_sequence,
       lines: snapshot.lines,

@@ -18,9 +18,14 @@ defmodule MingaEditor.Agent.TurnRequest do
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
 
+  @typedoc "Standalone admission of a recalled prompt."
+  @type recall_delivery ::
+          {:send, String.t()} | {:queue, Session.queue_target(), TurnExecution.prompt_kind()}
+
   @typedoc "A composer send, or an operation on an exact turn."
   @type work ::
           {:send, Session.composer_send(), TurnExecution.content(), raw :: String.t()}
+          | {:recall, recall_delivery(), TurnExecution.content(), String.t(), reference()}
           | {:stop, {String.t(), String.t()}}
           | {:continue, {String.t(), String.t()}}
           | {:retry_send_error, pos_integer(), pos_integer()}
@@ -37,11 +42,12 @@ defmodule MingaEditor.Agent.TurnRequest do
           transport: transport(),
           conversation: String.t() | nil,
           session: pid(),
-          work: work()
+          work: work(),
+          draft_adoption: reference() | nil
         }
 
   @enforce_keys [:token, :transport, :conversation, :session, :work]
-  defstruct @enforce_keys
+  defstruct [:draft_adoption | @enforce_keys]
 
   @doc """
   Sends `content` from the composer in front to `session` and returns at once. `raw` is the composer text the press took, or `:all` for a press that takes everything the composer holds.
@@ -61,6 +67,39 @@ defmodule MingaEditor.Agent.TurnRequest do
     if is_binary(owner) and not sending_from?(state, owner),
       do: begin_send(state, owner, session, {send, content}, raw),
       else: refuse_second_send(state)
+  end
+
+  @doc "Submits the displayed recall independently of the conversation's saved draft."
+  @spec recall(EditorState.t(), pid(), recall_delivery(), TurnExecution.content()) ::
+          EditorState.t()
+  def recall(state, session, delivery, content) when is_pid(session) do
+    owner = DraftWorkflow.front_owner(state)
+    ui = state.workspace.agent_ui
+    selection = ui.panel.history_selection
+
+    cond do
+      not is_binary(owner) or not is_reference(selection) ->
+        state
+
+      MingaEditor.Agent.SessionFollowUp.first_task_open?(state, owner) or
+          MingaEditor.Agent.SessionFollowUp.attached_task_pending?(state, owner) ->
+        NoticeWorkflow.publish(
+          state,
+          "Edit the recalled prompt to use it as the first task's draft."
+        )
+
+      sending_from?(state, owner) ->
+        refuse_second_send(state)
+
+      true ->
+        ask(state, %__MODULE__{
+          token: make_ref(),
+          transport: :unsent,
+          conversation: owner,
+          session: session,
+          work: {:recall, delivery, content, PromptBuffer.input_text(ui), selection}
+        })
+    end
   end
 
   @spec begin_send(
@@ -96,17 +135,43 @@ defmodule MingaEditor.Agent.TurnRequest do
   defp begin_exact_send(state, owner, session, send, content, pressed, token) do
     with {:ok, claimed, exact_send} <-
            MingaEditor.Agent.SessionFollowUp.claim_composer(state, owner, session, send, token),
-         {:ok, raw, marked} <- DraftWorkflow.begin_send(claimed, token, pressed) do
-      ask(marked, %__MODULE__{
+         {:ok, raw, save} <- DraftWorkflow.prepare_send(claimed, token, pressed) do
+      request = %__MODULE__{
         token: token,
         transport: :unsent,
         conversation: owner,
         session: session,
         work: {:send, exact_send, content, raw}
-      })
+      }
+
+      start_exact_send(claimed, request, save)
     else
       {:error, message} -> NoticeWorkflow.publish(state, message)
       :pending -> refuse_second_send(state)
+    end
+  end
+
+  @spec start_exact_send(EditorState.t(), t(), MingaEditor.Agent.DraftSave.t() | nil) ::
+          EditorState.t()
+  defp start_exact_send(
+         state,
+         %__MODULE__{token: token, session: session, work: work} = request,
+         save
+       ) do
+    case start(state, token, session, work) do
+      {:ok, transport} ->
+        state = DraftWorkflow.accept_send(state, save)
+
+        request = %{
+          request
+          | transport: transport,
+            draft_adoption: state.workspace.agent_ui.draft_adoption
+        }
+
+        EditorState.track_agent_turn_request(state, request)
+
+      :error ->
+        AgentCommands.settle_turn_request(state, request, :session_down)
     end
   end
 
@@ -236,15 +301,27 @@ defmodule MingaEditor.Agent.TurnRequest do
   @spec sending_from?(EditorState.t(), String.t()) :: boolean()
   defp sending_from?(%EditorState{agent_connection: %{turn_requests: requests}}, owner) do
     Enum.any?(requests, fn {_token, request} ->
-      request.conversation == owner and match?({:send, _, _, _}, request.work)
+      request.conversation == owner and
+        (match?({:send, _, _, _}, request.work) or match?({:recall, _, _, _, _}, request.work))
     end)
   end
 
   @spec start(EditorState.t(), reference(), pid(), work()) :: {:ok, transport()} | :error
   defp start(state, _token, session, {:send, send, content, raw})
        when node(session) == node() do
-    authored = PromptBuffer.expand_text(state.workspace.agent_ui, raw)
-    {:ok, {:request, Session.request_composer_send(session, send, content, authored)}}
+    if Process.alive?(session) do
+      authored = PromptBuffer.expand_text(state.workspace.agent_ui, raw)
+      {:ok, {:request, Session.request_composer_send(session, send, content, authored)}}
+    else
+      :error
+    end
+  end
+
+  defp start(_state, _token, session, {:recall, delivery, content, text, _selection})
+       when node(session) == node() do
+    if Process.alive?(session),
+      do: {:ok, {:request, start_recall(session, delivery, content, text)}},
+      else: :error
   end
 
   defp start(_state, _token, session, {:stop, target}) when node(session) == node(),
@@ -272,6 +349,14 @@ defmodule MingaEditor.Agent.TurnRequest do
     :exit, _reason -> :error
   end
 
+  @spec start_recall(pid(), recall_delivery(), TurnExecution.content(), String.t()) ::
+          :gen_server.request_id()
+  defp start_recall(session, {:send, record}, content, text),
+    do: Session.request_composer_send(session, {:recalled, record}, content, text)
+
+  defp start_recall(session, {:queue, target, kind}, content, text),
+    do: Session.request_queued_recall(session, target, kind, content, text)
+
   # A Session on another node has no saved composer for this Editor.
   @spec ask_remote(pid(), work(), QuestionResponse.authority()) :: answer()
   defp ask_remote(_session, {:send, :prompt, content, _raw}, driver),
@@ -279,6 +364,12 @@ defmodule MingaEditor.Agent.TurnRequest do
 
   defp ask_remote(_session, {:send, :follow_up, content, _raw}, driver),
     do: SessionClient.drive(driver, {:volatile_follow_up, content})
+
+  defp ask_remote(_session, {:recall, {:send, _record}, content, text, _selection}, driver),
+    do: SessionClient.drive(driver, {:composer, {:send_recalled, content, text}})
+
+  defp ask_remote(_session, {:recall, {:queue, target, kind}, content, text, _selection}, driver),
+    do: SessionClient.drive(driver, {:composer, {:queue_recalled, target, kind, content, text}})
 
   defp ask_remote(_session, {:stop, target}, driver),
     do: SessionClient.drive(driver, {:stop, target})

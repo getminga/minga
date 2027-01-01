@@ -16,6 +16,7 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
   alias MingaAgent.ToolApproval.{Preview, Public, Target}
 
   alias MingaEditor.Agent.{DraftSave, PromptBuffer, QueueSurface, QueueWorkflow, Tasks, UIState}
+  alias MingaEditor.Agent.ModelChoices
 
   alias MingaEditor.CommandStateHelpers
   alias MingaEditor.EffectScheduler
@@ -124,6 +125,351 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
 
     assert composer_text(steered) == ""
     assert_no_send(steered)
+  end
+
+  @tag :input_boundary
+  test "a send acknowledged during history browsing retires the sent draft" do
+    state = input_composer() |> load_input_draft() |> seed_prompt_history("Earlier prompt")
+    browsing = press(state, ["Send this draft", 13, 0xF700])
+    assert composer_text(browsing) == "Earlier prompt"
+
+    sent = acknowledge_send(browsing, :prompt, "Send this draft", :ok)
+    assert sent |> press([0xF701]) |> composer_text() == ""
+  end
+
+  for saved? <- [true, false] do
+    @tag :input_boundary
+    test "a #{if saved?, do: "saved", else: "volatile"} send cannot consume the matching prefix of an edited recall" do
+      state = input_composer()
+      state = if unquote(saved?), do: load_input_draft(state), else: state
+      state = seed_prompt_history(state, "Send this draft again")
+
+      replaced = press(state, ["Send this draft", 13, 0xF700, {?e, @ctrl}, "!"])
+      assert composer_text(replaced) == "Send this draft again!"
+
+      sent = acknowledge_send(replaced, :prompt, "Send this draft", :ok)
+      assert composer_text(sent) == "Send this draft again!"
+    end
+  end
+
+  @tag :input_boundary
+  test "an acknowledged queue entry does not return to the composer through history" do
+    state = input_composer() |> start_working_composer() |> seed_prompt_history("Earlier prompt")
+    browsing = press(state, ["Queue this draft", 13, 0xF700])
+    assert composer_text(browsing) == "Earlier prompt"
+
+    queued = acknowledge_queue(browsing, :follow_up, "Queue this draft", 1, 0)
+    assert queued |> press([0xF701]) |> composer_text() == ""
+  end
+
+  @tag :input_boundary
+  test "a stale displayed queue target leaves the recalled prompt and the unsent draft intact" do
+    working =
+      input_composer() |> start_working_composer() |> seed_prompt_history("Earlier prompt")
+
+    browsing = press(working, ["Keep this draft", 0xF700])
+    id = Conversations.focused_id(browsing)
+
+    result =
+      MingaEditor.Commands.Agent.queue_displayed_prompt(
+        browsing,
+        :follow_up,
+        {id, "stale-turn", 1}
+      )
+
+    assert result.shell_runtime.state.notice.message =~ "turn is no longer active"
+    assert composer_text(result) == "Earlier prompt"
+    assert result |> press([0xF701]) |> composer_text() == "Keep this draft"
+  end
+
+  @tag :input_boundary
+  test "a blocked Send leaves the recalled prompt and the unsent draft intact" do
+    state = input_composer() |> seed_prompt_history("Earlier prompt")
+    state = Workflow.install_agent_ui(state, UIState.set_model_name(state.workspace.agent_ui, ""))
+    result = press(state, ["Keep this draft", 0xF700, 13])
+
+    assert result.shell_runtime.state.notice.message =~ "No model configured"
+    assert composer_text(result) == "Earlier prompt"
+    assert result |> press([0xF701]) |> composer_text() == "Keep this draft"
+  end
+
+  @tag :input_boundary
+  test "an unavailable Agent leaves the recalled prompt and the unsent draft intact" do
+    state = input_composer() |> seed_prompt_history("Earlier prompt")
+    session = Conversations.session(state)
+    monitor = Process.monitor(session)
+    send(session, :stop)
+    assert_receive {:DOWN, ^monitor, :process, ^session, :normal}
+
+    result = press(state, ["Keep this draft", 0xF700, 13])
+
+    assert result.shell_runtime.state.notice.message =~ "session unavailable"
+    assert composer_text(result) == "Earlier prompt"
+    assert result |> press([0xF701]) |> composer_text() == "Keep this draft"
+  end
+
+  @tag :input_boundary
+  test "submitting an unknown recalled slash command keeps the unsent draft" do
+    state = input_composer() |> seed_prompt_history("/not-an-agent-command")
+    result = press(state, ["Keep this draft", 0xF700, 13])
+
+    assert result.shell_runtime.state.notice.message =~ "Unknown command"
+    assert composer_text(result) == "/not-an-agent-command"
+    assert result |> press([0xF701]) |> composer_text() == "Keep this draft"
+  end
+
+  @tag :input_boundary
+  test "opening and running model completion from history preserves the draft and its caret" do
+    state = input_composer() |> seed_prompt_history("/model")
+    browsing = press(state, ["Keep this draft", 0xF702, 0xF700, 13])
+    ui = browsing.workspace.agent_ui
+
+    assert composer_text(browsing) == "/model "
+    assert PromptBuffer.draft_input_text(ui) == "Keep this draft"
+
+    selection = ModelSelectionFixture.selection()
+
+    choice = %ModelChoices{
+      id: "openai/test-model",
+      selection: selection,
+      name: "Test Model",
+      provider: "OpenAI API",
+      level: "low",
+      levels: [
+        %{level: "low", label: "Low", chosen?: true},
+        %{level: "high", label: "High", chosen?: false}
+      ],
+      current?: true
+    }
+
+    completion = %{
+      ui.panel.mention_completion
+      | candidates: ["model openai:test-model"],
+        model_choices: [choice],
+        selected: 0
+    }
+
+    picker = Workflow.install_agent_panel(browsing, %{ui.panel | mention_completion: completion})
+    levels = press(picker, [0xF703])
+    assert levels.workspace.agent_ui.panel.mention_completion.model_level_choice == choice
+
+    with_level = press(levels, [0xF701, 13])
+    assert composer_text(with_level) == "Keep this draft"
+    assert PromptBuffer.input_cursor(with_level.workspace.agent_ui) == {0, 14}
+
+    # Each preview owns a live process, so reopen the history entry for the other picker action.
+    browsing = press(with_level, [0xF700, 13])
+    panel = browsing.workspace.agent_ui.panel
+    picker = Workflow.install_agent_panel(browsing, %{panel | mention_completion: completion})
+    with_model = press(picker, [13])
+    assert composer_text(with_model) == "Keep this draft"
+    assert PromptBuffer.input_cursor(with_model.workspace.agent_ui) == {0, 14}
+  end
+
+  @tag :input_boundary
+  test "a late recalled Send refusal preserves the preview and original draft" do
+    state = input_composer() |> load_input_draft() |> seed_prompt_history("Earlier prompt")
+    pending = press(state, ["Keep this draft", 0xF700, 13])
+    record = Conversations.focused_id(state)
+
+    assert composer_text(pending) == "Earlier prompt"
+    assert pending.workspace.agent_ui.draft_save.sending == nil
+
+    refused =
+      acknowledge_send(
+        pending,
+        {:recalled, record},
+        "Earlier prompt",
+        {:error, :provider_not_ready}
+      )
+
+    assert composer_text(refused) == "Earlier prompt"
+    assert refused |> press([0xF701]) |> composer_text() == "Keep this draft"
+  end
+
+  @tag :input_boundary
+  test "a confirmed recalled Send dismisses the selection and shows the original draft" do
+    state = input_composer() |> load_input_draft() |> seed_prompt_history("Earlier prompt")
+    pending = press(state, ["Keep this draft", 0xF700, 13])
+    record = Conversations.focused_id(state)
+
+    assert composer_text(pending) == "Earlier prompt"
+
+    settled =
+      acknowledge_send(
+        pending,
+        {:recalled, record},
+        "Earlier prompt",
+        {:sent, {record, "turn", 1}}
+      )
+
+    assert composer_text(settled) == "Keep this draft"
+    assert settled.workspace.agent_ui.panel.history_preview == nil
+  end
+
+  @tag :input_boundary
+  test "a confirmation leaves edits to a recalled prompt intact" do
+    state = input_composer() |> load_input_draft() |> seed_prompt_history("Earlier prompt")
+    pending = press(state, ["Keep this draft", 0xF700, 13, "More "])
+    record = Conversations.focused_id(state)
+    assert composer_text(pending) == "More Earlier prompt"
+
+    settled =
+      acknowledge_send(
+        pending,
+        {:recalled, record},
+        "Earlier prompt",
+        {:sent, {record, "turn", 1}}
+      )
+
+    assert composer_text(settled) == "More Earlier prompt"
+  end
+
+  @tag :input_boundary
+  test "a delayed confirmation leaves a different selection with the same text open" do
+    state =
+      input_composer()
+      |> seed_prompt_history("Repeated prompt")
+      |> seed_prompt_history("Repeated prompt")
+
+    pending = press(state, ["Keep this draft", 0xF700, 13])
+    another = press(pending, [0xF700])
+    record = Conversations.focused_id(state)
+
+    settled =
+      acknowledge_send(
+        another,
+        {:recalled, record},
+        "Repeated prompt",
+        {:sent, {record, "turn", 1}}
+      )
+
+    assert composer_text(settled) == "Repeated prompt"
+
+    assert settled.workspace.agent_ui.panel.history_selection ==
+             another.workspace.agent_ui.panel.history_selection
+
+    assert PromptBuffer.draft_input_text(settled.workspace.agent_ui) == "Keep this draft"
+  end
+
+  @tag :input_boundary
+  test "a recalled Queue refusal and confirmation both preserve the saved draft" do
+    working =
+      input_composer() |> start_working_composer() |> seed_prompt_history("Earlier prompt")
+
+    browsing = press(working, ["Keep this draft", 0xF700])
+    target = {Conversations.focused_id(browsing), "turn", 1}
+    session = Conversations.session(browsing)
+    pending = MingaEditor.Commands.Agent.queue_displayed_prompt(browsing, :follow_up, target)
+
+    assert_receive {:recalled_queue, ^session, from, ^target, :follow_up, "Earlier prompt",
+                    "Earlier prompt"}
+
+    assert composer_text(pending) == "Earlier prompt"
+    assert pending.workspace.agent_ui.draft_save == browsing.workspace.agent_ui.draft_save
+
+    send(session, {:reply, from, {:error, :queue_submission_stale}})
+    refused = TurnRequestDriver.settle(pending)
+    assert composer_text(refused) == "Earlier prompt"
+
+    pending = MingaEditor.Commands.Agent.queue_displayed_prompt(refused, :follow_up, target)
+
+    assert_receive {:recalled_queue, ^session, retry, ^target, :follow_up, "Earlier prompt",
+                    "Earlier prompt"}
+
+    send(session, {:reply, retry, {:queued, :follow_up}})
+    confirmed = TurnRequestDriver.settle(pending)
+
+    assert composer_text(confirmed) == "Keep this draft"
+    assert confirmed.workspace.agent_ui.draft_save == browsing.workspace.agent_ui.draft_save
+  end
+
+  @tag :input_boundary
+  test "a recalled exact queue with file mentions never falls through to Send" do
+    working =
+      input_composer()
+      |> start_working_composer()
+      |> seed_prompt_history("Read @lib/example.ex")
+
+    browsing = press(working, ["Keep this draft", 0xF700])
+    record = Conversations.focused_id(browsing)
+
+    stale =
+      MingaEditor.Commands.Agent.queue_displayed_prompt(
+        browsing,
+        :follow_up,
+        {record, "stale", 1}
+      )
+
+    assert stale.shell_runtime.state.notice.message =~ "turn is no longer active"
+    refute_received {:composer_mentions_read, _, _}
+    assert_no_send(stale)
+
+    pending =
+      MingaEditor.Commands.Agent.queue_displayed_prompt(stale, :follow_up, {record, "turn", 1})
+
+    assert_receive {:composer_mentions_read, taken, _}
+    assert composer_text(pending) == "Read @lib/example.ex"
+
+    session = Conversations.session(pending)
+
+    assert {:noreply, idle} =
+             MingaEditor.handle_info(
+               {:agent_event, session, {:queue_target_changed, nil}},
+               pending
+             )
+
+    assert {:noreply, settled} =
+             MingaEditor.handle_info({:composer_mentions_read, taken, {:ok, "resolved"}}, idle)
+
+    assert settled.shell_runtime.state.notice.message =~ "turn is no longer active"
+    assert_no_send(settled)
+    assert settled |> press([0xF701]) |> composer_text() == "Keep this draft"
+  end
+
+  @tag :input_boundary
+  test "reading files for a recalled Send cannot consume a later look at the same entry" do
+    state = input_composer() |> load_input_draft() |> seed_prompt_history("Read @lib/example.ex")
+    pending = press(state, ["Keep this draft", 0xF700, 13])
+    assert_receive {:composer_mentions_read, taken, _}
+
+    another_preview = press(pending, [0xF701, 0xF700])
+
+    assert {:noreply, settled} =
+             MingaEditor.handle_info(
+               {:composer_mentions_read, taken, {:ok, "resolved"}},
+               another_preview
+             )
+
+    assert_no_send(settled)
+    assert settled |> press([0xF701]) |> composer_text() == "Keep this draft"
+  end
+
+  @tag :input_boundary
+  test "a volatile file read that began before history browsing still sends the original text" do
+    state = input_composer() |> seed_prompt_history("Earlier prompt")
+
+    :ok =
+      Buffer.replace_content(state.workspace.agent_ui.panel.prompt_buffer, "Read @lib/example.ex")
+
+    pending = press(state, [13, 0xF700])
+    assert_receive {:composer_mentions_read, taken, _}
+
+    assert {:noreply, sending} =
+             MingaEditor.handle_info(
+               {:composer_mentions_read, taken, {:ok, "resolved"}},
+               pending
+             )
+
+    assert composer_text(sending) == "Earlier prompt"
+    assert PromptBuffer.draft_input_text(sending.workspace.agent_ui) == "Read @lib/example.ex"
+
+    session = Conversations.session(sending)
+    assert_receive {:composer_send, ^session, from, :prompt, "resolved", "Read @lib/example.ex"}
+    send(session, {:reply, from, :ok})
+    settled = TurnRequestDriver.settle(sending)
+
+    assert settled |> press([0xF701]) |> composer_text() == ""
   end
 
   @tag :input_boundary
@@ -783,6 +1129,10 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
     end)
   end
 
+  defp seed_prompt_history(state, text) do
+    Workflow.install_agent_ui(state, UIState.remember_prompt(state.workspace.agent_ui, text))
+  end
+
   defp composer_text(state), do: PromptBuffer.input_text(state.workspace.agent_ui)
 
   defp start_working_composer(state) do
@@ -845,12 +1195,17 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
     assert_receive {:fenced, ^fence}
     refute_received {:composer_send, ^session, _, _, _, _}
     refute_received {:queue_requested, ^session, _, _, _}
+    refute_received {:recalled_queue, ^session, _, _, _, _, _}
   end
 
   defp composer_peer(owner) do
     receive do
       {:"$gen_call", from, {:composer_send, kind, content, authored}} ->
         send(owner, {:composer_send, self(), from, kind, content, authored})
+        composer_peer(owner)
+
+      {:"$gen_call", from, {:queue_recalled, target, kind, content, authored}} ->
+        send(owner, {:recalled_queue, self(), from, target, kind, content, authored})
         composer_peer(owner)
 
       {:reply, from, answer} ->

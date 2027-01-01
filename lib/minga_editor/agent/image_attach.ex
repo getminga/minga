@@ -139,7 +139,7 @@ defmodule MingaEditor.Agent.ImageAttach do
          %UIState{panel: %{prompt_buffer: buffer}} when is_pid(buffer) <-
            state.workspace.agent_ui,
          owner when is_binary(owner) <- DraftWorkflow.front_owner(state),
-         {:ok, mark} <- mark_drop_point(buffer, at) do
+         {:ok, mark} <- mark_drop_point(buffer, draft_drop_position(state, at)) do
       read_off_editor(state, %{
         owner: owner,
         buffer: buffer,
@@ -205,7 +205,7 @@ defmodule MingaEditor.Agent.ImageAttach do
     with %UIState{panel: %{prompt_buffer: buffer}} when is_pid(buffer) <-
            state.workspace.agent_ui,
          owner when is_binary(owner) <- DraftWorkflow.front_owner(state),
-         {:ok, mark} <- mark_drop_point(buffer, at) do
+         {:ok, mark} <- mark_drop_point(buffer, draft_drop_position(state, at)) do
       validate_data_off_editor(
         state,
         %{
@@ -246,6 +246,17 @@ defmodule MingaEditor.Agent.ImageAttach do
     |> Notifications.conversation_read_only(message)
     |> NoticeWorkflow.publish(message)
   end
+
+  # A pointer position in the history preview has no corresponding position in the draft.
+  @spec draft_drop_position(State.t(), Buffer.position() | :cursor) :: Buffer.position() | :cursor
+  defp draft_drop_position(
+         %State{workspace: %{agent_ui: %{panel: %{history_preview: preview}}}},
+         _at
+       )
+       when is_pid(preview),
+       do: :cursor
+
+  defp draft_drop_position(_state, at), do: at
 
   @spec mark_drop_point(pid(), Buffer.position() | :cursor) ::
           {:ok, String.t()} | :read_only | :gone
@@ -417,10 +428,10 @@ defmodule MingaEditor.Agent.ImageAttach do
 
   @spec front_buffer?(State.t(), pid()) :: boolean()
   defp front_buffer?(
-         %{workspace: %{agent_ui: %UIState{panel: %{prompt_buffer: buffer}}}},
+         %{workspace: %{agent_ui: %UIState{panel: panel}}},
          buffer
        ),
-       do: true
+       do: MingaEditor.Agent.UIState.Panel.input_buffer(panel) == buffer
 
   defp front_buffer?(_state, _buffer), do: false
 

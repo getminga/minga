@@ -11,15 +11,11 @@ defmodule MingaEditor.Agent.UIState.Panel do
   alias MingaAgent.Config, as: AgentConfig
   alias MingaAgent.ModelSelection
   alias MingaAgent.Session.ConnectionSnapshot
-  alias MingaAgent.Session.Transcript.Entry
   alias MingaAgent.Credentials
   alias Minga.Editing.Scroll
   alias MingaEditor.Agent.PromptViewport
-  alias MingaEditor.Agent.SlashCommand
   alias MingaEditor.Agent.TranscriptNav
   alias MingaEditor.Agent.UIState.TranscriptProjection
-
-  @max_prompt_history 100
 
   @typedoc "A collapsed paste block. Stores the original text and whether the block is currently expanded for editing."
   @type paste_block :: %{text: String.t(), expanded: boolean()}
@@ -40,7 +36,6 @@ defmodule MingaEditor.Agent.UIState.Panel do
   @typedoc "A one-shot transcript scroll command emitted via section 0x1B."
   @type scroll_cmd :: :none | :page_down | :page_up | :bottom | :top
 
-  @typedoc "Prompt editing and chat display state."
   @type t :: %__MODULE__{
           visible: boolean(),
           scroll: Scroll.t(),
@@ -48,7 +43,8 @@ defmodule MingaEditor.Agent.UIState.Panel do
           prompt_viewport: PromptViewport.t(),
           prompt_history: [String.t()],
           history_index: integer(),
-          history_stash: String.t() | nil,
+          history_preview: pid() | nil,
+          history_selection: reference() | nil,
           spinner_frame: non_neg_integer(),
           provider_name: String.t(),
           provider_label: String.t() | nil,
@@ -82,14 +78,15 @@ defmodule MingaEditor.Agent.UIState.Panel do
           credential_readiness: Credentials.readiness()
         }
 
-  @derive {Inspect, except: [:held_image_attaches]}
+  @derive {Inspect, except: [:held_image_attaches, :pasted_blocks]}
   defstruct visible: false,
             scroll: %Scroll{},
             prompt_buffer: nil,
             prompt_viewport: %PromptViewport{},
             prompt_history: [],
             history_index: -1,
-            history_stash: nil,
+            history_preview: nil,
+            history_selection: nil,
             spinner_frame: 0,
             provider_name: "",
             provider_label: nil,
@@ -442,8 +439,17 @@ defmodule MingaEditor.Agent.UIState.Panel do
     %{panel | model_name: model, provider_label: nil}
   end
 
-  @doc "Returns a renderer-boundary copy without the retained transcript display."
+  @doc "Returns the buffer currently displayed and edited by the composer."
+  @spec input_buffer(t()) :: pid() | nil
+  def input_buffer(%__MODULE__{history_preview: preview, prompt_buffer: draft}),
+    do: preview || draft
+
+  @doc "Returns a renderer-boundary copy without retained transcript or hidden draft paste contents."
   @spec render_snapshot(t()) :: t()
+  def render_snapshot(%__MODULE__{history_preview: preview} = panel) when is_pid(preview) do
+    render_snapshot(%{panel | prompt_buffer: preview, history_preview: nil, pasted_blocks: []})
+  end
+
   def render_snapshot(%__MODULE__{transcript: projection} = panel) do
     case TranscriptProjection.render_snapshot(projection) do
       ^projection -> panel
@@ -535,57 +541,5 @@ defmodule MingaEditor.Agent.UIState.Panel do
   @spec clear_provenance_jump(t()) :: t()
   def clear_provenance_jump(%__MODULE__{transcript: projection} = panel) do
     %{panel | transcript: TranscriptProjection.clear_provenance_jump(projection)}
-  end
-
-  @doc "Maximum number of prompts retained in composer history."
-  @spec max_prompt_history() :: pos_integer()
-  def max_prompt_history, do: @max_prompt_history
-
-  @doc """
-  Seeds empty prompt history from restored transcript entries in newest-first order.
-
-  Excludes blank prompts and sensitive slash commands, bounds the list to `@max_prompt_history`, and leaves any non-empty live history or composer draft untouched.
-  """
-  @spec seed_prompt_history(t(), [Entry.t()]) :: t()
-  def seed_prompt_history(%__MODULE__{prompt_history: []} = panel, entries)
-      when is_list(entries) do
-    history =
-      entries
-      |> Enum.reduce([], &prepend_seeded_prompt/2)
-      |> Enum.take(@max_prompt_history)
-
-    %{panel | prompt_history: history}
-  end
-
-  def seed_prompt_history(%__MODULE__{} = panel, _entries), do: panel
-
-  @spec prepend_seeded_prompt(Entry.t(), [String.t()]) :: [String.t()]
-  defp prepend_seeded_prompt(entry, acc) do
-    case user_prompt_text(entry) do
-      text when is_binary(text) ->
-        if keep_seeded_prompt?(text), do: [text | acc], else: acc
-
-      nil ->
-        acc
-    end
-  end
-
-  @spec user_prompt_text(Entry.t()) :: String.t() | nil
-  defp user_prompt_text(%Entry{message: {:user, text}}) when is_binary(text), do: text
-
-  defp user_prompt_text(%Entry{message: {:user, text, _attachments}}) when is_binary(text),
-    do: text
-
-  defp user_prompt_text(%Entry{message: {:user, text, _attachments, :sent_now}})
-       when is_binary(text),
-       do: text
-
-  defp user_prompt_text(_entry), do: nil
-
-  @spec keep_seeded_prompt?(String.t()) :: boolean()
-  defp keep_seeded_prompt?(text) do
-    String.trim(text) != "" and
-      not SlashCommand.sensitive_command?(text) and
-      not SlashCommand.indented_credential_command?(text)
   end
 end

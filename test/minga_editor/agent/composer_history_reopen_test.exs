@@ -10,6 +10,7 @@ defmodule MingaEditor.Agent.ComposerHistoryReopenTest do
   alias MingaAgent.DraftImages
   alias MingaAgent.DraftSnapshot
   alias MingaAgent.Session.Continuation
+  alias MingaAgent.Session
   alias MingaAgent.SessionManager
   alias MingaAgent.SessionStore
   alias MingaAgent.TurnUsage
@@ -18,6 +19,7 @@ defmodule MingaEditor.Agent.ComposerHistoryReopenTest do
   alias MingaEditor.Agent.ConversationWorkflow
   alias MingaEditor.Agent.DraftWorkflow
   alias MingaEditor.Agent.PromptBuffer
+  alias MingaEditor.Agent.UIState.Panel
   alias MingaEditor.Commands.Agent, as: AgentCommands
   alias MingaEditor.EffectScheduler
   alias MingaEditor.Session.State, as: Workspace
@@ -36,7 +38,7 @@ defmodule MingaEditor.Agent.ComposerHistoryReopenTest do
 
     saved_draft = %DraftSnapshot{
       text: "unsent draft surviving restart",
-      cursor: {0, 30},
+      cursor: {0, 9},
       paste_blocks: [],
       attachments: [],
       images: DraftImages.new()
@@ -135,14 +137,20 @@ defmodule MingaEditor.Agent.ComposerHistoryReopenTest do
              "first prompt"
            ]
 
-    # Settle the initial DraftWorkflow :read so the saved unsent draft restores into the composer.
+    # Hold the initial read reply until the user has selected a history entry.
+    previewing = AgentCommands.scope_input_up(state)
+    assert PromptBuffer.input_text(previewing.workspace.agent_ui) == "third prompt"
+    assert PromptBuffer.draft_empty?(previewing.workspace.agent_ui)
+
     assert_receive {:composer_draft_result, ^session, ^session_id, {^session_id, _ref},
-                    {:ok, 1, %DraftSnapshot{text: "unsent draft surviving restart"}}} =
+                    {:ok, 1,
+                     %DraftSnapshot{text: "unsent draft surviving restart", cursor: {0, 9}}}} =
                      draft_load_reply
 
-    assert {:noreply, state} = MingaEditor.handle_info(draft_load_reply, state)
+    assert {:noreply, state} = MingaEditor.handle_info(draft_load_reply, previewing)
 
     assert PromptBuffer.input_text(state.workspace.agent_ui) == "unsent draft surviving restart"
+    assert PromptBuffer.input_cursor(state.workspace.agent_ui) == {0, 9}
 
     assert state.workspace.agent_ui.panel.prompt_history == [
              "third prompt",
@@ -151,35 +159,39 @@ defmodule MingaEditor.Agent.ComposerHistoryReopenTest do
            ]
 
     assert state.workspace.agent_ui.panel.history_index == -1
-    assert state.workspace.agent_ui.panel.history_stash == nil
+    assert state.workspace.agent_ui.panel.history_preview == nil
 
-    # Navigating up stashes the restored unsent draft and recalls the newest historical prompt.
+    draft_buffer = state.workspace.agent_ui.panel.prompt_buffer
+    :ok = Buffer.move_to(draft_buffer, {0, 12})
+    state = DraftWorkflow.edited(state, draft_buffer)
+
+    # The preview leaves the restored draft buffer and its caret in place.
     browsing = AgentCommands.scope_input_up(state)
     assert PromptBuffer.input_text(browsing.workspace.agent_ui) == "third prompt"
     assert browsing.workspace.agent_ui.panel.history_index == 0
-    assert browsing.workspace.agent_ui.panel.history_stash == "unsent draft surviving restart"
 
-    # BufferChangedEvent from history navigation must not arm a new autosave timer or overwrite the persisted draft.
+    assert browsing.workspace.agent_ui.panel.prompt_buffer ==
+             state.workspace.agent_ui.panel.prompt_buffer
+
+    assert PromptBuffer.draft_input_text(browsing.workspace.agent_ui) ==
+             "unsent draft surviving restart"
+
+    # The preview buffer change must not arm an autosave of the real draft.
     initial_timer = state.workspace.agent_ui.draft_save.timer
-    buffer = browsing.workspace.agent_ui.panel.prompt_buffer
+    buffer = Panel.input_buffer(browsing.workspace.agent_ui.panel)
     after_event = DraftWorkflow.edited(browsing, buffer)
     assert after_event.workspace.agent_ui.draft_save.timer == initial_timer
 
-    # An already-armed autosave timer saves the stashed draft rather than the recalled prompt.
-    after_due =
-      if is_reference(initial_timer) do
-        due_state = DraftWorkflow.due(after_event, session_id, initial_timer)
+    # An already-armed autosave saves the underlying draft and its real caret.
+    assert is_reference(initial_timer)
+    due_state = DraftWorkflow.due(after_event, session_id, initial_timer)
 
-        assert_receive {:composer_draft_result, ^session, ^session_id, {^session_id, _},
-                        {:ok, _rev}} = save_ack
+    assert_receive {:composer_draft_result, ^session, ^session_id, {^session_id, _ref}, {:ok, 2}} =
+                     save_ack
 
-        assert {:noreply, settled} = MingaEditor.handle_info(save_ack, due_state)
-        settled
-      else
-        after_event
-      end
+    assert {:noreply, after_due} = MingaEditor.handle_info(save_ack, due_state)
 
-    assert {:ok, %DraftSnapshot{text: "unsent draft surviving restart"}} =
+    assert {:ok, %DraftSnapshot{text: "unsent draft surviving restart", cursor: {0, 12}}} =
              PromptBuffer.draft_snapshot(after_due.workspace.agent_ui, [])
 
     # Verify disk still holds the untouched saved draft.
@@ -187,13 +199,16 @@ defmodule MingaEditor.Agent.ComposerHistoryReopenTest do
     :ok = Session.request_composer_draft(session, session_id, read_ref, :read)
 
     assert_receive {:composer_draft_result, ^session, ^session_id, ^read_ref,
-                    {:ok, _rev, %DraftSnapshot{text: "unsent draft surviving restart"}}}
+                    {:ok, _rev,
+                     %DraftSnapshot{text: "unsent draft surviving restart", cursor: {0, 12}}}}
 
     # Navigating backward again and then forward past 0 restores the original unsent draft.
     older = AgentCommands.scope_input_up(after_due)
     assert PromptBuffer.input_text(older.workspace.agent_ui) == "second prompt"
     assert older.workspace.agent_ui.panel.history_index == 1
-    assert older.workspace.agent_ui.panel.history_stash == "unsent draft surviving restart"
+
+    assert PromptBuffer.draft_input_text(older.workspace.agent_ui) ==
+             "unsent draft surviving restart"
 
     back_to_newest = AgentCommands.scope_input_down(older)
     assert PromptBuffer.input_text(back_to_newest.workspace.agent_ui) == "third prompt"
@@ -205,9 +220,10 @@ defmodule MingaEditor.Agent.ComposerHistoryReopenTest do
              "unsent draft surviving restart"
 
     assert restored.workspace.agent_ui.panel.history_index == -1
-    assert restored.workspace.agent_ui.panel.history_stash == nil
+    assert restored.workspace.agent_ui.panel.history_preview == nil
+    assert PromptBuffer.input_cursor(restored.workspace.agent_ui) == {0, 12}
 
-    # Editing a recalled entry clears the stash, keeps the edit intact, and arms persistence for the edited prompt.
+    # Editing a recalled entry makes it the new draft and arms persistence for that edit.
     recalled = AgentCommands.scope_input_up(restored) |> AgentCommands.scope_input_up()
     assert PromptBuffer.input_text(recalled.workspace.agent_ui) == "second prompt"
 
@@ -215,14 +231,14 @@ defmodule MingaEditor.Agent.ComposerHistoryReopenTest do
       Workflow.install_agent_ui(
         recalled,
         (fn ui ->
-           Buffer.move_to(ui.panel.prompt_buffer, {0, byte_size("second prompt")})
+           Buffer.move_to(Panel.input_buffer(ui.panel), {0, byte_size("second prompt")})
            PromptBuffer.insert_char(ui, " edited")
          end).(recalled.workspace.agent_ui)
       )
 
     assert PromptBuffer.input_text(edited.workspace.agent_ui) == "second prompt edited"
     assert edited.workspace.agent_ui.panel.history_index == -1
-    assert edited.workspace.agent_ui.panel.history_stash == nil
+    assert edited.workspace.agent_ui.panel.history_preview == nil
 
     armed = DraftWorkflow.edited(edited, edited.workspace.agent_ui.panel.prompt_buffer)
     assert is_reference(armed.workspace.agent_ui.draft_save.timer)

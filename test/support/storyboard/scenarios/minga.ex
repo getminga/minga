@@ -809,12 +809,21 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         ]
       ),
       Entry.built("minga.composer.paste.draft",
-        start: [conversation: image_conversation(@paste_draft)],
-        reach: "",
+        start: [
+          conversation:
+            Keyword.merge(image_conversation(@paste_draft),
+              messages: [],
+              prompt: "The settings screen crashes when I open it.",
+              reply: "Send me a screenshot of the crash and of how it should look.",
+              send_from_composer?: true,
+              turn: :completed
+            )
+        ],
+        reach: "↑ ↑ ↓",
         recognize: &paste_composer?(&1, :insert),
         checks: [
           Check.new(
-            "collapsed paste placeholder stays intact beside the image marker",
+            "returning from history restores the collapsed paste beside the image marker",
             fn model ->
               assert model.ui.agent_chat.prompt ==
                        "Compare [Image 1] with this trace:\n\0PASTE:0"

@@ -17,6 +17,7 @@ defmodule MingaEditor.Commands.AgentSubStates do
   alias MingaEditor.Agent.MentionRanking
   alias MingaEditor.Agent.MentionSignals
   alias MingaEditor.Agent.ModelChoices
+  alias MingaEditor.Agent.PromptBuffer
   alias MingaEditor.Agent.SlashCommand
   alias MingaEditor.Agent.SlashModelCompletion
   alias MingaEditor.Agent.SlashSkillCompletion
@@ -274,8 +275,21 @@ defmodule MingaEditor.Commands.AgentSubStates do
 
     state
     |> enter_model_completion_input()
-    |> sync_mention_to_buffer(text, 0, String.length(text))
+    |> set_model_input(text)
     |> refresh_slash_completion("model ", 0, 0)
+  end
+
+  @spec set_model_input(state(), String.t()) :: state()
+  defp set_model_input(state, text) do
+    case state.workspace.agent_ui.panel.history_preview do
+      preview when is_pid(preview) ->
+        Buffer.replace_content(preview, text)
+        Buffer.move_to(preview, {0, String.length(text)})
+        state
+
+      nil ->
+        sync_mention_to_buffer(state, text, 0, String.length(text))
+    end
   end
 
   # Bare `/model` can run outside Insert; switch Vim to Insert so typing, Enter, and refreshes work.
@@ -1159,7 +1173,7 @@ defmodule MingaEditor.Commands.AgentSubStates do
     panel = state.workspace.agent_ui.panel
 
     with {0, col} <- MingaEditor.Agent.PromptBuffer.input_cursor(panel),
-         pid when is_pid(pid) <- panel.prompt_buffer,
+         pid when is_pid(pid) <- Panel.input_buffer(panel),
          [current_line] <- Buffer.lines(pid, 0, 2) do
       before_cursor = String.slice(current_line, 0, col)
 
@@ -1244,7 +1258,7 @@ defmodule MingaEditor.Commands.AgentSubStates do
   defp accept_model_level(state, comp, %ModelChoices{} = choice) do
     case Enum.at(choice.levels, comp.selected) do
       %{level: level} ->
-        state = sync_mention_to_buffer(state, "", 0, 0)
+        state = clear_model_level_input(state)
         state = update_slash_completion(nil, state)
 
         ConnectionAction.schedule_current(state, {:model_level, choice.selection, level})
@@ -1253,6 +1267,15 @@ defmodule MingaEditor.Commands.AgentSubStates do
         update_slash_completion(nil, state)
     end
   end
+
+  @spec clear_model_level_input(state()) :: state()
+  defp clear_model_level_input(
+         %{workspace: %{agent_ui: %{panel: %{history_preview: preview}}}} = state
+       )
+       when is_pid(preview),
+       do: update_agent_ui(state, &PromptBuffer.return_to_draft/1)
+
+  defp clear_model_level_input(state), do: sync_mention_to_buffer(state, "", 0, 0)
 
   @spec accept_model_completion(state(), map(), boolean()) :: state()
   defp accept_model_completion(state, %{model_session: session} = comp, submit?) do
@@ -1272,9 +1295,13 @@ defmodule MingaEditor.Commands.AgentSubStates do
   defp insert_model_completion(state, comp, submit?) do
     insert = Enum.at(comp.candidates, comp.selected)
     text = "/" <> insert <> " "
-    state = sync_mention_to_buffer(state, text, 0, String.length(text))
     state = update_slash_completion(nil, state)
-    if submit?, do: AgentCommands.submit_slash_command(state, text), else: state
+
+    if submit? do
+      state |> set_model_input(text) |> AgentCommands.submit_slash_command(text)
+    else
+      sync_mention_to_buffer(state, text, 0, String.length(text))
+    end
   end
 
   @spec current_model_lookup?(model_lookup()) :: boolean()
@@ -1675,6 +1702,7 @@ defmodule MingaEditor.Commands.AgentSubStates do
   @spec sync_mention_to_buffer_bytes(state(), String.t(), non_neg_integer(), non_neg_integer()) ::
           state()
   defp sync_mention_to_buffer_bytes(state, content, line, byte_col) do
+    state = update_agent_ui(state, &MingaEditor.Agent.PromptBuffer.adopt_history/1)
     panel = state.workspace.agent_ui.panel
 
     if is_pid(panel.prompt_buffer) do
@@ -1720,6 +1748,7 @@ defmodule MingaEditor.Commands.AgentSubStates do
   @spec sync_mention_to_buffer(state(), String.t(), non_neg_integer(), non_neg_integer()) ::
           state()
   defp sync_mention_to_buffer(state, content, line, col) do
+    state = update_agent_ui(state, &MingaEditor.Agent.PromptBuffer.adopt_history/1)
     panel = state.workspace.agent_ui.panel
 
     if is_pid(panel.prompt_buffer) do

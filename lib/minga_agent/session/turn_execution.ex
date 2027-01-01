@@ -609,7 +609,7 @@ defmodule MingaAgent.Session.TurnExecution do
         authored_text
       )
       when kind in [:steering, :follow_up] do
-    queue_prompt(execution, kind, content, [], authored_text)
+    queue_active_prompt(execution, kind, content, authored_text)
   end
 
   def admit_prompt(%__MODULE__{} = execution, kind, _content, _authored_text)
@@ -617,6 +617,21 @@ defmodule MingaAgent.Session.TurnExecution do
     {:ok, next} = begin_turn(execution)
     {:send_now, next}
   end
+
+  @doc "Queues independent input only while a turn is active."
+  @spec queue_active_prompt(t(), prompt_kind(), content(), String.t() | nil) ::
+          {:queued, t()} | {:error, :prompt_queue_full | :turn_not_active}
+  def queue_active_prompt(
+        %__MODULE__{phase: {:active, _, _, _}} = execution,
+        kind,
+        content,
+        authored_text
+      )
+      when kind in [:steering, :follow_up],
+      do: queue_prompt(execution, kind, content, [], authored_text)
+
+  def queue_active_prompt(%__MODULE__{}, _kind, _content, _authored_text),
+    do: {:error, :turn_not_active}
 
   @doc "Recognizes an original admission before checking the current queue fence or turn."
   @spec queued_submission(t(), pos_integer(), String.t()) ::

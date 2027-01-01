@@ -485,6 +485,8 @@ defmodule MingaEditor.Remote.SessionClient do
   defp composer_timeout({:attach_images, _, _, _}), do: 35_000
   defp composer_timeout({:submit, _, _, _, _}), do: 20_000
   defp composer_timeout({:queue, _, _, _, _}), do: 20_000
+  defp composer_timeout({:send_recalled, _, _}), do: 20_000
+  defp composer_timeout({:queue_recalled, _, _, _, _}), do: 20_000
   defp composer_timeout(_operation), do: 10_000
 
   @doc "Responds to a remote tool approval as the attached driver."

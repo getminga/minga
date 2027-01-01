@@ -93,6 +93,11 @@ defmodule MingaEditor.Remote.SessionClient.Attachment do
   defp control_timeout({:run, {:composer, {:attach_images, _, _, _}}, _destination}), do: 40_000
   defp control_timeout({:run, {:composer, {:submit, _, _, _, _}}, _destination}), do: 25_000
   defp control_timeout({:run, {:composer, {:queue, _, _, _, _}}, _destination}), do: 25_000
+  defp control_timeout({:run, {:composer, {:send_recalled, _, _}}, _destination}), do: 25_000
+
+  defp control_timeout({:run, {:composer, {:queue_recalled, _, _, _, _}}, _destination}),
+    do: 25_000
+
   defp control_timeout(_operation), do: @call_timeout
 
   defp post(%__MODULE__{pid: endpoint, capability: capability}, operation) do

@@ -561,6 +561,13 @@ defmodule MingaEditor do
         |> Map.replace(:message, :onboarding_redacted)
         |> Map.replace(:reason, :redacted)
 
+      private_prompt_history?(Map.get(status, :state)) or
+          private_prompt_history_message?(Map.get(status, :message)) ->
+        status
+        |> Map.replace(:state, :redacted)
+        |> Map.replace(:message, :redacted)
+        |> Map.replace(:reason, :redacted)
+
       true ->
         status
     end
@@ -570,9 +577,10 @@ defmodule MingaEditor do
   defp redact_status_queue(%{queue: queue} = status) when is_list(queue) do
     redacted =
       Enum.map(queue, fn msg ->
-        if sensitive_onboarding_message?(msg) or private_attachment_message?(msg),
-          do: :redacted,
-          else: msg
+        if sensitive_onboarding_message?(msg) or private_attachment_message?(msg) or
+             private_prompt_history_message?(msg),
+           do: :redacted,
+           else: msg
       end)
 
     Map.put(status, :queue, redacted)
@@ -675,6 +683,30 @@ defmodule MingaEditor do
   end
 
   defp private_held_image_attaches?(_state), do: false
+
+  @spec private_prompt_history?(term()) :: boolean()
+  defp private_prompt_history?(%EditorState{
+         workspace: %{agent_ui: %{panel: %{history_preview: preview}}}
+       })
+       when is_pid(preview),
+       do: true
+
+  defp private_prompt_history?(%EditorState{
+         conversations: conversations,
+         agent_connection: %{turn_requests: requests}
+       }) do
+    Enum.any?(requests, &match?({_, %TurnRequest{work: {:recall, _, _, _, _}}}, &1)) or
+      Enum.any?(
+        conversations,
+        &match?({_, %{ui: %{panel: %{history_preview: preview}}}} when is_pid(preview), &1)
+      )
+  end
+
+  defp private_prompt_history?(_state), do: false
+
+  @spec private_prompt_history_message?(term()) :: boolean()
+  defp private_prompt_history_message?({:composer_mentions_read, %{selection: _}, _}), do: true
+  defp private_prompt_history_message?(_message), do: false
 
   @spec private_attachment_message?(term()) :: boolean()
   defp private_attachment_message?({:effect_result, _, %Outcome{} = outcome}),

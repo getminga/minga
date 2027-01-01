@@ -3,9 +3,201 @@ defmodule MingaAgent.Session.DraftAdmissionTest do
 
   alias Minga.Test.Call
   alias MingaAgent.DraftAttachment
+  alias MingaAgent.DraftImages
   alias MingaAgent.DraftSnapshot
   alias MingaAgent.Session
+  alias MingaAgent.Session.TurnExecution
   alias MingaAgent.SessionStore
+  alias ReqLLM.Message.ContentPart
+
+  test "recalled sends use only recalled input and preserve the entire saved draft", context do
+    session = start_session(context, tool_call?: false)
+    id = Session.session_id(session)
+    {revision, draft, opts} = save_unrelated_draft(context, id)
+    authority = remote_authority(session)
+
+    assert {:reply, {:error, :stale_target}} =
+             session
+             |> Session.request_composer_send({:recalled, "another record"}, "Previous prompt")
+             |> :gen_server.wait_response(wait_timeout())
+
+    assert {:error, :not_driver} =
+             Session.remote_composer(
+               session,
+               id,
+               {self(), "stale receipt"},
+               {:send_recalled, "Previous prompt", "Previous prompt"}
+             )
+
+    assert {:error, :invalid_recalled_input} =
+             Session.remote_composer(
+               session,
+               id,
+               authority,
+               {:send_recalled, "Borrow " <> DraftImages.marker(1), nil}
+             )
+
+    retained = ContentPart.image("fixture", "image/png", %{reference: :retained_fixture})
+
+    assert {:reply, {:error, :invalid_recalled_input}} =
+             session
+             |> Session.request_composer_send({:recalled, id}, [retained])
+             |> :gen_server.wait_response(wait_timeout())
+
+    assert {:error, :invalid_recalled_input} =
+             Session.remote_composer(
+               session,
+               id,
+               authority,
+               {:send_recalled, [ContentPart.text("Remote recall is text")], nil}
+             )
+
+    refute_received {:transport_request, _, _, _}
+    assert {:ok, ^revision, ^draft} = SessionStore.read_presentation(id, context.store_dir, opts)
+
+    content = [ContentPart.text("Earlier resolved prompt")]
+
+    assert {:reply, {:sent, {^id, _request, 1}}} =
+             session
+             |> Session.request_composer_send({:recalled, id}, content, "Earlier authored prompt")
+             |> :gen_server.wait_response(wait_timeout())
+
+    assert_receive {:transport_request, 1, messages, _}
+    assert Enum.any?(messages, &match?(%{role: :user, content: ^content}, &1))
+    await_idle(session)
+    assert {:ok, ^revision, ^draft} = SessionStore.read_presentation(id, context.store_dir, opts)
+
+    assert {:sent, {^id, _request, 1}} =
+             Session.remote_composer(
+               session,
+               id,
+               authority,
+               {:send_recalled, "Earlier remote prompt", "Earlier remote prompt"}
+             )
+
+    assert_receive {:transport_request, 2, messages, _}
+    content = [ContentPart.text("Earlier remote prompt")]
+    assert Enum.any?(messages, &match?(%{role: :user, content: ^content}, &1))
+    await_idle(session)
+    assert {:ok, ^revision, ^draft} = SessionStore.read_presentation(id, context.store_dir, opts)
+  end
+
+  test "recalled inputs queue only against the current fence and leave the entire saved draft intact",
+       context do
+    session = start_session(context, tool_call?: false, hold_transport: 1)
+    id = Session.session_id(session)
+    {revision, draft, opts} = save_unrelated_draft(context, id)
+    authority = remote_authority(session)
+
+    assert :ok = Session.send_prompt(session, "Active turn")
+    assert_receive {:transport_held, 1, _transport}
+    assert {:ok, {^id, request_id, 1} = target} = Session.queue_target(session, id)
+
+    assert {:reply, {:error, :queue_target_unavailable}} =
+             session
+             |> Session.request_composer_send({:recalled, id}, "Must not queue")
+             |> :gen_server.wait_response(wait_timeout())
+
+    assert {:error, :invalid_recalled_input} =
+             Session.remote_composer(
+               session,
+               id,
+               authority,
+               {:queue_recalled, target, :follow_up, [ContentPart.text("Remote recall is text")],
+                nil}
+             )
+
+    assert {:reply, {:queued, :follow_up}} =
+             session
+             |> Session.request_queued_recall(target, :follow_up, "Local payload", "Local source")
+             |> :gen_server.wait_response(wait_timeout())
+
+    assert {:error, :queue_submission_stale} =
+             Session.remote_composer(
+               session,
+               id,
+               authority,
+               {:queue_recalled, target, :follow_up, "Duplicate", "Duplicate"}
+             )
+
+    assert {:ok, {^id, ^request_id, 2} = next} = Session.queue_target(session, id)
+
+    assert {:reply, {:error, :queue_submission_stale}} =
+             session
+             |> Session.request_queued_recall(
+               {id, "past turn", 2},
+               :steering,
+               "Wrong turn",
+               "Wrong turn"
+             )
+             |> :gen_server.wait_response(wait_timeout())
+
+    assert {:queued, :steering} =
+             Session.remote_composer(
+               session,
+               id,
+               authority,
+               {:queue_recalled, next, :steering, "Remote payload", "Remote source"}
+             )
+
+    assert_receive {:agent_event, ^session, {:prompt_queued, "Local source", :follow_up}}
+    assert_receive {:agent_event, ^session, {:prompt_queued, "Remote source", :steering}}
+    assert {:ok, %{pending_inputs: pending}} = SessionStore.load(id, context.store_dir, opts)
+    restored = TurnExecution.restore_pending_inputs(pending)
+    assert TurnExecution.queues(restored) == {["Remote payload"], ["Local payload"]}
+    assert {:ok, "Local source"} = TurnExecution.queued_editable_text(restored, 1, 1)
+    assert {:ok, "Remote source"} = TurnExecution.queued_editable_text(restored, 2, 1)
+    assert {:ok, ^revision, ^draft} = SessionStore.read_presentation(id, context.store_dir, opts)
+
+    assert %{stop_target: stop_target} = Session.editor_snapshot(session)
+    assert :ok = Session.stop_turn(session, stop_target)
+
+    assert {:reply, {:error, :turn_not_active}} =
+             session
+             |> Session.request_queued_recall(next, :steering, "Too late", "Too late")
+             |> :gen_server.wait_response(wait_timeout())
+
+    assert Session.get_queued_messages(session) == {["Remote payload"], ["Local payload"]}
+    refute_received {:transport_request, 2, _, _}
+    assert {:ok, ^revision, ^draft} = SessionStore.read_presentation(id, context.store_dir, opts)
+  end
+
+  defp save_unrelated_draft(context, id) do
+    opts = [artifact_runtime: context.runtime]
+
+    draft = %DraftSnapshot{
+      text: "Keep this draft " <> DraftImages.marker(1),
+      cursor: {0, 4},
+      paste_blocks: [{"Keep this paste block", false}],
+      attachments: []
+    }
+
+    selection = {:selection, "example.ex", "example.ex", "Only the saved draft can attach this."}
+
+    assert {:ok, 1, attachment} =
+             SessionStore.attach_text(id, 0, draft, selection, context.store_dir, opts)
+
+    image = %{
+      object_id: 1,
+      number: 1,
+      name: "saved.png",
+      media_type: "image/png",
+      bytes: <<137, 80, 78, 71>>
+    }
+
+    draft = %{draft | attachments: [attachment]}
+
+    assert {:ok, 2, {:images, [{1, saved_image}]}} =
+             SessionStore.attach_images(id, 1, draft, [image], context.store_dir, opts)
+
+    {2, %{draft | images: DraftImages.put(draft.images, 1, saved_image)}, opts}
+  end
+
+  defp remote_authority(session) do
+    assert {:ok, _attachment} = Session.broker_attach(session, self(), :driver, true)
+    assert_receive {:agent_question_attachment, ^session, receipt}
+    {self(), receipt}
+  end
 
   test "attached send rejects stale revisions and preserves each distinct snapshot kind",
        context do

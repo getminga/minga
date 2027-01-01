@@ -579,7 +579,7 @@ defmodule MingaEditor.Commands.AgentSession do
   def clear_matching_home_draft(state, id, draft)
       when is_binary(id) and is_binary(draft) and draft != "" do
     update_workspace_ui(state, id, fn ui ->
-      if is_pid(ui.panel.prompt_buffer) and PromptBuffer.prompt_text(ui) == draft do
+      if is_pid(ui.panel.prompt_buffer) and PromptBuffer.draft_prompt_text(ui) == draft do
         PromptBuffer.clear_input_and_scroll(ui)
       else
         ui

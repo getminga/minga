@@ -8,11 +8,12 @@ defmodule MingaEditor.Agent.PromptBuffer do
   """
 
   alias Minga.Buffer
-  alias Minga.Buffer.Document
   alias Minga.Editing.LineEdit
   alias MingaAgent.DraftFileMentions
   alias MingaAgent.DraftImages
   alias MingaAgent.DraftSnapshot
+  alias MingaAgent.Message
+  alias MingaAgent.Session.Transcript.Entry
   alias MingaEditor.Agent.SlashCommand
   alias MingaEditor.Agent.UIState
   alias MingaEditor.Agent.UIState.Panel
@@ -31,7 +32,7 @@ defmodule MingaEditor.Agent.PromptBuffer do
   catch
     :exit, _ ->
       Minga.Log.warning(:agent, "Agent composer unavailable; attaching a new buffer.")
-      start(state, "")
+      state |> return_to_draft() |> start("")
   end
 
   def ensure(%UIState{} = state), do: start(state, "")
@@ -40,11 +41,8 @@ defmodule MingaEditor.Agent.PromptBuffer do
   @spec prompt_text(UIState.t() | Panel.t()) :: String.t()
   def prompt_text(%UIState{panel: panel}), do: prompt_text(panel)
 
-  def prompt_text(%Panel{prompt_buffer: pid, pasted_blocks: blocks}) when is_pid(pid) do
-    pid |> Buffer.content() |> substitute_placeholders(blocks)
-  end
-
-  def prompt_text(%Panel{}), do: ""
+  def prompt_text(%Panel{pasted_blocks: blocks} = panel),
+    do: panel |> input_text() |> substitute_placeholders(blocks)
 
   @doc "Expands collapsed paste placeholders in part of the raw composer text, as `prompt_text/1` does for all of it."
   @spec expand_text(UIState.t() | Panel.t(), String.t()) :: String.t()
@@ -120,46 +118,39 @@ defmodule MingaEditor.Agent.PromptBuffer do
   @spec draft_snapshot(UIState.t(), [DraftSnapshot.attachment()]) ::
           {:ok, DraftSnapshot.t() | nil} | {:error, :composer_unavailable | :private_input}
   def draft_snapshot(
-        %UIState{
-          panel: %Panel{
-            prompt_buffer: pid,
-            history_index: history_index,
-            history_stash: history_stash,
-            pasted_blocks: blocks,
-            draft_images: images,
-            draft_file_mentions: mentions
-          }
-        },
+        %UIState{panel: %Panel{prompt_buffer: pid} = panel},
         attachments
       )
       when is_pid(pid) do
-    {raw_text, raw_cursor} =
-      if history_index >= 0 and is_binary(history_stash) do
-        {history_stash, {0, 0}}
-      else
-        document = Buffer.snapshot(pid)
-        {Document.content(document), Document.cursor(document)}
-      end
+    {raw, cursor} = Buffer.content_and_cursor(pid)
+    {text, cursor} = DraftFileMentions.expand_with_cursor(panel.draft_file_mentions, raw, cursor)
 
-    {text, cursor} =
-      DraftFileMentions.expand_with_cursor(
-        mentions,
-        raw_text,
-        raw_cursor
-      )
-
-    snapshot_draft(
-      text,
-      cursor,
-      blocks,
-      attachments,
-      images
-    )
+    snapshot_draft(text, cursor, panel.pasted_blocks, attachments, panel.draft_images)
   catch
     :exit, _reason -> {:error, :composer_unavailable}
   end
 
   def draft_snapshot(%UIState{}, _attachments), do: {:error, :composer_unavailable}
+
+  @doc "Identifies the underlying draft while the composer previews a history entry."
+  @spec draft_marker(UIState.t()) :: {non_neg_integer(), Buffer.position()}
+  def draft_marker(%UIState{panel: %Panel{prompt_buffer: pid}}), do: Buffer.inspection_marker(pid)
+
+  @doc "Checks the underlying draft for text, including while browsing history."
+  @spec draft_empty?(UIState.t()) :: boolean()
+  def draft_empty?(%UIState{} = state), do: draft_input_text(state) == ""
+
+  @doc "Returns the raw text in the underlying draft, independent of the displayed history."
+  @spec draft_input_text(UIState.t()) :: String.t()
+  def draft_input_text(%UIState{panel: %Panel{prompt_buffer: pid}}) when is_pid(pid),
+    do: Buffer.content(pid)
+
+  def draft_input_text(%UIState{}), do: ""
+
+  @doc "Returns the underlying draft text with pasted blocks expanded."
+  @spec draft_prompt_text(UIState.t()) :: String.t()
+  def draft_prompt_text(%UIState{panel: %Panel{pasted_blocks: blocks}} = state),
+    do: state |> draft_input_text() |> substitute_placeholders(blocks)
 
   @doc "Starts an unattached composer from saved text, caret and paste blocks without adding undo history."
   @spec restore_draft(UIState.t(), DraftSnapshot.t()) ::
@@ -262,7 +253,7 @@ defmodule MingaEditor.Agent.PromptBuffer do
   @doc "Returns the current prompt cursor."
   @spec input_cursor(UIState.t() | Panel.t()) :: {non_neg_integer(), non_neg_integer()}
   def input_cursor(value) do
-    case panel(value).prompt_buffer do
+    case value |> panel() |> Panel.input_buffer() do
       pid when is_pid(pid) -> Buffer.cursor(pid)
       _other -> {0, 0}
     end
@@ -271,7 +262,7 @@ defmodule MingaEditor.Agent.PromptBuffer do
   @doc "Returns the prompt line count."
   @spec input_line_count(UIState.t() | Panel.t()) :: pos_integer()
   def input_line_count(value) do
-    case panel(value).prompt_buffer do
+    case value |> panel() |> Panel.input_buffer() do
       pid when is_pid(pid) -> Buffer.line_count(pid)
       _other -> 1
     end
@@ -292,8 +283,8 @@ defmodule MingaEditor.Agent.PromptBuffer do
   @spec insert_char(UIState.t(), String.t()) :: UIState.t()
   def insert_char(%UIState{} = state, text) when is_binary(text) do
     state = ensure(state)
-    Buffer.insert_text(state.panel.prompt_buffer, text)
-    UIState.record_prompt_edit(state)
+    Buffer.insert_text(Panel.input_buffer(state.panel), text)
+    record_edit(state)
   end
 
   @doc "Inserts a newline at the prompt cursor."
@@ -304,10 +295,14 @@ defmodule MingaEditor.Agent.PromptBuffer do
   @spec delete_char(UIState.t()) :: UIState.t()
   def delete_char(%UIState{} = state) do
     state = ensure(state)
-    pid = state.panel.prompt_buffer
+    pid = Panel.input_buffer(state.panel)
 
-    if Buffer.cursor(pid) != {0, 0}, do: Buffer.delete_before(pid)
-    UIState.record_prompt_edit(state)
+    if Buffer.cursor(pid) == {0, 0} do
+      state
+    else
+      Buffer.delete_before(pid)
+      record_edit(state)
+    end
   end
 
   @doc """
@@ -318,7 +313,7 @@ defmodule MingaEditor.Agent.PromptBuffer do
   @spec line_edit(UIState.t(), LineEdit.edit()) :: UIState.t()
   def line_edit(%UIState{} = state, edit) do
     state = ensure(state)
-    pid = state.panel.prompt_buffer
+    pid = Panel.input_buffer(state.panel)
     {line, col} = Buffer.cursor(pid)
     [text] = Buffer.lines(pid, line, 1)
 
@@ -329,7 +324,10 @@ defmodule MingaEditor.Agent.PromptBuffer do
       {new_text, new_cursor} = LineEdit.apply(edit, text, cursor)
       if new_text != text, do: Buffer.replace_lines(pid, line, line, new_text)
       Buffer.move_to(pid, {line, new_text |> String.slice(0, new_cursor) |> byte_size()})
-      UIState.record_prompt_edit(state)
+
+      if new_text == text,
+        do: UIState.replace_panel(state, Panel.follow_prompt_cursor(state.panel)),
+        else: record_edit(state)
     end
   end
 
@@ -337,6 +335,7 @@ defmodule MingaEditor.Agent.PromptBuffer do
   @spec set_prompt_text(UIState.t(), String.t()) :: UIState.t()
   def set_prompt_text(%UIState{panel: %Panel{prompt_buffer: pid}} = state, text)
       when is_pid(pid) and is_binary(text) do
+    state = return_to_draft(state)
     Buffer.replace_content(pid, text)
     UIState.reset_paste_metadata(state)
   end
@@ -346,6 +345,8 @@ defmodule MingaEditor.Agent.PromptBuffer do
   @doc "Clears prompt content without recording history."
   @spec clear_input_without_history(UIState.t()) :: UIState.t()
   def clear_input_without_history(%UIState{} = state) do
+    state = return_to_draft(state)
+
     if is_pid(state.panel.prompt_buffer),
       do: Buffer.replace_content(state.panel.prompt_buffer, "")
 
@@ -355,7 +356,7 @@ defmodule MingaEditor.Agent.PromptBuffer do
   @doc "Records the current prompt in history and clears the buffer."
   @spec clear_input(UIState.t()) :: UIState.t()
   def clear_input(%UIState{} = state) do
-    state = save_to_history(state)
+    state = state |> return_to_draft() |> save_to_history()
 
     if is_pid(state.panel.prompt_buffer),
       do: Buffer.replace_content(state.panel.prompt_buffer, "")
@@ -382,7 +383,10 @@ defmodule MingaEditor.Agent.PromptBuffer do
 
   @doc "Moves the prompt cursor up, or returns `:at_top`."
   @spec move_cursor_up(UIState.t()) :: UIState.t() | :at_top
-  def move_cursor_up(%UIState{panel: %Panel{prompt_buffer: pid}} = state) when is_pid(pid) do
+  def move_cursor_up(%UIState{panel: %Panel{prompt_buffer: draft} = panel} = state)
+      when is_pid(draft) do
+    pid = Panel.input_buffer(panel)
+
     case Buffer.cursor(pid) do
       {0, _col} ->
         :at_top
@@ -397,7 +401,10 @@ defmodule MingaEditor.Agent.PromptBuffer do
 
   @doc "Moves the prompt cursor down, or returns `:at_bottom`."
   @spec move_cursor_down(UIState.t()) :: UIState.t() | :at_bottom
-  def move_cursor_down(%UIState{panel: %Panel{prompt_buffer: pid}} = state) when is_pid(pid) do
+  def move_cursor_down(%UIState{panel: %Panel{prompt_buffer: draft} = panel} = state)
+      when is_pid(draft) do
+    pid = Panel.input_buffer(panel)
+
     {line, _col} = Buffer.cursor(pid)
 
     if line >= Buffer.line_count(pid) - 1 do
@@ -418,14 +425,13 @@ defmodule MingaEditor.Agent.PromptBuffer do
     state = ensure(state)
 
     # A paste can never smuggle in a marker character; markers come only from attaching or locking a mention.
-    clean_text =
-      text |> String.replace("\0", "") |> DraftImages.strip() |> DraftFileMentions.strip()
+    clean_text = plain_text(text)
 
     if clean_text |> String.split("\n") |> Enum.count() < @paste_collapse_threshold do
-      Buffer.insert_text(state.panel.prompt_buffer, clean_text)
-      UIState.record_prompt_edit(state)
+      Buffer.insert_text(Panel.input_buffer(state.panel), clean_text)
+      record_edit(state)
     else
-      insert_collapsed_paste(state, clean_text)
+      state |> adopt_history() |> insert_collapsed_paste(clean_text)
     end
   end
 
@@ -440,7 +446,9 @@ defmodule MingaEditor.Agent.PromptBuffer do
 
   @doc "Toggles a paste block and reports whether it claims the key, even if no edit occurs."
   @spec toggle_paste_at_cursor(UIState.t()) :: :not_applicable | {:handled, UIState.t()}
-  def toggle_paste_at_cursor(%UIState{panel: %Panel{prompt_buffer: pid}} = state)
+  def toggle_paste_at_cursor(
+        %UIState{panel: %Panel{history_preview: nil, prompt_buffer: pid}} = state
+      )
       when is_pid(pid) do
     {content, {cursor_line, _col}} = Buffer.content_and_cursor(pid)
     lines = String.split(content, "\n")
@@ -472,7 +480,7 @@ defmodule MingaEditor.Agent.PromptBuffer do
 
   def toggle_paste_at_cursor(%UIState{}), do: :not_applicable
 
-  @doc "Saves non-blank, non-sensitive prompt text to history."
+  @doc "Saves non-blank prompt text to history."
   @spec save_to_history(UIState.t()) :: UIState.t()
   def save_to_history(%UIState{panel: panel} = state) do
     # History keeps image and file-mention markers as their readable text.
@@ -481,60 +489,135 @@ defmodule MingaEditor.Agent.PromptBuffer do
       |> DraftImages.labelled(prompt_text(state))
       |> then(&DraftFileMentions.expand(panel.draft_file_mentions, &1))
 
-    if String.trim(text) == "" or SlashCommand.sensitive_command?(text) or
-         SlashCommand.indented_credential_command?(text),
-       do: state,
-       else: UIState.remember_prompt(state, text)
+    if history_text?(text), do: UIState.remember_prompt(state, text), else: state
   end
 
-  @doc "Recalls the previous prompt history entry, stashing any live draft on first entry."
-  @spec history_prev(UIState.t()) :: UIState.t()
-  def history_prev(%UIState{panel: %Panel{prompt_history: []}} = state), do: state
+  @doc "Seeds recall from the conversation's chronological transcript entries."
+  @spec hydrate_history(UIState.t(), [Entry.t()]) :: UIState.t()
+  def hydrate_history(%UIState{} = state, entries) do
+    newest_first =
+      entries
+      |> Enum.reverse()
+      |> Stream.flat_map(fn
+        %Entry{message: message} when elem(message, 0) == :user ->
+          text = message |> Message.text() |> plain_text()
+          if history_text?(text), do: [text], else: []
 
-  def history_prev(%UIState{panel: %Panel{prompt_buffer: pid, history_index: -1} = panel} = state)
-      when is_pid(pid) do
-    live_text = Buffer.content(pid)
-    Buffer.replace_content(pid, Enum.at(panel.prompt_history, 0))
+        _other ->
+          []
+      end)
 
     state
-    |> UIState.stash_prompt_draft(live_text)
-    |> UIState.select_prompt_history(0)
+    |> return_to_draft()
+    |> UIState.replace_prompt_history(newest_first)
   end
 
+  @spec plain_text(String.t()) :: String.t()
+  defp plain_text(text),
+    do: text |> String.replace("\0", "") |> DraftImages.strip() |> DraftFileMentions.strip()
+
+  @spec history_text?(String.t()) :: boolean()
+  defp history_text?(text) do
+    String.trim(text) != "" and not SlashCommand.sensitive_command?(text) and
+      not SlashCommand.indented_credential_command?(text)
+  end
+
+  @doc "Recalls the previous prompt history entry."
+  @spec history_prev(UIState.t()) :: UIState.t()
   def history_prev(%UIState{panel: %Panel{prompt_buffer: pid} = panel} = state)
       when is_pid(pid) do
-    index = min(panel.history_index + 1, Enum.count(panel.prompt_history) - 1)
-
-    if index != panel.history_index do
-      Buffer.replace_content(pid, Enum.at(panel.prompt_history, index))
+    case Enum.at(panel.prompt_history, panel.history_index + 1) do
+      nil -> state
+      text -> recall(state, text, panel.history_index + 1)
     end
-
-    UIState.select_prompt_history(state, index)
   end
 
   def history_prev(%UIState{} = state), do: state
 
-  @doc "Recalls the next prompt history entry, restoring the stashed draft past index 0."
+  @doc "Recalls the next prompt history entry, or returns to the original draft."
   @spec history_next(UIState.t()) :: UIState.t()
-  def history_next(%UIState{panel: %Panel{history_index: -1}} = state), do: state
+  def history_next(%UIState{panel: %Panel{history_index: 0}} = state), do: return_to_draft(state)
 
-  def history_next(%UIState{panel: %Panel{history_index: 0, prompt_buffer: pid} = panel} = state)
-      when is_pid(pid) do
-    Buffer.replace_content(pid, panel.history_stash || "")
-
-    state
-    |> UIState.clear_prompt_stash()
-    |> UIState.select_prompt_history(-1)
-  end
-
-  def history_next(%UIState{panel: %Panel{prompt_buffer: pid} = panel} = state)
-      when is_pid(pid) do
-    index = panel.history_index - 1
-    Buffer.replace_content(pid, Enum.at(panel.prompt_history, index))
-    UIState.select_prompt_history(state, index)
-  end
+  def history_next(
+        %UIState{panel: %Panel{prompt_buffer: pid, history_index: index} = panel} = state
+      )
+      when is_pid(pid) and index > 0,
+      do: recall(state, Enum.at(panel.prompt_history, index - 1), index - 1)
 
   def history_next(%UIState{} = state), do: state
+
+  @doc "Dismisses the temporary history buffer and reveals the conversation draft."
+  @spec return_to_draft(UIState.t()) :: UIState.t()
+  def return_to_draft(%UIState{panel: %Panel{history_preview: preview}} = state)
+      when is_pid(preview) do
+    stop_preview(preview)
+    UIState.select_prompt_history(state, -1, nil)
+  end
+
+  def return_to_draft(%UIState{} = state), do: state
+
+  @doc "Remembers an accepted recall and dismisses it only if that selection is still showing."
+  @spec recall_admitted(UIState.t(), reference(), String.t()) :: UIState.t()
+  def recall_admitted(
+        %UIState{panel: %Panel{history_selection: selected}} = state,
+        selection,
+        text
+      ) do
+    state = if selected == selection, do: return_to_draft(state), else: state
+    if history_text?(text), do: UIState.remember_prompt(state, text), else: state
+  end
+
+  @doc "Drops an expired composer process and closes its history preview when the draft retires."
+  @spec retire(UIState.t(), pid()) :: UIState.t()
+  def retire(%UIState{panel: %Panel{prompt_buffer: pid}} = state, pid),
+    do: state |> return_to_draft() |> UIState.detach_prompt_buffer()
+
+  def retire(%UIState{panel: %Panel{history_preview: pid}} = state, pid),
+    do: UIState.select_prompt_history(state, -1, nil)
+
+  def retire(%UIState{} = state, _pid), do: state
+
+  @spec stop_preview(pid()) :: :ok
+  defp stop_preview(preview) do
+    GenServer.stop(preview, :normal)
+  catch
+    :exit, _reason -> :ok
+  end
+
+  @doc "Makes the displayed history entry or its edit the conversation's new draft."
+  @spec adopt_history(UIState.t()) :: UIState.t()
+  def adopt_history(
+        %UIState{panel: %Panel{prompt_buffer: draft, history_preview: preview}} = state
+      )
+      when is_pid(preview) do
+    {text, cursor} = Buffer.content_and_cursor(preview)
+    state = return_to_draft(state)
+    Buffer.replace_content(draft, text)
+    Buffer.move_to(draft, cursor)
+
+    UIState.adopt_prompt(state)
+  end
+
+  def adopt_history(%UIState{} = state), do: state
+
+  @doc "Records a true edit, adopting a recalled entry when the edit changed the preview."
+  @spec record_edit(UIState.t()) :: UIState.t()
+  def record_edit(%UIState{panel: %Panel{history_preview: preview}} = state) when is_pid(preview),
+    do: adopt_history(state)
+
+  def record_edit(%UIState{} = state), do: UIState.record_prompt_edit(state)
+
+  @spec recall(UIState.t(), String.t(), non_neg_integer()) :: UIState.t()
+  defp recall(%UIState{panel: %Panel{history_preview: preview}} = state, text, index)
+       when is_pid(preview) do
+    Buffer.replace_content(preview, text)
+    UIState.select_prompt_history(state, index, preview)
+  end
+
+  defp recall(%UIState{} = state, text, index) do
+    {:ok, preview} = Buffer.start_link(content: text)
+    UIState.select_prompt_history(state, index, preview)
+  end
 
   @spec start(UIState.t(), String.t()) :: UIState.t()
   defp start(%UIState{} = state, content) do
@@ -547,10 +630,12 @@ defmodule MingaEditor.Agent.PromptBuffer do
   defp panel(%Panel{} = panel), do: panel
 
   @spec buffer_content(Panel.t(), String.t()) :: String.t()
-  defp buffer_content(%Panel{prompt_buffer: pid}, _default) when is_pid(pid),
-    do: Buffer.content(pid)
-
-  defp buffer_content(%Panel{}, default), do: default
+  defp buffer_content(%Panel{} = panel, default) do
+    case Panel.input_buffer(panel) do
+      pid when is_pid(pid) -> Buffer.content(pid)
+      _other -> default
+    end
+  end
 
   @spec insert_collapsed_paste(UIState.t(), String.t()) :: UIState.t()
   defp insert_collapsed_paste(%UIState{panel: panel} = state, text) do

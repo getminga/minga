@@ -348,6 +348,12 @@ defmodule MingaEditor.Commands.Agent do
   A caller that must judge what a send would run, such as the MCP command gate, reads this rather than the whole composer.
   """
   @spec pressed_text(state()) :: String.t()
+  def pressed_text(%{
+        workspace: %{agent_ui: %UIState{panel: %Panel{history_preview: preview}} = ui}
+      })
+      when is_pid(preview),
+      do: PromptBuffer.input_text(ui)
+
   def pressed_text(%{workspace: %{agent_ui: %UIState{panel: %Panel{prompt_buffer: pid}} = ui}})
       when is_pid(pid),
       do: ui |> DraftWorkflow.pressed() |> elem(0)
@@ -385,19 +391,51 @@ defmodule MingaEditor.Commands.Agent do
         AgentSubStates.open_model_completion(state)
 
       SlashCommand.known_command?(text) ->
-        state = clear_submitted_slash_input(state, text)
-        execute_slash_command(state, text)
+        execute_selected_slash_command(
+          state,
+          text,
+          state.workspace.agent_ui.panel.history_preview
+        )
 
       true ->
         report_unknown_slash_command(state, text)
     end
   end
 
+  @spec execute_selected_slash_command(state(), String.t(), pid() | nil) :: state()
+  defp execute_selected_slash_command(state, text, preview) when is_pid(preview) do
+    case SlashCommand.execute(state, text) do
+      {:ok, updated} -> close_executed_preview(updated, preview)
+      {:error, msg} -> NoticeWorkflow.publish(state, msg)
+    end
+  end
+
+  defp execute_selected_slash_command(state, text, nil) do
+    state
+    |> clear_submitted_slash_input(text)
+    |> execute_slash_command(text)
+  end
+
+  @spec close_executed_preview(state(), pid()) :: state()
+  defp close_executed_preview(
+         %{workspace: %{agent_ui: %UIState{panel: %Panel{history_preview: preview}}}} = state,
+         preview
+       ),
+       do: update_agent_ui(state, &PromptBuffer.return_to_draft/1)
+
+  defp close_executed_preview(state, _preview), do: state
+
   @spec reject_indented_credential_command(state()) :: state()
   defp reject_indented_credential_command(state) do
-    state
-    |> clear_submitted_slash_input_for_sensitivity(true)
-    |> NoticeWorkflow.publish("Credential commands must start at the beginning of the prompt.")
+    state =
+      if is_pid(state.workspace.agent_ui.panel.history_preview),
+        do: state,
+        else: clear_submitted_slash_input_for_sensitivity(state, true)
+
+    NoticeWorkflow.publish(
+      state,
+      "Credential commands must start at the beginning of the prompt."
+    )
   end
 
   @spec clear_submitted_slash_input(state(), String.t()) :: state()
@@ -501,9 +539,36 @@ defmodule MingaEditor.Commands.Agent do
         ) ::
           state()
   defp resolve_off_editor(state, kind, text, expected) do
-    case DraftWorkflow.resolve_then_deliver(state, delivery_kind(state, kind), text, expected) do
+    selection = state.workspace.agent_ui.panel.history_selection
+
+    cond do
+      is_reference(selection) ->
+        resolve_history_mentions(state, kind, text, expected, selection)
+
+      expected != :current and not DraftWorkflow.queue_offer?(state, expected) ->
+        stale_queue_notice(state)
+
+      true ->
+        resolve_draft_mentions(state, kind, text, expected)
+    end
+  end
+
+  @spec resolve_draft_mentions(
+          state(),
+          :steering | :follow_up,
+          String.t(),
+          Session.queue_target() | :current
+        ) ::
+          state()
+  defp resolve_draft_mentions(state, kind, text, expected) do
+    delivery = if expected == :current, do: delivery_kind(state, kind), else: kind
+
+    case DraftWorkflow.resolve_then_deliver(state, delivery, text, expected) do
       {:held, held} ->
         held
+
+      :not_held when expected != :current ->
+        stale_queue_notice(state)
 
       :not_held ->
         # A composer without a saved draft has no line to wait in; a worker still
@@ -528,16 +593,55 @@ defmodule MingaEditor.Commands.Agent do
     end
   end
 
-  @typedoc "A press from a composer without a saved draft, whose mentioned files a worker is reading."
-  @type read_press :: %{
-          kind: :steering | :follow_up,
-          owner: Conversation.id() | nil,
-          session: pid() | nil,
-          raw: String.t()
+  @spec resolve_history_mentions(
+          state(),
+          :steering | :follow_up,
+          String.t(),
+          Session.queue_target() | :current,
+          reference()
+        ) :: state()
+  defp resolve_history_mentions(state, kind, text, expected, selection) do
+    case recall_delivery(state, kind, expected) do
+      {:ok, delivery} ->
+        pressed = %{
+          owner: DraftWorkflow.front_owner(state),
+          session: Conversations.session(state),
+          selection: selection,
+          delivery: delivery
         }
 
+        :ok =
+          DraftWorkflow.read_mentions_off_editor(
+            state,
+            text,
+            state.workspace.agent_ui,
+            &{:composer_mentions_read, pressed, &1}
+          )
+
+        state
+
+      :stale ->
+        stale_queue_notice(state)
+    end
+  end
+
+  @typedoc "A press whose file read needs to confirm it still has its original input."
+  @type read_press ::
+          %{
+            kind: :steering | :follow_up,
+            owner: Conversation.id() | nil,
+            session: pid() | nil,
+            raw: String.t()
+          }
+          | %{
+              owner: Conversation.id() | nil,
+              session: pid() | nil,
+              selection: reference(),
+              delivery: TurnRequest.recall_delivery()
+            }
+
   @doc """
-  Delivers a message from a composer without a saved draft once a worker has read the files it names. It goes only to the conversation it was pressed in, while that conversation is in front and its composer still holds exactly the pressed text; otherwise the text stays and one line says why.
+  Delivers a message once a worker has read the files it names. The conversation and original input must still be in front.
   """
   @spec deliver_read_mentions(
           state(),
@@ -553,18 +657,55 @@ defmodule MingaEditor.Commands.Agent do
 
   def deliver_read_mentions(
         state,
+        %{owner: owner, session: session, selection: selection, delivery: delivery},
+        {:ok, resolved}
+      ) do
+    if DraftWorkflow.front_owner(state) == owner and Conversations.session(state) == session and
+         state.workspace.agent_ui.panel.history_selection == selection do
+      case prompt_submit_status(state) do
+        :ready -> deliver_history(state, delivery, resolved)
+        {:blocked, message} -> NoticeWorkflow.publish(state, message)
+      end
+    else
+      changed_mention_notice(state)
+    end
+  end
+
+  def deliver_read_mentions(
+        state,
         %{kind: kind, owner: owner, session: session, raw: raw},
         {:ok, resolved}
       ) do
     if DraftWorkflow.front_owner(state) == owner and
          MingaEditor.State.Conversations.session(state) == session and
          DraftWorkflow.only_pressed_text?(state, raw),
-       do: deliver_composer(state, resolved, kind),
-       else:
-         NoticeWorkflow.publish(
-           state,
-           "Not sent: the message or its conversation changed while its files were read. Press send again."
-         )
+       do: deliver_draft_mentions(state, owner, kind, resolved),
+       else: changed_mention_notice(state)
+  end
+
+  @spec deliver_draft_mentions(
+          state(),
+          Conversation.id(),
+          :steering | :follow_up,
+          MingaAgent.Session.TurnExecution.content()
+        ) :: state()
+  defp deliver_draft_mentions(state, owner, kind, resolved) do
+    ui = state.workspace.agent_ui
+
+    if is_pid(ui.panel.history_preview) do
+      press = DraftWorkflow.pressed(ui)
+      deliver_held_send(state, owner, {delivery_kind(state, kind), resolved, press})
+    else
+      deliver_composer(state, resolved, kind)
+    end
+  end
+
+  @spec changed_mention_notice(state()) :: state()
+  defp changed_mention_notice(state) do
+    NoticeWorkflow.publish(
+      state,
+      "Not sent: the message or its conversation changed while its files were read. Press send again."
+    )
   end
 
   # Sends the resolved content to the LLM. The Session's answer arrives later
@@ -668,6 +809,48 @@ defmodule MingaEditor.Commands.Agent do
 
   def settle_turn_request(
         state,
+        %TurnRequest{work: {:recall, _delivery, _content, text, selection}} = request,
+        {:sent, _target} = answer
+      ) do
+    state
+    |> show_started_turn(request.session, answer)
+    |> DraftWorkflow.recall_answered(request.conversation, request.session, selection, text)
+  end
+
+  def settle_turn_request(
+        state,
+        %TurnRequest{work: {:recall, _delivery, _content, text, selection}} = request,
+        {:queued, _kind}
+      ),
+      do:
+        DraftWorkflow.recall_answered(
+          state,
+          request.conversation,
+          request.session,
+          selection,
+          text
+        )
+
+  def settle_turn_request(state, %TurnRequest{work: {:recall, _, _, _, _}}, {:error, reason})
+      when reason in [:queue_submission_stale, :stale_request, :turn_not_active, :stale_target],
+      do: stale_queue_notice(state)
+
+  def settle_turn_request(state, %TurnRequest{work: {:recall, _, _, _, _}}, {:error, reason}),
+    do: NoticeWorkflow.publish(state, prompt_refusal(reason))
+
+  def settle_turn_request(
+        state,
+        %TurnRequest{work: {:recall, _, _, _, _}, transport: :unsent},
+        :session_down
+      ),
+      do: NoticeWorkflow.publish(state, "Agent session unavailable. Your draft was kept.")
+
+  def settle_turn_request(state, %TurnRequest{work: {:recall, _, _, _, _}}, _unconfirmed),
+    do:
+      NoticeWorkflow.publish(state, "Could not confirm the recalled prompt. Your draft was kept.")
+
+  def settle_turn_request(
+        state,
         %TurnRequest{work: {:send, send, _content, raw}} = request,
         answer
       ) do
@@ -679,7 +862,13 @@ defmodule MingaEditor.Commands.Agent do
     state
     |> show_started_turn(request.session, answer)
     |> maybe_clear_restored_home_draft_error(request.conversation, request.session, outcome)
-    |> DraftWorkflow.send_answered(request.conversation, request.token, raw, outcome)
+    |> DraftWorkflow.send_answered(
+      request.conversation,
+      request.token,
+      raw,
+      outcome,
+      request.draft_adoption
+    )
     |> publish_send_notice(notice)
     |> MingaEditor.Commands.BufferManagement.continue_quit_draft_save(request.conversation)
   end
@@ -899,15 +1088,11 @@ defmodule MingaEditor.Commands.Agent do
          false <-
            SlashCommand.slash_command?(text) or SlashCommand.indented_credential_command?(text),
          :ready <- prompt_submit_status(state),
-         {:ok, resolved} <- resolve_prompt_for_session(state, text, panel.model_name),
-         {:saved, updated} <- DraftWorkflow.queue(state, kind, resolved, target) do
-      updated
+         {:ok, resolved} <- resolve_prompt_for_session(state, text, panel.model_name) do
+      deliver_displayed_queue(state, kind, resolved, target)
     else
       true ->
         NoticeWorkflow.publish(state, "Type a message to queue. Use Send for slash commands.")
-
-      :ordinary ->
-        NoticeWorkflow.publish(state, "That Agent turn is no longer active. Your draft was kept.")
 
       :read_files ->
         resolve_off_editor(state, kind, text, target)
@@ -921,6 +1106,32 @@ defmodule MingaEditor.Commands.Agent do
   catch
     :exit, _ -> NoticeWorkflow.publish(state, "Agent session unavailable. Your draft was kept.")
   end
+
+  @spec deliver_displayed_queue(
+          state(),
+          :steering | :follow_up,
+          MingaAgent.Session.TurnExecution.content(),
+          Session.queue_target()
+        ) :: state()
+  defp deliver_displayed_queue(
+         %{workspace: %{agent_ui: %{panel: %{history_selection: selection}}}} = state,
+         kind,
+         resolved,
+         target
+       )
+       when is_reference(selection),
+       do: deliver_history(state, {:queue, target, kind}, resolved)
+
+  defp deliver_displayed_queue(state, kind, resolved, target) do
+    case DraftWorkflow.queue(state, kind, resolved, target) do
+      {:saved, updated} -> updated
+      :ordinary -> stale_queue_notice(state)
+    end
+  end
+
+  @spec stale_queue_notice(state()) :: state()
+  defp stale_queue_notice(state),
+    do: NoticeWorkflow.publish(state, "That Agent turn is no longer active. Your draft was kept.")
 
   @spec resolve_and_deliver_follow_up(state(), String.t(), String.t()) :: state()
   defp resolve_and_deliver_follow_up(state, text, model) do
@@ -942,6 +1153,18 @@ defmodule MingaEditor.Commands.Agent do
           :steering | :follow_up
         ) ::
           state()
+  defp deliver_composer(
+         %{workspace: %{agent_ui: %{panel: %{history_selection: selection}}}} = state,
+         resolved,
+         kind
+       )
+       when is_reference(selection) do
+    case recall_delivery(state, kind, :current) do
+      {:ok, delivery} -> deliver_history(state, delivery, resolved)
+      :stale -> stale_queue_notice(state)
+    end
+  end
+
   defp deliver_composer(state, resolved, kind) do
     case DraftWorkflow.submission(state) do
       {:error, message} ->
@@ -960,6 +1183,40 @@ defmodule MingaEditor.Commands.Agent do
           else: deliver_composer_input(state, kind, resolved, submission)
     end
   end
+
+  @spec recall_delivery(state(), :steering | :follow_up, Session.queue_target() | :current) ::
+          {:ok, TurnRequest.recall_delivery()} | :stale
+  defp recall_delivery(state, kind, :current) do
+    if delivery_kind(state, kind) != :send_now and working?(state) do
+      case MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state).queue_target do
+        {_session, {_, _, _} = target} -> recall_delivery(state, kind, target)
+        _other -> :stale
+      end
+    else
+      {:ok, {:send, DraftWorkflow.front_owner(state)}}
+    end
+  end
+
+  defp recall_delivery(state, kind, {_, _, _} = target) do
+    if DraftWorkflow.queue_offer?(state, target),
+      do: {:ok, {:queue, target, kind}},
+      else: :stale
+  end
+
+  @spec deliver_history(
+          state(),
+          TurnRequest.recall_delivery(),
+          MingaAgent.Session.TurnExecution.content()
+        ) ::
+          state()
+  defp deliver_history(state, {:queue, target, _kind} = delivery, content) do
+    if DraftWorkflow.queue_offer?(state, target),
+      do: TurnRequest.recall(state, Conversations.session(state), delivery, content),
+      else: stale_queue_notice(state)
+  end
+
+  defp deliver_history(state, {:send, _record} = delivery, content),
+    do: TurnRequest.recall(state, Conversations.session(state), delivery, content)
 
   # A press made while the draft's own bookkeeping is busy (loading, or answering
   # an earlier queue) waits for it (#4260); every other refusal is reported.
@@ -1405,6 +1662,10 @@ defmodule MingaEditor.Commands.Agent do
   end
 
   @spec has_sendable_mentions?(UIState.t(), String.t()) :: boolean()
+  defp has_sendable_mentions?(%UIState{panel: %Panel{history_preview: preview}}, text)
+       when is_pid(preview),
+       do: FileMention.extract_mentions(text) != []
+
   defp has_sendable_mentions?(%UIState{panel: panel}, text) do
     if is_pid(panel.prompt_buffer) do
       raw = PromptBuffer.input_text(panel)

@@ -14,6 +14,7 @@ defmodule MingaEditor.Agent.TranscriptSyncTest do
   alias MingaAgent.Session.Transcript.Cursor
   alias MingaEditor.Agent.Arrival
   alias MingaEditor.Agent.ConversationRestore
+  alias MingaEditor.Agent.PromptBuffer
   alias MingaEditor.Agent.StatusEventWorkflow
   alias MingaEditor.Agent.StreamEventWorkflow
   alias MingaEditor.Agent.TranscriptSync
@@ -268,6 +269,47 @@ defmodule MingaEditor.Agent.TranscriptSyncTest do
              tool_rows(attached)
 
     assert a < b
+  end
+
+  test "reattaching a pane refreshes history with prompts the host stored while detached" do
+    session = start_session([{:user, "Before detaching"}])
+    state = event_state(session) |> stream() |> TranscriptSyncDriver.settle()
+    id = Conversations.focused_id(state)
+
+    ui =
+      state.workspace.agent_ui
+      |> PromptBuffer.ensure()
+      |> PromptBuffer.set_prompt_text("The unsent draft")
+
+    disconnected = RemoteSession.new("remote", id, :disconnected, 17)
+
+    state =
+      state
+      |> TraditionalWorkflow.install_agent_ui(ui)
+      |> Conversations.update(id, &Conversation.set_remote_session(&1, disconnected))
+
+    assert :ok = Session.seed_messages(session, [{:user, "Sent on the host while detached"}])
+
+    attachment =
+      ConversationRestore.remote_attachment(id, "remote", session, 17, %{
+        transcript: Session.editor_transcript(session, :snapshot),
+        snapshot: Session.editor_snapshot(session),
+        events: [],
+        latest_event_id: 17
+      })
+
+    attached =
+      state
+      |> ConversationRestore.register(attachment)
+      |> ConversationRestore.present(attachment)
+
+    restored = attached.workspace.agent_ui
+    assert PromptBuffer.input_text(restored) == "The unsent draft"
+    recalled = PromptBuffer.history_prev(restored)
+    assert PromptBuffer.input_text(recalled) == "Sent on the host while detached"
+
+    assert recalled |> PromptBuffer.history_next() |> PromptBuffer.input_text() ==
+             "The unsent draft"
   end
 
   defp complete_read(session, path) do

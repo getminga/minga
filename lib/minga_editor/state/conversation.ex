@@ -231,5 +231,5 @@ defmodule MingaEditor.State.Conversation do
 
   @spec retire_prompt_buffer(t(), pid()) :: t()
   def retire_prompt_buffer(%__MODULE__{ui: ui} = conversation, pid),
-    do: set_ui(conversation, UIState.retire_prompt_buffer(ui, pid))
+    do: set_ui(conversation, MingaEditor.Agent.PromptBuffer.retire(ui, pid))
 end
