@@ -908,6 +908,42 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
       end
     end
 
+    test "switching between Vim and CUA on Linux GTK4 updates a retained running tool row's stop_key" do
+      session = fake_session_pid()
+      tc = %{ToolCall.new("tc-run", "shell", %{"command" => "mix test"}) | status: :running}
+      panel = synced_panel([{:tool_call, tc}], styled_messages: [nil])
+
+      vim_ctx =
+        context(session, panel,
+          backend: :gtk,
+          capabilities: MingaEditor.Frontend.Capabilities.for_backend(:gtk),
+          editing_model: :vim
+        )
+
+      {:seed, identity, revision, epoch, _entries} =
+        seed = TranscriptUpdate.seed(panel.transcript, 0)
+
+      {:ok, vim_root} = AgentChatBuilder.admit(nil, seed, vim_ctx.intent)
+      assert [{id, {:tool_call, %ToolCallView{stop_key: nil}}}] = resident_messages(vim_root)
+
+      cua_intent =
+        put_in(vim_ctx.intent, [Access.key!(:frame), Access.key!(:editing_model)], :cua)
+
+      {:ok, cua_root} =
+        AgentChatBuilder.admit(vim_root, {:unchanged, identity, revision, epoch}, cua_intent)
+
+      assert [{^id, {:tool_call, %ToolCallView{stop_key: "⌥."}}}] = resident_messages(cua_root)
+
+      {:ok, back_to_vim} =
+        AgentChatBuilder.admit(
+          cua_root,
+          {:unchanged, identity, revision, epoch},
+          vim_ctx.intent
+        )
+
+      assert [{^id, {:tool_call, %ToolCallView{stop_key: nil}}}] = resident_messages(back_to_vim)
+    end
+
     test "shows while the turn waits for an approval" do
       session = fake_session_pid()
       panel = %{synced_panel([{:assistant, "hi"}]) | input_focused: true}

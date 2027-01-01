@@ -506,7 +506,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
     source_scope = source_scope(intent.frame.transcript_source_scope, scope)
 
     %{
-      scope: {scope, source_scope},
+      scope: {scope, source_scope, stop_key},
       approval: approval_target(approval, approval_key_hint(intent, agent_ui.panel)),
       footer: resident_footer(identity, session, intent.frame.transcript_enrichments),
       max_bytes: Minga.Config.get(:agent_transcript_resident_max_bytes),

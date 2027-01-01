@@ -121,10 +121,14 @@ defmodule MingaEditor.Input.MentionCompletion do
        when cp in [57_350, 57_351, 0xF702, 0xF703, 0x435B1B, 0x445B1B],
        do: {:passthrough, AgentCommands.handle_mention_key(state, @escape, 0)}
 
-  # A ⌘ or ⌥ chord is the composer's or the agent's key, never text for the query: ⌘. and ⌥. must still stop the agent.
+  # A ⌘ chord is the composer's or the agent's key, never text for the query: ⌘. must still stop the agent.
   defp complete_or_pass(state, cp, mods)
-       when cp >= 32 and Bitwise.band(mods, Bitwise.bor(@cmd, @alt)) != 0,
+       when cp >= 32 and Bitwise.band(mods, @cmd) != 0,
        do: {:passthrough, AgentCommands.handle_mention_key(state, @escape, 0)}
+
+  # ⌥. is the Linux/terminal CUA Stop chord: close completion and pass through to Stop.
+  defp complete_or_pass(state, ?., @alt),
+    do: {:passthrough, AgentCommands.handle_mention_key(state, @escape, 0)}
 
   defp complete_or_pass(state, cp, mods),
     do: {:handled, AgentCommands.handle_mention_key(state, cp, mods)}
