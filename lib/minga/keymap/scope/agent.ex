@@ -616,7 +616,9 @@ defmodule Minga.Keymap.Scope.Agent do
 
   @spec cua_linux_help() :: [Minga.Keymap.Scope.help_group()]
   defp cua_linux_help do
-    cua_help({"Alt+. (⌥.)", "Stop; the queue is kept"}, {"Enter", "Send a draft when idle"},
+    cua_help(
+      {"Alt+. (⌥.)", "Stop; the queue is kept"},
+      {"Enter", "Send a draft when idle"},
       {"Enter", "Queue Next while Minga works"},
       {"Enter", "Continue the stopped turn when offered; keep the draft"},
       {"Ctrl+C", "Copy code block"},
@@ -626,7 +628,9 @@ defmodule Minga.Keymap.Scope.Agent do
 
   @spec cua_macos_help() :: [Minga.Keymap.Scope.help_group()]
   defp cua_macos_help do
-    cua_help({"Cmd+.", "Stop; the queue is kept"}, {"Enter / Cmd+Enter", "Send a draft when idle"},
+    cua_help(
+      {"Cmd+.", "Stop; the queue is kept"},
+      {"Enter / Cmd+Enter", "Send a draft when idle"},
       {"Enter / Cmd+Enter", "Queue Next while Minga works"},
       {"Enter / Cmd+Enter", "Continue the stopped turn when offered; keep the draft"},
       {"Cmd+C / Ctrl+C", "Copy code block"},
@@ -642,7 +646,14 @@ defmodule Minga.Keymap.Scope.Agent do
           {String.t(), String.t()},
           {String.t(), String.t()}
         ) :: [Minga.Keymap.Scope.help_group()]
-  defp cua_help(stop_binding, send_binding, queue_binding, continue_binding, copy_binding, close_binding) do
+  defp cua_help(
+         stop_binding,
+         send_binding,
+         queue_binding,
+         continue_binding,
+         copy_binding,
+         close_binding
+       ) do
     [
       {"Composer",
        [

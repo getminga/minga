@@ -73,7 +73,8 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
 
       gtk_cua_state = %{
         state
-        | interaction: MingaEditor.State.Interaction.new(editing_model: :cua, options_server: options),
+        | interaction:
+            MingaEditor.State.Interaction.new(editing_model: :cua, options_server: options),
           frontend: %{
             state.frontend
             | capabilities: MingaEditor.Frontend.Capabilities.for_backend(:gtk)
@@ -91,8 +92,12 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
         current = MingaEditor.Shell.Traditional.Workflow.install_agent_ui(gtk_cua_state, ui)
 
         assert MingaEditor.Input.Scoped.agent_stop_key_hint(current, agent_owner) == "⌥."
-        assert MingaEditor.Input.Scoped.command_route(current, {?., 0x04}) == {:command, :agent_abort}
-        assert MingaEditor.Input.Scoped.command_route(current, {?c, 0x02}) == {:command, :agent_copy_code_block}
+
+        assert MingaEditor.Input.Scoped.command_route(current, {?., 0x04}) ==
+                 {:command, :agent_abort}
+
+        assert MingaEditor.Input.Scoped.command_route(current, {?c, 0x02}) ==
+                 {:command, :agent_copy_code_block}
       end
 
       editor_state = %{
@@ -107,7 +112,9 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
       }
 
       assert MingaEditor.Input.Scoped.agent_stop_key_hint(editor_state, editor_owner) == "⌥."
-      assert MingaEditor.Input.Scoped.command_route(editor_state, {?., 0x04}) == {:command, :agent_abort}
+
+      assert MingaEditor.Input.Scoped.command_route(editor_state, {?., 0x04}) ==
+               {:command, :agent_abort}
     end
   end
 

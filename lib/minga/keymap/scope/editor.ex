@@ -33,7 +33,9 @@ defmodule Minga.Keymap.Scope.Editor do
   @impl true
   @spec keymap(Minga.Keymap.Scope.vim_state(), Minga.Keymap.Scope.context()) ::
           Bindings.node_t()
-  def keymap(:cua, _context), do: cua_trie() |> bind_stop() |> bind_cua_stop() |> bind_review_chords()
+  def keymap(:cua, _context),
+    do: cua_trie() |> bind_stop() |> bind_cua_stop() |> bind_review_chords()
+
   def keymap(:normal, _context), do: Bindings.new() |> bind_stop() |> bind_review_chords()
   def keymap(_vim_state, _context), do: Bindings.new()
 

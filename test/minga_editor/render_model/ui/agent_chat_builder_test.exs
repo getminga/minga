@@ -2336,7 +2336,8 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
             {:ok, model} ->
               MingaEditor.State.Interaction.new(
                 editing_model: model,
-                options_server: Keyword.get(opts, :options_server, state.interaction.options_server)
+                options_server:
+                  Keyword.get(opts, :options_server, state.interaction.options_server)
               )
 
             :error ->
