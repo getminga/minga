@@ -56,6 +56,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
       gutter_fixtures() ++
       search_state_fixtures() ++
       surface_layout_fixtures() ++
+      sidebar_layout_context_fixtures() ++
       focus_owner_fixtures() ++
       tasks_drawer_fixtures() ++
       agent_queue_fixtures() ++
@@ -928,6 +929,19 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
     end
   end
 
+  defp sidebar_layout_context_fixtures do
+    [
+      Messages.documented_inbound(
+        "gui_sidebar_layout_context",
+        "pre_sidebar_fit",
+        Schema.command_fields("gui_sidebar_layout_context", %{
+          window_token: 0x1_0000_0001,
+          layout_epoch: 3
+        })
+      )
+    ]
+  end
+
   # ── gui_focus_owner ───────────────────────────────────────────────────────
 
   defp focus_owner_fixtures do
@@ -1681,13 +1695,50 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
              first_retained_id: 40,
              rows: output_append_rows
            }}
-          | snapshot_drawer_cases(default_list, default_row)
+          | snapshot_drawer_cases(default_list, default_row) ++
+              sidebar_pair_cases(default_list, default_row)
         ] do
       Messages.documented_inbound(
         "gui_structured_list",
         label,
         Schema.command_fields("gui_structured_list", value)
       )
+    end
+  end
+
+  defp sidebar_pair_cases(default_list, default_row) do
+    for {name, instance_id, placement, offer, title, focused} <- [
+          {"sidebar_pair_left", 92, 1, 501, "Sessions", 0},
+          {"sidebar_pair_right", 11, 3, 502, "Notebook", 1}
+        ] do
+      row =
+        Map.merge(default_row, %{
+          id: 1,
+          glyph: 0,
+          tone: 0,
+          flags: 0,
+          title: title,
+          subtitle: "",
+          badge: "",
+          meta: ""
+        })
+
+      {name,
+       Map.merge(default_list, %{
+         surface_id: 7,
+         instance_id: instance_id,
+         placement: placement,
+         offer: offer,
+         focused: focused,
+         flags: 1,
+         selected_id: 1,
+         current_id: 0,
+         title: title,
+         hints: [],
+         empty: blank_empty(),
+         replace_rows: 1,
+         rows: [row]
+       })}
     end
   end
 

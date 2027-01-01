@@ -382,6 +382,23 @@ defmodule MingaEditor.Frontend.ManagerTest do
       assert_receive {:minga_input, {:key_press, ?h, 0, 1}}
     end
 
+    test "reserved sidebar capacity is not delivered to input subscribers" do
+      name = unique_name()
+      pid = start_manager(name)
+      :ok = Manager.subscribe(name)
+
+      send_port_data(
+        pid,
+        nil,
+        <<Minga.Protocol.Opcodes.sidebar_capacity(), 72::64, 44::64, 3::64, 2>>
+      )
+
+      send_port_data(pid, nil, <<0x01, ?h::32, 0::8, 1::32>>)
+
+      assert_receive {:minga_input, {:key_press, ?h, 0, 1}}
+      refute_received {:minga_input, {:sidebar_capacity, _, _, _, _}}
+    end
+
     test "a key retains the acknowledged selection even if a selection-only frame settles next" do
       {pid, port} = start_connected(unique_name())
       :ok = Manager.subscribe(pid)

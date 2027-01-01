@@ -85,6 +85,7 @@ defmodule MingaEditor.Frontend.Protocol do
   @op_agent_desktop_notification Opcodes.agent_desktop_notification()
   @op_editor_text_event Opcodes.editor_text_event()
   @op_text_presentation_state Opcodes.text_presentation_state()
+  @op_sidebar_capacity Opcodes.sidebar_capacity()
 
   alias MingaEditor.Frontend.Capabilities
   alias MingaEditor.Frontend.TerminalReport
@@ -231,6 +232,8 @@ defmodule MingaEditor.Frontend.Protocol do
           | {:editor_text_event, TextEvent.t()}
           | {:text_presentation_state, window_id :: non_neg_integer(),
              presentation_id :: non_neg_integer(), text_presentation_state()}
+          | {:sidebar_capacity, window_token :: pos_integer(), layout_epoch :: pos_integer(),
+             sample_seq :: pos_integer(), slots :: 0..2}
           | Minga.Parser.Protocol.shared_event()
           | {:gui_action, ProtocolGUI.gui_action()}
           | {:request_keyframe, last_good_frame_seq :: non_neg_integer(),
@@ -940,6 +943,13 @@ defmodule MingaEditor.Frontend.Protocol do
     end
   end
 
+  def decode_event(
+        <<@op_sidebar_capacity, window_token::64, layout_epoch::64, sample_seq::64, slots>>
+      )
+      when window_token > 0 and layout_epoch > 0 and sample_seq > 0 and slots <= 2 do
+    {:ok, {:sidebar_capacity, window_token, layout_epoch, sample_seq, slots}}
+  end
+
   # Parser events are decoded by Minga.Parser.Protocol. Try it first,
   # then fall through to input event decoders.
   def decode_event(<<opcode::8, _rest::binary>> = data)
@@ -972,7 +982,8 @@ defmodule MingaEditor.Frontend.Protocol do
              @op_frontend_foreground,
              @op_terminal_report,
              @op_operation_native_result,
-             @op_native_presentation_observation
+             @op_native_presentation_observation,
+             @op_sidebar_capacity
            ] do
     {:error, :malformed}
   end

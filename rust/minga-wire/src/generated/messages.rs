@@ -1986,6 +1986,13 @@ pub struct GuiMessageImages {
     pub entries: Vec<MessageImageEntry>,
 }
 
+/// The `gui_sidebar_layout_context` command.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiSidebarLayoutContext {
+    pub window_token: u64,
+    pub layout_epoch: u64,
+}
+
 /// The `gui_subagent_peek_details` command.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiSubagentPeekDetails {

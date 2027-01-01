@@ -113,6 +113,7 @@ struct ProtocolSchemaSwiftTests {
     func inputOpcodes() throws {
         let schema = try loadSchema()
         try expectOpcodes(schema, "input", [("key_press", OP_KEY_PRESS), ("resize", OP_RESIZE), ("ready", OP_READY), ("mouse_event", OP_MOUSE_EVENT), ("capabilities_updated", OP_CAPABILITIES_UPDATED), ("paste_event", OP_PASTE_EVENT), ("gui_action", OP_GUI_ACTION), ("request_keyframe", OP_REQUEST_KEYFRAME), ("log_message", OP_LOG_MESSAGE)])
+        try expectOpcodes(schema, "input", [("sidebar_capacity", OP_SIDEBAR_CAPACITY)])
     }
 
     @Test("Render opcode constants match schema")
@@ -145,6 +146,15 @@ struct ProtocolSchemaSwiftTests {
         try expectOpcodes(schema, "gui_chrome", [("gui_completion", OP_GUI_COMPLETION), ("gui_theme", OP_GUI_THEME), ("gui_status_bar", OP_GUI_STATUS_BAR), ("gui_picker", OP_GUI_PICKER), ("gui_agent_chat", OP_GUI_AGENT_CHAT), ("gui_gutter_sep", OP_GUI_GUTTER_SEP), ("gui_gutter", OP_GUI_GUTTER), ("gui_picker_preview", OP_GUI_PICKER_PREVIEW), ("gui_minibuffer", OP_GUI_MINIBUFFER), ("clipboard_write", OP_CLIPBOARD_WRITE), ("gui_indent_guides", OP_GUI_INDENT_GUIDES), ("gui_line_spacing", OP_GUI_LINE_SPACING), ("gui_file_tree", OP_GUI_FILE_TREE), ("gui_file_tree_selection", OP_GUI_FILE_TREE_SELECTION), ("gui_cursor_animation", OP_GUI_CURSOR_ANIMATION)])
     }
 
+    @Test("Right sidebar placement has a distinct reserved wire value")
+    func reservedRightSidebarPlacement() {
+        typealias Placement = GeneratedProtocol.StructuredListPlacement
+        #expect(Placement(rawValue: 0) == .drawer)
+        #expect(Placement(rawValue: 1) == .sidebar)
+        #expect(Placement(rawValue: 2) == .strip)
+        #expect(Placement(rawValue: 3) == .sidebarRight)
+    }
+
     @Test("Retired render opcode 0x75 does not retire the separate GUI action")
     func retiredFileBreadcrumbOpcodePreservesContinueAction() throws {
         let schema = try loadSchema()
@@ -166,7 +176,8 @@ struct ProtocolSchemaSwiftTests {
             ("gui_window_overlay_delta", OP_GUI_WINDOW_OVERLAY_DELTA),
             ("gui_window_viewport_delta", OP_GUI_WINDOW_VIEWPORT_DELTA),
             ("gui_window_rows_delta", OP_GUI_WINDOW_ROWS_DELTA),
-            ("gui_surface_layout", OP_GUI_SURFACE_LAYOUT)
+            ("gui_surface_layout", OP_GUI_SURFACE_LAYOUT),
+            ("gui_sidebar_layout_context", OP_GUI_SIDEBAR_LAYOUT_CONTEXT)
         ])
         try expectOpcodes(schema, "gui_semantic", [("gui_request", OP_GUI_REQUEST), ("gui_which_key_panel", OP_GUI_WHICH_KEY_PANEL)])
     }

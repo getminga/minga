@@ -1007,6 +1007,9 @@ defmodule MingaEditor.Frontend.Manager do
     {:noreply, resize(state, width, height, text_inset)}
   end
 
+  # Version 158 reserves the observation. It has no subscriber until the sidebar runtime lands.
+  defp handle_decoded_event({:sidebar_capacity, _, _, _, _}, state), do: {:noreply, state}
+
   defp handle_decoded_event(
          {:frame_applied, generation, frame_seq} = event,
          %{ready: true} = state

@@ -112,6 +112,27 @@ defmodule MingaEditor.Frontend.OperationProtocolTest do
     assert {:error, :malformed} = Protocol.decode_event(binary_part(payload, 0, 23))
   end
 
+  test "sidebar capacity parses zero fit but rejects invalid layout evidence" do
+    opcode = Opcodes.sidebar_capacity()
+
+    assert {:ok, {:sidebar_capacity, 72, 44, 3, 0}} =
+             Protocol.decode_event(<<opcode, 72::64, 44::64, 3::64, 0>>)
+
+    valid = <<opcode, 72::64, 44::64, 3::64, 2>>
+    assert {:ok, {:sidebar_capacity, 72, 44, 3, 2}} = Protocol.decode_event(valid)
+
+    for malformed <- [
+          <<opcode, 0::64, 44::64, 3::64, 2>>,
+          <<opcode, 72::64, 0::64, 3::64, 2>>,
+          <<opcode, 72::64, 44::64, 0::64, 2>>,
+          <<opcode, 72::64, 44::64, 3::64, 3>>,
+          binary_part(valid, 0, 25),
+          valid <> <<0>>
+        ] do
+      assert {:error, :malformed} = Protocol.decode_event(malformed)
+    end
+  end
+
   defp put_byte(binary, offset, value) do
     <<head::binary-size(^offset), _old, tail::binary>> = binary
     <<head::binary, value, tail::binary>>

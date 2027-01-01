@@ -201,7 +201,8 @@ version = "2.0.0"
 # protocol_version 155 (#6521) adds gui_subagent_peek_details (0xC4, len32) carrying the selected child's assignment, effective model and thinking level with explicit source enums (subagent_setting_source), and structured assignment-first brief_blocks (brief_markdown_block_kind, including v150 GFM tables). gui_subagent_peek (0xAF) is unchanged. (Version 153 was skipped when #6585 landed at 154.)
 # protocol_version 156 (#6454) retires BEAM-to-frontend 0x72 and 0x7A and gui_action sub-opcodes 0xA3, 0xA4, 0xAA, 0xAF, and 0xB0. The opposite-direction actions 0x72 and 0x7A remain live.
 # protocol_version 157 (#6515) reserves optional gui_agent_chat (0x78) section 0x1D (send_error_recovery) with enum agent_send_error_recovery_kind and outbound surface_action (0x89) singleton surface_id 198 (SURFACE_AGENT_ERROR_RECOVERY) for recoverable model-provider error actions in chat.
-protocol_version = 157
+# protocol_version 158 (#6739) reserves structured_list_placement 3 for the right sidebar, gui_sidebar_layout_context (0xC5) and sidebar_capacity (0x5F). Runtime activation belongs to #6728.
+protocol_version = 158
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -366,6 +367,15 @@ name = "input_barrier"
 value = 0x5E
 direction = "frontend_to_beam"
 framing = "fixed:5"
+
+# Pre-sidebar fit observed for a committed gui_sidebar_layout_context. The three u64 fields are nonzero; slots:u8 is 0..2. Parse-only until #6728.
+[[opcodes]]
+category = "input"
+name = "sidebar_capacity"
+value = 0x5F
+direction = "frontend_to_beam"
+framing = "fixed:26"
+
 [[opcodes]]
 category = "input"
 name = "log_message"
@@ -1403,6 +1413,16 @@ direction = "beam_to_frontend"
 consumers = ["swift", "rust"]
 skip = { go = "The Go TUI was removed in #5639; gui_subagent_peek_details is a native subagent peek detail payload" }
 framing = "len32"
+
+# Committed shell context for a pre-sidebar capacity observation, independent of any displayed list.
+[[opcodes]]
+category = "gui_semantic"
+name = "gui_sidebar_layout_context"
+value = 0xC5
+direction = "beam_to_frontend"
+consumers = ["swift", "rust"]
+skip = { go = "The Go TUI was removed in #5639; sidebar fit belongs to the native frontends" }
+framing = "len16"
 
 # Sub-opcodes inside gui_action (0x07).
 [[gui_actions]]
@@ -2762,6 +2782,7 @@ values = [
   { name = "drawer", value = 0 },
   { name = "sidebar", value = 1 },
   { name = "strip", value = 2 },
+  { name = "sidebar_right", value = 3 },
 ]
 
 # High-level lifecycle status displayed in a structured list surface header.
@@ -5373,6 +5394,13 @@ fields = [
   { name = "lines", type = "counted_array", count_type = "u16", element = "brief_styled_line" },
   { name = "header_cells", type = "counted_array", count_type = "u8", element = "brief_table_header_cell" },
   { name = "rows", type = "counted_array", count_type = "u16", element = "brief_table_row" },
+]
+
+[[command_fields]]
+opcode = "gui_sidebar_layout_context"
+fields = [
+  { name = "window_token", type = "u64" },
+  { name = "layout_epoch", type = "u64" },
 ]
 
 [[command_fields]]
