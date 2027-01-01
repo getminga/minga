@@ -95,6 +95,28 @@ pub fn linux_hint_keys(keys: &str, vim_mode: u8) -> Option<Cow<'_, str>> {
     }
 }
 
+/// Returns the tooltip for the composer's Stop button from the committed `stop_key_hint` (or focused composer stop hint).
+pub fn stop_tooltip(chat: &Chat) -> String {
+    let hint = checked_text(&chat.stop_key_hint);
+    if !hint.is_empty() {
+        return format!("Stop ({hint})");
+    }
+    if let Some(hint) = chat
+        .composer_hints
+        .iter()
+        .find(|h| h.action.as_slice() == b"stop")
+    {
+        let keys = checked_text(&hint.keys);
+        if let Some(label) = linux_hint_keys(keys.as_ref(), chat.prompt.vim_mode)
+            .as_deref()
+            .filter(|s| !s.is_empty())
+        {
+            return format!("Stop ({label})");
+        }
+    }
+    "Stop".to_string()
+}
+
 /// Whether `vim_mode` is insert mode (`vim_mode == 1`).
 pub fn is_insert_mode(vim_mode: u8) -> bool {
     vim_mode == 1
@@ -831,6 +853,7 @@ struct SharedState {
     last_visible_rows: u8,
     primary_action: Option<PrimaryAction>,
     stop_target: Option<(Vec<u8>, Vec<u8>)>,
+    stop_tooltip: String,
     font: FontSpec,
     roles: RoleColors,
     pill_text: String,
@@ -1322,7 +1345,7 @@ impl AgentComposer {
             .can_focus(false)
             .focus_on_click(false)
             .visible(false)
-            .tooltip_text("Stop (SPC a s)")
+            .tooltip_text("Stop")
             .css_classes(["minga-composer-action", "minga-composer-stop"])
             .build();
         stop_btn.set_cursor_from_name(Some("pointer"));
@@ -1388,6 +1411,7 @@ impl AgentComposer {
             last_visible_rows: 1,
             primary_action: None,
             stop_target: None,
+            stop_tooltip: "Stop".to_string(),
             font: initial_font,
             roles: default_role_colors,
             pill_text: "Agent".to_string(),
@@ -2224,6 +2248,11 @@ impl AgentComposer {
             None
         };
         self.stop_btn.set_sensitive(stop_target.is_some());
+        let next_stop_tooltip = stop_tooltip(chat);
+        if self.state.borrow().stop_tooltip != next_stop_tooltip {
+            self.stop_btn.set_tooltip_text(Some(&next_stop_tooltip));
+            self.state.borrow_mut().stop_tooltip = next_stop_tooltip;
+        }
         self.state.borrow_mut().stop_target = stop_target;
 
         // Pending model change note
@@ -3400,5 +3429,18 @@ mod tests {
                 && help.contains("SPC m p")
                 && *a11y == "Move to Project"
         }));
+    }
+
+    #[test]
+    fn stop_tooltip_prefers_stop_key_hint_and_falls_back_truthfully() {
+        let mut chat = Chat::default();
+        assert_eq!(stop_tooltip(&chat), "Stop");
+
+        chat.composer_hints = vec![hint("\u{2303}C", "stop")];
+        chat.prompt.vim_mode = 1;
+        assert_eq!(stop_tooltip(&chat), "Stop (\u{2303}C)");
+
+        chat.stop_key_hint = "\u{2325}.".as_bytes().to_vec();
+        assert_eq!(stop_tooltip(&chat), "Stop (\u{2325}.)");
     }
 }

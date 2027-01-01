@@ -493,8 +493,11 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
     agent_ui = intent.workspace.agent_ui
 
     stop_key =
-      if intent.frame.capabilities.platform == :macos,
-        do: DefaultKeys.platform_key(:agent_abort)
+      case intent.frame.capabilities.platform do
+        :macos -> DefaultKeys.platform_key(:agent_abort)
+        :gtk4 when intent.frame.editing_model == :cua -> AgentScope.cua_stop_hint()
+        _other -> nil
+      end
 
     shell_state = intent.frame.shell_state
     session = transcript_session(agent_ui)

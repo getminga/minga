@@ -1204,6 +1204,12 @@ impl AgentChatSurface {
         let show_working_tail =
             turn_active && matches!(chat.status, 1 | 2) && chat.question.is_none();
         let actions_enabled = chat.lifecycle.is_none();
+        let stop_key_hint = if chat.stop_target.is_some() {
+            checked_text(&chat.stop_key_hint)
+        } else {
+            std::borrow::Cow::Borrowed("")
+        };
+        self.transcript.set_stop_key_hint(stop_key_hint.as_ref());
         self.transcript
             .update(transcript, turn_active, show_working_tail, actions_enabled);
         self.transcript.apply_transcript_focus(

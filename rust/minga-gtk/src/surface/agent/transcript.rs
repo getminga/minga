@@ -25,13 +25,14 @@ use minga_wire::outbound::{GuiAction, SURFACE_AGENT_ERROR_RECOVERY, SubagentPeek
 
 use super::activity_rail::{
     RailAnalysis, RailScrollState, RailState, RailUiAction, render_activity_rail,
+    render_activity_rail_with_stop_keys,
 };
 use super::image_preview;
 use super::inline_code;
 use super::markdown;
 use super::pane_label::{MARK_SIZE_PX, build_state_mark};
 use super::tool_card::{
-    extract_tool_parts, render_approval_fallback, render_tool_card, resolved_state,
+    extract_tool_parts, render_approval_fallback, render_tool_card_with_stop_key, resolved_state,
 };
 use crate::assets::{AssetCache, MessageImageAttachment, MessageImageSurface};
 use crate::editor::columns::checked_text;
@@ -939,6 +940,7 @@ struct ItemSnapshot {
     theme_generation: u64,
     message_images_sig: Vec<(String, bool, bool)>,
     error_recovery: Option<GuiAgentChatSendErrorRecovery>,
+    stop_keys: Vec<(u32, String)>,
 }
 
 impl ItemSnapshot {
@@ -950,6 +952,7 @@ impl ItemSnapshot {
             || self.theme_generation != other.theme_generation
             || self.message_images_sig != other.message_images_sig
             || self.error_recovery != other.error_recovery
+            || self.stop_keys != other.stop_keys
         {
             return false;
         }
@@ -1317,6 +1320,8 @@ pub struct TranscriptView {
     peek_steps_dirty: Cell<bool>,
     send_error_recovery: RefCell<Option<GuiAgentChatSendErrorRecovery>>,
     error_recovery_dirty: Cell<bool>,
+    stop_key_hint: RefCell<String>,
+    stop_key_hint_dirty: Cell<bool>,
     follow: Rc<RefCell<FollowState>>,
     pending_catch_up: Rc<Cell<bool>>,
     pill_hide_timer: Rc<RefCell<Option<glib::SourceId>>>,
@@ -1493,6 +1498,8 @@ impl TranscriptView {
             peek_steps_dirty: Cell::new(false),
             send_error_recovery: RefCell::new(None),
             error_recovery_dirty: Cell::new(false),
+            stop_key_hint: RefCell::new(String::new()),
+            stop_key_hint_dirty: Cell::new(false),
             follow: Rc::new(RefCell::new(FollowState {
                 following: true,
                 last_geometry: None,
@@ -1664,6 +1671,16 @@ impl TranscriptView {
         }
         *self.send_error_recovery.borrow_mut() = next;
         self.error_recovery_dirty.set(true);
+    }
+
+    /// Updates the active conversation's advertised Stop key hint (`chat.stop_key_hint`).
+    /// Running tool stop hints render only while the active scope advertises a stop shortcut.
+    pub fn set_stop_key_hint(&self, hint: &str) {
+        if *self.stop_key_hint.borrow() == hint {
+            return;
+        }
+        *self.stop_key_hint.borrow_mut() = hint.to_string();
+        self.stop_key_hint_dirty.set(true);
     }
 
     pub fn is_following(&self) -> bool {
@@ -2247,6 +2264,7 @@ impl TranscriptView {
         let same = !epoch_changed
             && !self.peek_steps_dirty.get()
             && !self.error_recovery_dirty.get()
+            && !self.stop_key_hint_dirty.get()
             && self.last_theme_generation.get() == current_theme_gen
             && self.last_turn_active.get() == turn_active
             && self.last_show_working_tail.get() == show_working_tail
@@ -2261,6 +2279,7 @@ impl TranscriptView {
         }
         self.peek_steps_dirty.set(false);
         self.error_recovery_dirty.set(false);
+        self.stop_key_hint_dirty.set(false);
         self.last_theme_generation.set(current_theme_gen);
 
         let prev_count = self
@@ -2304,6 +2323,21 @@ impl TranscriptView {
             .map(|state| state.by_entry_id.keys().copied().collect())
             .unwrap_or_default();
         let details_slice: Vec<Option<Details>> = transcript.details().iter().cloned().collect();
+        let active_stop_hint = self.stop_key_hint.borrow().clone();
+        let stop_keys_by_id: HashMap<u32, String> = if active_stop_hint.is_empty() {
+            HashMap::new()
+        } else {
+            transcript
+                .messages()
+                .iter()
+                .zip(details_slice.iter())
+                .filter_map(|(msg, detail)| {
+                    let detail = detail.as_ref()?;
+                    let key = checked_text(&detail.stop_key);
+                    (!key.is_empty()).then(|| (msg.id, key.into_owned()))
+                })
+                .collect()
+        };
         let kickoff = self.kickoff_prompt.borrow();
         let seg = segment_transcript_layout(
             transcript.messages(),
@@ -2391,6 +2425,23 @@ impl TranscriptView {
                 }
                 _ => None,
             };
+            let stop_keys = match &item {
+                DisplayItem::ActivityRail { entries, .. } => entries
+                    .iter()
+                    .filter_map(|entry| {
+                        stop_keys_by_id
+                            .get(&entry.id)
+                            .map(|key| (entry.id, key.clone()))
+                    })
+                    .collect(),
+                DisplayItem::Single { msg, .. } => stop_keys_by_id
+                    .get(&msg.id)
+                    .map(|key| vec![(msg.id, key.clone())])
+                    .unwrap_or_default(),
+                DisplayItem::MilestoneGroup { .. }
+                | DisplayItem::TimeDivider { .. }
+                | DisplayItem::WorkingPlaceholder => Vec::new(),
+            };
             ItemSnapshot {
                 item,
                 rail_folded,
@@ -2400,6 +2451,7 @@ impl TranscriptView {
                 theme_generation,
                 message_images_sig,
                 error_recovery,
+                stop_keys,
             }
         };
 
@@ -3048,7 +3100,8 @@ impl TranscriptView {
                             view.handle_rail_action(rail_id, action);
                         }
                     });
-                render_activity_rail(
+                let stop_keys: HashMap<u32, String> = snap.stop_keys.iter().cloned().collect();
+                render_activity_rail_with_stop_keys(
                     *id,
                     entries,
                     *is_active_phase,
@@ -3056,6 +3109,7 @@ impl TranscriptView {
                     snap.rail_folded,
                     snap.unacknowledged_attention_id,
                     snap.actions_enabled,
+                    &stop_keys,
                     &self.sink,
                     &self.rail_scroll_states,
                     on_ui_action,
@@ -3089,7 +3143,8 @@ impl TranscriptView {
                 if let Some((window_id, step)) = &snap.peek_step {
                     build_subagent_step_row(*window_id, step, msg, snap.actions_enabled, &self.sink)
                 } else {
-                    self.build_message_widget(msg, snap.actions_enabled)
+                    let stop_key = snap.stop_keys.first().map(|(_, k)| k.as_str());
+                    self.build_message_widget(msg, snap.actions_enabled, stop_key)
                 }
             }
         }
@@ -3118,7 +3173,12 @@ impl TranscriptView {
         }
     }
 
-    fn build_message_widget(&self, msg: &TranscriptMessage, actions_enabled: bool) -> gtk::Widget {
+    fn build_message_widget(
+        &self,
+        msg: &TranscriptMessage,
+        actions_enabled: bool,
+        stop_key: Option<&str>,
+    ) -> gtk::Widget {
         match &msg.body {
             MessageBody::User { text } => {
                 let s = checked_text(text);
@@ -3242,7 +3302,14 @@ impl TranscriptView {
             MessageBody::Usage(_) => gtk::Box::new(gtk::Orientation::Vertical, 0).upcast(),
             other => {
                 if let Some(parts) = extract_tool_parts(other) {
-                    render_tool_card(msg.id, &parts, actions_enabled, &self.sink).upcast()
+                    render_tool_card_with_stop_key(
+                        msg.id,
+                        &parts,
+                        actions_enabled,
+                        stop_key,
+                        &self.sink,
+                    )
+                    .upcast()
                 } else {
                     gtk::Box::new(gtk::Orientation::Vertical, 0).upcast()
                 }

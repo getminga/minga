@@ -45,8 +45,9 @@ defmodule MingaEditor.Input.Scoped do
   @tab 9
   @space 32
   @native_stop {?., @cmd}
+  @cua_stop Minga.Keymap.Scope.Agent.cua_stop_key()
 
-  @doc "Names Stop only when the focused native Talk surface routes the platform chord to it."
+  @doc "Names Stop only when the focused native surface routes its stop chord to it."
   @spec agent_stop_key_hint(EditorState.t(), Minga.RenderModel.UI.FocusOwner.t()) ::
           String.t() | nil
   def agent_stop_key_hint(
@@ -71,6 +72,30 @@ defmodule MingaEditor.Input.Scoped do
              keymap_server: state.interaction.keymap_server
            ) do
         {:command, :agent_abort} -> Minga.Keymap.Defaults.platform_key(:agent_abort)
+        _not_routed -> nil
+      end
+    end
+  end
+
+  def agent_stop_key_hint(
+        %{frontend: %{capabilities: %{platform: :gtk4}}, workspace: %{keymap_scope: :agent}} =
+          state,
+        %{surface: :agent, responder: :editor_view}
+      ) do
+    if cua_active?(state) and agent_shortcut(state, @cua_stop) == {:command, :agent_abort},
+      do: Minga.Keymap.Scope.Agent.cua_stop_hint()
+  end
+
+  def agent_stop_key_hint(
+        %{frontend: %{capabilities: %{platform: :gtk4}}, workspace: %{keymap_scope: :editor}} =
+          state,
+        %{surface: :editor, responder: :editor_view}
+      ) do
+    if cua_active?(state) do
+      case Keymap.resolve_scoped_key(:editor, :cua, @cua_stop,
+             keymap_server: state.interaction.keymap_server
+           ) do
+        {:command, :agent_abort} -> Minga.Keymap.Scope.Agent.cua_stop_hint()
         _not_routed -> nil
       end
     end

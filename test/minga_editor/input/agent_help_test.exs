@@ -74,6 +74,28 @@ defmodule MingaEditor.Input.AgentHelpTest do
     assert Minga.Buffer.content(prompt) == @draft
   end
 
+  test "Agent Help on Linux GTK4 CUA shows Alt+. (⌥.) for Stop and never emits ⌘." do
+    {state, _prompt} = help_state(:normal, Capabilities.for_backend(:gtk))
+    cua_state = %{state | interaction: %{state.interaction | editing_model: :cua}}
+
+    help = AgentHelpBuilder.build(Context.from_editor_state(cua_state))
+    assert help.visible?
+
+    all_bindings = Enum.flat_map(help.groups, fn {_title, bindings} -> bindings end)
+
+    assert Enum.any?(all_bindings, fn {keys, desc} ->
+             keys == "Alt+. (⌥.)" and String.starts_with?(desc, "Stop")
+           end)
+
+    refute Enum.any?(all_bindings, fn {keys, _desc} ->
+             String.contains?(keys, "⌘") or String.contains?(keys, "Cmd+")
+           end)
+
+    refute Enum.any?(all_bindings, fn {keys, desc} ->
+             String.contains?(keys, "Ctrl-c") and String.contains?(desc, "stop")
+           end)
+  end
+
   test "Help placement covers only the active fitted pane and yields to the picker" do
     {state, _prompt} = help_state(:normal)
     id = state.workspace.windows.active

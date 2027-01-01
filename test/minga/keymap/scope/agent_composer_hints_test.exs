@@ -18,6 +18,7 @@ defmodule Minga.Keymap.Scope.AgentComposerHintsTest do
     "⌃↩" => [{@enter, @ctrl}],
     "↩" => [{@enter, 0}],
     "⌘." => [{?., @cmd}],
+    "⌥." => [{?., @alt}],
     "esc" => [{@escape, 0}],
     "i" => [{?i, 0}],
     "⌃C" => [{?c, 0x02}]
@@ -100,9 +101,9 @@ defmodule Minga.Keymap.Scope.AgentComposerHintsTest do
            ) ==
              [{"SPC a s", "stop"}, {"↩", "send"}, {"i", "insert"}]
 
-    # ⌃C copies with desktop shortcuts, so the terminal hints no stop key there.
+    # Non-macOS CUA stops with ⌥. while keeping ⌃C for copy.
     assert AgentScope.composer_key_hints(:cua, native_gui: false, working: true) ==
-             [{"↩", "send"}, {"⌥↩", "new line"}]
+             [{"⌥.", "stop"}, {"↩", "send"}, {"⌥↩", "new line"}]
 
     # A turn waiting for an approval can be stopped but is not busy, so ↩ sends.
     assert AgentScope.composer_key_hints(:normal, native_gui: true, working: true) ==
@@ -127,13 +128,8 @@ defmodule Minga.Keymap.Scope.AgentComposerHintsTest do
   test "while a turn works, the stop hint comes first wherever a stop key exists, so a narrow composer loses it last" do
     for focus <- [:insert, :normal, :cua], native <- [true, false] do
       hints = AgentScope.composer_key_hints(focus, native_gui: native, working: true)
-      stops = Enum.filter(hints, fn {_keys, action} -> action == "stop" end)
-
-      case stops do
-        [stop] -> assert hd(hints) == stop
-        # Desktop shortcuts in a terminal have no stop key.
-        [] -> assert {focus, native} == {:cua, false}
-      end
+      assert [stop] = Enum.filter(hints, fn {_keys, action} -> action == "stop" end)
+      assert hd(hints) == stop
     end
   end
 

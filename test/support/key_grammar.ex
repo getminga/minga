@@ -282,6 +282,7 @@ defmodule Minga.Test.KeyGrammar do
   @cua_newline [:agent_insert_newline]
   @cua_keep_change [:keep_minga_change]
   @cua_reject_change [:reject_minga_change]
+  @cua_stop [:agent_abort]
 
   @cua_conventions [
     {{?c, @cmd}, @cua_copy, "⌘C copies (macOS)"},
@@ -307,6 +308,7 @@ defmodule Minga.Test.KeyGrammar do
     {{?R, @ctrl ||| @shift}, @cua_task_review, "⌃⇧R opens task review (Linux CUA)"},
     {{?j, @ctrl}, @cua_newline, "⌃J adds a new line in the composer without sending"},
     {{@enter, @alt}, @cua_newline, "⌥↩ adds a new line in the composer without sending"},
+    {{?., @alt}, @cua_stop, "⌥. stops the active agent turn (Linux, terminal CUA)"},
     {{@enter, @cmd}, @cua_keep_change, "⌘↩ keeps a pending Minga change (macOS)"},
     {{@backspace, @cmd}, @cua_reject_change, "⌘⌫ rejects a pending Minga change (macOS)"},
     {{@enter, @ctrl}, @cua_keep_change, "⌃↩ keeps a pending Minga change (Linux, terminal)"},

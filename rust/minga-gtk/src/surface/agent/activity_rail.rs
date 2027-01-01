@@ -19,8 +19,8 @@ use minga_wire::hand::agent_conversation::{MessageBody, TranscriptMessage};
 use super::pane_label::{MARK_SIZE_PX, build_state_mark};
 use super::tool_card::{
     ToolSentenceParts, build_chevron, build_command_sentence_row, build_rail_check_mark,
-    duration_label, extract_tool_parts, render_tool_card_in_rail, resolved_state,
-    split_sentence_parts,
+    build_stop_hint_badge, duration_label, extract_tool_parts,
+    render_tool_card_in_rail_with_stop_key, resolved_state, split_sentence_parts,
 };
 use super::transcript::{LIVE_THINKING_LINES, build_brain_icon, last_lines};
 use crate::editor::columns::checked_text;
@@ -515,6 +515,37 @@ pub fn render_activity_rail(
     scroll_states: &Rc<RefCell<HashMap<u32, RailScrollState>>>,
     on_ui_action: Rc<dyn Fn(u32, RailUiAction)>,
 ) -> gtk::Box {
+    let empty = HashMap::new();
+    render_activity_rail_with_stop_keys(
+        rail_id,
+        entries,
+        is_active_phase,
+        followed_by_prose,
+        folded,
+        unacknowledged_attention_id,
+        actions_enabled,
+        &empty,
+        sink,
+        scroll_states,
+        on_ui_action,
+    )
+}
+
+/// Renders one grouped turn activity rail with active per-entry stop shortcuts.
+#[allow(clippy::too_many_arguments)]
+pub fn render_activity_rail_with_stop_keys(
+    rail_id: u32,
+    entries: &[Arc<TranscriptMessage>],
+    is_active_phase: bool,
+    followed_by_prose: bool,
+    folded: bool,
+    unacknowledged_attention_id: Option<u32>,
+    actions_enabled: bool,
+    stop_keys: &HashMap<u32, String>,
+    sink: &IntentSink,
+    scroll_states: &Rc<RefCell<HashMap<u32, RailScrollState>>>,
+    on_ui_action: Rc<dyn Fn(u32, RailUiAction)>,
+) -> gtk::Box {
     let analysis = RailAnalysis::inspect(entries, is_active_phase, followed_by_prose);
     let info = analysis.summary(entries, folded);
 
@@ -525,7 +556,26 @@ pub fn render_activity_rail(
         .css_classes(["minga-agent-rail"])
         .build();
 
-    let header = build_header_bar(rail_id, entries, &analysis, &info, folded, &on_ui_action);
+    let running_stop_key =
+        if folded && info.state == SpineState::Working && analysis.live_thinking.is_none() {
+            analysis
+                .running_tool
+                .and_then(|msg| stop_keys.get(&msg.id))
+                .map(String::as_str)
+                .filter(|k| !k.is_empty())
+        } else {
+            None
+        };
+
+    let header = build_header_bar(
+        rail_id,
+        entries,
+        &analysis,
+        &info,
+        folded,
+        running_stop_key,
+        &on_ui_action,
+    );
     root.append(&header);
 
     if !folded && !entries.is_empty() {
@@ -542,6 +592,7 @@ pub fn render_activity_rail(
             &analysis,
             pending_attention_id,
             actions_enabled,
+            stop_keys,
             sink,
             scroll_states,
         ));
@@ -556,6 +607,7 @@ fn build_header_bar(
     analysis: &RailAnalysis<'_>,
     info: &RailHeaderSummary,
     folded: bool,
+    running_stop_key: Option<&str>,
     on_ui_action: &Rc<dyn Fn(u32, RailUiAction)>,
 ) -> gtk::Box {
     let header = gtk::Box::builder()
@@ -662,7 +714,9 @@ fn build_header_bar(
         header.append(&hint_lbl);
     }
 
-    if !info.trailing.is_empty() {
+    if let Some(stop_key) = running_stop_key {
+        header.append(&build_stop_hint_badge(stop_key));
+    } else if !info.trailing.is_empty() {
         let trailing_lbl = gtk::Label::builder()
             .label(&info.trailing)
             .single_line_mode(true)
@@ -727,12 +781,14 @@ fn try_scroll_to_attention(
     true
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_expanded_body(
     rail_id: u32,
     entries: &[Arc<TranscriptMessage>],
     analysis: &RailAnalysis<'_>,
     pending_attention_id: Option<u32>,
     actions_enabled: bool,
+    stop_keys: &HashMap<u32, String>,
     sink: &IntentSink,
     scroll_states: &Rc<RefCell<HashMap<u32, RailScrollState>>>,
 ) -> gtk::ScrolledWindow {
@@ -754,7 +810,8 @@ fn build_expanded_body(
     let mut attn_widget: Option<(u32, glib::WeakRef<gtk::Widget>)> = None;
     for entry in entries {
         let is_live = Some(entry.id) == live_id;
-        let row = render_rail_entry(entry, is_live, actions_enabled, sink);
+        let stop_key = stop_keys.get(&entry.id).map(String::as_str);
+        let row = render_rail_entry(entry, is_live, actions_enabled, stop_key, sink);
         if pending_attention_id == Some(entry.id) {
             attn_widget = Some((entry.id, row.downgrade()));
         }
@@ -857,6 +914,7 @@ fn render_rail_entry(
     entry: &TranscriptMessage,
     live_thinking: bool,
     actions_enabled: bool,
+    stop_key: Option<&str>,
     sink: &IntentSink,
 ) -> gtk::Widget {
     match &entry.body {
@@ -865,7 +923,15 @@ fn render_rail_entry(
         }
         other => {
             if let Some(parts) = extract_tool_parts(other) {
-                render_tool_card_in_rail(entry.id, &parts, actions_enabled, true, sink).upcast()
+                render_tool_card_in_rail_with_stop_key(
+                    entry.id,
+                    &parts,
+                    actions_enabled,
+                    true,
+                    stop_key,
+                    sink,
+                )
+                .upcast()
             } else {
                 gtk::Box::new(gtk::Orientation::Vertical, 0).upcast()
             }

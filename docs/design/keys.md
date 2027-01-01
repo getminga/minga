@@ -32,6 +32,7 @@ Keys are chords and mnemonics, not shortcuts. This is [principle 11](principles.
 | `⌘O` | *(unbound)* | — | Open… (macOS native OS file dialog only) |
 | `⌘B` | `⌃B` | `SPC o p` | Toggle File Tree |
 | `⇧⌘R` | `⌃⇧R` | `SPC a r` | Review Minga's edits |
+| `⌘.` | `⌥.` | `SPC a s` | Stop the active agent turn |
 
 On macOS, those seven menu items work in both Vim and CUA modes. On Linux, the shared `:cua_desktop_chords` group binds the `⌃` chords in all four desktop CUA scopes (`Editor`, `Agent`, `FileTree`, and `GitStatus`). `⌃O` stays unbound on Linux until the GTK4 frontend adds native OS file dialogs.
 
@@ -107,7 +108,7 @@ SPC a  Agent
 | `SPC a n` | New agent: start a new, empty agent with the composer focused | shipped (#5293); was "New conversation" |
 | `SPC a ]` / `SPC a [` | Next or previous agent, in the order they were opened | shipped (#5335) |
 | `SPC a t` | New background agent (the minibuffer prompt, also from a Visual selection) | shipped (#5293); was `SPC a n` ("New task") |
-| `SPC a s` | Stop; ⌘. on macOS | kept (141) |
+| `SPC a s` | Stop; ⌘. on macOS, ⌥. in CUA on Linux and terminals | kept (141) |
 | `SPC a u` | Reject all of an agent's changes, after "y/n" | kept key (166), now confirms |
 | `SPC a v` | Agent split; from a window with no file (the project home), the agent fills the window | kept (140); was "Conversation split" |
 | `SPC a i` | Inspect an agent or subagent in a split | shipped |
@@ -381,7 +382,7 @@ The composer is a buffer with Vim editing that opens in Insert when `SPC a v` op
 | `⌃↩` in Insert, and with desktop shortcuts | Send now: Minga reads the draft after its current step. Hinted only where the frontend can send it | shipped (#5242); hinted "steer" until #5433; desktop shortcuts new (#5433) |
 | `⌃X ⌃S` in Insert | Send now from any terminal, as in Claude Code; the hint names it where `⌃↩` arrives as `↩` | shipped (#5242) |
 | `⌥↩` in Insert | Newline (`⇧↩` and `⌃J` too) | shipped (#5242); was queue (#4055) |
-| `⌘.` | Stop; the queue is kept (`SPC a s` in the terminal) | shipped (#4055) |
+| `⌘.` | Stop; the queue is kept (`SPC a s` in Vim, `⌥.` in CUA on Linux and terminals) | shipped (#4055) |
 | `esc` in Normal | Leave the composer into transcript item navigation (focusing the latest item when pinned, or the visible item when scrolled up); `q` closes the split | updated (#6008) |
 | `q` in Normal | Vim's macro key, as in any buffer | changed (#4055); was "leave the composer" |
 | `⌃U`, `⌃W` and the other readline keys in Insert | Edit the line, as in every prompt | shipped (#4055) |

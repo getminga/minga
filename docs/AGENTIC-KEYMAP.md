@@ -151,7 +151,7 @@ When an extension sidebar or panel has keyboard focus, Which-key shows its decla
 | `SPC a n` | New agent: a new, empty agent with the composer focused. It always fills the window; a file behind it shows again when you close it. With no file in front, `SPC a v` does the same |
 | `SPC a t` | New background agent: start beside what you are doing, with any Visual selection captured as context |
 | `SPC a ]` / `SPC a [` | Next or previous agent, in the order they were opened. With none on screen, either brings back the last one |
-| `SPC a s` | Stop the agent's current turn; queued messages stay queued. It works from any buffer: with a file in front it stops the agent shown last (the one the modeline speaks for), or the only one working. With several working and none shown last it stops nothing and says so. On macOS, `⌘.` does the same from a file too |
+| `SPC a s` | Stop the agent's current turn; queued messages stay queued. It works from any buffer: with a file in front it stops the agent shown last (the one the modeline speaks for), or the only one working. With several working and none shown last it stops nothing and says so. On macOS, `⌘.` does the same from a file too; with desktop shortcuts on Linux and in terminals, `⌥.` stops the active turn |
 | `SPC a ?` | Ask about the current line or the selection, inline |
 | `SPC a e` | Rewrite the selection, inline |
 | `SPC a r` | Open the connected agent's [review buffer](#in-the-agent-review) beside the file |
@@ -350,6 +350,7 @@ With `set :editing_model, :cua`, letters type text in a file at all times, as in
 | `⌘O` | | Open… (macOS only) |
 | `⌘B` | `⌃B` | Toggle File Tree |
 | `⇧⌘R` | `⌃⇧R` | Review Minga's edits |
+| `⌘.` | `⌥.` | Stop the active agent turn |
 
 ## In the agent review
 
@@ -418,7 +419,7 @@ These apply while the composer is not focused.
 | `i`, `a`, `A` | Focus the composer |
 | `s` | Sessions |
 | `Tab` | Open the agent's review |
-| `⌘.` | Stop the agent's turn on macOS; the queue is kept (`SPC a s` everywhere) |
+| `⌘.` | Stop the agent's turn on macOS; the queue is kept (`SPC a s` in Vim, `⌥.` with desktop shortcuts on Linux and in terminals) |
 | `r` | Retry or set up a provider, when the agent failed to start |
 | `?` | Show or hide Help |
 | `q` | Close the conversation and return to the pane that opened it |
@@ -526,7 +527,7 @@ Each card belongs to one request in one conversation. A stale or duplicate activ
 
 While a tool waits for a decision, the conversation shows **Awaiting approval**, and Stop remains available. Denied, Cancelled and Expired are separate outcomes, not tool errors. Stopping a tool that has already started may leave its outcome unknown: Minga keeps the output it captured and does not claim that Stop undid anything. The Stop button applies only to the turn shown in the workspace.
 
-A running tool row on macOS shows its elapsed time and the Stop shortcut for the turn. Completed edit rows and edit approvals show how many lines were added and removed.
+A running tool row on macOS shows its elapsed time and the Stop shortcut for the turn; on Linux GTK with desktop shortcuts, a running tool row shows `⌥. stop`. Completed edit rows and edit approvals show how many lines were added and removed.
 
 While Help is open, `esc` or `?` closes Help before anything else, and typing, Enter and paste cannot edit or send the draft underneath.
 
