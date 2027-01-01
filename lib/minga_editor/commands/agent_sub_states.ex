@@ -1317,10 +1317,14 @@ defmodule MingaEditor.Commands.AgentSubStates do
         update_panel(state, fn p -> %{p | mention_completion: nil} end)
 
       insert ->
-        state = replace_slash_input(state, comp, insert)
+        run_level? = run? and SlashCommand.thinking_argument_input?(comp.prefix)
 
-        # A thinking level row sets the level, as a model row switches the model.
-        if run? and SlashCommand.thinking_argument_input?(comp.prefix),
+        state =
+          if run_level? and is_pid(state.workspace.agent_ui.panel.history_preview),
+            do: update_slash_completion(nil, state),
+            else: replace_slash_input(state, comp, insert)
+
+        if run_level?,
           do: AgentCommands.submit_slash_command(state, "/" <> insert),
           else: state
     end

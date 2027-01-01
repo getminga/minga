@@ -267,6 +267,22 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
   end
 
   @tag :input_boundary
+  test "Enter on a recalled thinking choice preserves the draft and its caret" do
+    state = input_composer() |> seed_prompt_history("/thinking low")
+    recalled = press(state, ["Keep this draft", 0xF702, 0xF700])
+    picker = press(recalled, [{?e, @ctrl}, 0xF702, 0xF702, 0xF702, "/"])
+
+    assert "thinking low" in picker.workspace.agent_ui.panel.mention_completion.candidates
+    assert composer_text(picker) == "/thinking low"
+    assert PromptBuffer.draft_input_text(picker.workspace.agent_ui) == "Keep this draft"
+
+    submitted = press(picker, [13])
+    assert submitted.workspace.agent_ui.panel.mention_completion == nil
+    assert composer_text(submitted) == "Keep this draft"
+    assert PromptBuffer.input_cursor(submitted.workspace.agent_ui) == {0, 14}
+  end
+
+  @tag :input_boundary
   test "a late recalled Send refusal preserves the preview and original draft" do
     state = input_composer() |> load_input_draft() |> seed_prompt_history("Earlier prompt")
     pending = press(state, ["Keep this draft", 0xF700, 13])
