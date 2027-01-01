@@ -12,6 +12,8 @@ use crate::test_support::Json;
 
 mod spec;
 
+use spec::inbound_fixtures;
+
 /// Fixtures whose decoder is not written yet, or does not yet read the whole command, by fixture name, from `manifest.json` and `beam_to_frontend.json`. They must fail; the test fails when one starts passing, so the ticket that lands a decoder adds its arm to `hand_golden` and removes its fixtures from this list.
 pub(crate) const NOT_DECODED_YET: &[&str] = &[
     // BEGIN NOT_DECODED_YET
@@ -121,21 +123,9 @@ pub(crate) fn encode_outbound(fixture: &Json) -> Option<Vec<u8>> {
     crate::outbound::golden::encode_fixture(fixture)
 }
 
-/// Every fixture in `beam_to_frontend.json` except the ones `NOT_DECODED_YET` lists. The decoders' own tests (cut, corrupted and hand-built input) read the fixtures through this, so a PR that changes a BEAM encoder, regenerates the fixtures and lists the ones the Rust decoder cannot read yet does not fail those tests while the decoder catches up in a later PR.
+/// Every active inbound fixture except the ones `NOT_DECODED_YET` lists. The decoders' own tests (cut, corrupted and hand-built input) read the fixtures through this.
 pub(crate) fn decoded_inbound_fixtures() -> Vec<Json> {
     without_listed(inbound_fixtures(), NOT_DECODED_YET)
-}
-
-/// Every fixture in `beam_to_frontend.json`.
-fn inbound_fixtures() -> Vec<Json> {
-    let path = crate::test_support::repo_root()
-        .join("test/fixtures/protocol_golden/beam_to_frontend.json");
-    let text = std::fs::read_to_string(&path).expect("read beam_to_frontend.json");
-    crate::test_support::parse_json(&text)
-        .expect("parse beam_to_frontend.json")
-        .as_array()
-        .expect("a list of fixtures")
-        .to_vec()
 }
 
 /// `fixtures` without the ones whose name is in `listed`.

@@ -4,7 +4,7 @@ defmodule Mix.Tasks.Protocol.Golden do
 
   `manifest.json` encodes fixture editor state with the production GUI adapter encoders and records, per fixture, the payload bytes and the field values the generated decoders must produce. It is consumed by the Go and Rust cross-language golden tests (`go/internal/protocol/golden_cross_lang_test.go` and `rust/minga-wire/src/golden_tests.rs`), which decode each payload with their schema-generated decoder and compare it field-by-field. Together they make payload drift between the Elixir encoders and the generated decoders a CI failure.
 
-  `beam_to_frontend.json` holds whole-message fixtures for every message the BEAM sends, and `frontend_to_beam.json` for every message a frontend encodes by hand (`Minga.Test.ProtocolGolden.Messages`): the bytes the BEAM's encoder wrote or its decoder reads, and the values a decoder or encoder must agree with. `beam_to_parser.json` and `parser_to_beam.json` hold the corresponding fixtures for the BEAM <-> `minga-parser` protocol (`Minga.Test.ProtocolGolden.Parser`).
+  `beam_to_frontend.json` and `overlay_collection_commands.json` hold whole-message inbound fixtures, and `frontend_to_beam.json` holds fixtures for messages a frontend encodes by hand (`Minga.Test.ProtocolGolden.Messages`). The reserved overlay commands are committed before their runtime codec, alongside the packet and prefix examples in `overlay_collection_packets.json`. `beam_to_parser.json` and `parser_to_beam.json` hold the corresponding fixtures for the BEAM <-> `minga-parser` protocol (`Minga.Test.ProtocolGolden.Parser`).
 
   This task lives under `test/support` because its fixtures do: it is compiled
   only under `MIX_ENV=test`, so the test-support dependency is structural
@@ -17,6 +17,7 @@ defmodule Mix.Tasks.Protocol.Golden do
   use Mix.Task
 
   alias Minga.Test.ProtocolGolden.Messages
+  alias Minga.Test.ProtocolGolden.OverlayCollection
   alias Minga.Test.ProtocolGolden.Parser
 
   @shortdoc "Writes the cross-language protocol golden manifest"
@@ -27,6 +28,8 @@ defmodule Mix.Tasks.Protocol.Golden do
   @frontend_to_beam_path "test/fixtures/protocol_golden/frontend_to_beam.json"
   @beam_to_parser_path "test/fixtures/protocol_golden/beam_to_parser.json"
   @parser_to_beam_path "test/fixtures/protocol_golden/parser_to_beam.json"
+  @overlay_commands_path "test/fixtures/protocol_golden/overlay_collection_commands.json"
+  @overlay_packets_path "test/fixtures/protocol_golden/overlay_collection_packets.json"
 
   @impl Mix.Task
   @spec run([String.t()]) :: :ok
@@ -38,7 +41,9 @@ defmodule Mix.Tasks.Protocol.Golden do
 
     files = [
       {@manifest_path, manifest_json()},
-      {@beam_to_frontend_path, Messages.json(Messages.beam_to_frontend())},
+      {@beam_to_frontend_path, Messages.json(Messages.beam_to_frontend_file())},
+      {@overlay_commands_path, Messages.json(OverlayCollection.commands())},
+      {@overlay_packets_path, JSON.encode!(OverlayCollection.packets()) <> "\n"},
       {@frontend_to_beam_path, Messages.json(Messages.frontend_to_beam())},
       {@beam_to_parser_path, Messages.json(Parser.beam_to_parser())},
       {@parser_to_beam_path, Messages.json(Parser.parser_to_beam())}

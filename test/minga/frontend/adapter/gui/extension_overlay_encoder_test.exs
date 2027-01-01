@@ -6,6 +6,7 @@ defmodule Minga.Frontend.Adapter.GUI.ExtensionOverlayEncoderTest do
   alias Minga.Frontend.Adapter.GUI.ExtensionOverlayEncoder
   alias Minga.RenderModel.UI.ExtensionOverlay
   alias Minga.RenderModel.UI.ExtensionOverlay.Entry
+  alias Minga.Test.ProtocolGolden.Messages.Panels
 
   @op_gui_extension_overlay Minga.Protocol.Opcodes.gui_extension_overlay()
 
@@ -45,6 +46,13 @@ defmodule Minga.Frontend.Adapter.GUI.ExtensionOverlayEncoderTest do
     test "encodes empty overlay command directly" do
       assert ExtensionOverlayEncoder.encode_command(%ExtensionOverlay{}) ==
                <<@op_gui_extension_overlay, 1::16, 0>>
+    end
+
+    test "the legacy encoder matches the documented 0x9C bytes for every fixture" do
+      for {entries, fixture} <- Panels.legacy_overlay_fixtures() do
+        model = %ExtensionOverlay{entries: Enum.map(entries, &struct!(Entry, &1))}
+        assert ExtensionOverlayEncoder.encode_command(model) == fixture.payload, fixture.name
+      end
     end
 
     test "encodes overlay entry fields directly" do
