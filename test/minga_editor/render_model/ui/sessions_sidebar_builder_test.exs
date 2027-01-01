@@ -175,8 +175,68 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilderTest do
 
       assert Enum.any?(
                idx.entries,
-               &(&1.session_id == "arch-child" and &1.archived? == true)
+               &(&1.session_id == "arch-child" and &1.archived? == false and
+                   &1.parent_archived? == true and
+                   SessionsSidebarBuilder.archived_visibility?(&1))
              )
+
+      list =
+        SessionsSidebarBuilder.build_for_editor(state, true, now: now, saved_sessions: saved)
+
+      parent_row = Enum.find(list.rows, &(&1.title == "Archived parent"))
+      child_row = Enum.find(list.rows, &(&1.title == "Waiting subagent"))
+
+      assert Enum.any?(parent_row.actions, &(&1.action_id == "restore"))
+      refute Enum.any?(child_row.actions, &(&1.action_id in ["restore", "archive"]))
     end
+  end
+
+  test "subagent row under an active parent keeps archive visibility false and omits archive hover controls" do
+    now = 1_700_000_000_000
+    p_parent = spawn_dummy_session()
+    p_child = spawn_dummy_session()
+
+    entries = %{
+      p_parent => %Entry{
+        pid: p_parent,
+        seq: 1,
+        task_id: "active-parent",
+        title: "Active parent",
+        started_at: now - 5_000,
+        changed_at: now - 2_000,
+        status: :thinking
+      },
+      p_child => %Entry{
+        pid: p_child,
+        parent: p_parent,
+        seq: 2,
+        task_id: "active-child",
+        title: "Active subagent",
+        started_at: now - 4_000,
+        changed_at: now - 1_000,
+        status: :idle
+      }
+    }
+
+    sidebar = %SessionsSidebar{
+      visible?: true,
+      offer: 1,
+      scope: :all,
+      expanded_subagents: MapSet.new(["session:active-parent"])
+    }
+
+    state = editor_with_tasks(entries, sidebar)
+    idx = SessionsSidebarBuilder.index(state, sidebar, now, [])
+    child_entry = Enum.find(idx.entries, &(&1.session_id == "active-child"))
+    assert child_entry.archived? == false
+    assert child_entry.parent_archived? == false
+    refute SessionsSidebarBuilder.archived_visibility?(child_entry)
+
+    list = SessionsSidebarBuilder.build_for_editor(state, true, now: now, saved_sessions: [])
+    parent_row = Enum.find(list.rows, &(&1.title == "Active parent"))
+    child_row = Enum.find(list.rows, &(&1.title == "Active subagent"))
+
+    assert Enum.any?(parent_row.actions, &(&1.action_id == "archive"))
+    refute Enum.any?(child_row.actions, &(&1.action_id in ["restore", "archive"]))
   end
 end

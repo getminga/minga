@@ -7149,6 +7149,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
 
       sidebar = SessionsSidebarWorkflow.state(opened)
       assert SessionsSidebarWorkflow.focused?(opened)
+      assert sidebar.scope == :archived
       assert sidebar.query == ""
       assert sidebar.project_scope == :all
       assert sidebar.selected_key == "session:arch-live-wait"
@@ -7168,5 +7169,370 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
       assert selected_row.glyph == :waiting
       assert Enum.any?(selected_row.actions, &(&1.action_id == "approve_once"))
     end
+
+    @tag :state_only
+    test "archived waiting session notification opens in :archived and keeps the same row selected after resolution" do
+      alias MingaEditor.Agent.Tasks
+
+      now = 1_700_000_000_000
+      alert_id = <<106::128>>
+      p_other = spawn(fn -> receive do: (:stop -> :ok) end)
+      p_archived = spawn(fn -> receive do: (:stop -> :ok) end)
+
+      on_exit(fn ->
+        send(p_other, :stop)
+        send(p_archived, :stop)
+      end)
+
+      archived_approval = fake_approval(p_archived, "mix test")
+
+      tasks =
+        Tasks.new()
+        |> Tasks.follow(p_other, now - 5_000,
+          session_id: "t-other-waiting",
+          title: "Other waiting session"
+        )
+        |> Tasks.observe(
+          p_other,
+          {:approval_pending, fake_approval(p_other, "mix format").approval},
+          now - 500
+        )
+        |> Tasks.follow(p_archived, now - 10_000,
+          session_id: "t-arch-waiting",
+          title: "Archived waiting target"
+        )
+        |> Tasks.observe(p_archived, {:approval_pending, archived_approval.approval}, now - 1_000)
+        |> Tasks.post_alert(p_archived, alert_id)
+
+      saved = [
+        %{
+          id: "t-arch-waiting",
+          title: "Archived waiting target",
+          archived?: true,
+          last_message_at: now - 60_000
+        }
+      ]
+
+      state = %{
+        sidebar_state()
+        | agent_connection: %MingaEditor.State.AgentConnection{tasks: tasks}
+      }
+
+      opened =
+        SessionsSidebarWorkflow.open_alert(state, alert_id,
+          now: now,
+          saved_sessions: saved,
+          now_ms: 4_000
+        )
+
+      sidebar = SessionsSidebarWorkflow.state(opened)
+      assert sidebar.scope == :archived
+      assert sidebar.selected_key == "session:t-arch-waiting"
+
+      # Attention item still appears in :all and :active when explicitly viewing those scopes.
+      for attention_scope <- [:all, :active] do
+        idx =
+          SessionsSidebarBuilder.index(
+            opened,
+            %{sidebar | scope: attention_scope},
+            now,
+            saved
+          )
+
+        assert Enum.any?(idx.entries, &(&1.session_id == "t-arch-waiting"))
+      end
+
+      # Resolve the wait; the archived target remains selected in :archived instead of jumping to p_other.
+      resolved_tasks =
+        opened.agent_connection.tasks
+        |> Tasks.resolve_approval(p_archived, archived_approval.approval.target)
+        |> Tasks.withdraw_alert(p_archived)
+        |> Tasks.observe(p_archived, {:status_changed, :idle}, now)
+
+      resolved_state = %{
+        opened
+        | agent_connection: %MingaEditor.State.AgentConnection{tasks: resolved_tasks}
+      }
+
+      list =
+        SessionsSidebarBuilder.build_for_editor(resolved_state, true,
+          now: now,
+          saved_sessions: saved
+        )
+
+      selected_row = Enum.find(list.rows, &(&1.id == list.selected_id))
+      assert selected_row.title == "Archived waiting target"
+      refute Enum.any?(list.rows, &(&1.title == "Other waiting session"))
+    end
+
+    @tag :state_only
+    test "waiting subagent of an archived parent opens in :archived and stays selected after resolution" do
+      alias MingaEditor.Agent.Tasks
+
+      now = 1_700_000_000_000
+      alert_id = <<107::128>>
+      p_other = spawn(fn -> receive do: (:stop -> :ok) end)
+      p_parent = spawn(fn -> receive do: (:stop -> :ok) end)
+      p_child = spawn(fn -> receive do: (:stop -> :ok) end)
+
+      on_exit(fn ->
+        send(p_other, :stop)
+        send(p_parent, :stop)
+        send(p_child, :stop)
+      end)
+
+      child_approval = fake_approval(p_child, "mix test")
+
+      tasks =
+        Tasks.new()
+        |> Tasks.follow(p_other, now - 5_000,
+          session_id: "t-other-wait-sub",
+          title: "Other waiting session"
+        )
+        |> Tasks.observe(
+          p_other,
+          {:approval_pending, fake_approval(p_other, "mix format").approval},
+          now - 500
+        )
+        |> Tasks.follow(p_parent, now - 10_000,
+          session_id: "t-arch-parent-wait",
+          title: "Archived parent"
+        )
+        |> Tasks.follow(p_child, now - 8_000,
+          session_id: "t-arch-child-wait",
+          title: "Archived child waiter",
+          parent: p_parent
+        )
+        |> Tasks.observe(p_child, {:approval_pending, child_approval.approval}, now - 1_000)
+        |> Tasks.post_alert(p_child, alert_id)
+
+      saved = [
+        %{
+          id: "t-arch-parent-wait",
+          title: "Archived parent",
+          archived?: true,
+          last_message_at: now - 60_000
+        }
+      ]
+
+      state = %{
+        sidebar_state()
+        | agent_connection: %MingaEditor.State.AgentConnection{tasks: tasks}
+      }
+
+      opened =
+        SessionsSidebarWorkflow.open_alert(state, alert_id,
+          now: now,
+          saved_sessions: saved,
+          now_ms: 4_000
+        )
+
+      sidebar = SessionsSidebarWorkflow.state(opened)
+      assert sidebar.scope == :archived
+      assert sidebar.selected_key == "subagent:session:t-arch-parent-wait:t-arch-child-wait"
+
+      resolved_tasks =
+        opened.agent_connection.tasks
+        |> Tasks.resolve_approval(p_child, child_approval.approval.target)
+        |> Tasks.withdraw_alert(p_child)
+        |> Tasks.observe(p_child, {:status_changed, :idle}, now)
+
+      resolved_state = %{
+        opened
+        | agent_connection: %MingaEditor.State.AgentConnection{tasks: resolved_tasks}
+      }
+
+      list =
+        SessionsSidebarBuilder.build_for_editor(resolved_state, true,
+          now: now,
+          saved_sessions: saved
+        )
+
+      selected_row = Enum.find(list.rows, &(&1.id == list.selected_id))
+      assert selected_row.title == "Archived child waiter"
+      refute Enum.any?(list.rows, &(&1.title == "Other waiting session"))
+    end
+  end
+
+  @tag :tmp_dir
+  test "subagent under an archived parent omits restore actions and never mutates the child record on archive/restore attempts",
+       %{tmp_dir: dir} = ctx do
+    alias MingaAgent.SessionStore
+    alias MingaEditor.Agent.Tasks
+
+    now = System.os_time(:millisecond)
+    project_root = Path.join(dir, "minga")
+    File.mkdir_p!(project_root)
+    {:ok, canonical_root} = Minga.Project.Root.directory(project_root)
+
+    parent_id = "arch-sub-parent-save"
+    child_id = "arch-sub-child-save"
+
+    assert :ok =
+             SessionStore.save(
+               %{
+                 id: parent_id,
+                 timestamp: "2026-11-01T12:00:00Z",
+                 custom_title: "Archived parent",
+                 model_name: "test:test-model",
+                 working_folder: {:project, canonical_root.path},
+                 messages: [{:user, "parent prompt"}],
+                 usage: MingaAgent.TurnUsage.new(),
+                 continuation: MingaAgent.Session.Continuation.new()
+               },
+               dir
+             )
+
+    assert :ok = SessionStore.set_archived(parent_id, true, dir, [])
+
+    assert :ok =
+             SessionStore.save(
+               %{
+                 id: child_id,
+                 timestamp: "2026-11-01T12:01:00Z",
+                 custom_title: "Child subagent",
+                 model_name: "test:test-model",
+                 working_folder: {:project, canonical_root.path},
+                 messages: [{:user, "child prompt"}],
+                 usage: MingaAgent.TurnUsage.new(),
+                 continuation: MingaAgent.Session.Continuation.new()
+               },
+               dir
+             )
+
+    p_parent = spawn(fn -> receive do: (:stop -> :ok) end)
+    p_child = spawn(fn -> receive do: (:stop -> :ok) end)
+
+    on_exit(fn ->
+      send(p_parent, :stop)
+      send(p_child, :stop)
+    end)
+
+    tasks =
+      Tasks.new()
+      |> Tasks.follow(p_parent, now - 10_000, session_id: parent_id, title: "Archived parent")
+      |> Tasks.follow(p_child, now - 5_000,
+        session_id: child_id,
+        title: "Child subagent",
+        parent: p_parent
+      )
+
+    base = editor_state(ctx)
+    ft = %{base.workspace.file_tree | project_root: canonical_root.path}
+
+    state0 =
+      %{
+        base
+        | agent_connection: %{base.agent_connection | tasks: tasks},
+          workspace: %{base.workspace | file_tree: ft}
+      }
+      |> SessionsSidebarWorkflow.open(now: now, config_dir: dir)
+      |> SessionsSidebarWorkflow.run(:sessions_prev_scope, now: now, config_dir: dir)
+
+    assert SessionsSidebarWorkflow.state(state0).scope == :archived
+
+    list0 = SessionsSidebarBuilder.build_for_editor(state0, true, now: now, config_dir: dir)
+    parent_row = Enum.find(list0.rows, &(&1.title == "Archived parent"))
+    assert Enum.any?(parent_row.actions, &(&1.action_id == "restore"))
+
+    expanded =
+      SessionsSidebarWorkflow.handle_surface_action(
+        state0,
+        list0.offer,
+        "toggle_expand",
+        parent_row.id,
+        now: now,
+        config_dir: dir
+      )
+
+    list1 = SessionsSidebarBuilder.build_for_editor(expanded, true, now: now, config_dir: dir)
+    child_row = Enum.find(list1.rows, &(&1.title == "Child subagent"))
+    refute is_nil(child_row)
+    refute Enum.any?(child_row.actions, &(&1.action_id in ["restore", "archive"]))
+
+    # Act Menu and shared session_action_entries omit Restore/Archive on the subagent row.
+    child_key = "subagent:session:#{parent_id}:#{child_id}"
+
+    idx1 =
+      SessionsSidebarBuilder.index(
+        expanded,
+        SessionsSidebarWorkflow.state(expanded),
+        now,
+        SessionsSidebarWorkflow.reconcile_saved_sessions(config_dir: dir)
+      )
+
+    child_entry = Map.fetch!(idx1.by_key, child_key)
+
+    refute Enum.any?(
+             SessionsSidebarWorkflow.session_action_entries(child_entry),
+             &(elem(&1, 1) in [:restore, :archive])
+           )
+
+    act_menu_editor =
+      SessionsSidebarWorkflow.open_act_menu(expanded, child_key, now: now, config_dir: dir)
+
+    %TraditionalState{act_menu: menu} = Runtime.state(act_menu_editor.shell_runtime)
+
+    refute Enum.any?(menu.rows, fn {_row, action} ->
+             action in [{:sessions_sidebar, :restore}, {:sessions_sidebar, :archive}]
+           end)
+
+    # Selecting the child and invoking restore (surface action or key A) does not touch child's saved record.
+    selected_child =
+      SessionsSidebarWorkflow.run(expanded, :sessions_next, now: now, config_dir: dir)
+
+    assert SessionsSidebarWorkflow.state(selected_child).selected_key == child_key
+
+    after_key_archive =
+      SessionsSidebarWorkflow.run(selected_child, :sessions_toggle_archive,
+        now: now,
+        config_dir: dir
+      )
+
+    assert after_key_archive.shell_runtime.state.notice.message ==
+             "Restore the parent session instead."
+
+    after_surface_restore =
+      SessionsSidebarWorkflow.handle_surface_action(
+        selected_child,
+        SessionsSidebarWorkflow.state(selected_child).offer,
+        "restore",
+        child_row.id,
+        now: now,
+        config_dir: dir
+      )
+
+    assert after_surface_restore.shell_runtime.state.notice.message ==
+             "Restore the parent session instead."
+
+    saved_after =
+      Map.new(SessionStore.list_recoverable(dir), fn {:conversation, meta} -> {meta.id, meta} end)
+
+    assert saved_after[parent_id].archived? == true
+    assert saved_after[child_id].archived? == false
+
+    # Restoring the parent row updates the parent's record and moves both out of :archived.
+    restored_parent =
+      SessionsSidebarWorkflow.handle_surface_action(
+        expanded,
+        list1.offer,
+        "restore",
+        parent_row.id,
+        now: now,
+        config_dir: dir
+      )
+
+    assert restored_parent.shell_runtime.state.notice.message == "Restored session."
+
+    saved_restored =
+      Map.new(SessionStore.list_recoverable(dir), fn {:conversation, meta} -> {meta.id, meta} end)
+
+    assert saved_restored[parent_id].archived? == false
+    assert saved_restored[child_id].archived? == false
+
+    archived_after =
+      SessionsSidebarBuilder.build_for_editor(restored_parent, true, now: now, config_dir: dir)
+
+    refute Enum.any?(archived_after.rows, &(&1.title in ["Archived parent", "Child subagent"]))
   end
 end

@@ -588,73 +588,85 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
   @spec reveal_task(EditorState.t(), pid(), keyword()) :: {EditorState.t(), String.t() | nil}
   defp reveal_task(editor, session_pid, opts) do
-    idx = current_index(editor, opts)
-
-    case find_pid_key(idx, session_pid) do
-      key when is_binary(key) ->
-        {editor, key}
-
-      nil ->
-        reveal_followed_task(editor, session_pid, opts)
-    end
-  end
-
-  @spec reveal_followed_task(EditorState.t(), pid(), keyword()) ::
-          {EditorState.t(), String.t() | nil}
-  defp reveal_followed_task(editor, session_pid, opts) do
     entries = editor.agent_connection.tasks.entries
 
     case Map.get(entries, session_pid) do
       %Entry{} = task_entry ->
-        filtered_editor = reveal_task_filters_and_parent(editor, entries, task_entry)
-        idx_a = current_index(filtered_editor, opts)
-
-        case find_pid_key(idx_a, session_pid) do
-          key when is_binary(key) -> {filtered_editor, key}
-          nil -> reveal_hidden_task(filtered_editor, session_pid, opts)
-        end
+        reveal_entry_task(editor, entries, task_entry, session_pid, opts)
 
       nil ->
         {editor, nil}
     end
   end
 
-  @spec reveal_hidden_task(EditorState.t(), pid(), keyword()) ::
-          {EditorState.t(), String.t() | nil}
-  defp reveal_hidden_task(filtered_editor, session_pid, opts) do
-    case reveal_task_project(filtered_editor, session_pid, opts) do
-      {project_editor, key} when is_binary(key) ->
-        {project_editor, key}
+  @spec reveal_entry_task(
+          EditorState.t(),
+          %{pid() => Entry.t()},
+          Entry.t(),
+          pid(),
+          keyword()
+        ) :: {EditorState.t(), String.t() | nil}
+  defp reveal_entry_task(editor, entries, task_entry, session_pid, opts) do
+    idx = current_index(editor, opts)
 
-      {project_editor, nil} ->
-        reveal_archived_task(filtered_editor, project_editor, session_pid, opts)
+    if target_archived?(idx, session_pid) do
+      reveal_in_scope(editor, entries, task_entry, session_pid, :archived, opts)
+    else
+      find_or_reveal_in_all(editor, entries, task_entry, idx, session_pid, opts)
     end
   end
 
-  @spec reveal_archived_task(EditorState.t(), EditorState.t(), pid(), keyword()) ::
-          {EditorState.t(), String.t() | nil}
-  defp reveal_archived_task(filtered_editor, project_editor, session_pid, opts) do
-    archived_editor = update(filtered_editor, &SessionsSidebar.set_scope(&1, :archived))
-    idx_archived = current_index(archived_editor, opts)
+  @spec find_or_reveal_in_all(
+          EditorState.t(),
+          %{pid() => Entry.t()},
+          Entry.t(),
+          SessionsSidebarBuilder.index(),
+          pid(),
+          keyword()
+        ) :: {EditorState.t(), String.t() | nil}
+  defp find_or_reveal_in_all(editor, entries, task_entry, idx, session_pid, opts) do
+    case find_pid_key(idx, session_pid) do
+      key when is_binary(key) -> {editor, key}
+      nil -> reveal_in_scope(editor, entries, task_entry, session_pid, :all, opts)
+    end
+  end
 
-    case find_pid_key(idx_archived, session_pid) do
+  @spec target_archived?(SessionsSidebarBuilder.index(), pid()) :: boolean()
+  defp target_archived?(idx, session_pid) do
+    case Enum.find(idx.sessions, &(&1.pid == session_pid)) do
+      nil -> false
+      entry -> SessionsSidebarBuilder.archived_visibility?(entry)
+    end
+  end
+
+  @spec reveal_in_scope(
+          EditorState.t(),
+          %{pid() => Entry.t()},
+          Entry.t(),
+          pid(),
+          SessionsSidebar.scope(),
+          keyword()
+        ) :: {EditorState.t(), String.t() | nil}
+  defp reveal_in_scope(editor, entries, task_entry, session_pid, scope, opts) do
+    scoped_editor = reveal_task_filters_and_parent(editor, entries, task_entry, scope)
+    idx = current_index(scoped_editor, opts)
+
+    case find_pid_key(idx, session_pid) do
       key when is_binary(key) ->
-        {archived_editor, key}
+        {scoped_editor, key}
 
       nil ->
-        case reveal_task_project(archived_editor, session_pid, opts) do
-          {archived_project_editor, key} when is_binary(key) ->
-            {archived_project_editor, key}
-
-          {_other, nil} ->
-            {project_editor, nil}
-        end
+        reveal_task_project(scoped_editor, session_pid, opts)
     end
   end
 
-  @spec reveal_task_filters_and_parent(EditorState.t(), %{pid() => Entry.t()}, Entry.t()) ::
-          EditorState.t()
-  defp reveal_task_filters_and_parent(editor, entries, %Entry{} = task_entry) do
+  @spec reveal_task_filters_and_parent(
+          EditorState.t(),
+          %{pid() => Entry.t()},
+          Entry.t(),
+          SessionsSidebar.scope()
+        ) :: EditorState.t()
+  defp reveal_task_filters_and_parent(editor, entries, %Entry{} = task_entry, scope) do
     update(editor, fn sidebar ->
       sidebar =
         if sidebar.query != "" or sidebar.filter_open?,
@@ -662,8 +674,8 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
           else: sidebar
 
       sidebar =
-        if sidebar.scope != :all,
-          do: SessionsSidebar.set_scope(sidebar, :all),
+        if sidebar.scope != scope,
+          do: SessionsSidebar.set_scope(sidebar, scope),
           else: sidebar
 
       expand_parent_subagents(sidebar, entries, task_entry.parent)
@@ -1259,14 +1271,21 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     project = Map.get(entry, :project, "project")
     unreviewed? = Map.get(entry, :unreviewed?, false)
     archived? = Map.get(entry, :archived?, false)
+    subagent? = Map.get(entry, :kind) == :subagent
 
     lead = if cross?, do: {"Peek read-only", :peek}, else: {"Open session", :open}
     splits = [{"Open side by side", :open_split_vertical}, {"Open below", :open_split_horizontal}]
     cross = if cross?, do: [{"Switch to #{project}", :switch_project}], else: []
     review = if unreviewed? and not cross?, do: [{"Review changes", :review}], else: []
-    archive = if archived?, do: {"Restore", :restore}, else: {"Archive", :archive}
 
-    [lead] ++ splits ++ cross ++ review ++ [{"Rename", :rename}, archive]
+    archive =
+      cond do
+        subagent? -> []
+        archived? -> [{"Restore", :restore}]
+        true -> [{"Archive", :archive}]
+      end
+
+    [lead] ++ splits ++ cross ++ review ++ [{"Rename", :rename}] ++ archive
   end
 
   @doc "Builds `{lead, choices}` for a session Act Menu from a session metadata map."
@@ -1386,7 +1405,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     do: with_selected(editor, sidebar, opts, &start_rename(&1, &2, opts))
 
   defp dispatch_command(editor, sidebar, :sessions_toggle_archive, opts),
-    do: with_selected(editor, sidebar, opts, &set_archived(&1, &2, not &2.archived?, opts))
+    do: with_selected(editor, sidebar, opts, &toggle_archive_entry(&1, &2, opts))
 
   defp dispatch_command(editor, sidebar, :sessions_act_menu, opts),
     do: open_act_menu(editor, resolved_selected_key(sidebar, current_index(editor, opts)), opts)
@@ -2939,8 +2958,21 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   defp start_rename(editor, entry, _opts),
     do: NoticeWorkflow.publish(editor, "Open a saved local session to rename \"#{entry.title}\".")
 
+  @spec toggle_archive_entry(EditorState.t(), SessionsSidebarBuilder.row_entry(), keyword()) ::
+          EditorState.t()
+  defp toggle_archive_entry(editor, %{kind: :subagent} = entry, opts),
+    do: set_archived(editor, entry, false, opts)
+
+  defp toggle_archive_entry(editor, entry, opts),
+    do: set_archived(editor, entry, not entry.archived?, opts)
+
   @spec set_archived(EditorState.t(), SessionsSidebarBuilder.row_entry(), boolean(), keyword()) ::
           EditorState.t()
+  defp set_archived(editor, %{kind: :subagent} = entry, _archived?, _opts) do
+    verb = if Map.get(entry, :parent_archived?, false), do: "Restore", else: "Archive"
+    NoticeWorkflow.publish(editor, "#{verb} the parent session instead.")
+  end
+
   defp set_archived(editor, %{session_id: id} = entry, archived?, opts) when is_binary(id) do
     case live_organization_origin(editor, entry) do
       %{target: _} = origin ->
@@ -3268,9 +3300,16 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
         else: []
 
     archive_choice =
-      if entry.archived?,
-        do: {"This session", "A", "Restore", "A", "", false, {action_tag, :restore}},
-        else: {"This session", "A", "Archive", "A", "", false, {action_tag, :archive}}
+      cond do
+        entry.kind == :subagent ->
+          []
+
+        entry.archived? ->
+          [{"This session", "A", "Restore", "A", "", false, {action_tag, :restore}}]
+
+        true ->
+          [{"This session", "A", "Archive", "A", "", false, {action_tag, :archive}}]
+      end
 
     remote? =
       Map.get(entry, :remote?, false) or
@@ -3289,9 +3328,8 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
         cross ++
         review ++
         [
-          {"This session", "r", "Rename", "r", "", false, {action_tag, :rename}},
-          archive_choice
-        ] ++ delete_choice
+          {"This session", "r", "Rename", "r", "", false, {action_tag, :rename}}
+        ] ++ archive_choice ++ delete_choice
 
     {lead, choices}
   end
@@ -3299,11 +3337,14 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   @spec entry_meta(SessionsSidebarBuilder.row_entry()) :: map()
   defp entry_meta(entry) do
     Map.take(entry, [
+      :kind,
       :title,
       :project,
       :project_path,
       :cross_project?,
       :archived?,
+      :parent_archived?,
+      :parent_key,
       :session_id,
       :pid,
       :legacy_import?,
@@ -3317,7 +3358,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   defp meta_to_entry(meta, key) do
     %{
       key: key,
-      kind: :session,
+      kind: Map.get(meta, :kind, :session),
       row_id: 1,
       title: Map.get(meta, :title, "Session"),
       project: Map.get(meta, :project, "minga"),
@@ -3325,6 +3366,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
       cross_project?: Map.get(meta, :cross_project?, false),
       read_only?: Map.get(meta, :cross_project?, false),
       archived?: Map.get(meta, :archived?, false),
+      parent_archived?: Map.get(meta, :parent_archived?, false),
       legacy_import?: Map.get(meta, :legacy_import?, false),
       remote_unattached?: Map.get(meta, :remote_unattached?, false),
       remote_server: Map.get(meta, :remote_server),
@@ -3336,7 +3378,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
       approval_offer: 0,
       unreviewed?: Map.get(meta, :unreviewed?, false),
       child_count: 0,
-      parent_key: nil,
+      parent_key: Map.get(meta, :parent_key),
       depth: 0,
       subtitle: "",
       detail: "",
