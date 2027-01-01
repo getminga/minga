@@ -74,7 +74,7 @@ Source replacement must reconcile or fence active migration callbacks and pendin
 
 The merged [R0 investigation](https://github.com/getminga/minga/blob/main/docs/investigations/3547_live_definition.md) demonstrates a bounded stable-name replacement sequence with helper-dependent calls, rejected-candidate restoration and independent instance failure/recovery. All four admission-owner interruption schedules remain explicitly unavailable. The fixture does not demonstrate automatic production recovery, arbitrary-source confinement, durable storage, grants, grouped Save, packaged compilation or native interaction.
 
-[ADR-0014](0014-restricted-live-review-definitions.md) records the restricted-source boundary and the proof required before it can become a production loader. ADR-0003 still requires a new VM generation for arbitrary extension code and dependency updates.
+[ADR-0014](https://github.com/getminga/minga/blob/main/docs/adr/0014-restricted-live-review-definitions.md) records the restricted-source boundary and the proof required before it can become a production loader. ADR-0003 still requires a new VM generation for arbitrary extension code and dependency updates.
 
 The candidate lanes in #3542 retain their own promotion contracts:
 
