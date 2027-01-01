@@ -3486,8 +3486,9 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   end
 
   defp act_menu_choices(entry, action_tag, editor) do
-    lead_action = if entry.cross_project?, do: :peek, else: :open
-    lead_label = if entry.cross_project?, do: "Peek read-only", else: "Open session"
+    {lead_action, lead_label} =
+      if entry.cross_project?, do: {:peek, "Peek read-only"}, else: {:open, "Open session"}
+
     lead = [{"This session", "↩", lead_label, "", "", false, {action_tag, lead_action}}]
 
     splits = [
@@ -3506,51 +3507,57 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
     review =
       if entry.unreviewed? and not entry.cross_project?,
-        do: [
-          {"This session", "R", "Review changes", "R", "", false, {action_tag, :review}}
-        ],
+        do: [{"This session", "R", "Review changes", "R", "", false, {action_tag, :review}}],
         else: []
-
-    archive_choice =
-      cond do
-        entry.kind == :subagent ->
-          []
-
-        entry.archived? ->
-          [{"This session", "A", "Restore", "A", "", false, {action_tag, :restore}}]
-
-        true ->
-          [{"This session", "A", "Archive", "A", "", false, {action_tag, :archive}}]
-      end
-
-    remote? =
-      Map.get(entry, :remote?, false) or
-        (not is_nil(editor) and remote_conversation?(editor, entry.session_id, entry.pid))
-
-    stop_choice =
-      if stoppable_for_menu?(editor, entry) and not remote?,
-        do: [
-          {"This session", "x", "Stop", "x", "Stops the running turn", true, {action_tag, :stop}}
-        ],
-        else: []
-
-    delete_choice =
-      if remote?,
-        do: [],
-        else: [
-          {"This session", "D", "Delete…", "D", "Removes saved transcript", true,
-           {action_tag, :delete}}
-        ]
 
     choices =
       splits ++
         cross ++
         review ++
-        [
-          {"This session", "r", "Rename", "r", "", false, {action_tag, :rename}}
-        ] ++ archive_choice ++ stop_choice ++ delete_choice
+        [{"This session", "r", "Rename", "r", "", false, {action_tag, :rename}}] ++
+        archive_act_menu_choices(entry, action_tag) ++
+        trailing_act_menu_choices(entry, action_tag, editor)
 
     {lead, choices}
+  end
+
+  @spec archive_act_menu_choices(SessionsSidebarBuilder.row_entry(), atom()) :: [ActMenu.choice()]
+  defp archive_act_menu_choices(%{kind: :subagent}, _action_tag), do: []
+
+  defp archive_act_menu_choices(%{archived?: true}, action_tag),
+    do: [{"This session", "A", "Restore", "A", "", false, {action_tag, :restore}}]
+
+  defp archive_act_menu_choices(_entry, action_tag),
+    do: [{"This session", "A", "Archive", "A", "", false, {action_tag, :archive}}]
+
+  @spec trailing_act_menu_choices(
+          SessionsSidebarBuilder.row_entry(),
+          atom(),
+          EditorState.t() | nil
+        ) :: [ActMenu.choice()]
+  defp trailing_act_menu_choices(entry, action_tag, editor) do
+    remote? =
+      Map.get(entry, :remote?, false) or
+        (not is_nil(editor) and remote_conversation?(editor, entry.session_id, entry.pid))
+
+    if remote? do
+      []
+    else
+      stop_choice =
+        if stoppable_for_menu?(editor, entry),
+          do: [
+            {"This session", "x", "Stop", "x", "Stops the running turn", true,
+             {action_tag, :stop}}
+          ],
+          else: []
+
+      delete_choice = [
+        {"This session", "D", "Delete…", "D", "Removes saved transcript", true,
+         {action_tag, :delete}}
+      ]
+
+      stop_choice ++ delete_choice
+    end
   end
 
   @spec stoppable_for_menu?(EditorState.t() | nil, SessionsSidebarBuilder.row_entry()) ::

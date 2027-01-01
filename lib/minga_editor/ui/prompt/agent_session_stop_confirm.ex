@@ -9,11 +9,10 @@ defmodule MingaEditor.UI.Prompt.AgentSessionStopConfirm do
 
   alias MingaEditor.Shell.Traditional.{NoticeWorkflow, SessionsSidebarWorkflow}
   alias MingaEditor.State, as: EditorState
+  alias MingaEditor.UI.Prompt.Handler
 
-  @max_title_graphemes 60
   # Frontends take a prompt label of at most this many bytes.
   @max_prompt_bytes 255
-  @ellipsis "…"
 
   @type target ::
           {:turn, pid(), String.t() | nil, {String.t(), String.t()}}
@@ -36,7 +35,7 @@ defmodule MingaEditor.UI.Prompt.AgentSessionStopConfirm do
     suffix = "”? y stop · n keep it running"
     title_bytes = @max_prompt_bytes - byte_size(prefix) - byte_size(suffix)
 
-    prefix <> fit(title, title_bytes) <> suffix
+    prefix <> Handler.fit_title(title, title_bytes) <> suffix
   end
 
   def label(_title), do: label()
@@ -87,34 +86,7 @@ defmodule MingaEditor.UI.Prompt.AgentSessionStopConfirm do
 
   @spec kept_message(String.t() | nil) :: String.t()
   defp kept_message(title) when is_binary(title) and title != "",
-    do: "Kept “#{short_title(title)}” running."
+    do: "Kept “#{Handler.short_title(title)}” running."
 
   defp kept_message(_title), do: "Kept running."
-
-  @spec short_title(String.t()) :: String.t()
-  defp short_title(title) do
-    if String.length(title) > @max_title_graphemes,
-      do: String.slice(title, 0, @max_title_graphemes) <> @ellipsis,
-      else: title
-  end
-
-  @spec fit(String.t(), non_neg_integer()) :: String.t()
-  defp fit(text, max_bytes) do
-    text = short_title(text)
-
-    if byte_size(text) <= max_bytes,
-      do: text,
-      else: take_bytes(text, max(0, max_bytes - byte_size(@ellipsis))) <> @ellipsis
-  end
-
-  @spec take_bytes(String.t(), non_neg_integer()) :: String.t()
-  defp take_bytes(text, budget) do
-    text
-    |> String.graphemes()
-    |> Enum.reduce_while({"", 0}, fn grapheme, {acc, bytes} ->
-      next = bytes + byte_size(grapheme)
-      if next <= budget, do: {:cont, {acc <> grapheme, next}}, else: {:halt, {acc, bytes}}
-    end)
-    |> elem(0)
-  end
 end

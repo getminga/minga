@@ -158,7 +158,14 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
     }
 
     synthetic_state
-    |> build(sidebar, focused?, now, saved, remote_sessions, true, reason_now, retryable_starts)
+    |> build(sidebar, focused?, %{
+      now: now,
+      reason_now: reason_now,
+      saved: saved,
+      remote: remote_sessions,
+      bind?: true,
+      retryable_starts: retryable_starts
+    })
     |> Map.put(:dep_key, Map.get(slice, :dep_key))
   end
 
@@ -226,7 +233,15 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
 
       now = Keyword.get_lazy(opts, :now, fn -> TaskWorkflow.task_time(state) end)
       retryable_starts = SessionFollowUp.retryable_attached_tasks(state)
-      build(state, sidebar, focused?, now, saved, remote_sessions, false, now, retryable_starts)
+
+      build(state, sidebar, focused?, %{
+        now: now,
+        reason_now: now,
+        saved: saved,
+        remote: remote_sessions,
+        bind?: false,
+        retryable_starts: retryable_starts
+      })
     else
       hidden()
     end
@@ -378,40 +393,29 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
   @spec needs_you_count(EditorState.t()) :: non_neg_integer()
   def needs_you_count(%EditorState{} = state), do: WorkspaceStatus.needs_you_count(state)
 
-  @spec build(
-          EditorState.t(),
-          SessionsSidebar.t(),
-          boolean(),
-          integer(),
-          [map()],
-          [map()],
-          boolean(),
-          integer(),
-          MapSet.t({pid(), String.t()})
-        ) ::
+  @typep build_opts :: %{
+           now: integer(),
+           reason_now: integer(),
+           saved: [map()],
+           remote: [map()],
+           bind?: boolean(),
+           retryable_starts: MapSet.t({pid(), String.t()})
+         }
+
+  @spec build(EditorState.t(), SessionsSidebar.t(), boolean(), build_opts()) ::
           StructuredList.t()
-  defp build(
-         state,
-         sidebar,
-         focused?,
-         now,
-         saved_sessions,
-         remote_sessions,
-         bind?,
-         reason_now,
-         retryable_starts
-       ) do
+  defp build(state, sidebar, focused?, opts) do
     project_root = current_project_root(state)
 
     idx =
       do_index(
         state,
         sidebar,
-        now,
-        reason_now,
-        saved_sessions,
-        remote_sessions,
-        retryable_starts
+        opts.now,
+        opts.reason_now,
+        opts.saved,
+        opts.remote,
+        opts.retryable_starts
       )
 
     selected_key = resolve_selected_key(sidebar.selected_key, idx)
@@ -429,7 +433,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
     {title, subtitle} = header_titles(sidebar.project_scope, project_root)
     rows = Enum.map(idx.entries, &to_wire_row(&1, idx, selected_id, focused?))
     empty = build_empty(idx, sidebar)
-    banner = peek_banner(state, sidebar, idx) || remote_banner(remote_sessions)
+    banner = peek_banner(state, sidebar, idx) || remote_banner(opts.remote)
 
     model = %StructuredList{
       surface_id: :extension_sidebar,
@@ -450,7 +454,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
       rows: rows
     }
 
-    if bind? do
+    if opts.bind? do
       %{
         model
         | native_binding: MingaEditor.Extension.Sidebar.Offers.bind_sessions(model, idx.by_id)
@@ -606,48 +610,13 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
   defp to_wire_row(entry, idx, selected_id, focused?) do
     selected? = focused? and selected_id == entry.row_id
     needs_you_expanded? = selected? and entry.state == :needs_you
-
-    failed_start_expanded? =
-      selected? and entry.state == :failed and Map.get(entry, :failed_start?, false)
-
     parent_id = if entry.parent_key, do: row_id_for(idx, entry.parent_key), else: 0
-
     {glyph, tone, state_flags} = row_presentation(entry.state)
-    expand_flags = expand_flags(entry)
 
     flags =
       StructuredList.row_actionable()
       |> bor(state_flags)
-      |> bor(expand_flags)
-
-    has_detail? = entry.detail not in ["", "collapsed_children"]
-    expanded_detail = Map.get(entry, :expanded_detail, "")
-
-    badge =
-      cond do
-        needs_you_expanded? and expanded_detail != "" -> expanded_detail
-        needs_you_expanded? and has_detail? -> entry.detail
-        true -> ""
-      end
-
-    subtitle =
-      if entry.state == :needs_you and not needs_you_expanded? and has_detail? do
-        "Needs you · #{entry.detail}"
-      else
-        entry.subtitle
-      end
-
-    actions =
-      cond do
-        needs_you_expanded? ->
-          approval_controls(entry.approval, entry)
-
-        failed_start_expanded? ->
-          non_approval_controls(entry)
-
-        true ->
-          hover_controls(entry)
-      end
+      |> bor(expand_flags(entry))
 
     %Row{
       id: entry.row_id,
@@ -658,12 +627,43 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
       flags: flags,
       icon: entry.icon,
       title: entry.title,
-      subtitle: subtitle,
-      badge: badge,
+      subtitle: wire_row_subtitle(entry, needs_you_expanded?),
+      badge: wire_row_badge(entry, needs_you_expanded?),
       meta: entry.meta,
-      actions: actions
+      actions: wire_row_actions(entry, selected?, needs_you_expanded?)
     }
   end
+
+  @spec wire_row_badge(row_entry(), boolean()) :: String.t()
+  defp wire_row_badge(_entry, false), do: ""
+
+  defp wire_row_badge(entry, true) do
+    expanded_detail = Map.get(entry, :expanded_detail, "")
+
+    cond do
+      expanded_detail != "" -> expanded_detail
+      entry.detail not in ["", "collapsed_children"] -> entry.detail
+      true -> ""
+    end
+  end
+
+  @spec wire_row_subtitle(row_entry(), boolean()) :: String.t()
+  defp wire_row_subtitle(%{state: :needs_you, detail: detail}, false)
+       when detail not in ["", "collapsed_children"],
+       do: "Needs you · #{detail}"
+
+  defp wire_row_subtitle(entry, _needs_you_expanded?), do: entry.subtitle
+
+  @spec wire_row_actions(row_entry(), boolean(), boolean()) :: [Control.t()]
+  defp wire_row_actions(entry, _selected?, true), do: approval_controls(entry.approval, entry)
+
+  defp wire_row_actions(%{state: :failed} = entry, true, false) do
+    if Map.get(entry, :failed_start?, false),
+      do: non_approval_controls(entry),
+      else: hover_controls(entry)
+  end
+
+  defp wire_row_actions(entry, _selected?, false), do: hover_controls(entry)
 
   @spec row_presentation(state_kind()) :: {StructuredList.glyph(), StructuredList.tone(), byte()}
   defp row_presentation(:needs_you),
@@ -1265,29 +1265,15 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
     {entry_project_path, entry_project_name, cross?, ro?} =
       entry_project(conv, saved_meta, project_root, project_name)
 
-    key = if is_binary(session_id), do: "session:#{session_id}", else: "starting:#{start.seq}"
-    sort_at = start.started_at || now
-    words = Starting.words(start)
-    subtitle = if cross?, do: "#{words} · #{entry_project_name}", else: words
-
-    title = if start.title != "", do: start.title, else: "Starting agent"
-
-    meta = if is_integer(start.started_at), do: relative_time(start.started_at, now), else: ""
-
+    {key, sort_at, meta} = starting_key_and_meta(start, session_id, now)
     failed_start? = state_kind == :failed
-
-    retryable? =
-      failed_start? and conv != nil and
-        match?(%Conversation{ui: %UIState{}}, conv) and
-        UIState.start_remedy(conv.ui) == :retry
-
     detail = if failed_start?, do: start.failure || "", else: ""
 
     %{
       key: key,
       kind: :session,
       row_id: 1,
-      title: title,
+      title: starting_title(start),
       project: entry_project_name,
       project_path: entry_project_path,
       cross_project?: cross?,
@@ -1302,11 +1288,11 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
       child_count: 0,
       parent_key: nil,
       depth: 0,
-      subtitle: subtitle,
+      subtitle: starting_subtitle(start, cross?, entry_project_name),
       detail: detail,
       expanded_detail: detail,
       stoppable?: false,
-      retryable?: retryable?,
+      retryable?: starting_retryable?(failed_start?, conv),
       failed_start?: failed_start?,
       meta: meta,
       icon: if(ro?, do: "lock", else: ""),
@@ -1314,6 +1300,31 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
       sort_at: sort_at
     }
   end
+
+  @spec starting_key_and_meta(Starting.t(), String.t() | nil, integer()) ::
+          {String.t(), integer(), String.t()}
+  defp starting_key_and_meta(start, session_id, now) do
+    key = if is_binary(session_id), do: "session:#{session_id}", else: "starting:#{start.seq}"
+    sort_at = start.started_at || now
+    meta = if is_integer(start.started_at), do: relative_time(start.started_at, now), else: ""
+    {key, sort_at, meta}
+  end
+
+  @spec starting_title(Starting.t()) :: String.t()
+  defp starting_title(%Starting{title: ""}), do: "Starting agent"
+  defp starting_title(%Starting{title: title}), do: title
+
+  @spec starting_subtitle(Starting.t(), boolean(), String.t()) :: String.t()
+  defp starting_subtitle(start, true, project_name),
+    do: "#{Starting.words(start)} · #{project_name}"
+
+  defp starting_subtitle(start, false, _project_name), do: Starting.words(start)
+
+  @spec starting_retryable?(boolean(), Conversation.t() | nil) :: boolean()
+  defp starting_retryable?(true, %Conversation{ui: %UIState{} = ui}),
+    do: UIState.start_remedy(ui) == :retry
+
+  defp starting_retryable?(_failed_start?, _conv), do: false
 
   @spec live_archived?(Entry.t(), %{optional(String.t() | nil) => map()}) :: boolean()
   defp live_archived?(%Entry{task_id: id}, saved_by_id) when is_binary(id) do
