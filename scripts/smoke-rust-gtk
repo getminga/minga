@@ -400,6 +400,17 @@ open_file_tree_row_menu
 xdotool key --clearmodifiers p
 poll_atspi hidden "$gtk_pid" "Copy path"
 poll_atspi text_equals "$gtk_pid" "Item name" draft.txt
+
+# The menu hands keys to a BEAM confirmation, not back to the draft.
+delete_prompt="Delete 'b.txt'? (y/n)"
+for cancel_key in n Escape; do
+  open_file_tree_row_menu
+  xdotool key --clearmodifiers x
+  poll_atspi showing "$gtk_pid" "$delete_prompt"
+  xdotool key --clearmodifiers "$cancel_key"
+  poll_atspi hidden "$gtk_pid" "$delete_prompt"
+  poll_atspi text_equals "$gtk_pid" "Item name" draft.txt
+done
 test -f a.txt
 test -f b.txt
 test ! -e draft.txt
@@ -430,7 +441,7 @@ SMOKE
     fi
   done < <(find "$cua_profile" -name 'minga.log' -print0)
   echo 'The Rust GTK app kept CUA Home composition from submitting, opened and closed Find a File, and created and cancelled a project.'
-  echo 'The File Tree Act Menu handled Escape and Copy path without changing the rename draft or renaming either file.'
+  echo 'The File Tree Act Menu handled Escape and Copy path, and its delete prompt handled n and Escape. The rename draft and both files were unchanged.'
 }
 
 smoke_cua_home_new_project

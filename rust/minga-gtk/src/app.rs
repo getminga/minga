@@ -1403,8 +1403,10 @@ impl Shell {
             ) {
                 return propagation;
             }
-            // A committed menu can open without moving GTK focus out of the rename entry.
-            if !shell.act_menu.is_open() && shell.file_tree.editing_entry_focused() {
+            if shell
+                .file_tree
+                .owns_edit_keyboard(shell.chrome.borrow().focus())
+            {
                 if keyval == gdk::Key::Escape && !state.contains(gdk::ModifierType::SHIFT_MASK) {
                     shell.sink.action(GuiAction::FileTreeEditCancel);
                     return glib::Propagation::Stop;

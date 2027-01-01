@@ -19,7 +19,7 @@ use gtk::subclass::prelude::*;
 use gtk::{cairo, gdk, gio, glib, graphene, gsk, pango};
 use gtk4 as gtk;
 use minga_frontend_core::FileTreeChrome;
-use minga_wire::generated::messages::EmptyList;
+use minga_wire::generated::messages::{EmptyList, GuiFocusOwner};
 use minga_wire::hand::gui_file_tree::{
     EditingType, FileTreeRow, GitStatus, GuiFileTree, TreeState,
 };
@@ -1757,14 +1757,26 @@ impl FileTree {
         self.divider.clone().upcast()
     }
 
-    /// Returns true while an inline edit `gtk::Entry` owns GTK keyboard focus.
-    pub fn editing_entry_focused(&self) -> bool {
-        if !self.frame.is_visible() {
+    /// The focused GTK entry gets keys only while the BEAM owns the same File Tree edit.
+    pub fn owns_edit_keyboard(&self, focus: Option<&GuiFocusOwner>) -> bool {
+        let Some(GuiFocusOwner {
+            responder: 3, // Inline edit responder.
+            surface: 5,   // Inline edit surface.
+            generation,
+            ..
+        }) = focus
+        else {
             return false;
-        }
-        self.widgets.borrow().values().any(|(rw, _)| {
-            WidgetExt::is_visible(&rw.edit_entry) && widget_has_focus(rw.edit_entry.upcast_ref())
-        })
+        };
+        self.frame.is_visible()
+            && self.widgets.borrow().values().any(|(row, _)| {
+                row.edit_state
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|edit| edit.token == *generation)
+                    && WidgetExt::is_visible(&row.edit_entry)
+                    && widget_has_focus(row.edit_entry.upcast_ref())
+            })
     }
 
     /// Returns true while any widget inside the File Tree owns GTK keyboard focus.
