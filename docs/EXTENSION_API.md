@@ -1277,6 +1277,8 @@ When `MingaAgent.Session` starts your provider via `start_link/1`, `opts` includ
 
 Users can branch an external provider's conversation only from its latest answer, because `fork_session/1` does not say where to cut. To keep your remote state separate for the new branch, implement the optional `c:MingaAgent.Provider.fork_session/1` callback (`fork_session(pid) :: {:ok, String.t()} | {:error, term()}`). Minga calls it before committing the branch.
 
+Minga refuses to switch to a saved branch for a registered external provider because the provider contract cannot reattach the conversation behind that branch. The current transcript and provider conversation stay unchanged. This restriction does not apply to model routes, where Minga owns the conversation history.
+
 ### Installed Help for external providers
 
 A registered provider can offer the same installed Help lookup as Minga's native agent. Save the `:subscriber` and opaque `:help_binding` from each `start_link/1` call in the provider process. Renew them when Minga starts the provider again.

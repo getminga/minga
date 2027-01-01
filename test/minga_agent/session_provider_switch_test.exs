@@ -680,6 +680,44 @@ defmodule MingaAgent.SessionProviderSwitchTest do
   end
 
   @tag :tmp_dir
+  test "a saved-branch switch leaves an external provider on its current conversation", %{
+    tmp_dir: dir
+  } do
+    ctx = external_context(id: "test")
+    session = start_external_session(ctx, dir, :external_branch_source)
+    assert :ok = Session.set_provider(session, "test")
+    run_turn(session)
+    latest_answer = Enum.find_index(Session.messages(session), &match?({:assistant, _text}, &1))
+    assert {:ok, "Branched at turn " <> _} = Session.branch_at(session, latest_answer)
+    run_turn(session, "Only on the active branch")
+
+    messages = Session.messages(session)
+
+    reason =
+      "This provider can't switch to a saved branch. The current conversation is unchanged."
+
+    assert {:error, ^reason} = Session.branch_leaving(session, {:branch, 1})
+    assert {:error, ^reason} = Session.switch_branch(session, 1, summarize: true)
+    assert Session.messages(session) == messages
+
+    id = Session.session_id(session)
+    :ok = stop_supervised(:external_branch_source)
+
+    :ok =
+      ProviderRegistry.report_status(
+        ctx.registry,
+        ctx.reporter,
+        {:unavailable, :not_signed_in, "Sign in."}
+      )
+
+    reopened = start_external_session(ctx, dir, :external_branch_reopened)
+    assert :ok = Session.load_session(reopened, id)
+    assert {:user, "Only on the active branch"} in Session.messages(reopened)
+    assert {:error, ^reason} = Session.switch_branch(reopened, 1)
+    assert {:user, "Only on the active branch"} in Session.messages(reopened)
+  end
+
+  @tag :tmp_dir
   test "external provider with :images capability projects provider_images? and accepts draft images",
        %{tmp_dir: dir} do
     alias MingaAgent.DraftImages
@@ -840,21 +878,24 @@ defmodule MingaAgent.SessionProviderSwitchTest do
     {:ok, reporter} =
       ProviderRegistry.register_with_reporter(
         registry,
-        [
-          id: "model_ext",
-          source: :config,
-          module: ModelAndForkExternalProvider,
-          display_name: "Model Ext"
-        ] ++ extra_spec
+        Keyword.merge(
+          [
+            id: "model_ext",
+            source: :config,
+            module: ModelAndForkExternalProvider,
+            display_name: "Model Ext"
+          ],
+          extra_spec
+        )
       )
 
     :ok = ProviderRegistry.report_status(registry, reporter, {:ready, "signed in"})
     %{events: events, registry: registry, reporter: reporter}
   end
 
-  defp run_turn(session) do
+  defp run_turn(session, prompt \\ "Hello") do
     :ok = Session.subscribe(session)
-    assert :ok = Session.send_prompt(session, "Hello")
+    assert :ok = Session.send_prompt(session, prompt)
     assert_receive {:agent_event, ^session, {:status_changed, :idle}}
   end
 

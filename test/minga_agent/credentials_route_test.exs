@@ -14,7 +14,7 @@ defmodule MingaAgent.CredentialsRouteTest do
     [credentials_reader: reader, env: %{}]
   end
 
-  test "a route entry resolves only that route's env, dropping empty values" do
+  test "a route entry preserves explicit unsets and never inherits values from other routes" do
     opts =
       opts_with(%{
         "anthropic" => "sk-ant-not-for-routes",
@@ -24,22 +24,23 @@ defmodule MingaAgent.CredentialsRouteTest do
         }
       })
 
-    assert {:ok, %{env: %{"BRIDGE_TOKEN" => @secret}}} =
-             Credentials.route_credential("bridge", opts)
+    assert {:ok, %Credential{env: env}} = Credentials.route_credential("bridge", opts)
+    assert env == %{"BRIDGE_TOKEN" => @secret, "BRIDGE_REGION" => ""}
 
     assert {:ok, %Credential{env: env}} = Credentials.route_credential("missing", opts)
     assert env == %{}
   end
 
   test "binding a route-owned credential delivers the env as request material only" do
-    opts = opts_with(%{"routes" => %{"bridge" => %{"env" => %{"BRIDGE_TOKEN" => @secret}}}})
+    env = %{"BRIDGE_TOKEN" => @secret, "BRIDGE_REGION" => ""}
+    opts = opts_with(%{"routes" => %{"bridge" => %{"env" => env}}})
     credential = RouteOwned.new("bridge", "me@example.com")
 
     assert {:ok, %Binding{identity: identity, material: material}} =
              Credentials.bind_request(credential, nil, opts)
 
     assert identity == %{kind: :route_owned, route_id: "bridge", account_ref: "me@example.com"}
-    assert material == [route_credential: Credential.new(%{"BRIDGE_TOKEN" => @secret})]
+    assert material == [route_credential: Credential.new(env)]
 
     refute inspect(%Binding{identity: identity, material: material}) =~ @secret
     refute Redaction.format_error(material) =~ @secret

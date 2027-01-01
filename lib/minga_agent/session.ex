@@ -108,9 +108,7 @@ defmodule MingaAgent.Session do
   @provider_help_name HelpLookup.name()
 
   defguardp is_registered_external_provider(provider)
-            when is_struct(provider, ProviderLifecycle) and
-                   provider.module != MingaAgent.Providers.Native and
-                   provider.id not in ["native", "test", "explicit"]
+            when is_struct(provider, ProviderLifecycle) and provider.registered_external?
 
   alias MingaAgent.SessionManager
   alias MingaAgent.SessionStore
@@ -2772,6 +2770,8 @@ defmodule MingaAgent.Session do
         module: provider_module,
         id: provider_resolution.id,
         source: provider_resolution.source,
+        registered_external?:
+          not is_nil(provider_resolution.spec) and provider_module != MingaAgent.Providers.Native,
         provider_opts: provider_opts,
         capabilities:
           Keyword.get(opts, :provider_capabilities) || resolved_capabilities(provider_resolution),
@@ -7547,7 +7547,8 @@ defmodule MingaAgent.Session do
   end
 
   defp target_messages(state, {:branch, branch_index}) do
-    with %Branch{name: name} <- Enum.at(Transcript.branches(state.transcript), branch_index - 1),
+    with :ok <- validate_branch_switch(state),
+         %Branch{name: name} <- Enum.at(Transcript.branches(state.transcript), branch_index - 1),
          {:ok, continuation} <- Continuation.switch_branch(state.continuation, name) do
       {:ok, continuation.messages}
     else
@@ -7803,14 +7804,25 @@ defmodule MingaAgent.Session do
   end
 
   defp move_to_branch(state, {:branch, branch_index}, decorate) do
-    branch = Enum.at(Transcript.branches(state.transcript), branch_index - 1)
+    with :ok <- validate_branch_switch(state),
+         {:ok, transcript} <- Transcript.switch_branch(state.transcript, branch_index) do
+      %Branch{name: branch_name} =
+        Enum.at(Transcript.branches(state.transcript), branch_index - 1)
 
-    case {branch, Transcript.switch_branch(state.transcript, branch_index)} do
-      {%Branch{name: branch_name}, {:ok, transcript}} ->
-        reply_to_switch_branch(state, transcript, branch_name, decorate)
+      reply_to_switch_branch(state, transcript, branch_name, decorate)
+    else
+      {:error, reason} -> {:reply, {:error, reason}, state}
+    end
+  end
 
-      {_branch, {:error, reason}} ->
-        {:reply, {:error, reason}, state}
+  # External providers can fork their current conversation, but the contract cannot select a saved remote branch.
+  @spec validate_branch_switch(state()) :: :ok | {:error, String.t()}
+  defp validate_branch_switch(state) do
+    if saved_provider_id(state) do
+      {:error,
+       "This provider can't switch to a saved branch. The current conversation is unchanged."}
+    else
+      :ok
     end
   end
 
@@ -8029,6 +8041,7 @@ defmodule MingaAgent.Session do
 
     state =
       state
+      |> cancel_compaction()
       |> cancel_external_tool_grace_timer()
       |> interrupt_live_effects(:aborted)
       |> stop_save_waits()
@@ -8086,6 +8099,7 @@ defmodule MingaAgent.Session do
       state
       | transcript: transcript,
         continuation: Continuation.reset(state.continuation),
+        compaction_skip_revision: nil,
         connection: Connection.provider_recovered(state.connection),
         live_request_id: nil,
         stopped_request_id: nil,
@@ -14807,7 +14821,8 @@ defmodule MingaAgent.Session do
          %ProviderRegistry.Entry{spec: %{id: id}} = entry,
          model_id
        )
-       when not ProviderLifecycle.is_detached(current) do
+       when is_registered_external_provider(current) and
+              not ProviderLifecycle.is_detached(current) do
     if is_nil(model_id) or model_id == current.model_name do
       {:reply, :ok, state}
     else
@@ -14834,6 +14849,7 @@ defmodule MingaAgent.Session do
         module: spec.module,
         id: spec.id,
         source: spec.source,
+        registered_external?: spec.module != MingaAgent.Providers.Native,
         provider_opts: provider_opts,
         capabilities: spec.capabilities,
         model_name: model_name,
@@ -18495,6 +18511,7 @@ defmodule MingaAgent.Session do
         else: ""
 
     message = timeout_error_message(mode, checkpoint_safety)
+    message = name_timeout_route(state, message)
     state = report_turn_error(state, message)
     error_message_id = Transcript.last_entry_id(state.transcript)
 
@@ -18687,9 +18704,22 @@ defmodule MingaAgent.Session do
 
   @spec downgrade_timeout_with_reason(state(), String.t()) :: state()
   defp downgrade_timeout_with_reason(state, message) do
-    state = report_turn_error(state, message)
+    state = report_turn_error(state, name_timeout_route(state, message))
     install_recovery_at(state, Transcript.last_entry_id(state.transcript), :open_messages)
   end
+
+  @spec name_timeout_route(state(), String.t()) :: String.t()
+  defp name_timeout_route(
+         %{
+           model_selection: %ModelSelection{
+             route: %{origin: {:contributed, id, _}, provider_label: label}
+           }
+         },
+         message
+       ),
+       do: "#{label || id}: #{message}"
+
+  defp name_timeout_route(_state, message), do: message
 
   @spec round_recovery_provider_ready?(state(), :retry_round | :continue_partial) :: boolean()
   defp round_recovery_provider_ready?(state, :retry_round),
@@ -21133,6 +21163,7 @@ defmodule MingaAgent.Session do
       module: spec.module,
       id: spec.id,
       source: spec.source,
+      registered_external?: spec.module != MingaAgent.Providers.Native,
       provider_opts: provider_opts,
       capabilities: spec.capabilities,
       model_name: lifecycle_model_name,
@@ -21493,6 +21524,7 @@ defmodule MingaAgent.Session do
   defp install_loaded_session_state(state, staged, execution) do
     current =
       state
+      |> cancel_compaction()
       |> cancel_save_timer()
       |> retire_conversation_children()
       |> revoke_provider_help_calls()
@@ -21510,6 +21542,7 @@ defmodule MingaAgent.Session do
         archived?: staged.archived?,
         transcript: staged.transcript,
         continuation: staged.continuation,
+        compaction_skip_revision: nil,
         checklist: staged.checklist,
         checklist_archive: staged.checklist_archive,
         file_changes: staged.file_changes,
@@ -21768,6 +21801,7 @@ defmodule MingaAgent.Session do
           module: lifecycle.module,
           id: lifecycle.id,
           source: lifecycle.source,
+          registered_external?: lifecycle.registered_external?,
           provider_opts: lifecycle.opts,
           capabilities: lifecycle.capabilities,
           model_name: lifecycle.model_name,
@@ -23665,7 +23699,7 @@ defmodule MingaAgent.Session do
       provider.module == MingaAgent.Providers.Native ->
         prefixes = state.continuation.prefixes
         prefix = PrefixStore.resolve(prefixes, prefixes.selected)
-        native_summarizer(pid, prefix)
+        native_summarizer(pid, prefix, state.session_id)
 
       function_exported?(provider.module, :compaction_summarizer, 1) ->
         provider_summarizer(provider.module, pid)
@@ -23675,10 +23709,10 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec native_summarizer(pid(), Prefix.t() | :unknown) ::
+  @spec native_summarizer(pid(), Prefix.t() | :unknown, String.t()) ::
           {:ok, MingaAgent.Providers.Native.summary_admission()} | {:error, String.t()}
-  defp native_summarizer(pid, prefix) do
-    case MingaAgent.Providers.Native.compaction_summarizer(pid, prefix) do
+  defp native_summarizer(pid, prefix, conversation_id) do
+    case MingaAgent.Providers.Native.compaction_summarizer(pid, prefix, conversation_id) do
       {:ok, _summarizer} = success -> success
       {:error, reason} -> {:error, compaction_failure_text(reason)}
     end

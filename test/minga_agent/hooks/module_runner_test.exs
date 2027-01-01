@@ -27,6 +27,9 @@ defmodule MingaAgent.Hooks.ModuleRunnerTest do
   defmodule CrashPolicy do
     @spec check(map()) :: no_return()
     def check(_payload), do: raise("boom")
+
+    @spec leave_without_reply(map()) :: no_return()
+    def leave_without_reply(_payload), do: exit(:normal)
   end
 
   defmodule SummaryPolicy do
@@ -73,12 +76,23 @@ defmodule MingaAgent.Hooks.ModuleRunnerTest do
     assert result.stderr =~ "timed out"
   end
 
-  test "vetoes when module raises" do
+  test "vetoes when a module hook raises without crashing the caller" do
     hook = module_hook(CrashPolicy, :check)
     result = ModuleRunner.run(hook, %{"event" => "PreToolUse"})
 
-    assert %Result{status: :veto} = result
-    assert result.stderr =~ "boom"
+    assert %Result{
+             status: :veto,
+             reason: {:failed_to_start, {%RuntimeError{message: "boom"}, _stacktrace}}
+           } = result
+
+    assert result.stderr == "module hook crashed: boom"
+  end
+
+  test "vetoes when a module hook exits normally without responding" do
+    hook = module_hook(CrashPolicy, :leave_without_reply)
+
+    assert %Result{status: :veto, reason: {:failed_to_start, :no_response}} =
+             ModuleRunner.run(hook, %{"event" => "PreToolUse"})
   end
 
   test "vetoes on unexpected return value" do

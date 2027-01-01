@@ -171,6 +171,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- Switching to a saved branch with an external provider such as Antigravity now leaves the current conversation unchanged instead of showing one branch while sending the next prompt to another.
+- Model routes now receive explicit empty environment overrides from `credentials.json`, so an extension such as Claude Bridge can unset an inherited credential instead of using it.
+- A timed-out response from a contributed model route names the route in the conversation, so you can tell which service stopped responding before you retry or continue.
 - Saved workspaces now live in Minga's data directory, separate for each project and profile. Minga no longer writes workspace records inside projects. Older records are left in place and are not loaded.
 - Opening a recent project from Home activates the Project service that belongs to that editor.
 - If a new syntax grammar is unavailable, the buffer keeps highlighting with its last working grammar. Highlighting in other buffers continues without restarting the parser.
