@@ -7204,18 +7204,36 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
         |> Tasks.observe(p_archived, {:approval_pending, archived_approval.approval}, now - 1_000)
         |> Tasks.post_alert(p_archived, alert_id)
 
-      saved = [
-        %{
-          id: "t-arch-waiting",
-          title: "Archived waiting target",
-          archived?: true,
-          last_message_at: now - 60_000
-        }
-      ]
+      saved =
+        [
+          %{
+            id: "t-arch-waiting",
+            title: "Archived waiting target",
+            archived?: true,
+            last_message_at: now - 300_000_000
+          }
+        ] ++
+          for i <- 1..6 do
+            %{
+              id: "earlier-arch-#{i}",
+              title: "Older archived #{i}",
+              archived?: true,
+              last_message_at: now - (350_000_000 + i * 1_000)
+            }
+          end
+
+      base = sidebar_state()
+
+      collapsed_sidebar =
+        SessionsSidebarWorkflow.state(base)
+        |> SessionsSidebar.toggle_section("section:earlier", false)
+
+      shell = TraditionalState.put_sessions_sidebar(base.shell_runtime.state, collapsed_sidebar)
 
       state = %{
-        sidebar_state()
-        | agent_connection: %MingaEditor.State.AgentConnection{tasks: tasks}
+        base
+        | agent_connection: %MingaEditor.State.AgentConnection{tasks: tasks},
+          shell_runtime: Runtime.install_traditional_state(base.shell_runtime, shell)
       }
 
       opened =
@@ -7259,6 +7277,10 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
           now: now,
           saved_sessions: saved
         )
+
+      earlier_header = Enum.find(list.rows, &(&1.title == "Earlier"))
+      refute is_nil(earlier_header)
+      assert band(earlier_header.flags, StructuredList.row_expanded()) != 0
 
       selected_row = Enum.find(list.rows, &(&1.id == list.selected_id))
       assert selected_row.title == "Archived waiting target"
@@ -7311,13 +7333,22 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
           id: "t-arch-parent-wait",
           title: "Archived parent",
           archived?: true,
-          last_message_at: now - 60_000
+          last_message_at: now - 300_000_000
         }
       ]
 
+      base = sidebar_state()
+
+      collapsed_sidebar =
+        SessionsSidebarWorkflow.state(base)
+        |> SessionsSidebar.toggle_section("section:earlier", false)
+
+      shell = TraditionalState.put_sessions_sidebar(base.shell_runtime.state, collapsed_sidebar)
+
       state = %{
-        sidebar_state()
-        | agent_connection: %MingaEditor.State.AgentConnection{tasks: tasks}
+        base
+        | agent_connection: %MingaEditor.State.AgentConnection{tasks: tasks},
+          shell_runtime: Runtime.install_traditional_state(base.shell_runtime, shell)
       }
 
       opened =

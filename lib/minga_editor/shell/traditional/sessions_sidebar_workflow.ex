@@ -607,12 +607,17 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
           keyword()
         ) :: {EditorState.t(), String.t() | nil}
   defp reveal_entry_task(editor, entries, task_entry, session_pid, opts) do
-    idx = current_index(editor, opts)
+    {_ver, _bucket, now, saved, remote_sessions} = resolve_index_inputs(editor, opts)
+    idx = SessionsSidebarBuilder.index(editor, state(editor), now, saved, remote_sessions)
+    target_entry = Enum.find(idx.sessions, &(&1.pid == session_pid))
+    resting_earlier? = resting_earlier?(entries, task_entry, saved, now)
+    target_project = target_entry && target_entry.project
+    expanded_editor = expand_resting_groups(editor, target_project, resting_earlier?)
 
-    if target_archived?(idx, session_pid) do
-      reveal_in_scope(editor, entries, task_entry, session_pid, :archived, opts)
+    if target_entry != nil and SessionsSidebarBuilder.archived_visibility?(target_entry) do
+      reveal_in_scope(expanded_editor, entries, task_entry, session_pid, :archived, opts)
     else
-      find_or_reveal_in_all(editor, entries, task_entry, idx, session_pid, opts)
+      find_or_reveal_in_all(expanded_editor, entries, task_entry, session_pid, opts)
     end
   end
 
@@ -620,23 +625,46 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
           EditorState.t(),
           %{pid() => Entry.t()},
           Entry.t(),
-          SessionsSidebarBuilder.index(),
           pid(),
           keyword()
         ) :: {EditorState.t(), String.t() | nil}
-  defp find_or_reveal_in_all(editor, entries, task_entry, idx, session_pid, opts) do
+  defp find_or_reveal_in_all(editor, entries, task_entry, session_pid, opts) do
+    idx = current_index(editor, opts)
+
     case find_pid_key(idx, session_pid) do
       key when is_binary(key) -> {editor, key}
       nil -> reveal_in_scope(editor, entries, task_entry, session_pid, :all, opts)
     end
   end
 
-  @spec target_archived?(SessionsSidebarBuilder.index(), pid()) :: boolean()
-  defp target_archived?(idx, session_pid) do
-    case Enum.find(idx.sessions, &(&1.pid == session_pid)) do
-      nil -> false
-      entry -> SessionsSidebarBuilder.archived_visibility?(entry)
-    end
+  @spec resting_earlier?(%{pid() => Entry.t()}, Entry.t(), [map()], integer()) :: boolean()
+  defp resting_earlier?(entries, %Entry{} = task_entry, saved, now) do
+    root_entry =
+      case task_entry.parent do
+        parent_pid when is_pid(parent_pid) -> Map.get(entries, parent_pid, task_entry)
+        _none -> task_entry
+      end
+
+    saved_meta =
+      if is_binary(root_entry.task_id) do
+        Enum.find(saved, &(Map.get(&1, :id) == root_entry.task_id))
+      end
+
+    SessionsSidebarBuilder.resting_bucket(root_entry, saved_meta, now) == :earlier
+  end
+
+  @spec expand_resting_groups(EditorState.t(), String.t() | nil, boolean()) :: EditorState.t()
+  defp expand_resting_groups(editor, project, resting_earlier?) do
+    update(editor, fn sidebar ->
+      sidebar =
+        if resting_earlier?,
+          do: SessionsSidebar.expand_section(sidebar, "section:earlier"),
+          else: sidebar
+
+      if is_binary(project) and project != "",
+        do: SessionsSidebar.expand_project(sidebar, "project:#{project}"),
+        else: sidebar
+    end)
   end
 
   @spec reveal_in_scope(

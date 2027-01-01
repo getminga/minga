@@ -1012,6 +1012,13 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
 
   defp live_archived?(_entry, _saved_by_id), do: false
 
+  @doc "Returns the time bucket an entry will occupy once any attention state resolves."
+  @spec resting_bucket(Entry.t(), map() | nil, integer()) :: :today | :yesterday | :earlier
+  def resting_bucket(%Entry{} = entry, saved_meta, now) when is_integer(now) do
+    sort_at = live_sort_at(entry, :idle, saved_meta)
+    time_bucket(:idle, sort_at, now)
+  end
+
   @spec live_sort_at(Entry.t(), state_kind(), map() | nil) :: integer()
   defp live_sort_at(entry, state, _saved_meta) when state in [:needs_you, :working, :failed],
     do: entry.changed_at
