@@ -14,6 +14,7 @@ defmodule MingaAgent.SessionManager do
   use GenServer
 
   alias Minga.Buffer.CancellationGate
+  alias Minga.Events
   alias MingaAgent.ArtifactStores.Runtime, as: ArtifactRuntime
   alias MingaAgent.Session
   alias MingaAgent.SessionListing
@@ -52,6 +53,7 @@ defmodule MingaAgent.SessionManager do
           stop_completion_waiters: %{String.t() => [GenServer.from()]},
           next_id: pos_integer(),
           session_supervisor: GenServer.server(),
+          events_registry: Events.registry(),
           artifact_runtime: ArtifactRuntime.t() | nil,
           startup_task_supervisor: GenServer.server(),
           drain: drain_state() | nil
@@ -146,7 +148,7 @@ defmodule MingaAgent.SessionManager do
 
   # ── Public API ─────────────────────────────────────────────────────────────
 
-  @doc "Starts the SessionManager."
+  @doc "Starts the SessionManager. Pass `:events_registry` to select the registry for stop and restart events."
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []) do
     name = Keyword.get(opts, :name, __MODULE__)
@@ -482,6 +484,7 @@ defmodule MingaAgent.SessionManager do
        stop_completion_waiters: %{},
        next_id: 1,
        session_supervisor: Keyword.get(opts, :session_supervisor, MingaAgent.Supervisor),
+       events_registry: Keyword.get(opts, :events_registry, Events.default_registry()),
        artifact_runtime: Keyword.get(opts, :artifact_runtime),
        startup_task_supervisor:
          Keyword.get(opts, :startup_task_supervisor, Minga.Eval.TaskSupervisor),
@@ -612,13 +615,14 @@ defmodule MingaAgent.SessionManager do
       when is_reference(ref) ->
         maybe_defer_stop(state, session_id, entry, from, caller_pid)
 
-      {:ok, %{monitor_ref: nil} = entry} ->
-        entry = cancel_restart_timer(entry)
-        entry = %{entry | pid: nil, restart_state: nil, stop_pending?: true}
-        {:reply, :ok, finish_pending_stop(state, session_id, entry)}
-
       {:ok, %{stop_pending?: true}} ->
         {:reply, :ok, state}
+
+      {:ok, %{monitor_ref: nil, restart_state: %{old_pid: old_pid}} = entry} ->
+        entry = cancel_restart_timer(entry)
+        broadcast_session_stopped(state.events_registry, session_id, old_pid, :shutdown)
+        entry = %{entry | pid: nil, restart_state: nil, stop_pending?: true}
+        {:reply, :ok, finish_pending_stop(state, session_id, entry)}
 
       :error ->
         {:reply, {:error, :not_found}, state}
@@ -870,7 +874,7 @@ defmodule MingaAgent.SessionManager do
           # An explicit stop ends the session as surely as an exit does. Pid
           # holders such as the Editor's tab bar learn about it only through this
           # event, so it fires here too.
-          broadcast_session_stopped(session_id, pid, reason)
+          broadcast_session_stopped(state.events_registry, session_id, pid, reason)
           entry = reset_startup_delivery_after_down(entry, ref)
           entry = %{entry | pid: nil, monitor_ref: nil, restart_state: nil, stop_pending?: true}
           {:noreply, finish_pending_stop(state, session_id, entry)}
@@ -902,7 +906,7 @@ defmodule MingaAgent.SessionManager do
         "[SessionManager] Session #{session_id} (#{inspect(pid)}) stopped: #{inspect(reason)}"
       )
 
-      broadcast_session_stopped(session_id, pid, reason)
+      broadcast_session_stopped(state.events_registry, session_id, pid, reason)
 
       entry = %{
         entry
@@ -1674,7 +1678,13 @@ defmodule MingaAgent.SessionManager do
           "[SessionManager] Exhausted restart attempts for session #{session_id} after #{inspect(reason)}"
         )
 
-        broadcast_session_stopped(session_id, old_pid, {:restart_exhausted, reason})
+        broadcast_session_stopped(
+          state.events_registry,
+          session_id,
+          old_pid,
+          {:restart_exhausted, reason}
+        )
+
         entry = %{entry | pid: nil, monitor_ref: nil, restart_state: nil, stop_pending?: true}
         {:noreply, finish_pending_stop(state, session_id, entry)}
     end
@@ -1849,6 +1859,7 @@ defmodule MingaAgent.SessionManager do
         new_state = schedule_pending_startup_prompt(new_state, session_id)
 
         broadcast_session_restarted(
+          state.events_registry,
           session_id,
           restart_state.old_pid,
           new_pid,
@@ -1889,6 +1900,7 @@ defmodule MingaAgent.SessionManager do
             )
 
             broadcast_session_stopped(
+              state.events_registry,
               session_id,
               restart_state.old_pid,
               {:restart_exhausted, restart_reason}
@@ -2556,26 +2568,28 @@ defmodule MingaAgent.SessionManager do
   defp should_restart_session?({:shutdown, _}), do: false
   defp should_restart_session?(_reason), do: true
 
-  @spec broadcast_session_stopped(String.t(), pid(), term()) :: :ok
-  defp broadcast_session_stopped(session_id, pid, reason) do
+  @spec broadcast_session_stopped(Events.registry(), String.t(), pid(), term()) :: :ok
+  defp broadcast_session_stopped(registry, session_id, pid, reason) do
     Minga.Buffer.clear_minga_cursors(session_id)
 
-    Minga.Events.broadcast(
+    Events.broadcast(
       :agent_session_stopped,
-      %SessionStoppedEvent{session_id: session_id, pid: pid, reason: reason}
+      %SessionStoppedEvent{session_id: session_id, pid: pid, reason: reason},
+      registry
     )
   end
 
-  @spec broadcast_session_restarted(String.t(), pid(), pid(), term()) :: :ok
-  defp broadcast_session_restarted(session_id, old_pid, new_pid, reason) do
-    Minga.Events.broadcast(
+  @spec broadcast_session_restarted(Events.registry(), String.t(), pid(), pid(), term()) :: :ok
+  defp broadcast_session_restarted(registry, session_id, old_pid, new_pid, reason) do
+    Events.broadcast(
       :agent_session_restarted,
       %SessionRestartedEvent{
         session_id: session_id,
         old_pid: old_pid,
         new_pid: new_pid,
         reason: reason
-      }
+      },
+      registry
     )
   end
 
