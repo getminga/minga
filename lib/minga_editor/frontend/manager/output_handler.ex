@@ -361,6 +361,7 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
         output_pressure: OutputPressure.new(),
         input_drawer: :legacy,
         input_frame: nil,
+        pending_inputs: [],
         asset_channel: MingaEditor.Frontend.AssetChannel.reset(state.asset_channel)
     }
   end

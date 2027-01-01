@@ -60,15 +60,12 @@ defmodule MingaEditor.Input.SnapshotDrawer.KeyBinding do
     end
   end
 
-  @doc "Keys that can act in an unknown surviving snapshot drawer, outside established modal input."
-  @spec ambiguous?(non_neg_integer(), non_neg_integer()) :: boolean()
-  def ambiguous?(cp, 0)
-      when cp in [9, 13, 27, 57_352, 57_353, 0xF700, 0xF701] or cp in ?1..?4 or
-             cp in ~c"/aAcdefgijkmopqrRsuxU.",
-      do: true
-
-  def ambiguous?(cp, 0x02) when cp in [?j, ?k, ?n, ?p], do: true
-  def ambiguous?(_cp, _mods), do: false
+  @doc "Keys that can act in or be swallowed by an unknown surviving snapshot drawer, outside established modal input."
+  @spec ambiguous?(non_neg_integer(), non_neg_integer(), atom()) :: boolean()
+  def ambiguous?(cp, mods, mode \\ :normal) do
+    navigation?(cp, mods) or mode not in [:normal, :cua] or
+      (mods == 0 and cp != ?\s and (cp != ?: or mode != :normal))
+  end
 
   @doc "Passive navigation advances the ordered selection without acting on a row."
   @spec navigation?(non_neg_integer(), non_neg_integer()) :: boolean()

@@ -42,7 +42,9 @@ defmodule MingaEditor.Frontend.ManagerTest do
 
   alias MingaEditor.RenderPipeline.{ComposedFrame, FrameIntent, TestHelpers}
   alias MingaEditor.Renderer.Caches, as: RenderCaches
+  alias MingaEditor.Shell.Traditional.{HostsDrawerWorkflow, NoticeWorkflow}
   alias MingaEditor.Shell.Traditional.SessionsSidebarWorkflow, as: Sessions
+  alias MingaEditor.State.Feedback
 
   @moduletag timeout: 60_000
 
@@ -2335,6 +2337,308 @@ defmodule MingaEditor.Frontend.ManagerTest do
       refute_received {:probe_fence_write, true, <<0x63, _::32>>}
     end
 
+    test "connected mode queues pre-subscribe input stamped at ingress and clears it on disconnect" do
+      name = unique_name()
+      {pid, fake_port} = start_connected(name)
+
+      # Pre-subscribe key arrives before Ready and before any subscriber attaches.
+      send_port_data(pid, fake_port, <<0x01, ?u::32, 0::8, 1::32>>)
+
+      send_port_data(
+        pid,
+        fake_port,
+        ready_packet(80, 24, Minga.Protocol.Opcodes.protocol_version(), 1)
+      )
+
+      assert Manager.ready?(name)
+
+      :ok = Manager.subscribe(name)
+      assert_receive {:minga_input, {:ready, 80, 24, 0, :new_connection}}
+      assert_receive {:minga_input, {:key_press, ?u, 0, 1, nil, :unknown}}
+
+      # Disconnect discards queued pre-subscribe inputs instead of leaking them into a new port.
+      pid2 =
+        start_supervised!(
+          {Manager,
+           name: nil,
+           renderer_path: "/nonexistent",
+           port_mode: :connected,
+           port_opener: fake_port_opener(),
+           port_commander: fn _port, _batch, [:nosuspend] -> true end},
+          id: make_ref()
+        )
+
+      assert_receive {:fake_port, fake_port2}
+      send_port_data(pid2, fake_port2, <<0x01, ?x::32, 0::8, 9::32>>)
+      send(pid2, {fake_port2, :eof})
+      refute Manager.ready?(pid2)
+
+      :ok = Manager.subscribe(pid2)
+      refute_received {:minga_input, {:key_press, ?x, 0, 9, _, _}}
+    end
+
+    test "surviving connected restart handles the same key safely before and after first exact frame_applied" do
+      for drawer_open? <- [false, true] do
+        observer = self()
+
+        commander = fn _port, batch, [:nosuspend] ->
+          send(observer, {:rendered_batch, batch})
+          true
+        end
+
+        name = unique_name()
+
+        manager =
+          start_supervised!(
+            {Manager,
+             name: name,
+             renderer_path: "/nonexistent",
+             port_mode: :connected,
+             conn_epoch: 11,
+             port_opener: fake_port_opener(),
+             port_commander: commander},
+            id: make_ref()
+          )
+
+        assert_receive {:fake_port, port}
+        assert_receive {:rendered_batch, <<0x63, 11::32>>}
+
+        keymap_id = make_ref()
+        buffer_id = make_ref()
+        gen_id = make_ref()
+        keymap = start_supervised!({Active, name: nil}, id: keymap_id)
+        buffer = start_supervised!({Minga.Buffer.Process, content: "base"}, id: buffer_id)
+        Minga.Buffer.insert_text(buffer, "!")
+        assert Minga.Buffer.content(buffer) == "!base"
+
+        # Queue ?u before Ready arrives on the surviving connection: stamped :unknown and preserved for Editor.
+        send_port_data(manager, port, <<0x01, ?u::32, 0::8, 1::32>>)
+
+        generation =
+          start_supervised!(
+            {MingaEditor,
+             name: nil,
+             backend: :gui,
+             port_manager: manager,
+             keymap_server: keymap,
+             buffer: buffer,
+             editing_model: :vim,
+             rendering: :disabled,
+             redirect_console: false},
+            id: gen_id
+          )
+
+        assert {:ok, editor} = GenerationSupervisor.editor_owner(generation)
+        ctx = %{editor: editor}
+
+        # Complete ResetProbe handshake; Ready alone must not promote input_drawer out of :unknown.
+        send_port_data(
+          manager,
+          port,
+          ready_packet(80, 24, Minga.Protocol.Opcodes.protocol_version(), 11)
+        )
+
+        # Wait until the pre-Ready ?u drains through Input.SnapshotDrawer(:unknown).
+        state = await_card_key(ctx, 1)
+        assert NoticeWorkflow.message(state) =~ "not accepted"
+        assert Call.state(manager).input_drawer == :unknown
+        assert Minga.Buffer.content(buffer) == "!base"
+
+        # Known input owners (SPC leader + Ctrl-G) retain priority during :unknown.
+        send_port_data(manager, port, <<0x01, ?\s::32, 0::8, 2::32>>)
+        state = await_card_key(ctx, 2)
+        assert Minga.Editing.key_sequence_pending?(state)
+
+        send_port_data(manager, port, <<0x01, ?g::32, 0x02::8, 3::32>>)
+        state = await_card_key(ctx, 3)
+        refute Minga.Editing.key_sequence_pending?(state)
+
+        if drawer_open? do
+          Call.replace_state(editor, fn s ->
+            s = %{
+              s
+              | feedback:
+                  Feedback.report_remote_upgrade_required(
+                    %Feedback{},
+                    "basement",
+                    :version_mismatch
+                  )
+            }
+
+            HostsDrawerWorkflow.open(s,
+              nodes: [
+                {"studio", :studio@test, :connected},
+                {"basement", :basement@test, :upgrade_required}
+              ],
+              check_status?: false
+            )
+          end)
+        end
+
+        binding = snapshot_drawer_binding_for_test(editor, drawer_open?)
+
+        assert :accepted =
+                 Manager.send_render_commands(
+                   manager,
+                   frame_commands(20, 0, 2),
+                   nil,
+                   binding
+                 )
+
+        # Pointer actions carrying an explicit offer still work during :unknown.
+        if drawer_open? do
+          assert %KeyBinding{offer: offer} = binding
+
+          send_port_data(
+            manager,
+            port,
+            <<Minga.Protocol.Opcodes.gui_action(), 0x89, 8, offer::64, 11, "focus_query", 0::64>>
+          )
+
+          EditorCase.wait_until(ctx, fn s ->
+            match?(%{query_active?: true}, HostsDrawerWorkflow.shown(s))
+          end)
+
+          Call.replace_state(editor, &HostsDrawerWorkflow.clear_filter/1)
+        end
+
+        # Rejected keyframe and stale generation/sequence acks must leave input_drawer :unknown.
+        send_port_data(manager, port, <<0x0B, 2::32, 20::32, 0::32, 1, 1>>)
+        send_port_data(manager, port, <<0x0A, 2::32, 20::32>>)
+
+        replacement_binding = snapshot_drawer_binding_for_test(editor, drawer_open?)
+
+        assert :accepted =
+                 Manager.send_render_commands(
+                   manager,
+                   frame_commands(21, 0, 3),
+                   nil,
+                   replacement_binding
+                 )
+
+        send_port_data(manager, port, <<0x0A, 2::32, 21::32>>)
+        send_port_data(manager, port, <<0x0A, 3::32, 20::32>>)
+        _ = Call.state(manager)
+        assert Call.state(manager).input_drawer == :unknown
+
+        # A delta frame applied while recovery still needs a keyframe cannot assume unowned/drawer either.
+        send_port_data(manager, port, <<0x01, ?u::32, 0::8, 4::32>>)
+        state = await_card_key(ctx, 4)
+        assert NoticeWorkflow.message(state) =~ "not accepted"
+        assert Minga.Buffer.content(buffer) == "!base"
+
+        # First exact matching keyframe frame_applied promotes display evidence.
+        send_port_data(manager, port, <<0x0A, 3::32, 21::32>>)
+        _ = Call.state(manager)
+
+        if drawer_open? do
+          assert %KeyBinding{} = Call.state(manager).input_drawer
+        else
+          assert Call.state(manager).input_drawer == :unowned
+        end
+
+        send_port_data(manager, port, <<0x01, ?u::32, 0::8, 5::32>>)
+        state = await_card_key(ctx, 5)
+
+        if drawer_open? do
+          assert Minga.Buffer.content(buffer) == "!base"
+          assert NoticeWorkflow.message(state) =~ "Copied upgrade command for basement"
+        else
+          assert Minga.Buffer.content(buffer) == "base"
+        end
+
+        stop_supervised!(gen_id)
+        stop_supervised!(buffer_id)
+        stop_supervised!(keymap_id)
+      end
+    end
+
+    test "surviving Manager preserves queued drawer-witnessed input across an Editor restart" do
+      {manager, port} = start_connected(unique_name())
+      mark_ready(manager, manager, port)
+
+      keymap = start_supervised!({Active, name: nil}, id: make_ref())
+      buffer1 = start_supervised!({Minga.Buffer.Process, content: "base"}, id: make_ref())
+      Minga.Buffer.insert_text(buffer1, "!")
+
+      gen1_id = make_ref()
+
+      gen1 =
+        start_supervised!(
+          {MingaEditor,
+           name: nil,
+           backend: :gui,
+           port_manager: manager,
+           keymap_server: keymap,
+           buffer: buffer1,
+           editing_model: :vim,
+           rendering: :disabled,
+           redirect_console: false},
+          id: gen1_id
+        )
+
+      assert {:ok, editor1} = GenerationSupervisor.editor_owner(gen1)
+
+      Call.replace_state(editor1, fn s ->
+        s = %{
+          s
+          | feedback:
+              Feedback.report_remote_upgrade_required(%Feedback{}, "basement", :version_mismatch)
+        }
+
+        HostsDrawerWorkflow.open(s,
+          nodes: [
+            {"studio", :studio@test, :connected},
+            {"basement", :basement@test, :upgrade_required}
+          ],
+          check_status?: false
+        )
+      end)
+
+      binding = snapshot_drawer_binding_for_test(editor1, true)
+
+      assert :accepted =
+               Manager.send_render_commands(manager, frame_commands(30, 0, 1), nil, binding)
+
+      send_port_data(manager, port, <<0x0A, 1::32, 30::32>>)
+      _ = Call.state(manager)
+      assert %KeyBinding{} = Call.state(manager).input_drawer
+
+      # Stop the Editor while Manager keeps the surviving connection and displayed drawer witness.
+      stop_supervised!(gen1_id)
+      _ = Call.state(manager)
+      assert Call.state(manager).subscribers == []
+
+      # ?u pressed during the Editor restart arrives stamped with the surviving drawer witness.
+      send_port_data(manager, port, <<0x01, ?u::32, 0::8, 1::32>>)
+
+      buffer2 = start_supervised!({Minga.Buffer.Process, content: "fresh"}, id: make_ref())
+      Minga.Buffer.insert_text(buffer2, "!")
+      assert Minga.Buffer.content(buffer2) == "!fresh"
+
+      gen2 =
+        start_supervised!(
+          {MingaEditor,
+           name: nil,
+           backend: :gui,
+           port_manager: manager,
+           keymap_server: keymap,
+           buffer: buffer2,
+           editing_model: :vim,
+           rendering: :disabled,
+           redirect_console: false},
+          id: make_ref()
+        )
+
+      assert {:ok, editor2} = GenerationSupervisor.editor_owner(gen2)
+      ctx2 = %{editor: editor2}
+
+      # New Editor has no drawer open, so replayed drawer-owned ?u is refused explicitly instead of undoing "!fresh".
+      state2 = await_card_key(ctx2, 1)
+      assert NoticeWorkflow.message(state2) =~ "no longer open"
+      assert Minga.Buffer.content(buffer2) == "!fresh"
+    end
+
     test "Manager-owned in_flight_frame_timeout fences a queued successor even without RendererServer timeouts" do
       name = unique_name()
       parent = self()
@@ -3922,6 +4226,21 @@ defmodule MingaEditor.Frontend.ManagerTest do
   # A keyframe clears resident drawers. A delta that omits surface 8 leaves them alone.
   defp no_snapshot_drawer(0), do: :unowned
   defp no_snapshot_drawer(_base), do: :unchanged
+
+  defp snapshot_drawer_binding_for_test(_editor, false), do: :unowned
+
+  defp snapshot_drawer_binding_for_test(editor, true) do
+    state = Call.state(editor)
+    ctx = Context.from_editor_state(state)
+    drawer = HostsDrawerWorkflow.shown(state)
+    list = StructuredListBuilder.build_hosts(drawer, true)
+
+    KeyBinding.project(
+      [list],
+      ctx.intent.frame.snapshot_key_policy,
+      ctx.intent.frame.snapshot_key_mode
+    )
+  end
 
   defp await_native_focus_ack(ctx, offer) do
     EditorCase.wait_until(ctx, fn state ->

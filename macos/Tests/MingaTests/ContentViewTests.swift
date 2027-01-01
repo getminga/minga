@@ -2955,6 +2955,67 @@ struct ContentViewTests {
         #expect(encoder.readyCalls[1].connEpoch == 88)
     }
 
+    @Test("typing stays enabled across ResetProbe on a surviving connection and follows replacement frame ACK")
+    @MainActor func typingSurvivesResetProbeWithoutDroppingKeys() throws {
+        let harness = CoreFrameHarness()
+        let gui = GUIState()
+        let dispatcher = harness.makeDispatcher(cols: 80, rows: 24, guiState: gui)
+        dispatcher.replaceConnection(with: 1)
+        let encoder = SpyEncoder()
+        let view = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: encoder)
+        view.setFrameSize(NSSize(width: 960, height: 640))
+        view.inputMethodEventHandlerForTesting = { [weak view] event in
+            view?.insertText(event.characters ?? "", replacementRange: NSRange(location: NSNotFound, length: 0))
+            return true
+        }
+        dispatcher.onResetProbe = { [weak view] epoch in
+            view?.respondToResetProbe(epoch: epoch)
+        }
+
+        let drawerOwner = Wire.FocusOwner(responder: 0, surface: 21, windowID: 1, generation: 0)
+        let documentOwner = Wire.FocusOwner(responder: 0, surface: 0, windowID: 1, generation: 0)
+        let drawer = Wire.StructuredList(
+            surface: .snapshotDrawer, offer: 8, focused: true, flags: [],
+            selectedID: 0, currentID: 0, title: "Hosts", hints: [], empty: nil, rows: []
+        )
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1, generation: 1), to: dispatcher,
+                     coreOnly: CoreFrameHarness.focusOwner(drawerOwner) + CoreFrameHarness.structuredList(drawer))
+        #expect(view.interactionSnapshot.inputEnabled)
+        #expect(gui.snapshotDrawerState.list.offer == 8)
+
+        var timeline: [String] = []
+        harness.core.writeStatus = { data in
+            if data.dropFirst(4).first == 0x0A {
+                timeline.append("frame_applied")
+            }
+        }
+
+        harness.send([.resetProbe(epoch: 88)], to: dispatcher)
+        #expect(view.interactionSnapshot.inputEnabled)
+        #expect(gui.snapshotDrawerState.list.offer == 8)
+        #expect(encoder.readyCalls.count == 2)
+        #expect(encoder.readyCalls[1].connEpoch == 88)
+
+        let preAckU = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+            characters: "u", charactersIgnoringModifiers: "u", isARepeat: false, keyCode: 32
+        ))
+        view.keyDown(with: preAckU)
+        #expect(encoder.keyPressCalls.map(\.codepoint) == [0x75])
+
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 2, generation: 2), to: dispatcher,
+                     coreOnly: CoreFrameHarness.focusOwner(documentOwner) + CoreFrameHarness.structuredList(.hidden(surface: .snapshotDrawer)))
+        #expect(timeline == ["frame_applied"])
+        #expect(gui.snapshotDrawerState.list.offer == 0)
+
+        let postAckU = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+            characters: "u", charactersIgnoringModifiers: "u", isARepeat: false, keyCode: 32
+        ))
+        view.keyDown(with: postAckU)
+        #expect(encoder.keyPressCalls.map(\.codepoint) == [0x75, 0x75])
+    }
+
     /// #5436: the text inset follows the gutter margins the committed frame draws, so a frame with no
     /// gutter reports none, and a gutter appearing sends a resize with the inset and an unchanged grid.
     @Test("The text inset follows whether the committed frame draws gutter margins")

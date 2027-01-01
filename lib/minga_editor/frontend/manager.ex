@@ -61,6 +61,7 @@ defmodule MingaEditor.Frontend.Manager do
   # below the default worker shutdown timeout (5 s) so the supervisor never kills
   # the manager while it waits.
   @renderer_exit_timeout_ms 2_000
+  @max_pending_inputs 64
 
   @typedoc "Options for starting the port manager."
   @type start_opt ::
@@ -347,6 +348,8 @@ defmodule MingaEditor.Frontend.Manager do
       _ ->
         :ok
     end
+
+    new_state = replay_pending_inputs(pid, new_state)
 
     {:reply, :ok, new_state}
   end
@@ -1067,8 +1070,7 @@ defmodule MingaEditor.Frontend.Manager do
 
   defp handle_decoded_event({:key_press, cp, mods, seq}, %{input_drawer: displayed} = state)
        when displayed != :legacy do
-    broadcast(state.subscribers, {:minga_input, {:key_press, cp, mods, seq, nil, displayed}})
-    {:noreply, state}
+    {:noreply, deliver_or_queue_input(state, {:key_press, cp, mods, seq, nil, displayed})}
   end
 
   defp handle_decoded_event(
@@ -1076,8 +1078,7 @@ defmodule MingaEditor.Frontend.Manager do
          %{input_drawer: displayed} = state
        )
        when displayed != :legacy do
-    broadcast(state.subscribers, {:minga_input, {:key_press, cp, mods, seq, offer, displayed}})
-    {:noreply, state}
+    {:noreply, deliver_or_queue_input(state, {:key_press, cp, mods, seq, offer, displayed})}
   end
 
   defp handle_decoded_event(
@@ -1088,17 +1089,11 @@ defmodule MingaEditor.Frontend.Manager do
     %{generation: generation, frame_seq: seq, panel_binding: binding} = in_flight
     pending = NativeFocus.in_flight(binding, {generation, seq}, surface, offer)
 
-    broadcast(
-      state.subscribers,
-      {:minga_input, {:extension_focus_enter, surface, offer, pending}}
-    )
-
-    {:noreply, state}
+    {:noreply, deliver_or_queue_input(state, {:extension_focus_enter, surface, offer, pending})}
   end
 
   defp handle_decoded_event(event, state) do
-    broadcast(state.subscribers, {:minga_input, seal_onboarding_credentials(event)})
-    {:noreply, state}
+    {:noreply, deliver_or_queue_input(state, seal_onboarding_credentials(event))}
   end
 
   @spec seal_onboarding_credentials(term()) :: term()
@@ -1217,6 +1212,29 @@ defmodule MingaEditor.Frontend.Manager do
   defp next_conn_epoch do
     seq = System.unique_integer([:monotonic, :positive])
     rem(seq - 1, 0xFFFF_FFFF) + 1
+  end
+
+  @spec deliver_or_queue_input(state(), term()) :: state()
+  defp deliver_or_queue_input(%{subscribers: [], input_drawer: displayed} = state, payload)
+       when displayed != :legacy do
+    pending = [{:minga_input, payload} | Enum.take(state.pending_inputs, @max_pending_inputs - 1)]
+    %{state | pending_inputs: pending}
+  end
+
+  defp deliver_or_queue_input(state, payload) do
+    broadcast(state.subscribers, {:minga_input, payload})
+    state
+  end
+
+  @spec replay_pending_inputs(pid(), state()) :: state()
+  defp replay_pending_inputs(_pid, %{pending_inputs: []} = state), do: state
+
+  defp replay_pending_inputs(pid, state) do
+    state.pending_inputs
+    |> Enum.reverse()
+    |> Enum.each(&send(pid, &1))
+
+    %{state | pending_inputs: []}
   end
 
   @spec broadcast([pid()], term()) :: :ok

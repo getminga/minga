@@ -1562,6 +1562,71 @@ struct CommandDispatcherRoutingTests {
         #expect(steps == ["ack", "published", "input enabled"])
     }
 
+    @Test("resetProbe keeps surviving drawer and focus owner until replacement keyframe ACK precedes publication")
+    @MainActor func resetProbePreservesDrawerUntilReplacementKeyframeAck() {
+        let harness = CoreFrameHarness()
+        let gui = GUIState()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
+        let editor = NSView()
+        let policy = EditorFocusPolicy(editorView: editor, focusOwnerState: gui.focusOwnerState)
+        dispatcher.editorFocusPolicy = policy
+
+        let drawerOwner = Wire.FocusOwner(responder: 0, surface: 21, windowID: 1, generation: 0)
+        let documentOwner = Wire.FocusOwner(responder: 0, surface: 0, windowID: 1, generation: 0)
+        let list = Wire.StructuredList(
+            surface: .snapshotDrawer, offer: 8, focused: true, flags: [],
+            selectedID: 0, currentID: 0, title: "Hosts", hints: [], empty: nil, rows: []
+        )
+
+        var probedEpochs: [UInt32] = []
+        var steps: [String] = []
+        var results: [FrameTransactionResult] = []
+        dispatcher.onResetProbe = { probedEpochs.append($0) }
+        dispatcher.onTransactionResult = { result in
+            results.append(result)
+            if case .applied = result {
+                steps.append("published")
+            }
+        }
+        harness.core.writeStatus = { data in
+            if data.dropFirst(4).first == 0x0A {
+                steps.append("ack:\(policy.decodedOwner?.surface ?? 255):\(gui.snapshotDrawerState.list.offer)")
+            }
+        }
+
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1, generation: 4), to: dispatcher,
+                     coreOnly: CoreFrameHarness.focusOwner(drawerOwner) + CoreFrameHarness.structuredList(list))
+        #expect(gui.snapshotDrawerState.list.offer == 8)
+        #expect(policy.decodedOwner == drawerOwner)
+
+        harness.send([.resetProbe(epoch: 88)], to: dispatcher)
+        #expect(probedEpochs == [88])
+        #expect(dispatcher.lastCommittedFrameSeq == 0)
+        #expect(dispatcher.lastCommittedGeneration == 0)
+        #expect(gui.snapshotDrawerState.list.offer == 8)
+        #expect(policy.decodedOwner == drawerOwner)
+
+        // Stale delta and theme-less rejected keyframe cannot clear surviving drawer or owner.
+        harness.send(CoreFrameHarness.delta(frameSeq: 1, base: 1, generation: 1), to: dispatcher)
+        harness.send([.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 2), .commitFrame(frameSeq: 1, seq: 0)],
+                     to: dispatcher, theme: Data())
+        #expect(dispatcher.lastCommittedFrameSeq == 0)
+        #expect(gui.snapshotDrawerState.list.offer == 8)
+        #expect(policy.decodedOwner == drawerOwner)
+
+        steps.removeAll()
+        harness.send(
+            CoreFrameHarness.keyframe(frameSeq: 2, generation: 2), to: dispatcher,
+            coreOnly: CoreFrameHarness.focusOwner(documentOwner) + CoreFrameHarness.structuredList(.hidden(surface: .snapshotDrawer))
+        )
+        #expect(dispatcher.lastCommittedGeneration == 2)
+        #expect(dispatcher.lastCommittedFrameSeq == 2)
+        #expect(gui.snapshotDrawerState.list.offer == 0)
+        #expect(policy.decodedOwner == documentOwner)
+        #expect(steps == ["ack:0:0", "published"])
+        #expect(results.last == .applied(generation: 2, frameSeq: 2))
+    }
+
     @Test("guiWindowContent stores content in guiState")
     @MainActor func guiWindowContentRouting() throws {
         let (dispatcher, gui) = makeDispatcher()

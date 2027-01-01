@@ -3,11 +3,12 @@ defmodule MingaEditor.Input.SnapshotDrawer do
 
   @behaviour MingaEditor.Input.Handler
 
+  alias Minga.Editing
   alias MingaEditor.FocusOwner
   alias MingaEditor.Input
   alias MingaEditor.Input.Handler
   alias MingaEditor.Input.SnapshotDrawer.KeyBinding
-  alias MingaEditor.Shell.Traditional.{GroupedDrawer, SnapshotDrawer}
+  alias MingaEditor.Shell.Traditional.{GroupedDrawer, NoticeWorkflow, SnapshotDrawer}
   alias MingaEditor.State
 
   @impl true
@@ -42,7 +43,15 @@ defmodule MingaEditor.Input.SnapshotDrawer do
   @spec native_key(State.t(), non_neg_integer(), non_neg_integer(), KeyBinding.displayed()) ::
           Handler.result()
   defp native_key(state, cp, mods, :unknown) do
-    if KeyBinding.ambiguous?(cp, mods), do: {:handled, state}, else: {:passthrough, state}
+    if KeyBinding.ambiguous?(cp, mods, Editing.binding_state(state)) do
+      {:handled,
+       NoticeWorkflow.publish(
+         state,
+         "Key not accepted yet; waiting for display focus after restart"
+       )}
+    else
+      {:passthrough, state}
+    end
   end
 
   defp native_key(state, _cp, _mods, :unowned), do: {:passthrough, state}
@@ -56,7 +65,7 @@ defmodule MingaEditor.Input.SnapshotDrawer do
         presented_key(state, drawer, witness, cp, mods)
 
       nil ->
-        retired_key(state, witness, cp, mods)
+        missing_drawer_key(state, witness, cp, mods)
     end
   end
 
@@ -132,6 +141,16 @@ defmodule MingaEditor.Input.SnapshotDrawer do
           Handler.result()
   defp retired_key(state, witness, cp, mods) do
     if KeyBinding.owns_key?(witness, cp, mods), do: {:handled, state}, else: {:passthrough, state}
+  end
+
+  @spec missing_drawer_key(State.t(), KeyBinding.t(), non_neg_integer(), non_neg_integer()) ::
+          Handler.result()
+  defp missing_drawer_key(state, witness, cp, mods) do
+    if KeyBinding.owns_key?(witness, cp, mods) do
+      {:handled, NoticeWorkflow.publish(state, "Key not accepted; its drawer is no longer open")}
+    else
+      {:passthrough, state}
+    end
   end
 
   @impl true

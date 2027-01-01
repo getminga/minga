@@ -15,6 +15,7 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerTest do
   alias MingaEditor.Shell.Traditional.GroupedDrawer
   alias MingaEditor.Shell.Traditional.HostsDrawer
   alias MingaEditor.Shell.Traditional.HostsDrawerWorkflow
+  alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.SnapshotDrawer
   alias MingaEditor.Shell.Traditional.State, as: ShellState
   alias MingaEditor.Shell.Traditional.ToolsDrawerWorkflow
@@ -185,8 +186,22 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerTest do
     shown = HostsDrawerWorkflow.shown(state)
     selected = shown.selected
 
-    assert {:handled, ^state} =
+    assert {:handled, rejected_return} =
              MingaEditor.Input.SnapshotDrawer.handle_native_key(state, 13, 0, :unknown)
+
+    assert NoticeWorkflow.message(rejected_return) =~ "not accepted"
+    assert HostsDrawerWorkflow.shown(rejected_return).selected == selected
+
+    assert {:handled, rejected_letter} =
+             MingaEditor.Input.SnapshotDrawer.handle_native_key(state, ?b, 0, :unknown)
+
+    assert NoticeWorkflow.message(rejected_letter) =~ "not accepted"
+
+    assert {:passthrough, ^state} =
+             MingaEditor.Input.SnapshotDrawer.handle_native_key(state, ?\s, 0, :unknown)
+
+    assert {:passthrough, ^state} =
+             MingaEditor.Input.SnapshotDrawer.handle_native_key(state, ?:, 0, :unknown)
 
     binding = displayed_keys(state)
     assert :miss = KeyBinding.intent(binding, ?u, 0)
@@ -998,6 +1013,31 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerTest do
     assert %ShellState{drawers: drawers} = opened.shell_runtime.state
     assert Drawers.top(drawers) == {:snapshot, HostsDrawerWorkflow}
     assert HostsDrawerWorkflow.focused?(opened)
+  end
+
+  test "a retired drawer binding refuses its key with an explicit notice when the drawer is no longer open" do
+    {manager, a, b} = connected_hosts()
+    ctx = start_editor("original", connection_manager: manager, editing_model: :vim)
+    state = open_drawer(ctx, [a, b], sample_feedback())
+    frontend = state.frontend
+    state = %{state | frontend: %{frontend | capabilities: Capabilities.for_backend(:native_gui)}}
+    binding = displayed_keys(state)
+    buffer = state.workspace.buffers.active
+    Minga.Buffer.insert_text(buffer, "!")
+    assert Minga.Buffer.content(buffer) == "!original"
+
+    closed = HostsDrawerWorkflow.close(state)
+    assert HostsDrawerWorkflow.shown(closed) == nil
+
+    rejected = Router.dispatch(closed, ?u, 0, binding)
+    assert NoticeWorkflow.message(rejected) =~ "not accepted"
+    assert Minga.Buffer.content(buffer) == "!original"
+
+    ConnectionManager.lookup(:after_missing_drawer, manager)
+    assert_receive {:remote_hosts, :after_missing_drawer, {:ok, [^a, ^b]}}
+
+    leader = Router.dispatch(rejected, ?\s, 0, binding)
+    assert Minga.Editing.key_sequence_pending?(leader)
   end
 
   defmodule NoopBootstrap do
