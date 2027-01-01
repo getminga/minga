@@ -93,6 +93,10 @@ package enum DriverCapture {
             if !node.label.isEmpty { entry["label"] = node.label }
             if !node.value.isEmpty { entry["value"] = node.value }
             if !node.identifier.isEmpty { entry["identifier"] = node.identifier }
+            if let selectedText = node.selectedText, !selectedText.isEmpty { entry["selectedText"] = selectedText }
+            if let selectedTextRange = node.selectedTextRange { entry["selectedTextRange"] = selectedTextRange }
+            if let visibleCharacterRange = node.visibleCharacterRange { entry["visibleCharacterRange"] = visibleCharacterRange }
+            if let insertionPointLineNumber = node.insertionPointLineNumber { entry["insertionPointLineNumber"] = insertionPointLineNumber }
             if let parent = DriverTargets.ancestors(of: index, in: nodes).dropFirst().first(where: { listed[$0] != nil }) {
                 entry["parent"] = listed[parent]
             }

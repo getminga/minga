@@ -908,6 +908,68 @@ struct DriverHandlerTests {
         let focus = try #require(summary["focus"] as? [String: Any])
         #expect((focus["control"] as? [String: String])?["identifier"] == "test-focus-field")
     }
+
+    @Test("driver accessibility tree exports selection, visible range, and insertion line on editor pane elements")
+    func editorPaneAccessibilityExport() throws {
+        let mounted = try mount()
+        defer { mounted.window.close() }
+        let dispatcher = mounted.editor.dispatcher
+        let base = try content(anchorTop: 50)
+
+        func windowedContent(
+            selection: GUISelectionOverlay?,
+            cursor: GUIAccessibilityCursor?,
+            ranges: [GUIAccessibilityRange]
+        ) -> GUIWindowContent {
+            GUIWindowContent(
+                windowId: 1, fullRefresh: true, contentEpoch: 2, cursorRow: 0, cursorCol: 2, cursorShape: .block,
+                scrollLeft: 0, rowStoreMode: .windowed, rows: Array(base.rows[50..<70]),
+                selection: selection, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
+                paneGeometry: base.paneGeometry, scrollPresentation: nil,
+                accessibilityLabel: "sample.ex", accessibilityGeneration: 2,
+                accessibilityCursor: cursor, accessibilitySelectionRanges: ranges
+            )
+        }
+
+        dispatcher.deliver(.beginFrame(frameSeq: 2, baseFrameSeq: 0, generation: 1))
+        dispatcher.guiState.replaceTheme(slots: CommandDispatcher.requiredThemeSlots.map { ($0, $0, $0, $0) })
+        dispatcher.deliver(.guiWindowContent(data: windowedContent(
+            selection: nil,
+            cursor: GUIAccessibilityCursor(row: 0, utf16: 2),
+            ranges: []
+        )))
+        dispatcher.deliver(.commitFrame(frameSeq: 2, seq: 0))
+        #expect(dispatcher.lastCommittedFrameSeq == 2)
+        dispatcher.promoteVisibleEditorSnapshot(try #require(dispatcher.committedEditorSnapshot))
+
+        let insertionTree = DriverAccessibility.tree(of: DriverWindows.layers(of: mounted.window), editor: mounted.window)
+        let insertionExported = DriverCapture.elements(insertionTree.nodes)
+        let insertionPane = try #require(insertionExported.first { $0["role"] as? String == "AXTextArea" })
+        #expect((insertionPane["identifier"] as? String)?.hasPrefix("minga.editor.") == true)
+        #expect((insertionPane["visibleCharacterRange"] as? [Int])?.first == 0)
+        #expect(((insertionPane["visibleCharacterRange"] as? [Int])?.last ?? 0) > 0)
+        #expect(insertionPane["selectedTextRange"] as? [Int] == [2, 0])
+        #expect(insertionPane["insertionPointLineNumber"] as? Int == 0)
+        #expect(insertionPane["selectedText"] == nil)
+
+        dispatcher.deliver(.beginFrame(frameSeq: 3, baseFrameSeq: 0, generation: 1))
+        dispatcher.guiState.replaceTheme(slots: CommandDispatcher.requiredThemeSlots.map { ($0, $0, $0, $0) })
+        dispatcher.deliver(.guiWindowContent(data: windowedContent(
+            selection: GUISelectionOverlay(type: .char, startRow: 0, startCol: 0, endRow: 0, endCol: 4),
+            cursor: nil,
+            ranges: [GUIAccessibilityRange(row: 0, startUTF16: 0, endUTF16: 4)]
+        )))
+        dispatcher.deliver(.commitFrame(frameSeq: 3, seq: 0))
+        #expect(dispatcher.lastCommittedFrameSeq == 3)
+        dispatcher.promoteVisibleEditorSnapshot(try #require(dispatcher.committedEditorSnapshot))
+
+        let selectionTree = DriverAccessibility.tree(of: DriverWindows.layers(of: mounted.window), editor: mounted.window)
+        let selectionExported = DriverCapture.elements(selectionTree.nodes)
+        let selectionPane = try #require(selectionExported.first { $0["role"] as? String == "AXTextArea" })
+        #expect(selectionPane["selectedText"] as? String == "line")
+        #expect(selectionPane["selectedTextRange"] as? [Int] == [0, 4])
+        #expect(selectionPane["insertionPointLineNumber"] == nil)
+    }
 }
 
 /// A child window whose class name marks it as a popover, which records the events sent to it instead of handling them, so a test sees exactly what the driver sent.

@@ -10,8 +10,8 @@ import os
 @MainActor
 package enum DriverAccessibility {
     /// The elements of the editor window and every window over it (`DriverWindows`), front window first, in document order within each window, and the objects they were read from, index for index. Frames are in the editor window's points.
-    struct Tree {
-        let nodes: [DriverNode]
+    package struct Tree {
+        package let nodes: [DriverNode]
         let objects: [AnyObject]
         /// The layers the tree was read from, front to back.
         var layers: [DriverLayer] = []
@@ -40,7 +40,7 @@ package enum DriverAccessibility {
     }
 
     /// Reads every layer's elements. The root element of a window over the editor names its kind as its surface (`alert`, `sheet`, `popover`), so its targets read `alert/button:Cancel`.
-    static func tree(of layers: [DriverLayer], editor: NSWindow) -> Tree {
+    package static func tree(of layers: [DriverLayer], editor: NSWindow) -> Tree {
         var nodes: [DriverNode] = []
         var objects: [AnyObject] = []
         for layer in layers {
@@ -99,13 +99,22 @@ package enum DriverAccessibility {
                            width: screen.width, height: screen.height)
         let valueSelector = #selector(NSAccessibilityProtocol.accessibilityValue)
         let value = (element as? NSObject).flatMap { $0.responds(to: valueSelector) ? $0.perform(valueSelector)?.takeUnretainedValue() : nil }
+        let pane = element as? EditorPaneAccessibilityElement
+        let selectedText = pane?.accessibilitySelectedText()
+        let selectedRange = pane?.accessibilitySelectedTextRange()
+        let visibleRange = pane?.accessibilityVisibleCharacterRange()
+        let insertionLine = pane?.accessibilityInsertionPointLineNumber()
         return DriverNode(
             parent: parent,
             role: (element.accessibilityRole?() ?? nil)?.rawValue ?? "",
             label: (element.accessibilityLabel?() ?? nil) ?? "",
             value: value as? String ?? "",
             identifier: (element.accessibilityIdentifier?() ?? nil) ?? "",
-            frame: frame
+            frame: frame,
+            selectedText: selectedText,
+            selectedTextRange: selectedRange.flatMap { $0.location != NSNotFound ? [$0.location, $0.length] : nil },
+            visibleCharacterRange: visibleRange.flatMap { $0.location != NSNotFound ? [$0.location, $0.length] : nil },
+            insertionPointLineNumber: insertionLine.flatMap { $0 != NSNotFound ? $0 : nil }
         )
     }
 }

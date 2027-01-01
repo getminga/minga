@@ -1,0 +1,93 @@
+# #3321: launched-app per-pane accessibility covers split discovery, focus, visible text/ranges, Unicode selection, scroll updates, and close/reopen.
+{"action": "launch", "files": {"lib/a.ex": "ALPHA PANE λ🙂\nalpha second", "lib/b.ex": "BETA PANE é🙂\nbeta second", "lib/c.ex": "GAMMA PANE\ngamma second", "lib/scroll.ex": "scroll line 01\nscroll line 02\nscroll line 03\nscroll line 04\nscroll line 05\nscroll line 06\nscroll line 07\nscroll line 08\nscroll line 09\nscroll line 10\nscroll line 11\nscroll line 12\nscroll line 13\nscroll line 14\nscroll line 15\nscroll line 16\nscroll line 17\nscroll line 18\nscroll line 19\nscroll line 20\nscroll line 21\nscroll line 22\nscroll line 23\nscroll line 24\nscroll line 25\nscroll line 26\nscroll line 27\nscroll line 28\nscroll line 29\nscroll line 30\nscroll line 31\nscroll line 32\nscroll line 33\nscroll line 34\nscroll line 35\nscroll line 36\nscroll line 37\nscroll line 38\nscroll line 39\nscroll line 40\nscroll line 41\nscroll line 42\nscroll line 43\nscroll line 44\nscroll line 45\nscroll line 46\nscroll line 47\nscroll line 48\nscroll line 49\nscroll line 50\nscroll line 51\nscroll line 52\nscroll line 53\nscroll line 54\nscroll line 55\nscroll line 56\nscroll line 57\nscroll line 58\nscroll line 59\nscroll line 60", "mix.exs": "defmodule P.MixProject do\nend\n"}, "open": "lib/a.ex", "config": ["set :lsp_auto_start, false", "set :auto_save_delay_ms, 0"], "width": 1100, "height": 760}
+{"action": "waitFrame", "quietMs": 400}
+{"action": "capture", "name": "initial"}
+{"action": "assert", "capture": "initial", "that": "buffer", "op": "==", "value": "a.ex"}
+{"action": "assert", "capture": "initial", "that": "accessibilityElement", "value": {"role": "AXTextArea", "label": "a.ex, pane 1", "identifier": {"prefix": "minga.editor.1.1."}, "value": "ALPHA PANE λ🙂\nalpha second", "visibleCharacterRange": [0, 27], "selectedTextRange": [0, 0], "insertionPointLineNumber": 0}}
+{"action": "key", "keys": "$"}
+{"action": "waitFrame", "quietMs": 200}
+{"action": "capture", "name": "cursor_at_emoji"}
+{"action": "assert", "capture": "cursor_at_emoji", "that": "accessibilityElement", "value": {"role": "AXTextArea", "label": "a.ex, pane 1", "selectedTextRange": [12, 0], "insertionPointLineNumber": 0}}
+{"action": "key", "keys": "v"}
+{"action": "waitFrame", "quietMs": 200}
+{"action": "capture", "name": "visual_char"}
+{"action": "assert", "capture": "visual_char", "that": "accessibilityElement", "value": {"role": "AXTextArea", "label": "a.ex, pane 1", "selectedText": "🙂", "selectedTextRange": [12, 2]}}
+{"action": "key", "keys": "<Esc>"}
+{"action": "waitFrame", "quietMs": 200}
+{"action": "capture", "name": "visual_char_cleared"}
+{"action": "assert", "capture": "visual_char_cleared", "that": "accessibilityElement", "op": "!=", "value": {"role": "AXTextArea", "label": "a.ex, pane 1", "selectedText": "🙂"}}
+{"action": "assert", "capture": "visual_char_cleared", "that": "accessibilityElement", "value": {"role": "AXTextArea", "label": "a.ex, pane 1", "selectedTextRange": [12, 0], "insertionPointLineNumber": 0}}
+{"action": "key", "keys": "V"}
+{"action": "waitFrame", "quietMs": 200}
+{"action": "capture", "name": "visual_line"}
+{"action": "assert", "capture": "visual_line", "that": "accessibilityElement", "value": {"role": "AXTextArea", "label": "a.ex, pane 1", "selectedText": "ALPHA PANE λ🙂", "selectedTextRange": [0, 14]}}
+{"action": "key", "keys": "<Esc>"}
+{"action": "waitFrame", "quietMs": 200}
+{"action": "key", "keys": ":vsplit<CR>"}
+{"action": "waitFrame", "quietMs": 200}
+{"action": "key", "keys": "<Space>wl"}
+{"action": "key", "keys": "<Space>op"}
+{"action": "waitFrame", "quietMs": 400}
+{"action": "click", "target": "filetree/row:lib/b.ex"}
+{"action": "waitFrame", "quietMs": 300}
+{"action": "key", "keys": "<Space>op"}
+{"action": "waitFrame", "quietMs": 300}
+{"action": "capture", "name": "split"}
+{"action": "assert", "capture": "split", "that": "buffer", "op": "==", "value": "b.ex"}
+{"action": "assert", "capture": "split", "that": "accessibilityElement", "value": {"role": "AXTextArea", "label": "a.ex, pane 1", "identifier": {"prefix": "minga.editor.1.1."}, "value": "ALPHA PANE λ🙂\nalpha second", "frame.2": {"gt": 400, "lt": 600}}}
+{"action": "assert", "capture": "split", "that": "accessibilityElement", "value": {"role": "AXTextArea", "label": "b.ex, pane 2", "identifier": {"prefix": "minga.editor.1.2."}, "value": "BETA PANE é🙂\nbeta second", "visibleCharacterRange": [0, 26], "frame.0": {"gt": 500}, "frame.2": {"gt": 400, "lt": 600}}}
+{"action": "click", "target": "editor/pane:a.ex, pane 1"}
+{"action": "waitFrame", "quietMs": 250}
+{"action": "capture", "name": "focus_left"}
+{"action": "assert", "capture": "focus_left", "that": "buffer", "op": "==", "value": "a.ex"}
+{"action": "assert", "capture": "focus_left", "that": "windowId", "op": "==", "value": 1}
+{"action": "assert", "that": "focus.committedResponder", "op": "==", "value": "editorView"}
+{"action": "click", "target": "editor/pane:b.ex, pane 2"}
+{"action": "waitFrame", "quietMs": 250}
+{"action": "capture", "name": "focus_right"}
+{"action": "assert", "capture": "focus_right", "that": "buffer", "op": "==", "value": "b.ex"}
+{"action": "assert", "capture": "focus_right", "that": "windowId", "op": "==", "value": 2}
+{"action": "key", "keys": "<Space>wh"}
+{"action": "waitFrame", "quietMs": 250}
+{"action": "capture", "name": "key_focus_left"}
+{"action": "assert", "capture": "key_focus_left", "that": "windowId", "op": "==", "value": 1}
+{"action": "key", "keys": "<Space>wl"}
+{"action": "waitFrame", "quietMs": 250}
+{"action": "capture", "name": "key_focus_right"}
+{"action": "assert", "capture": "key_focus_right", "that": "windowId", "op": "==", "value": 2}
+{"action": "key", "keys": "<Space>op"}
+{"action": "waitFrame", "quietMs": 400}
+{"action": "click", "target": "filetree/row:lib/scroll.ex"}
+{"action": "waitFrame", "quietMs": 300}
+{"action": "key", "keys": "<Space>op"}
+{"action": "waitFrame", "quietMs": 300}
+{"action": "capture", "name": "before_scroll"}
+{"action": "assert", "capture": "before_scroll", "that": "accessibilityElement", "value": {"role": "AXTextArea", "label": "scroll.ex, pane 2", "value": {"contains": "scroll line 01"}}}
+{"action": "assert", "capture": "before_scroll", "that": "accessibilityElement", "op": "!=", "value": {"role": "AXTextArea", "label": "scroll.ex, pane 2", "value": {"contains": "scroll line 60"}}}
+{"action": "scroll", "target": "editor/pane:scroll.ex, pane 2", "lines": 1000}
+{"action": "waitFrame", "quietMs": 500}
+{"action": "capture", "name": "after_scroll"}
+{"action": "assert", "capture": "after_scroll", "that": "accessibilityElement", "value": {"role": "AXTextArea", "label": "scroll.ex, pane 2", "value": {"contains": "scroll line 60"}}}
+{"action": "assert", "capture": "after_scroll", "that": "accessibilityElement", "op": "!=", "value": {"role": "AXTextArea", "label": "scroll.ex, pane 2", "value": {"contains": "scroll line 01"}}}
+{"action": "assert", "capture": "after_scroll", "that": "accessibilityElement", "value": {"role": "AXTextArea", "label": "a.ex, pane 1", "value": "ALPHA PANE λ🙂\nalpha second"}}
+{"action": "key", "keys": "<Space>wd"}
+{"action": "waitFrame", "quietMs": 300}
+{"action": "capture", "name": "after_close"}
+{"action": "assert", "capture": "after_close", "that": "buffer", "op": "==", "value": "a.ex"}
+{"action": "assert", "capture": "after_close", "that": "windowId", "op": "==", "value": 1}
+{"action": "assert", "capture": "after_close", "that": "accessibilityElement", "op": "!=", "value": {"role": "AXTextArea", "label": "scroll.ex, pane 2"}}
+{"action": "assert", "capture": "after_close", "that": "accessibilityElement", "value": {"role": "AXTextArea", "label": "a.ex, pane 1", "frame.2": {"gt": 950}}}
+{"action": "key", "keys": ":vsplit<CR>"}
+{"action": "waitFrame", "quietMs": 200}
+{"action": "key", "keys": "<Space>wl"}
+{"action": "key", "keys": "<Space>op"}
+{"action": "waitFrame", "quietMs": 400}
+{"action": "click", "target": "filetree/row:lib/c.ex"}
+{"action": "waitFrame", "quietMs": 300}
+{"action": "key", "keys": "<Space>op"}
+{"action": "waitFrame", "quietMs": 300}
+{"action": "capture", "name": "reopened"}
+{"action": "assert", "capture": "reopened", "that": "buffer", "op": "==", "value": "c.ex"}
+{"action": "assert", "capture": "reopened", "that": "accessibilityElement", "value": {"role": "AXTextArea", "label": "a.ex, pane 1", "identifier": {"prefix": "minga.editor.1.1."}, "frame.2": {"gt": 400, "lt": 600}}}
+{"action": "assert", "capture": "reopened", "that": "accessibilityElement", "value": {"role": "AXTextArea", "label": "c.ex, pane 3", "identifier": {"prefix": "minga.editor.1.3."}, "value": "GAMMA PANE\ngamma second", "visibleCharacterRange": [0, 23], "frame.0": {"gt": 500}, "frame.2": {"gt": 400, "lt": 600}}}
+{"action": "quit"}
