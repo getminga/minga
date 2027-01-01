@@ -18471,11 +18471,19 @@ defmodule MingaAgent.Session do
 
   @spec handle_overload_provider_error(state(), Event.Error.t()) :: state()
   defp handle_overload_provider_error(state, event) do
-    kind = if safe_to_retry_turn?(state), do: :retry, else: :open_messages
+    kind = overload_recovery_kind(state)
     state = report_turn_error(state, humanize_error(event, state))
     message_id = Transcript.last_entry_id(state.transcript)
     %{state | pending_error_recovery: {:overloaded, message_id, kind}}
   end
+
+  @spec overload_recovery_kind(state()) :: :retry | :open_messages
+  # An external agent can run tools without reporting any effects to Session.
+  defp overload_recovery_kind(%{provider: %{module: MingaAgent.Providers.Native}} = state) do
+    if safe_to_retry_turn?(state), do: :retry, else: :open_messages
+  end
+
+  defp overload_recovery_kind(_state), do: :open_messages
 
   @spec handle_timeout_provider_error(state(), Event.Error.t()) :: state()
   defp handle_timeout_provider_error(state, event) do
@@ -18618,7 +18626,7 @@ defmodule MingaAgent.Session do
     do: ensure_send_error_recovery_safe(state)
 
   defp resolve_reported_error_recovery(%{pending_error_recovery: {:overloaded, id, kind}} = state) do
-    kind = if kind == :retry and safe_to_retry_turn?(state), do: :retry, else: :open_messages
+    kind = if kind == :retry, do: overload_recovery_kind(state), else: kind
     install_recovery_at(%{state | pending_error_recovery: nil}, id, kind)
   end
 
