@@ -2201,23 +2201,16 @@ defmodule MingaAgent.Providers.Native do
       {:stream_idle_timeout, effective_stream_idle_timeout(lctx)}}}
   end
 
-  # Extension-contributed routes (such as Claude Bridge) buffer fragments locally and own their stall timers.
-  # Built-in Model Gateways ("gateway-*") stay governed by the host idle timer and retryable HTTP timeouts.
+  # Routes declaring `stall_handling: :route` buffer fragments locally and own their stall timers.
+  # Every other route keeps Minga's host idle watchdog and retryable transport timeouts.
   @spec effective_stream_idle_timeout(loop_ctx()) :: ReqLLMAdapter.stream_idle_timeout()
   defp effective_stream_idle_timeout(lctx) do
-    if extension_contributed_route?(lctx), do: :infinity, else: lctx.stream_idle_timeout_ms
+    if self_managed_stall?(lctx), do: :infinity, else: lctx.stream_idle_timeout_ms
   end
 
-  @spec extension_contributed_route?(loop_ctx()) :: boolean()
-  defp extension_contributed_route?(%{
-         selection: %{
-           route: %{request_provider: :contributed, origin: {:contributed, route_id, _}}
-         }
-       }) do
-    not String.starts_with?(route_id, "gateway-")
-  end
-
-  defp extension_contributed_route?(_lctx), do: false
+  @spec self_managed_stall?(loop_ctx()) :: boolean()
+  defp self_managed_stall?(%{selection: %{policy: %{stall_handling: :route}}}), do: true
+  defp self_managed_stall?(_lctx), do: false
 
   @spec safe_cancel_stream((-> term())) :: :ok
   defp safe_cancel_stream(cancel_fn) when is_function(cancel_fn, 0) do
@@ -2593,14 +2586,14 @@ defmodule MingaAgent.Providers.Native do
     end
   end
 
-  # Extension-contributed routes own their stall timers; surface route timeouts rather than repeating the wait.
+  # Routes declaring `stall_handling: :route` own their stall signals; distinct stall results never auto-retry.
   @spec retryable_stream_failure?(loop_ctx(), term()) :: boolean()
   defp retryable_stream_failure?(lctx, %ReqLLM.Error.API.Stream{cause: :timeout}) do
-    not extension_contributed_route?(lctx)
+    not self_managed_stall?(lctx)
   end
 
   defp retryable_stream_failure?(lctx, :timeout) do
-    not extension_contributed_route?(lctx)
+    not self_managed_stall?(lctx)
   end
 
   defp retryable_stream_failure?(_lctx, {:incomplete_response, _finish_reason}), do: false
@@ -2609,6 +2602,11 @@ defmodule MingaAgent.Providers.Native do
 
   defp retryable_stream_failure?(_lctx, %ReqLLM.Error.API.Stream{
          cause: {:stream_idle_timeout, _}
+       }),
+       do: false
+
+  defp retryable_stream_failure?(_lctx, %ReqLLM.Error.API.Stream{
+         cause: :stream_idle_timeout
        }),
        do: false
 

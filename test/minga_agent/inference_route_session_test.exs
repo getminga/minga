@@ -473,8 +473,9 @@ defmodule MingaAgent.InferenceRouteSessionTest do
   end
 
   describe "stalled model turn detection and recovery" do
-    test "contributed route buffering without route chunks past host stream_idle_timeout_ms is not cancelled by Minga",
+    test "route declaring stall_handling: :route buffering past host stream_idle_timeout_ms is not cancelled by Minga",
          ctx do
+      ctx = register_self_managed_route(ctx)
       clock = :atomics.new(1, [])
       model_id = ctx.model_id
 
@@ -519,8 +520,9 @@ defmodule MingaAgent.InferenceRouteSessionTest do
       assert Minga.Extension.CodeLease.active_leases(source: @source) == []
     end
 
-    test "contributed route stall reported by the route names the route, preserves history and queued messages, and Retry recovers",
+    test "route declaring stall_handling: :route surfaces route :timeout without automatic retry, names the route, and Retry recovers",
          ctx do
+      ctx = register_self_managed_route(ctx)
       model_id = ctx.model_id
 
       {:ok, _script} =
@@ -590,8 +592,9 @@ defmodule MingaAgent.InferenceRouteSessionTest do
       assert Minga.Extension.CodeLease.active_leases(source: @source) == []
     end
 
-    test "contributed route stall after tool work and partial output keeps tool history and partial reply and Continue sends queued follow-up once",
+    test "route declaring stall_handling: :route keeps tool history and partial reply and Continue sends queued follow-up once",
          ctx do
+      ctx = register_self_managed_route(ctx)
       model_id = ctx.model_id
       tool_calls = :counters.new(1, [:atomics])
 
@@ -685,6 +688,103 @@ defmodule MingaAgent.InferenceRouteSessionTest do
              ]
     end
 
+    test "ordinary contributed extension route automatically retries a bare :timeout before any reply",
+         ctx do
+      model_id = ctx.model_id
+
+      {:ok, _script} =
+        FixtureInferenceRoute.script(model_id, [
+          {:events, [{:finish, {:error, :timeout}}]},
+          text("Recovered after transient timeout.")
+        ])
+
+      session =
+        start_route_session(ctx,
+          provider_opts: [
+            model: "#{ctx.route_id}:#{ctx.model_id}",
+            project_root: ctx.dir,
+            mcp_enabled?: false,
+            model_resolver_opts: [inference_routes: ctx.registry, models: [], providers: []],
+            credential_opts: [credentials_reader: fn _path -> {:ok, %{}} end, env: %{}],
+            max_retries: 2,
+            retry_base_delay_ms: 1
+          ]
+        )
+
+      assert :ok = Session.send_prompt(session, "Retry transient timeout")
+      first_request = assert_request(model_id)
+      retry_request = assert_request(model_id)
+      assert retry_request.messages == first_request.messages
+
+      await_turn_complete()
+
+      refute Enum.any?(Session.messages(session), &match?({:system, _, :error}, &1))
+      assert {:assistant, "Recovered after transient timeout."} in Session.messages(session)
+    end
+
+    test "ordinary contributed extension route stops on host idle timeout, names the route and duration, releases code lease, and recovers via Retry",
+         ctx do
+      clock = :atomics.new(1, [])
+      model_id = ctx.model_id
+
+      {:ok, _script} =
+        FixtureInferenceRoute.script(model_id, [
+          {:block_after, []},
+          text("Recovered after host idle timeout.")
+        ])
+
+      session =
+        start_route_session(ctx,
+          provider_opts: [
+            model: "#{ctx.route_id}:#{ctx.model_id}",
+            project_root: ctx.dir,
+            mcp_enabled?: false,
+            model_resolver_opts: [inference_routes: ctx.registry, models: [], providers: []],
+            credential_opts: [credentials_reader: fn _path -> {:ok, %{}} end, env: %{}],
+            max_retries: 2,
+            retry_base_delay_ms: 1,
+            stream_idle_timeout_ms: 1_000,
+            stream_idle_clock: {self(), clock}
+          ]
+        )
+
+      assert :ok = Session.send_prompt(session, "Silent ordinary extension")
+      assert_receive {^clock, :stream_clock_ready, turn}
+      assert_request(model_id)
+      assert_receive {:fixture_route_blocked, ^model_id}
+
+      drain_ref = make_ref()
+      assert :ok = Minga.Extension.CodeLease.notify_when_drained(@source, self(), drain_ref)
+
+      assert advance_session_stream_clock(turn, clock, 1_000) == :expired
+      assert_receive {:fixture_route_cancelled, ^model_id}
+      assert_receive {Minga.Extension.CodeLease, :drained, @source, ^drain_ref}
+
+      assert_receive {:agent_event, ^session,
+                      {:send_error_recovery_changed,
+                       %SendErrorRecovery{
+                         kind: :retry,
+                         action_label: "Retry",
+                         offer: offer,
+                         message_id: msg_id
+                       }}}
+
+      assert {^msg_id, {:system, error_text, :error}} =
+               List.keyfind(Session.messages_with_ids(session), msg_id, 0)
+
+      assert error_text =~ "Fixture (subscription)"
+      assert error_text =~ ctx.route_id
+      assert error_text =~ "stalled without progress for 1s"
+      refute_received {:fixture_route_request, ^model_id, _}
+
+      assert :ok = Session.retry_send_error(session, offer, msg_id)
+      assert_receive {^clock, :stream_clock_ready, _retry_turn}
+      assert_request(model_id)
+      await_turn_complete()
+
+      assert {:assistant, "Recovered after host idle timeout."} in Session.messages(session)
+    end
+
     test "stopping a silent route turn cancels it, releases code lease, preserves history and queued messages, and continue_stopped resumes",
          ctx do
       model_id = ctx.model_id
@@ -772,11 +872,11 @@ defmodule MingaAgent.InferenceRouteSessionTest do
       assert_request(model_id)
       assert_receive {:fixture_mailbox_waiting, ^model_id, ^route_owner}
 
-      assert advance_session_stream_clock(turn, clock, 800) == :infinity
+      assert advance_session_stream_clock(turn, clock, 800) == 200
       send(route_owner, {:fixture_mailbox_event, route_owner, {:text, "Healthy mailbox reply."}})
       assert_receive {:fixture_mailbox_waiting, ^model_id, ^route_owner}
 
-      assert advance_session_stream_clock(turn, clock, 1_600) == :infinity
+      assert advance_session_stream_clock(turn, clock, 1_600) == 200
       send(route_owner, {:fixture_mailbox_event, route_owner, {:finish, :stop}})
       assert_receive {:fixture_mailbox_waiting, ^model_id, ^route_owner}
       send(route_owner, {:fixture_mailbox_done, route_owner})
@@ -788,6 +888,30 @@ defmodule MingaAgent.InferenceRouteSessionTest do
 
       assert Minga.Extension.CodeLease.active_leases(source: @source) == []
     end
+  end
+
+  defp register_self_managed_route(ctx) do
+    suffix = System.unique_integer([:positive])
+    route_id = "selfmanaged#{suffix}"
+    model_id = "selfmodel#{suffix}"
+
+    models = [FixtureInferenceRoute.model(id: model_id, display_name: "Fixture Model")]
+
+    {:ok, _reporter} =
+      InferenceRouteRegistry.register(
+        ctx.registry,
+        [
+          source: @source,
+          id: route_id,
+          module: FixtureInferenceRoute,
+          display_name: "Fixture (subscription)",
+          short_name: "Claude",
+          stall_handling: :route
+        ],
+        config: [models: models]
+      )
+
+    %{ctx | route_id: route_id, model_id: model_id}
   end
 
   defp advance_session_stream_clock(consumer, clock, now) do

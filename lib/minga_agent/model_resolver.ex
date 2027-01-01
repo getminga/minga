@@ -11,6 +11,7 @@ defmodule MingaAgent.ModelResolver do
   alias MingaAgent.Credentials
   alias MingaAgent.Credentials.Snapshot
   alias MingaAgent.InferenceRoute.Model, as: RouteModel
+  alias MingaAgent.InferenceRoute.Spec, as: RouteSpec
   alias MingaAgent.InferenceRoute.Status, as: RouteStatus
   alias MingaAgent.InferenceRouteRegistry
   alias MingaAgent.InferenceRouteRegistry.Entry, as: RouteEntry
@@ -657,7 +658,7 @@ defmodule MingaAgent.ModelResolver do
   defp validate_contributed_stored_entry(stored, entry, model_id) do
     with {:ok, model} <- RouteEntry.model(entry, model_id),
          {:ok, expected} <- contributed_route(entry.spec, model),
-         :ok <- contributed_declaration_unchanged(stored, expected, model) do
+         :ok <- contributed_declaration_unchanged(stored, expected, entry.spec, model) do
       {:ok, expected}
     else
       {:error, :model_not_found} ->
@@ -675,12 +676,15 @@ defmodule MingaAgent.ModelResolver do
   @spec contributed_declaration_unchanged(
           Stored.t() | ModelSelection.t(),
           Route.t(),
+          RouteSpec.t(),
           RouteModel.t()
         ) ::
           :ok | {:error, :declaration_changed}
-  defp contributed_declaration_unchanged(%{route: route, policy: policy}, expected, model) do
+  defp contributed_declaration_unchanged(%{route: route, policy: policy}, expected, spec, model) do
     with :ok <- route_declaration_unchanged(expected, route) do
-      if contributed_policy_matches?(policy, model), do: :ok, else: {:error, :declaration_changed}
+      if contributed_policy_matches?(policy, spec, model),
+        do: :ok,
+        else: {:error, :declaration_changed}
     end
   end
 
@@ -696,7 +700,7 @@ defmodule MingaAgent.ModelResolver do
       ) do
     with {:ok, model} <- RouteEntry.model(entry, model_id),
          {:ok, route} <- contributed_route(entry.spec, model),
-         :ok <- contributed_declaration_unchanged(selection, route, model) do
+         :ok <- contributed_declaration_unchanged(selection, route, entry.spec, model) do
       validate_contributed_account(route_id, account, entry.status)
     else
       {:error, :model_not_found} ->
@@ -897,7 +901,7 @@ defmodule MingaAgent.ModelResolver do
     credential = RouteOwned.new(entry.spec.id, RouteStatus.account_label(entry.status))
 
     with {:ok, route} <- contributed_route(entry.spec, model),
-         {:ok, policy} <- contributed_policy(model, intent, context.config.max_tokens),
+         {:ok, policy} <- contributed_policy(entry.spec, model, intent, context.config.max_tokens),
          {:ok, selection} <-
            ModelSelection.build(context.spec, route, credential, policy, Evidence.new()) do
       {:ok, selection}
@@ -954,9 +958,9 @@ defmodule MingaAgent.ModelResolver do
     }
   end
 
-  @spec contributed_policy(RouteModel.t(), map(), pos_integer()) ::
+  @spec contributed_policy(RouteSpec.t(), RouteModel.t(), map(), pos_integer()) ::
           {:ok, Policy.t()} | {:error, resolution_error()}
-  defp contributed_policy(%RouteModel{} = model, intent, max_tokens) do
+  defp contributed_policy(%RouteSpec{} = spec, %RouteModel{} = model, intent, max_tokens) do
     options = model.reasoning_levels
 
     requested =
@@ -975,7 +979,8 @@ defmodule MingaAgent.ModelResolver do
         cost: %{},
         compaction: model.compaction,
         usage: model.usage,
-        cost_mode: model.cost
+        cost_mode: model.cost,
+        stall_handling: spec.stall_handling
       }
       |> Policy.new()
       |> case do
@@ -1002,15 +1007,15 @@ defmodule MingaAgent.ModelResolver do
     }
   end
 
-  @spec contributed_policy_matches?(Policy.t(), RouteModel.t()) :: boolean()
-  defp contributed_policy_matches?(%Policy{} = policy, %RouteModel{} = model) do
+  @spec contributed_policy_matches?(Policy.t(), RouteSpec.t(), RouteModel.t()) :: boolean()
+  defp contributed_policy_matches?(%Policy{} = policy, %RouteSpec{} = spec, %RouteModel{} = model) do
     policy.reasoning.options == model.reasoning_levels and
       policy.limits.context == model.context_window and
       policy.limits.output == model.max_output and
       policy.limits.request_output <= model.max_output and
       Map.from_struct(policy.capabilities) == contributed_capabilities(model) and
       policy.compaction == model.compaction and policy.usage == model.usage and
-      policy.cost_mode == model.cost
+      policy.cost_mode == model.cost and policy.stall_handling == spec.stall_handling
   end
 
   @spec fetch_route(String.t(), keyword()) :: {:ok, RouteEntry.t()} | {:error, resolution_error()}

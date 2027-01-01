@@ -8,7 +8,8 @@ defmodule MingaAgent.ModelSelection.Policy do
   alias __MODULE__.{Capabilities, Limits, Reasoning}
 
   @enforce_keys [:reasoning, :limits, :capabilities, :cost]
-  defstruct @enforce_keys ++ [compaction: :native, usage: :tokens, cost_mode: :metered]
+  defstruct @enforce_keys ++
+              [compaction: :native, usage: :tokens, cost_mode: :metered, stall_handling: :host]
 
   @type capability :: Capabilities.capability()
   @type reasoning :: Reasoning.t()
@@ -17,6 +18,7 @@ defmodule MingaAgent.ModelSelection.Policy do
   @type compaction :: :native | :unsupported
   @type usage :: :tokens | :none
   @type cost_mode :: :metered | :subscription
+  @type stall_handling :: :host | :route
   @type t :: %__MODULE__{
           reasoning: reasoning(),
           limits: limits(),
@@ -24,7 +26,8 @@ defmodule MingaAgent.ModelSelection.Policy do
           cost: map(),
           compaction: compaction(),
           usage: usage(),
-          cost_mode: cost_mode()
+          cost_mode: cost_mode(),
+          stall_handling: stall_handling()
         }
 
   @doc "Builds validated model policy."
@@ -34,11 +37,12 @@ defmodule MingaAgent.ModelSelection.Policy do
     compaction = Map.get(attrs, :compaction, :native)
     usage = Map.get(attrs, :usage, :tokens)
     cost_mode = Map.get(attrs, :cost_mode, :metered)
+    stall_handling = Map.get(attrs, :stall_handling, :host)
 
     with {:ok, reasoning} <- Reasoning.new(Map.get(attrs, :reasoning)),
          {:ok, limits} <- Limits.new(Map.get(attrs, :limits)),
          {:ok, capabilities} <- Capabilities.new(Map.get(attrs, :capabilities)),
-         :ok <- validate_modes(cost, compaction, usage, cost_mode) do
+         :ok <- validate_modes(cost, compaction, usage, cost_mode, stall_handling) do
       {:ok,
        %__MODULE__{
          reasoning: reasoning,
@@ -47,7 +51,8 @@ defmodule MingaAgent.ModelSelection.Policy do
          cost: MingaAgent.ModelSelection.Encoding.stringify(cost),
          compaction: compaction,
          usage: usage,
-         cost_mode: cost_mode
+         cost_mode: cost_mode,
+         stall_handling: stall_handling
        }}
     else
       _invalid -> {:error, :invalid_policy}
@@ -69,16 +74,18 @@ defmodule MingaAgent.ModelSelection.Policy do
   @spec with_behavior(t(), %{compaction: compaction(), usage: usage()}) ::
           {:ok, t()} | {:error, :invalid_policy}
   def with_behavior(%__MODULE__{} = policy, %{compaction: compaction, usage: usage}) do
-    with :ok <- validate_modes(policy.cost, compaction, usage, policy.cost_mode) do
+    with :ok <-
+           validate_modes(policy.cost, compaction, usage, policy.cost_mode, policy.stall_handling) do
       {:ok, %{policy | compaction: compaction, usage: usage}}
     end
   end
 
-  @spec validate_modes(term(), term(), term(), term()) :: :ok | {:error, :invalid_policy}
-  defp validate_modes(cost, compaction, usage, cost_mode)
+  @spec validate_modes(term(), term(), term(), term(), term()) :: :ok | {:error, :invalid_policy}
+  defp validate_modes(cost, compaction, usage, cost_mode, stall_handling)
        when is_map(cost) and compaction in [:native, :unsupported] and usage in [:tokens, :none] and
-              cost_mode in [:metered, :subscription],
+              cost_mode in [:metered, :subscription] and stall_handling in [:host, :route],
        do: :ok
 
-  defp validate_modes(_cost, _compaction, _usage, _cost_mode), do: {:error, :invalid_policy}
+  defp validate_modes(_cost, _compaction, _usage, _cost_mode, _stall_handling),
+    do: {:error, :invalid_policy}
 end

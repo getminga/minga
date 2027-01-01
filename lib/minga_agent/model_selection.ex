@@ -360,7 +360,8 @@ defmodule MingaAgent.ModelSelection do
       "cost" => MingaAgent.ModelSelection.Encoding.stringify(policy.cost),
       "compaction" => Atom.to_string(policy.compaction),
       "usage" => Atom.to_string(policy.usage),
-      "cost_mode" => Atom.to_string(policy.cost_mode)
+      "cost_mode" => Atom.to_string(policy.cost_mode),
+      "stall_handling" => Atom.to_string(policy.stall_handling)
     }
   end
 
@@ -391,7 +392,8 @@ defmodule MingaAgent.ModelSelection do
       cost: Map.get(data, "cost", %{}),
       compaction: decode_mode(Map.get(data, "compaction"), ~w(native unsupported)a, :native),
       usage: decode_mode(Map.get(data, "usage"), ~w(tokens none)a, :tokens),
-      cost_mode: decode_mode(Map.get(data, "cost_mode"), ~w(metered subscription)a, :metered)
+      cost_mode: decode_mode(Map.get(data, "cost_mode"), ~w(metered subscription)a, :metered),
+      stall_handling: decode_mode(Map.get(data, "stall_handling"), ~w(host route)a, :host)
     })
   end
 
