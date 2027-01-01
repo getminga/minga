@@ -900,20 +900,22 @@ defmodule MingaAgent.InferenceRouteSessionTest do
 
       {:ok, _reporter} =
         InvocationContext.with_source({:extension, :claude_bridge}, fn ->
-          ModelRoutes.register(
-            [
-              id: "claude_bridge",
-              module: FixtureInferenceRoute,
-              display_name: "Claude (subscription)",
-              short_name: "Claude",
-              setup_action: %{
-                label: "Use Claude subscription (Claude Code)",
-                description: "Sign in with the Claude Code CLI. Minga never sees your login."
-              },
-              config: [models: models]
-            ],
-            registry: ctx.registry
-          )
+          InvocationContext.with_extension_version("0.2.2", fn ->
+            ModelRoutes.register(
+              [
+                id: "claude_bridge",
+                module: FixtureInferenceRoute,
+                display_name: "Claude (subscription)",
+                short_name: "Claude",
+                setup_action: %{
+                  label: "Use Claude subscription (Claude Code)",
+                  description: "Sign in with the Claude Code CLI. Minga never sees your login."
+                },
+                config: [models: models]
+              ],
+              registry: ctx.registry
+            )
+          end)
         end)
 
       {:ok, _script} =
@@ -977,6 +979,82 @@ defmodule MingaAgent.InferenceRouteSessionTest do
       await_turn_complete()
 
       assert {:assistant, "Bridge recovered."} in Session.messages(session)
+    end
+
+    test "older claude_bridge 0.2.1 omitting stall_handling keeps host idle watchdog active",
+         ctx do
+      suffix = System.unique_integer([:positive])
+      model_id = "claude_021_#{suffix}"
+      models = [FixtureInferenceRoute.model(id: model_id, display_name: "Claude Sonnet")]
+      clock = :atomics.new(1, [])
+
+      {:ok, _reporter} =
+        InvocationContext.with_source({:extension, :claude_bridge}, fn ->
+          InvocationContext.with_extension_version("0.2.1", fn ->
+            ModelRoutes.register(
+              [
+                id: "claude_bridge_021",
+                module: FixtureInferenceRoute,
+                display_name: "Claude (subscription)",
+                short_name: "Claude",
+                config: [models: models]
+              ],
+              registry: ctx.registry
+            )
+          end)
+        end)
+
+      {:ok, _script} =
+        FixtureInferenceRoute.script(model_id, [
+          {:block_after, []},
+          text("Recovered 0.2.1 reply.")
+        ])
+
+      session =
+        start_route_session(ctx,
+          provider_opts: [
+            model: "claude_bridge_021:#{model_id}",
+            project_root: ctx.dir,
+            mcp_enabled?: false,
+            model_resolver_opts: [inference_routes: ctx.registry, models: [], providers: []],
+            credential_opts: [credentials_reader: fn _path -> {:ok, %{}} end, env: %{}],
+            max_retries: 3,
+            retry_base_delay_ms: 1,
+            stream_idle_timeout_ms: 1_000,
+            stream_idle_clock: {self(), clock}
+          ]
+        )
+
+      assert :ok = Session.send_prompt(session, "Silent 0.2.1 bridge turn")
+      assert_receive {^clock, :stream_clock_ready, turn}
+      assert_request(model_id)
+      assert_receive {:fixture_route_blocked, ^model_id}
+
+      assert advance_session_stream_clock(turn, clock, 1_000) == :expired
+      assert_receive {:fixture_route_cancelled, ^model_id}
+
+      assert_receive {:agent_event, ^session,
+                      {:send_error_recovery_changed,
+                       %SendErrorRecovery{
+                         kind: :retry,
+                         action_label: "Retry",
+                         offer: offer,
+                         message_id: msg_id
+                       }}}
+
+      assert {^msg_id, {:system, error_text, :error}} =
+               List.keyfind(Session.messages_with_ids(session), msg_id, 0)
+
+      assert error_text =~ "Claude (subscription)"
+      assert error_text =~ "claude_bridge_021"
+      assert error_text =~ "stalled without progress for 1s"
+
+      assert :ok = Session.retry_send_error(session, offer, msg_id)
+      assert_receive {^clock, :stream_clock_ready, _retry_turn}
+      assert_request(model_id)
+      await_turn_complete()
+
+      assert {:assistant, "Recovered 0.2.1 reply."} in Session.messages(session)
     end
   end
 

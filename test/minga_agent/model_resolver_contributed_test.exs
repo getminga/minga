@@ -261,20 +261,22 @@ defmodule MingaAgent.ModelResolverContributedTest do
 
     {:ok, bridge_reporter} =
       InvocationContext.with_source({:extension, :claude_bridge}, fn ->
-        ModelRoutes.register(
-          [
-            id: "claude_bridge",
-            module: FixtureInferenceRoute,
-            display_name: "Claude (subscription)",
-            short_name: "Claude",
-            setup_action: %{
-              label: "Use Claude subscription (Claude Code)",
-              description: "Sign in with the Claude Code CLI. Minga never sees your login."
-            },
-            config: [models: models]
-          ],
-          registry: registry
-        )
+        InvocationContext.with_extension_version("0.2.2", fn ->
+          ModelRoutes.register(
+            [
+              id: "claude_bridge",
+              module: FixtureInferenceRoute,
+              display_name: "Claude (subscription)",
+              short_name: "Claude",
+              setup_action: %{
+                label: "Use Claude subscription (Claude Code)",
+                description: "Sign in with the Claude Code CLI. Minga never sees your login."
+              },
+              config: [models: models]
+            ],
+            registry: registry
+          )
+        end)
       end)
 
     report(bridge_reporter, registry, {:ready, "me@example.com"})

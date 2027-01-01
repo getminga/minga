@@ -257,11 +257,13 @@ defmodule Minga.Extension.Instance.Contributions do
   # init/1 runs with the extension as invocation source, so registration APIs attribute to it.
   @spec call_init(Artifact.t(), keyword(), InvocationContext.publication_context()) ::
           {:ok, map()} | {:error, term()}
-  defp call_init(%Artifact{source: source, module: module} = artifact, config, publication) do
-    init = fn -> module.init(config) end
-
-    case InvocationContext.with_publication(source, publication, fn ->
-           InvocationContext.with_sidebar_setup(source, artifact.sidebar_policy, init)
+  defp call_init(
+         %Artifact{source: source, module: module, manifest: manifest} = artifact,
+         config,
+         publication
+       ) do
+    case run_init(source, publication, manifest.version, artifact.sidebar_policy, fn ->
+           module.init(config)
          end) do
       {:sidebar_setup, {:ok, _state}, sidebars} ->
         {:ok, sidebars}
@@ -277,6 +279,21 @@ defmodule Minga.Extension.Instance.Contributions do
     end
   rescue
     error -> {:error, "init crashed: #{Exception.message(error)}"}
+  end
+
+  @spec run_init(
+          {:extension, atom()},
+          InvocationContext.publication_context(),
+          String.t(),
+          InvocationContext.sidebar_policy(),
+          (-> term())
+        ) :: term()
+  defp run_init(source, publication, version, sidebar_policy, init) do
+    InvocationContext.with_publication(source, publication, fn ->
+      InvocationContext.with_extension_version(version, fn ->
+        InvocationContext.with_sidebar_setup(source, sidebar_policy, init)
+      end)
+    end)
   end
 
   @spec register_commands(Artifact.t(), atom(), GenServer.server(), keyword()) :: result()

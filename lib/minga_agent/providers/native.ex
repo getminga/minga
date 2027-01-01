@@ -2391,8 +2391,18 @@ defmodule MingaAgent.Providers.Native do
       )
 
     # A cache hit would skip the HTTP hook, so hosted requests never read the response cache.
-    opts |> Keyword.delete(:cache) |> Keyword.put(:on_finch_request, hook)
+    opts
+    |> Keyword.delete(:cache)
+    |> Keyword.put(:on_finch_request, hook)
+    |> apply_hosted_idle_budget(lctx)
   end
+
+  @spec apply_hosted_idle_budget(keyword(), loop_ctx()) :: keyword()
+  defp apply_hosted_idle_budget(opts, %{stream_idle_clock: {_, _}}),
+    do: ReqLLMAdapter.put_idle_budget(opts, :infinity)
+
+  defp apply_hosted_idle_budget(opts, lctx),
+    do: ReqLLMAdapter.put_idle_budget(opts, effective_stream_idle_timeout(lctx))
 
   # A hosted request is admitted inside the Finch hook, so its transport must be one that runs it.
   @spec admission_transport(LLMDB.Model.t(), keyword()) :: :ok | {:error, term()}

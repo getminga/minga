@@ -80,6 +80,32 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapterTest do
     assert opts[:provider_options][:anthropic_prompt_cache] == true
     assert opts[:provider_options][:anthropic_cache_messages] == true
     assert opts[:reasoning_effort] == :high
+    assert opts[:stream_idle_timeout] == :infinity
+    assert opts[:receive_timeout] == 305_000
+
+    assert {:ok, raised_opts} =
+             ReqLLMAdapter.stream_opts(
+               selection,
+               [],
+               %AgentConfig{stream_idle_timeout_ms: 150},
+               receive_timeout: 30
+             )
+
+    assert raised_opts[:stream_idle_timeout] == :infinity
+    assert raised_opts[:receive_timeout] == 5_150
+
+    contributed =
+      ModelSelectionFixture.selection(
+        request_provider: :contributed,
+        origin: {:contributed, "fixture", "model"},
+        route_id: "fixture/model",
+        model_provider: "fixture",
+        model_id: "model"
+      )
+
+    assert {:ok, contributed_opts} = ReqLLMAdapter.stream_opts(contributed, [], config, [])
+    refute Keyword.has_key?(contributed_opts, :stream_idle_timeout)
+    refute Keyword.has_key?(contributed_opts, :receive_timeout)
   end
 
   test "reasoning levels become semantic request options across provider protocols" do

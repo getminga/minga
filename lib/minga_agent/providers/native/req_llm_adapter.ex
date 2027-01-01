@@ -52,6 +52,7 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapter do
         }
 
   @default_stream_idle_timeout_ms 300_000
+  @idle_receive_grace_ms 5_000
   @watchdog_open 0
   @watchdog_finished 1
   @watchdog_timed_out 2
@@ -256,9 +257,32 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapter do
       |> maybe_add_prompt_cache(selection.route.request_provider, config)
       |> maybe_add_codex_originator(selection)
       |> maybe_add_reasoning_effort(selection.policy.reasoning.effort)
+      |> maybe_add_idle_budget(selection.route.request_provider, config.stream_idle_timeout_ms)
 
     {:ok, opts}
   end
+
+  @doc "Applies stream idle and socket receive timeout budgets to hosted ReqLLM options."
+  @spec put_idle_budget(keyword(), stream_idle_timeout()) :: keyword()
+  def put_idle_budget(opts, :infinity) do
+    opts
+    |> Keyword.put(:stream_idle_timeout, :infinity)
+    |> Keyword.put(:receive_timeout, :infinity)
+  end
+
+  def put_idle_budget(opts, timeout_ms) when is_integer(timeout_ms) and timeout_ms > 0 do
+    opts
+    |> Keyword.put(:stream_idle_timeout, :infinity)
+    |> Keyword.put(:receive_timeout, timeout_ms + @idle_receive_grace_ms)
+  end
+
+  @spec maybe_add_idle_budget(keyword(), atom(), stream_idle_timeout()) :: keyword()
+  defp maybe_add_idle_budget(opts, provider, _timeout_ms)
+       when provider in [:contributed, :apple],
+       do: opts
+
+  defp maybe_add_idle_budget(opts, _provider, timeout_ms),
+    do: put_idle_budget(opts, timeout_ms)
 
   @doc "Runs one ReqLLM streaming request attempt. Retry ownership stays in Native."
   @spec stream(llm_client(), LLMDB.Model.t(), [ReqLLM.Message.t()], keyword()) ::
@@ -355,7 +379,7 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapter do
     end
   end
 
-  @doc false
+  @doc "Returns true when a ReqLLM stream chunk represents semantic model progress."
   @spec semantic_progress_chunk?(term()) :: boolean()
   def semantic_progress_chunk?(%ReqLLM.StreamChunk{type: type})
       when type in [:content, :content_part, :thinking, :tool_call],

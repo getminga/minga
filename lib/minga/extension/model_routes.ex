@@ -24,6 +24,8 @@ defmodule Minga.Extension.ModelRoutes do
   alias MingaAgent.InferenceRoute.Reporter
   alias MingaAgent.InferenceRouteRegistry
 
+  @claude_bridge_timer_min_version "0.2.2"
+
   @typedoc "Registration failure reason."
   @type register_error :: :no_extension_context | InferenceRouteRegistry.register_error()
 
@@ -42,7 +44,7 @@ defmodule Minga.Extension.ModelRoutes do
         attrs
         |> Map.take([:id, :module, :display_name, :short_name, :setup_action, :stall_handling])
         |> Map.put(:source, source)
-        |> maybe_default_stall_handling(source)
+        |> maybe_default_stall_handling(source, current_extension_version())
 
       InferenceRouteRegistry.register(registry(opts), spec_attrs,
         config: Map.get(attrs, :config, [])
@@ -50,14 +52,32 @@ defmodule Minga.Extension.ModelRoutes do
     end
   end
 
-  # Preserve self-managed stall handling for released claude_bridge versions that omit :stall_handling.
-  @spec maybe_default_stall_handling(map(), {:extension, atom()}) :: map()
-  defp maybe_default_stall_handling(%{stall_handling: _} = spec_attrs, _source), do: spec_attrs
+  # Bridge 0.2.2+ times active responses so it gets :route when omitting :stall_handling; older releases use :host.
+  @spec maybe_default_stall_handling(map(), {:extension, atom()}, {:ok, String.t()} | :none) ::
+          map()
+  defp maybe_default_stall_handling(%{stall_handling: _} = spec_attrs, _source, _version),
+    do: spec_attrs
 
-  defp maybe_default_stall_handling(spec_attrs, {:extension, :claude_bridge}),
-    do: Map.put(spec_attrs, :stall_handling, :route)
+  defp maybe_default_stall_handling(spec_attrs, {:extension, :claude_bridge}, {:ok, version}) do
+    if bridge_with_response_timer?(version),
+      do: Map.put(spec_attrs, :stall_handling, :route),
+      else: spec_attrs
+  end
 
-  defp maybe_default_stall_handling(spec_attrs, _source), do: spec_attrs
+  defp maybe_default_stall_handling(spec_attrs, _source, _version), do: spec_attrs
+
+  @spec current_extension_version() :: {:ok, String.t()} | :none
+  defp current_extension_version, do: InvocationContext.current_extension_version()
+
+  @spec bridge_with_response_timer?(String.t()) :: boolean()
+  defp bridge_with_response_timer?(version) do
+    with {:ok, parsed} <- Version.parse(version),
+         {:ok, minimum} <- Version.parse(@claude_bridge_timer_min_version) do
+      Version.compare(parsed, minimum) != :lt
+    else
+      :error -> false
+    end
+  end
 
   @doc """
   Reports availability through a reporter returned by `register/2`. Works from any process.

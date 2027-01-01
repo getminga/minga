@@ -576,22 +576,58 @@ defmodule MingaAgent.InferenceRouteRegistryTest do
       assert {:ok, %Entry{spec: %{stall_handling: :route}}} =
                InferenceRouteRegistry.lookup(registry, "self_managed")
 
-      assert {:ok, _bridge_reporter} =
+      assert {:ok, _unversioned_bridge} =
                InvocationContext.with_source({:extension, :claude_bridge}, fn ->
                  ModelRoutes.register(
                    [
-                     id: "claude_bridge",
+                     id: "claude_bridge_unversioned",
                      module: FixtureInferenceRoute,
                      display_name: "Claude (subscription)",
-                     short_name: "Claude",
-                     setup_action: %{
-                       label: "Use Claude subscription (Claude Code)",
-                       description:
-                         "Sign in with the Claude Code CLI. Minga never sees your login."
-                     }
+                     short_name: "Claude"
                    ],
                    registry: registry
                  )
+               end)
+
+      assert {:ok, %Entry{spec: %{stall_handling: :host}}} =
+               InferenceRouteRegistry.lookup(registry, "claude_bridge_unversioned")
+
+      assert {:ok, _old_bridge} =
+               InvocationContext.with_source({:extension, :claude_bridge}, fn ->
+                 InvocationContext.with_extension_version("0.2.1", fn ->
+                   ModelRoutes.register(
+                     [
+                       id: "claude_bridge_021",
+                       module: FixtureInferenceRoute,
+                       display_name: "Claude (subscription)",
+                       short_name: "Claude"
+                     ],
+                     registry: registry
+                   )
+                 end)
+               end)
+
+      assert {:ok, %Entry{spec: %{stall_handling: :host}}} =
+               InferenceRouteRegistry.lookup(registry, "claude_bridge_021")
+
+      assert {:ok, _bridge_reporter} =
+               InvocationContext.with_source({:extension, :claude_bridge}, fn ->
+                 InvocationContext.with_extension_version("0.2.2", fn ->
+                   ModelRoutes.register(
+                     [
+                       id: "claude_bridge",
+                       module: FixtureInferenceRoute,
+                       display_name: "Claude (subscription)",
+                       short_name: "Claude",
+                       setup_action: %{
+                         label: "Use Claude subscription (Claude Code)",
+                         description:
+                           "Sign in with the Claude Code CLI. Minga never sees your login."
+                       }
+                     ],
+                     registry: registry
+                   )
+                 end)
                end)
 
       assert {:ok, %Entry{spec: %{stall_handling: :route}}} =

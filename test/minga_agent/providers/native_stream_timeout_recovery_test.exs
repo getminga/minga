@@ -566,6 +566,83 @@ defmodule MingaAgent.Providers.NativeStreamTimeoutRecoveryTest do
       assert msg == "The model stream stalled without progress for 1s."
     end
 
+    test "real ReqLLM hosted transport honors stream_idle_timeout budget without premature retry on stalled SSE",
+         %{tmp_dir: dir} do
+      test_pid = self()
+
+      {:ok, listener} =
+        :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
+
+      {:ok, port} = :inet.port(listener)
+      on_exit(fn -> :gen_tcp.close(listener) end)
+
+      accepts = :counters.new(1, [:atomics])
+
+      server_task =
+        Task.async(fn ->
+          {:ok, socket} = :gen_tcp.accept(listener)
+          :counters.add(accepts, 1, 1)
+          {:ok, _req} = :gen_tcp.recv(socket, 0, 5_000)
+
+          :ok =
+            :gen_tcp.send(
+              socket,
+              "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n\r\n"
+            )
+
+          send(test_pid, :sse_headers_sent)
+
+          receive do
+            :close_sse -> :gen_tcp.close(socket)
+          end
+        end)
+
+      on_exit(fn ->
+        if Process.alive?(server_task.pid), do: send(server_task.pid, :close_sse)
+      end)
+
+      selection =
+        ModelSelectionFixture.selection(
+          request_provider: :openai,
+          model_provider: "openai",
+          model_id: "gpt-6.1-sol",
+          base_url: "http://127.0.0.1:#{port}/v1"
+        )
+
+      client = fn model, messages, opts ->
+        send(test_pid, {:hosted_opts, opts})
+        ReqLLM.stream_text(model, messages, Keyword.put(opts, :api_key, "sk-test"))
+      end
+
+      {:ok, pid} =
+        start_provider(
+          tmp_dir: dir,
+          model_selection: selection,
+          llm_client: client,
+          max_retries: 3,
+          retry_base_delay_ms: 1,
+          stream_idle_timeout_ms: 150
+        )
+
+      assert :ok = send_prompt(pid, "Stalled SSE")
+      assert_receive {:hosted_opts, opts}
+      assert opts[:stream_idle_timeout] == :infinity
+      assert opts[:receive_timeout] == 5_150
+      assert_receive :sse_headers_sent
+
+      events = collect_run_events()
+      send(server_task.pid, :close_sse)
+      Task.await(server_task)
+
+      assert :counters.get(accepts, 1) == 1
+      refute Enum.any?(events, &match?(%Event.RetryScheduled{}, &1))
+
+      assert %Event.Error{kind: :timeout, message: msg} =
+               Enum.find(events, &match?(%Event.Error{}, &1))
+
+      assert msg == "The model stream stalled without progress for 150ms."
+    end
+
     test "an Apple Intelligence idle stream timeout reports :timeout with stalled duration and Retry recovery instead of generic provider error",
          %{tmp_dir: dir} do
       test_pid = self()

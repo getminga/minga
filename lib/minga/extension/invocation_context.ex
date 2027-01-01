@@ -20,6 +20,7 @@ defmodule Minga.Extension.InvocationContext do
   @sidebar_selection_key {__MODULE__, :sidebar_selection}
   @sidebar_setup_key {__MODULE__, :sidebar_setup}
   @worker_key {__MODULE__, :worker}
+  @extension_version_key {__MODULE__, :extension_version}
   @missing {__MODULE__, :missing}
 
   @type source :: ContributionCleanup.contribution_source()
@@ -212,6 +213,20 @@ defmodule Minga.Extension.InvocationContext do
   @doc "Executes background work without publication authority, including nested callbacks."
   @spec without_publication((-> result)) :: result when result: var
   def without_publication(fun), do: scoped(@worker_key, true, fun)
+
+  @doc "Pins the calling extension's declared version for the duration of a callback."
+  @spec with_extension_version(String.t() | nil, (-> result)) :: result when result: var
+  def with_extension_version(version, fun) when is_function(fun, 0),
+    do: scoped(@extension_version_key, version, fun)
+
+  @doc "Returns the active extension version installed by `with_extension_version/2`, if present."
+  @spec current_extension_version() :: {:ok, String.t()} | :none
+  def current_extension_version do
+    case Process.get(@extension_version_key) do
+      version when is_binary(version) and version != "" -> {:ok, version}
+      _other -> :none
+    end
+  end
 
   @spec scoped(tuple(), term(), (-> result)) :: result when result: var
   defp scoped(key, value, fun) do
