@@ -425,7 +425,7 @@ BEAM and the frontend communicate via `{:packet, 4}`: each message is prefixed w
 
 The cell-paradigm render opcodes (`draw_text`, `set_cursor`, `clear`, the region commands) were retired in protocol_version 2, and `batch_end` was replaced by the begin/commit frame transaction in protocol_version 3 (#2219). All visible content now flows through Semantic UI opcodes (the `0x70`+ family; window/buffer content rides `gui_window_content` at `0x80` and up), bracketed by a frame transaction. Only transport-level framing (frame boundaries, cursor shape, title, window background, font, protocol_error) survives in the render-transport category.
 
-Protocol v158 reserves a committed [sidebar layout context](GUI_PROTOCOL.md#0xc5--gui_sidebar_layout_context) and a matching [capacity observation](PROTOCOL.md#0x5f-sidebar_capacity). The native shell will measure how many sidebar columns fit before allocating either sidebar. That keeps the observation independent of the editor grid reported by `resize`. The reservation does not publish either message or use it to change layout.
+Protocol v158 reserves a committed [sidebar layout context](GUI_PROTOCOL.md#0xc5-gui_sidebar_layout_context) and a matching [capacity observation](PROTOCOL.md#0x5f-sidebar_capacity). The native shell will measure how many sidebar columns fit before allocating either sidebar. That keeps the observation independent of the editor grid reported by `resize`. The reservation does not publish either message or use it to change layout.
 
 The protocol has 20+ opcodes covering rendering, input, syntax highlighting, and diagnostics:
 
