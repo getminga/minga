@@ -46,15 +46,25 @@ grep -Fi 'could not open a display' no-display.log
 printf 'original\n' > 'review draft.txt'
 export GDK_BACKEND=x11 MINGA_STARTUP_TIMER=1
 unset WAYLAND_DISPLAY
-timeout 25 xvfb-run -a bash -euo pipefail <<'DRIVE'
+# Arch's xvfb-run waits a fixed time. Check the connection and keep the server from resetting when the probe disconnects.
+timeout 25 xvfb-run -a -e /dev/stderr -s '-screen 0 1280x1024x24 -noreset' bash -euo pipefail <<'DRIVE'
+until xdotool getdisplaygeometry > /dev/null 2> display.log; do
+  if (( SECONDS >= 5 )); then
+    echo "Xvfb display $DISPLAY did not become ready" >&2
+    cat display.log >&2
+    exit 1
+  fi
+  sleep 0.05
+done
+
 minga --safe --editor 'review draft.txt' > editor.log 2>&1 &
 editor=$!
 trap 'kill "$editor" 2>/dev/null || true; cat editor.log >&2' EXIT
-until window=$(xdotool search --onlyvisible --name 'review draft.txt' | head -n 1); do
+until grep -Fq first_render_dispatched "$TMPDIR/minga-startup-timer.txt" 2>/dev/null; do
   kill -0 "$editor"
   sleep 0.05
 done
-until grep -Fq first_render_dispatched "$TMPDIR/minga-startup-timer.txt" 2>/dev/null; do
+until window=$(xdotool search --onlyvisible --name 'review draft.txt' | head -n 1); do
   kill -0 "$editor"
   sleep 0.05
 done
