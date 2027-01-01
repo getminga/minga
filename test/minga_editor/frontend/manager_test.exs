@@ -3147,7 +3147,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
       assert Minga.Buffer.content(buffer2) == "!fresh"
     end
 
-    test "surviving Manager fences native CUA Space gesture packets until replacement keyframe ACK" do
+    test "surviving Manager fences native CUA Space gesture and raw Space packets until replacement keyframe ACK" do
       manager_name = unique_name()
       {manager, port} = start_connected(manager_name)
       mark_ready(manager, manager, port)
@@ -3184,8 +3184,9 @@ defmodule MingaEditor.Frontend.ManagerTest do
       assert Call.state(manager).subscribers == []
       assert Call.state(manager).input_drawer == :unknown
 
-      # Queue begin + tap Space gesture packets while the Editor is down.
+      # Queue begin + tap Space gesture packets and a raw Space packet while the Editor is down.
       send_native_space(manager, port, [<<0>>, <<1>>])
+      send_port_data(manager, port, <<0x01, ?\s::32, 0::8, 1::32>>)
 
       buffer2 = start_supervised!({Minga.Buffer.Process, content: "fresh"}, id: make_ref())
 
@@ -3206,16 +3207,15 @@ defmodule MingaEditor.Frontend.ManagerTest do
       assert {:ok, editor2} = GenerationSupervisor.editor_owner(gen2)
       ctx2 = %{editor: editor2}
 
-      send_port_data(manager, port, <<Minga.Protocol.Opcodes.input_barrier(), 1::32>>)
       state2 = await_card_key(ctx2, 1)
       assert NoticeWorkflow.message(state2) =~ "waiting for display focus after restart"
       assert state2.interaction.native_space == nil
       assert Minga.Buffer.content(buffer1) == "base"
       assert Minga.Buffer.content(buffer2) == "fresh"
 
-      # Pre-ack begin + tap sent after replacement subscribe cannot capture the replacement owner or insert space.
+      # Pre-ack begin + tap and raw Space sent after replacement subscribe cannot capture owner or insert space.
       send_native_space(manager, port, [<<0>>, <<1>>])
-      send_port_data(manager, port, <<Minga.Protocol.Opcodes.input_barrier(), 2::32>>)
+      send_port_data(manager, port, <<0x01, ?\s::32, 0::8, 2::32>>)
       state2 = await_card_key(ctx2, 2)
       assert NoticeWorkflow.message(state2) =~ "waiting for display focus after restart"
       assert state2.interaction.native_space == nil
@@ -3239,11 +3239,11 @@ defmodule MingaEditor.Frontend.ManagerTest do
       _state2 = await_card_key(ctx2, 4)
       assert Minga.Buffer.content(buffer2) == "fresh"
 
-      # Once acknowledged, a fresh begin + tap inserts a space normally.
+      # Once acknowledged, a fresh begin + tap or raw Space inserts a space normally.
       send_native_space(manager, port, [<<0>>, <<1>>])
-      send_port_data(manager, port, <<Minga.Protocol.Opcodes.input_barrier(), 5::32>>)
+      send_port_data(manager, port, <<0x01, ?\s::32, 0::8, 5::32>>)
       _state2 = await_card_key(ctx2, 5)
-      assert Minga.Buffer.content(buffer2) == " fresh"
+      assert Minga.Buffer.content(buffer2) == "  fresh"
     end
 
     test "old Editor's in-flight keyframe ACK arriving after replacement subscribe cannot reopen input" do

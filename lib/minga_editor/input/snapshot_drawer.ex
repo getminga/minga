@@ -146,7 +146,8 @@ defmodule MingaEditor.Input.SnapshotDrawer do
   @spec missing_drawer_key(State.t(), KeyBinding.t(), non_neg_integer(), non_neg_integer()) ::
           Handler.result()
   defp missing_drawer_key(state, witness, cp, mods) do
-    if KeyBinding.owns_key?(witness, cp, mods) do
+    if KeyBinding.owns_key?(witness, cp, mods) or
+         KeyBinding.ambiguous?(cp, mods, Editing.binding_state(state)) do
       {:handled, NoticeWorkflow.publish(state, "Key not accepted; its drawer is no longer open")}
     else
       {:passthrough, state}

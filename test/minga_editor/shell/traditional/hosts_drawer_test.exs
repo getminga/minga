@@ -241,12 +241,27 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerTest do
     assert_receive {:remote_hosts, :after_describe, {:ok, [^a, ^b]}}
   end
 
-  test "an ordinary document Space is not an ambiguous drawer key during restart" do
+  test "a literal CUA document Space is refused until display focus is acknowledged while verified or overlay input still works" do
     ctx = start_editor("source", editing_model: :cua)
     state = editor_state(ctx)
     Minga.Buffer.move_to(ctx.buffer, {0, 6})
 
-    Router.dispatch(state, ?\s, 0, :unknown)
+    rejected = Router.dispatch(state, ?\s, 0, :unknown)
+    assert NoticeWorkflow.message(rejected) =~ "not accepted"
+    assert buffer_content(ctx) == "source"
+
+    # Established overlay input owners stay ahead of the restart fence.
+    picker_state =
+      state
+      |> MingaEditor.PickerUI.open(MingaEditor.UI.Picker.BufferSource)
+      |> Router.dispatch(?\s, 0, :unknown)
+
+    assert {:picker, %{picker_ui: %{picker: %{query: " "}}}} =
+             picker_state.shell_runtime.state.modal
+
+    assert buffer_content(ctx) == "source"
+
+    Router.dispatch(state, ?\s, 0, :unowned)
     assert buffer_content(ctx) == "source "
   end
 

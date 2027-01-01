@@ -65,7 +65,7 @@ defmodule MingaEditor.Input.SnapshotDrawer.KeyBinding do
   def ambiguous?(cp, mods, mode \\ :normal), do: not known_passthrough?(cp, mods, mode)
 
   @spec known_passthrough?(non_neg_integer(), non_neg_integer(), atom()) :: boolean()
-  defp known_passthrough?(?\s, 0, mode) when mode in [:normal, :cua], do: true
+  defp known_passthrough?(?\s, 0, :normal), do: true
   defp known_passthrough?(?:, 0, :normal), do: true
   defp known_passthrough?(_cp, _mods, _mode), do: false
 
