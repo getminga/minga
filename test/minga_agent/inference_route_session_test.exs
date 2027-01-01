@@ -540,6 +540,7 @@ defmodule MingaAgent.InferenceRouteSessionTest do
 
       assert error_text =~ "Fixture (subscription)"
       assert error_text =~ ctx.route_id
+      assert error_text =~ "stalled without progress for 1s"
       assert error_text =~ "timed out"
       assert Session.get_queued_messages(session) == {[], ["Queued after stall"]}
       refute_received {:fixture_route_request, ^model_id, _}
@@ -642,8 +643,12 @@ defmodule MingaAgent.InferenceRouteSessionTest do
       assert {^msg_id, {:system, error_text, :error}} =
                List.keyfind(Session.messages_with_ids(session), msg_id, 0)
 
+      assert error_text =~ "Fixture (subscription)"
       assert error_text =~ ctx.route_id
+      assert error_text =~ "stalled without progress for 1s"
+      assert error_text =~ "completed tool work"
       assert error_text =~ "partial response"
+      assert error_text =~ "Select Continue"
       assert Session.get_queued_messages(session) == {[], ["Then follow up"]}
 
       assert :ok = Session.retry_send_error(session, offer, msg_id)

@@ -18934,7 +18934,7 @@ defmodule MingaAgent.Session do
         do: Transcript.partial_answer(state.transcript),
         else: ""
 
-    message = timeout_error_message(mode, checkpoint_safety)
+    message = timeout_error_message(mode, checkpoint_safety, event)
     message = name_timeout_route(state, message)
     state = report_turn_error(state, message)
     error_message_id = Transcript.last_entry_id(state.transcript)
@@ -19023,44 +19023,56 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec timeout_error_message(timeout_mode(), timeout_safety()) :: String.t()
-  defp timeout_error_message(_mode, :opaque_provider),
+  @spec timeout_lead(Event.Error.t()) :: String.t()
+  defp timeout_lead(%Event.Error{
+         message: "The model stream stalled without progress for " <> _rest = message
+       }) do
+    String.trim_trailing(message, ".") <> " and timed out"
+  end
+
+  defp timeout_lead(_event), do: "The model response timed out"
+
+  @spec timeout_error_message(timeout_mode(), timeout_safety(), Event.Error.t()) :: String.t()
+  defp timeout_error_message(mode, safety, event),
+    do: format_timeout_error_message(mode, safety, timeout_lead(event))
+
+  @spec format_timeout_error_message(timeout_mode(), timeout_safety(), String.t()) :: String.t()
+  defp format_timeout_error_message(_mode, :opaque_provider, lead),
     do:
-      "The model response timed out. Minga cannot safely retry because it cannot verify whether this provider ran any tools."
+      "#{lead}. Minga cannot safely retry because it cannot verify whether this provider ran any tools."
 
-  defp timeout_error_message(_mode, :no_continue),
-    do: "The model response timed out, and Continue is unavailable for this provider."
+  defp format_timeout_error_message(_mode, :no_continue, lead),
+    do: "#{lead}, and Continue is unavailable for this provider."
 
-  defp timeout_error_message(_mode, :indeterminate),
+  defp format_timeout_error_message(_mode, :indeterminate, lead),
     do:
-      "The model response timed out, and automatic retry is unavailable because a tool call has an unknown outcome. Review the tool result before sending a follow-up."
+      "#{lead}, and automatic retry is unavailable because a tool call has an unknown outcome. Review the tool result before sending a follow-up."
 
-  defp timeout_error_message(_mode, :incomplete),
+  defp format_timeout_error_message(_mode, :incomplete, lead),
     do:
-      "The model response timed out, and automatic retry is unavailable because a tool call did not finish. Review the tool history before sending a follow-up."
+      "#{lead}, and automatic retry is unavailable because a tool call did not finish. Review the tool history before sending a follow-up."
 
-  defp timeout_error_message(_mode, :tool_activity),
+  defp format_timeout_error_message(_mode, :tool_activity, lead),
+    do: "#{lead}, and automatic retry is unavailable because tool actions may already have run."
+
+  defp format_timeout_error_message(:continue_partial, :safe, lead),
     do:
-      "The model response timed out, and automatic retry is unavailable because tool actions may already have run."
+      "#{lead} after completed tool work. Your partial response and tool history are preserved. Select Continue to ask the model to finish."
 
-  defp timeout_error_message(:continue_partial, :safe),
+  defp format_timeout_error_message(:retry_round, :safe, lead),
     do:
-      "The model response timed out after completed tool work. Your partial response and tool history are preserved. Select Continue to ask the model to finish."
+      "#{lead} after completed tool work. Select Retry to run this model round again without rerunning completed tools."
 
-  defp timeout_error_message(:retry_round, :safe),
-    do:
-      "The model response timed out after completed tool work. Select Retry to run this model round again without rerunning completed tools."
+  defp format_timeout_error_message(:retry_round, :saved_round, lead),
+    do: "#{lead}. Select Retry to try this model round again."
 
-  defp timeout_error_message(:retry_round, :saved_round),
-    do: "The model response timed out. Select Retry to try this model round again."
-
-  defp timeout_error_message(:continue_partial, safety)
+  defp format_timeout_error_message(:continue_partial, safety, lead)
        when safety in [:saved_round, :no_checkpoint],
        do:
-         "The model response timed out. Your partial response is preserved. Select Continue to ask the model to finish."
+         "#{lead}. Your partial response is preserved. Select Continue to ask the model to finish."
 
-  defp timeout_error_message(:retry_round, :no_checkpoint),
-    do: "The model response timed out. Try again when you're ready."
+  defp format_timeout_error_message(:retry_round, :no_checkpoint, lead),
+    do: "#{lead}. Try again when you're ready."
 
   @spec resolve_reported_error_recovery(state()) :: state()
   defp resolve_reported_error_recovery(%{pending_error_recovery: nil} = state),
