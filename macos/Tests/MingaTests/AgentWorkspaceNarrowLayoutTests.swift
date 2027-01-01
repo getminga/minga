@@ -38,6 +38,23 @@ struct AgentWorkspaceNarrowLayoutTests {
         #expect(minimumWidth(AgentChatControls(state: chat, sendAction: nil)) <= narrowWindowWidth)
         chat.model = "Claude (subscription):claude-haiku-4-5"
         #expect(minimumWidth(AgentChatControls(state: chat, sendAction: nil)) <= pane)
+        chat.setWorkingFolder(AgentWorkingFolder(
+            kind: .project,
+            label: "Project · fix-6688-skill-completion",
+            path: "/Users/jsmestad/code/self/minga-worktrees/fix-6688-skill-completion",
+            canMove: true
+        ))
+        #expect(minimumWidth(AgentChatControls(state: chat, maxPopoverWidth: 260, sendAction: nil)) <= pane)
+        #expect(minimumWidth(AgentWorkingFolderPopover(
+            folder: AgentWorkingFolder(
+                kind: .project,
+                label: "Project · fix-6688-skill-completion",
+                path: "/Users/jsmestad/code/self/minga-worktrees/fix-6688-skill-completion",
+                canMove: true
+            ),
+            maxWidth: 260,
+            onMoveToProject: {}
+        )) <= 260)
         #expect(minimumWidth(SplitPaneHeaderView(kind: .agent(status: chat.status, title: chat.title), focused: chat.paneLabel == .focused)) <= pane)
         #expect(minimumWidth(AgentPromptView(state: chat, isInsertMode: true, sendAction: nil)) <= pane)
         #expect(minimumWidth(AgentChatView(state: chat, isInsertMode: true, sendAction: nil)) <= pane)

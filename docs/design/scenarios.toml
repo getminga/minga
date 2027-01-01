@@ -2114,12 +2114,47 @@ exits = [
   { key = "⌃C", click = "Stop", to = "minga.conversation.stopped" },
   { key = "esc SPC a v (after Continue)", click = "close split", to = "edit.working", note = "Continue leaves the composer in Normal mode, so one Escape returns focus to the transcript." },
   { key = "esc esc SPC a r", click = "2 files changed · review", to = "minga.review.buffer" },
+  { key = "F6 ↩", click = "Working folder badge", to = "minga.conversation.working_folder" },
   { key = "Tab then ↩ on a subagent activity row", click = "Subagent activity row", to = "minga.subagent.peek" },
   { key = "esc esc SPC a i (with subagents)", click = "", to = "minga.subagent.peek", note = "The peek fixture seeds a real fan-out and exercises this path; this conversation fixture has no children." },
   { key = "esc esc SPC a v", click = "close split", to = "edit.working" },
   { key = "q (Normal mode, outside the composer)", click = "", to = "edit.working" },
 ]
 notes = "With the conversation focused, the title bar and modeline do not show a missing-file placeholder or a source filetype and position. The working fixture retains an Insert-mode draft and a queued follow-up beside its source, and its composer shows the persistent working-folder badge before the model selector (matching Home placement, never next to Send). Adjacent finished reads and searches stay on their own rows while the next step runs. Beside the file, both panes carry a one-row label of the same height on a soft fill, the focused one tinted, and the conversation's label names Minga and its goal; the modeline names its state, and its Minga segment opens or closes this exact conversation. Each message and reply sits in its own box with a coloured leading edge, with more space between exchanges than within one. The composer sits at the bottom of the split, with normal insets on both sides, and the transcript takes the remaining height. Compact terminal captures keep turn labels readable and fit whole key hints in the existing composer frame; Help explains the remaining keys."
+
+[[scenario]]
+id = "minga.conversation.working_folder"
+journey = "minga"
+title = "Working-folder popover anchored to the composer badge on a long worktree path"
+surfaces = ["editor", "split:conversation", "composer", "popover:working_folder", "modeline"]
+states = ["working"]
+frontends = ["macos"]
+platform_only_reason = "The working-folder popover is native macOS composer chrome (#6694); the Go TUI was removed in #5639."
+status = "designed"
+boards = { macos = "Chrome_Chat_States.dc.html" }
+transient = true
+reached_by = "clicking the working-folder badge or pressing F6 then Return on it"
+exits = [
+  { key = "esc", click = "click outside popover", to = "minga.conversation", back = true, note = "Dismisses the working-folder popover and restores focus without disturbing the draft." },
+]
+notes = "Populated from a long worktree path (../minga-worktrees/fix-6688-skill-completion) at standard split width. Shows the folder name as heading with its Project tag, the complete selectable and one-click copyable path wrapped inside a bounded width, and Move chat to project… (SPC m p) in the footer."
+
+[[scenario]]
+id = "minga.conversation.working_folder.narrow"
+journey = "minga"
+title = "Working-folder popover anchored to the composer badge inside a narrow split"
+surfaces = ["editor", "split:conversation", "split:subagent", "composer", "popover:working_folder", "modeline"]
+states = ["working"]
+frontends = ["macos"]
+platform_only_reason = "The working-folder popover is native macOS composer chrome (#6694); the Go TUI was removed in #5639."
+status = "designed"
+boards = { macos = "Chrome_Chat_States.dc.html" }
+transient = true
+reached_by = "clicking the working-folder badge inside a narrow conversation split beside a subagent peek"
+exits = [
+  { key = "esc", click = "click outside popover", to = "minga.subagent.peek", back = true, note = "Dismisses the working-folder popover and restores focus without disturbing the draft." },
+]
+notes = "Populated from a long worktree path (../minga-worktrees/fix-6688-skill-completion) inside a 38-column narrow conversation split beside a subagent peek. The popover clamps its width to the narrow split without pushing offscreen while keeping the full path wrapped, selectable, and copyable."
 
 [[scenario]]
 id = "minga.conversation.provider_overloaded"
@@ -2751,6 +2786,7 @@ exits = [
   { key = "za", click = "Brief header", to = "minga.subagent.peek" },
   { key = "i", click = "Message this subagent", to = "minga.subagent.peek" },
   { key = "↩ in the child composer", click = "Send", to = "minga.subagent.peek" },
+  { key = "F6 ↩", click = "Working folder badge", to = "minga.conversation.working_folder.narrow" },
   { key = "q", click = "close", to = "minga.conversation" },
 ]
 notes = "One scout and a batch of four share the parent transcript with an ordinary file read. The scout row names its assignment instead of its setup prompt. The batch row shows how many have reported and opens the first child. Narrow chat and inspection panes keep role, state, sibling position, and Close visible. The peek separates Brief, So far, Result, and Message this subagent. Page Up and Page Down or the wheel can scroll an overflowing Result. Return sends only in the child composer. The modeline describes the parent conversation, not a source caret."

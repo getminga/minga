@@ -183,6 +183,18 @@ enum PreviewRegistry {
             agentChatFolderProjectPreview(themeSlots: catppuccinFrappeSlots(), remote: true)
         case "AgentChatFolderRemoteLatte":
             agentChatFolderProjectPreview(themeSlots: catppuccinLatteSlots(), remote: true)
+        case "AgentChatFolderLongPathPopoverAstroDark":
+            agentChatFolderLongPathPopoverPreview(themeSlots: astroDarkSlots())
+        case "AgentChatFolderLongPathPopoverFrappe":
+            agentChatFolderLongPathPopoverPreview(themeSlots: catppuccinFrappeSlots())
+        case "AgentChatFolderLongPathPopoverLatte":
+            agentChatFolderLongPathPopoverPreview(themeSlots: catppuccinLatteSlots())
+        case "AgentChatFolderLongPathNarrowPopoverAstroDark":
+            agentChatFolderLongPathPopoverPreview(themeSlots: astroDarkSlots(), narrow: true)
+        case "AgentChatFolderLongPathNarrowPopoverFrappe":
+            agentChatFolderLongPathPopoverPreview(themeSlots: catppuccinFrappeSlots(), narrow: true)
+        case "AgentChatFolderLongPathNarrowPopoverLatte":
+            agentChatFolderLongPathPopoverPreview(themeSlots: catppuccinLatteSlots(), narrow: true)
         case "AgentChatSendErrorRecoveryAstroDark":
             agentChatSendErrorRecoveryPreview(themeSlots: astroDarkSlots())
         case "AgentChatSendErrorRecoveryFrappe":

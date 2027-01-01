@@ -279,8 +279,14 @@ public struct AgentChatView: View {
     public let sendAction: ViewActionHandler<Action>?
 
     @State private var availableHeight: CGFloat = 0
+    @State private var paneWidth: CGFloat = 0
     @State private var questionHeight: CGFloat = 0
     @State private var composerHeight: CGFloat = 0
+
+    private var maxPopoverWidth: CGFloat? {
+        guard paneWidth > 0 else { return nil }
+        return max(Spacing.panel, paneWidth - (Spacing.xl + Spacing.xl))
+    }
 
     public var body: some View {
         let queue = state.lifecycle == .conversation ? queueState?.snapshot : nil
@@ -347,6 +353,7 @@ public struct AgentChatView: View {
                     AgentWorkingFolderBadge(
                         state: state,
                         folder: folder,
+                        maxPopoverWidth: maxPopoverWidth,
                         onMoveToProject: sendAction.map { send in
                             { send(.executeCommand(name: "agent_move_to_project")) }
                         }
@@ -377,7 +384,10 @@ public struct AgentChatView: View {
             .allowsHitTesting(false)
         }
         .coordinateSpace(name: "agentChat")
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { availableHeight = $0 }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+            availableHeight = size.height
+            paneWidth = size.width
+        }
     }
 
     /// A non-conversation chat: a glyph, a headline, the BEAM's sentence about the cause, the one action it offers, and the draft note.

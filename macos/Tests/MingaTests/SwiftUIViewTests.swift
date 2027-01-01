@@ -2941,10 +2941,125 @@ struct AgentChatViewTests {
         #expect(remoteButtons.isEmpty)
     }
 
-    @Test("Working folder badge responder cycles via F6, opens popover on Return, moves on second Return, and closes on Escape")
+    @Test("Working folder popover uses folder name as heading, keeps full path secondary, and copies complete path")
+    @MainActor func workingFolderPopoverHeadingAndCopyablePath() throws {
+        let longPath = "/Users/jsmestad/code/self/minga-worktrees/fix-6688-skill-completion"
+        let worktree = AgentWorkingFolder(
+            kind: .project,
+            label: "Project · fix-6688-skill-completion",
+            path: longPath,
+            detail: "",
+            canMove: true
+        )
+        #expect(worktree.popoverHeading == "fix-6688-skill-completion")
+        #expect(worktree.popoverKindTag == "Project")
+
+        var copied: [String] = []
+        let sut = AgentWorkingFolderPopover(
+            folder: worktree,
+            onCopyPath: { copied.append($0) },
+            onMoveToProject: {}
+        )
+        .environment(\.themeColors, ThemeColors())
+        .environment(\.motionPaused, true)
+
+        let inspected = try sut.inspect()
+        #expect(try inspected.find(text: "fix-6688-skill-completion").string() == "fix-6688-skill-completion")
+        #expect(try inspected.find(text: "Project").string() == "Project")
+        #expect(try inspected.find(text: longPath).string() == longPath)
+        #expect(try inspected.find(text: "SPC m p").string() == "SPC m p")
+
+        let copyButton = try inspected.find(ViewType.Button.self) { button in
+            (try? button.accessibilityLabel().string()) == "Copy path"
+        }
+        #expect(try copyButton.accessibilityValue().string() == longPath)
+        try copyButton.tap()
+        #expect(copied == [longPath])
+
+        let scratch = AgentWorkingFolder(
+            kind: .scratch,
+            label: "Scratch",
+            path: "/Users/me/.local/share/minga/scratch/s1",
+            detail: "File and shell tools run in this chat's isolated scratch folder.",
+            canMove: true
+        )
+        #expect(scratch.popoverHeading == "Scratch")
+        #expect(scratch.popoverKindTag == nil)
+        let scratchView = AgentWorkingFolderPopover(folder: scratch, onMoveToProject: {})
+            .environment(\.themeColors, ThemeColors())
+        #expect(try scratchView.inspect().find(text: "Scratch").string() == "Scratch")
+        #expect(try scratchView.inspect().find(text: scratch.detail).string() == scratch.detail)
+
+        let remote = AgentWorkingFolder(
+            kind: .project,
+            label: "Project · minga",
+            path: "/srv/devbox/minga",
+            canMove: false,
+            remoteHost: "devbox",
+            remoteStatus: .reconnecting
+        )
+        let remoteView = AgentWorkingFolderPopover(folder: remote, onMoveToProject: {})
+            .environment(\.themeColors, ThemeColors())
+        #expect(try remoteView.inspect().find(text: "Remote · devbox (reconnecting)").string() == "Remote · devbox (reconnecting)")
+    }
+
+    @Test("Working folder popover bounds width on long worktree paths and clamps in narrow splits")
+    @MainActor func workingFolderPopoverWidthBounds() {
+        let shortFolder = AgentWorkingFolder(
+            kind: .project,
+            label: "Project · minga",
+            path: "/srv/minga",
+            canMove: true
+        )
+        let longFolder = AgentWorkingFolder(
+            kind: .project,
+            label: "Project · fix-6688-skill-completion",
+            path: "/Users/jsmestad/code/self/minga-worktrees/fix-6688-skill-completion/nested/very-long-subpath-segment-that-would-stretch-an-unbounded-popover",
+            canMove: true
+        )
+
+        func fittingSize(for folder: AgentWorkingFolder, maxWidth: CGFloat = ConversationMetrics.workingFolderPopoverWidth) -> CGSize {
+            let view = AgentWorkingFolderPopover(folder: folder, maxWidth: maxWidth, onMoveToProject: {})
+                .environment(\.themeColors, ThemeColors())
+            return NSHostingView(rootView: view).fittingSize
+        }
+
+        let shortSize = fittingSize(for: shortFolder)
+        let longSize = fittingSize(for: longFolder)
+        #expect(shortSize.width <= ConversationMetrics.workingFolderPopoverWidth)
+        #expect(longSize.width <= ConversationMetrics.workingFolderPopoverWidth)
+        #expect(abs(longSize.width - shortSize.width) <= 1, "long path must not widen the popover")
+        #expect(longSize.height > shortSize.height, "long path wraps vertically inside the bounded width")
+
+        let narrowLimit: CGFloat = 260
+        let narrowSize = fittingSize(for: longFolder, maxWidth: narrowLimit)
+        #expect(narrowSize.width <= narrowLimit)
+
+        let narrowHost = NSHostingController(
+            rootView: AgentWorkingFolderPopover(folder: longFolder, maxWidth: narrowLimit, onMoveToProject: {})
+                .environment(\.themeColors, ThemeColors())
+        )
+        let fittedNarrow = narrowHost.sizeThatFits(in: CGSize(width: 240, height: 2000))
+        #expect(fittedNarrow.width <= 240)
+    }
+
+    @Test("Working folder badge responder cycles via F6, opens popover on Return, moves on second Return, and closes on Escape without disturbing draft")
     @MainActor func workingFolderKeyboardResponderLifecycle() throws {
         let spy = SpyEncoder()
         let guiState = GUIState()
+        guiState.agentChatState.update(
+            visible: true,
+            status: .idle,
+            model: "claude-sonnet-4",
+            thinkingLevel: "medium",
+            prompt: "Keep my unfinished draft intact",
+            promptLineCount: 1,
+            promptCursorLine: 0,
+            promptCursorCol: 29,
+            promptMode: .insert,
+            promptVisibleRows: 1,
+            promptCompletion: nil
+        )
         let fm = FontManager(name: "Menlo", size: 13.0, scale: 1.0)
         let disp = CommandDispatcher(cols: 80, rows: 24, guiState: guiState)
         let renderer = try #require(makeOffscreenRenderer(factories: offscreenNativeTestFactories(), fontManager: fm))
@@ -3000,7 +3115,16 @@ struct AgentChatViewTests {
         responder.keyDown(with: escapeEvent)
         #expect(closed == 1)
         #expect(window.firstResponder === responder)
+        #expect(guiState.agentChatState.prompt == "Keep my unfinished draft intact")
+        #expect(guiState.agentChatState.promptMode == .insert)
 
+        responder.keyDown(with: escapeEvent)
+        #expect(!focused)
+        #expect(window.firstResponder === editor)
+        #expect(guiState.agentChatState.prompt == "Keep my unfinished draft intact")
+        #expect(guiState.agentChatState.promptMode == .insert)
+
+        #expect(policy.cycleNativePanelFocus(reverse: false))
         responder.keyDown(with: returnEvent)
         #expect(opened == 2)
         responder.keyDown(with: returnEvent)
