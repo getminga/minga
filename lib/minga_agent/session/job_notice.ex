@@ -44,9 +44,90 @@ defmodule MingaAgent.Session.JobNotice do
     }
   end
 
+  alias MingaAgent.Tool.Output
+  alias MingaAgent.Tool.Output.Range
+  alias MingaAgent.ToolApproval.Preview
+  alias MingaAgent.ToolCall
+
   @doc "Renders the display transcript text for the given ended background jobs and child agents."
   @spec display_text([entry(), ...]) :: String.t()
   def display_text([_ | _] = records), do: Enum.map_join(records, "\n", &display_line/1)
+
+  @doc "Renders the compact display label and outcome for one ended background job or child agent."
+  @spec display_line(entry()) :: String.t()
+  def display_line(%ChildRecord{} = record),
+    do:
+      "Agent #{record.id} (#{record.agent}#{remote_tag(record)}: #{ChildRecord.title(record)}) #{child_outcome(record)}"
+
+  def display_line(%Record{} = record) do
+    case record.output_ref do
+      nil -> "#{summary(record)} · output unavailable"
+      _ref -> summary(record)
+    end
+  end
+
+  @doc "Returns a short recognizable label and outcome for an ended shell job without exposing the full command or tool metadata."
+  @spec summary(Record.t()) :: String.t()
+  def summary(%Record{} = record) do
+    label = command_label(record)
+    outcome_text = compact_outcome(record, label)
+    "#{label} #{outcome_text}"
+  end
+
+  @doc "Builds or updates a compact transcript tool call entry for an ended background shell job."
+  @spec tool_call(Record.t(), ToolCall.t() | nil) :: ToolCall.t()
+  def tool_call(%Record{} = record, existing \\ nil) do
+    base_summary = summary(record)
+    visible_summary = display_line(record)
+    {status, is_error} = tool_call_status(record)
+    output = tool_call_output(record)
+    result = tool_call_result(record)
+    preview = Preview.new(:command, base_summary, ["$ #{record.command}"])
+    duration_ms = tool_call_duration_ms(record)
+
+    base_args =
+      case existing do
+        %ToolCall{args: args} when is_map(args) -> args
+        _other -> %{}
+      end
+
+    args =
+      base_args
+      |> Map.put("command", record.command)
+      |> Map.put("job_id", record.id)
+      |> Map.put("summary", visible_summary)
+      |> Map.put("label", base_summary)
+
+    case existing do
+      %ToolCall{} = tc ->
+        %{
+          tc
+          | name: "background_job",
+            args: args,
+            status: status,
+            is_error: is_error,
+            result: result,
+            output: output,
+            preview: preview,
+            collapsed: status == :complete,
+            duration_ms: duration_ms
+        }
+
+      nil ->
+        %ToolCall{
+          id: "job:#{record.id}",
+          name: "background_job",
+          args: args,
+          status: status,
+          is_error: is_error,
+          result: result,
+          output: output,
+          preview: preview,
+          collapsed: status == :complete,
+          duration_ms: duration_ms
+        }
+    end
+  end
 
   @doc "Returns true when the message carries job-notice origin metadata, valid or not."
   @spec notice?(term()) :: boolean()
@@ -74,12 +155,149 @@ defmodule MingaAgent.Session.JobNotice do
 
   def validate(_message), do: {:error, :invalid_job_notice}
 
-  @spec display_line(entry()) :: String.t()
-  defp display_line(%ChildRecord{} = record),
-    do:
-      "Agent #{record.id} (#{record.agent}#{remote_tag(record)}: #{ChildRecord.title(record)}) #{child_outcome(record)}"
+  @spec command_label(Record.t()) :: String.t()
+  defp command_label(%Record{name: name}) when is_binary(name) and name != "",
+    do: "Service #{name}"
 
-  defp display_line(%Record{} = record), do: line(record)
+  defp command_label(%Record{command: command}), do: classify_command(command)
+
+  @spec classify_command(String.t()) :: String.t()
+  defp classify_command(command) when is_binary(command) do
+    normalized =
+      command
+      |> String.trim()
+      |> strip_leading_cd_and_env()
+      |> String.downcase()
+
+    cond do
+      test_command?(normalized) -> "Tests"
+      check_command?(normalized) -> "Checks"
+      build_command?(normalized) -> "Build"
+      true -> "Command"
+    end
+  end
+
+  @spec strip_leading_cd_and_env(String.t()) :: String.t()
+  defp strip_leading_cd_and_env(cmd) do
+    # Drop common `cd ... && ` or `ENV=val ` prefixes so the real executable is classified.
+    cmd =
+      case Regex.run(~r/\A(?:cd\s+[^;&|]+&&\s*)+(.+)\z/s, cmd) do
+        [_, rest] -> String.trim_leading(rest)
+        _other -> cmd
+      end
+
+    cmd
+    |> String.replace(~r/\A(?:env\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S*)\s+)+/, "")
+    |> String.trim_leading()
+  end
+
+  @spec test_command?(String.t()) :: boolean()
+  defp test_command?(cmd) do
+    Regex.match?(
+      ~r/\A(?:(?:bundle\s+exec\s+)?(?:rspec|pytest|jest|vitest|exunit)|(?:mix\s+test|make\s+test|cargo\s+(?:nextest|test)|go\s+test|swift\s+test|xcodebuild\s+test|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test|ctest|python(?:\d+(?:\.\d+)*)?\s+-m\s+(?:pytest|unittest)))\b/,
+      cmd
+    )
+  end
+
+  @spec check_command?(String.t()) :: boolean()
+  defp check_command?(cmd) do
+    Regex.match?(
+      ~r/\A(?:mix\s+(?:credo|dialyzer|format|lint)|cargo\s+(?:clippy|check|fmt)|make\s+(?:lint|pre-pr|check)|(?:\.\/)?scripts\/lint|eslint|ruff|mypy|pyright|prettier|rubocop|golangci-lint)\b/,
+      cmd
+    )
+  end
+
+  @spec build_command?(String.t()) :: boolean()
+  defp build_command?(cmd) do
+    Regex.match?(
+      ~r/\A(?:mix\s+(?:compile|release|native\.build)|cargo\s+build|go\s+build|swift\s+build|xcodebuild\s+build|make\s+build|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?build|tsc|cmake)\b/,
+      cmd
+    )
+  end
+
+  @spec compact_outcome(Record.t(), String.t()) :: String.t()
+  defp compact_outcome(%Record{status: {:terminal, :completed, _exit_code}}, label) do
+    case label do
+      "Build" -> "succeeded"
+      "Tests" -> "passed"
+      "Checks" -> "passed"
+      _other -> "finished"
+    end
+  end
+
+  defp compact_outcome(%Record{status: {:terminal, :failed, nil}}, _label), do: "failed"
+
+  defp compact_outcome(%Record{status: {:terminal, :failed, exit_code}}, _label),
+    do: "failed · exit #{exit_code}"
+
+  defp compact_outcome(%Record{status: {:terminal, :timeout, _exit_code}}, _label),
+    do: "timed out"
+
+  defp compact_outcome(%Record{status: {:terminal, :cancelled, _exit_code}}, _label),
+    do: "stopped"
+
+  defp compact_outcome(%Record{status: {:terminal, :crashed, nil}}, _label), do: "crashed"
+
+  defp compact_outcome(%Record{status: {:terminal, :crashed, exit_code}}, _label),
+    do: "crashed · exit #{exit_code}"
+
+  defp compact_outcome(%Record{status: {:interrupted, _reason}}, _label), do: "interrupted"
+  defp compact_outcome(%Record{status: :running}, _label), do: "running"
+
+  @spec tool_call_status(Record.t()) :: {ToolCall.status(), boolean()}
+  defp tool_call_status(%Record{status: {:terminal, :completed, _exit_code}}),
+    do: {:complete, false}
+
+  defp tool_call_status(%Record{status: :running}), do: {:running, false}
+  defp tool_call_status(%Record{}), do: {:error, true}
+
+  @spec tool_call_output(Record.t()) :: Output.t() | nil
+  defp tool_call_output(%Record{output_ref: nil}), do: nil
+
+  defp tool_call_output(%Record{output_ref: ref, preview: preview}) do
+    preview_text = preview || ""
+    returned = min(byte_size(preview_text), ref.bytes)
+
+    presentation =
+      if ref.bytes > returned,
+        do: {:truncated, ref.bytes - returned},
+        else: :complete
+
+    with {:ok, range} <- Range.new(:requested, :bytes, 0, returned, ref.bytes),
+         {:ok, output} <-
+           Output.new(preview_text, :complete, range,
+             reference: ref,
+             presentation: presentation
+           ) do
+      output
+    else
+      _invalid -> nil
+    end
+  end
+
+  @spec tool_call_result(Record.t()) :: String.t()
+  defp tool_call_result(%Record{output_ref: nil, preview: preview}) do
+    case preview do
+      text when is_binary(text) and text != "" -> text <> "\n\nOutput unavailable."
+      _other -> "Output unavailable."
+    end
+  end
+
+  defp tool_call_result(%Record{preview: preview}) do
+    case preview do
+      text when is_binary(text) and text != "" -> text
+      _other -> ""
+    end
+  end
+
+  @spec tool_call_duration_ms(Record.t()) :: non_neg_integer() | nil
+  defp tool_call_duration_ms(%Record{
+         started_at: %DateTime{} = started,
+         finished_at: %DateTime{} = finished
+       }),
+       do: max(0, DateTime.diff(finished, started, :millisecond))
+
+  defp tool_call_duration_ms(%Record{}), do: nil
 
   @spec line(entry()) :: String.t()
   defp line(%ChildRecord{} = record) do

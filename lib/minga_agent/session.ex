@@ -14122,11 +14122,42 @@ defmodule MingaAgent.Session do
     ids = Enum.map(records, & &1.id)
     ledger = JobLedger.mark_notices_delivered(state.job_ledger, ids)
     children = Children.mark_delivered(state.children, ids)
+    state = %{state | job_ledger: ledger, children: children}
 
-    append_msg(
-      %{state | job_ledger: ledger, children: children},
-      Message.system(JobNotice.display_text(records))
-    )
+    {job_records, child_records} = Enum.split_with(records, &match?(%JobRecord{}, &1))
+
+    {state, standalone_job_payloads} =
+      Enum.reduce(job_records, {state, []}, fn record, {acc_state, acc_payloads} ->
+        case Transcript.update_tool_call_by_key(
+               acc_state.transcript,
+               record.tool_call_key,
+               &JobNotice.tool_call(record, &1)
+             ) do
+          {:ok, transcript} ->
+            {%{acc_state | transcript: transcript}, acc_payloads}
+
+          :not_found ->
+            payload = live_payload({:tool_call, JobNotice.tool_call(record)})
+            {acc_state, [payload | acc_payloads]}
+        end
+      end)
+
+    reversed_payloads =
+      case child_records do
+        [] ->
+          standalone_job_payloads
+
+        _ ->
+          [
+            live_payload(Message.system(JobNotice.display_text(child_records)))
+            | standalone_job_payloads
+          ]
+      end
+
+    case Enum.reverse(reversed_payloads) do
+      [] -> state
+      payloads -> append_msgs(state, payloads)
+    end
   end
 
   @spec publish_job_notices(state(), [JobNotice.entry()]) :: state()

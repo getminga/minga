@@ -11,6 +11,7 @@ defmodule MingaAgent.Session.JobLedger.Record do
   Transitions dispatch on the status tag. Settling or interrupting a record that has already left `:running` returns it unchanged, so exactly one terminal transition takes effect. `MingaAgent.Session.JobLedger` is the only caller.
   """
 
+  alias MingaAgent.Tool.Invocation
   alias MingaAgent.Tool.Output.Codec, as: OutputCodec
   alias MingaAgent.Tool.Output.Reference
   alias MingaAgent.Tools.OutputLimit
@@ -54,7 +55,8 @@ defmodule MingaAgent.Session.JobLedger.Record do
           required(:background?) => boolean(),
           required(:timeout_secs) => pos_integer() | :infinity,
           optional(:name) => String.t() | nil,
-          optional(:ready) => ready_condition() | nil
+          optional(:ready) => ready_condition() | nil,
+          optional(:tool_call_key) => Invocation.key() | nil
         }
 
   @type t :: %__MODULE__{
@@ -68,6 +70,7 @@ defmodule MingaAgent.Session.JobLedger.Record do
           ready: ready_condition() | nil,
           readiness: readiness(),
           input?: boolean(),
+          tool_call_key: Invocation.key() | nil,
           status: status(),
           output_ref: Reference.t() | nil,
           preview: String.t() | nil,
@@ -92,6 +95,7 @@ defmodule MingaAgent.Session.JobLedger.Record do
     ready: nil,
     readiness: :none,
     input?: false,
+    tool_call_key: nil,
     status: :running,
     notice: :none
   ]
@@ -119,6 +123,7 @@ defmodule MingaAgent.Session.JobLedger.Record do
       ready: if(is_binary(name), do: ready),
       readiness: if(is_binary(name) and ready != nil, do: :waiting, else: :none),
       input?: background?,
+      tool_call_key: normalize_tool_call_key(Map.get(spec, :tool_call_key)),
       started_at: now
     }
   end
@@ -223,7 +228,7 @@ defmodule MingaAgent.Session.JobLedger.Record do
   """
   @spec encode(t()) :: map()
   def encode(%__MODULE__{} = record) do
-    %{
+    encoded = %{
       "id" => record.id,
       "epoch" => record.epoch,
       "command" => record.command,
@@ -239,6 +244,11 @@ defmodule MingaAgent.Session.JobLedger.Record do
       "finished_at" => encode_datetime(record.finished_at),
       "notice" => Atom.to_string(record.notice)
     }
+
+    case record.tool_call_key do
+      {req, cp, call} -> Map.put(encoded, "tool_call_key", [req, cp, call])
+      nil -> encoded
+    end
   end
 
   @doc """
@@ -247,6 +257,15 @@ defmodule MingaAgent.Session.JobLedger.Record do
   A record saved before services existed has no `"service"` or `"input"` field; it decodes as an unnamed job without input.
   """
   @spec decode(term()) :: {:ok, t()} | {:error, :invalid_job_record}
+  def decode(%{"tool_call_key" => [req, cp, call]} = encoded)
+      when map_size(encoded) == 15 and is_binary(req) and req != "" and is_binary(cp) and cp != "" and
+             is_binary(call) and call != "" do
+    case encoded |> Map.delete("tool_call_key") |> decode() do
+      {:ok, record} -> {:ok, %{record | tool_call_key: {req, cp, call}}}
+      {:error, :invalid_job_record} -> {:error, :invalid_job_record}
+    end
+  end
+
   def decode(%{"service" => service, "input" => input?} = encoded)
       when map_size(encoded) == 14 and is_boolean(input?) do
     with {:ok, record} <- encoded |> Map.drop(["service", "input"]) |> decode(),
@@ -473,4 +492,12 @@ defmodule MingaAgent.Session.JobLedger.Record do
 
   defp bounded_preview(text) when is_binary(text),
     do: OutputLimit.utf8_prefix(text, @preview_bytes)
+
+  @spec normalize_tool_call_key(term()) :: Invocation.key() | nil
+  defp normalize_tool_call_key({req, cp, call})
+       when is_binary(req) and req != "" and is_binary(cp) and cp != "" and is_binary(call) and
+              call != "",
+       do: {req, cp, call}
+
+  defp normalize_tool_call_key(_other), do: nil
 end

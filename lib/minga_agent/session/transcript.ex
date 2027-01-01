@@ -671,6 +671,29 @@ defmodule MingaAgent.Session.Transcript do
     end
   end
 
+  @doc "Updates the exact tool-call row matching an invocation key, returning `:not_found` when absent."
+  @spec update_tool_call_by_key(
+          t(),
+          MingaAgent.Tool.Invocation.key() | nil,
+          (ToolCall.t() -> ToolCall.t())
+        ) :: {:ok, t()} | :not_found
+  def update_tool_call_by_key(%__MODULE__{}, nil, update) when is_function(update, 1),
+    do: :not_found
+
+  def update_tool_call_by_key(%__MODULE__{} = transcript, {_, _, _} = key, update)
+      when is_function(update, 1) do
+    case Active.tool_ordinals(transcript.active, key) do
+      [ordinal] ->
+        {:ok,
+         update_at(transcript, ordinal, fn {:tool_call, tool} ->
+           {:tool_call, update.(tool)}
+         end)}
+
+      _other ->
+        :not_found
+    end
+  end
+
   @typep checkpoint_match :: {pos_integer(), (-> ToolCall.t())}
   @typep checkpoint_fallback :: {:update | :insert, checkpoint_match()} | nil
 

@@ -23,6 +23,7 @@ defmodule MingaEditor.Commands.Agent do
   alias MingaEditor.Agent.ProjectMove
   alias MingaEditor.Agent.PromptBuffer
   alias MingaEditor.Agent.ProvenanceJump
+  alias MingaEditor.Agent.RetainedOutputTarget
   alias MingaEditor.Agent.SlashCommand
   alias MingaEditor.Agent.StatusEventWorkflow
   alias MingaEditor.Agent.Tasks
@@ -39,6 +40,7 @@ defmodule MingaEditor.Commands.Agent do
   alias MingaEditor.Commands.AgentSubStates
 
   alias MingaEditor.PickerUI
+  alias MingaEditor.UI.Picker.AgentRetainedOutputListSource
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.Agent.DraftSave
   alias MingaEditor.Agent.DraftWorkflow
@@ -2409,6 +2411,29 @@ defmodule MingaEditor.Commands.Agent do
   def scope_open_transcript_source(state),
     do: MingaEditor.UI.Picker.AgentTranscriptSource.open(state)
 
+  @doc "Opens retained output for the focused step or picks from retained outputs in the transcript."
+  @spec scope_open_retained_output(state()) :: state()
+  def scope_open_retained_output(state) do
+    case focused_transcript_entry_id(state) do
+      entry_id when is_integer(entry_id) and entry_id > 0 ->
+        case AgentRetainedOutputListSource.target_for_message(state, entry_id) do
+          %RetainedOutputTarget{} = target -> RetainedOutputTarget.open(state, target)
+          nil -> AgentRetainedOutputListSource.open(state)
+        end
+
+      nil ->
+        AgentRetainedOutputListSource.open(state)
+    end
+  end
+
+  @spec focused_transcript_entry_id(state()) :: pos_integer() | nil
+  defp focused_transcript_entry_id(state) do
+    case state.workspace.agent_ui.panel.focused_transcript_item do
+      {entry_id, _sub_index} when is_integer(entry_id) and entry_id > 0 -> entry_id
+      _other -> nil
+    end
+  end
+
   # ── Apply code block ───────────────────────────────────────────────────────
 
   @doc "Compares the focused code block (or the code block at scroll) with an existing file or creates an absent target."
@@ -3156,6 +3181,7 @@ defmodule MingaEditor.Commands.Agent do
     {:agent_open_code_block, "Open code block", :scope_open_code_block},
     {:agent_open_transcript_source, "Open source from completed step",
      :scope_open_transcript_source},
+    {:agent_open_retained_output, "View output from completed step", :scope_open_retained_output},
     {:agent_apply_code_block, "Apply code block to file", :scope_apply_code_block},
     {:agent_pin_message, "Pin/unpin message at cursor", :scope_pin_message},
     {:agent_focus_input, "Focus agent input", :scope_focus_input},

@@ -1926,6 +1926,132 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
     refute changed_offer == offer
   end
 
+  test "background_job notices render compact outcomes with full commands in details and distinct output offers" do
+    session = fake_session_pid()
+
+    connection = %ConnectionSnapshot{
+      target: ConnectionTarget.new(session, "bg-jobs", nil, make_ref()),
+      credential_readiness: :checking,
+      model_selection: nil,
+      provider_phase: :stopped,
+      operation: :idle,
+      problem: nil
+    }
+
+    now = ~U[2026-11-24 12:00:00Z]
+    {:ok, token_a} = Reference.token("bg-jobs", String.duplicate("a", 32))
+    {:ok, token_b} = Reference.token("bg-jobs", String.duplicate("b", 32))
+
+    {:ok, ref_a} =
+      Reference.new(
+        token: token_a,
+        media_type: "text/plain",
+        bytes: 10,
+        sha256: Reference.digest("passed out")
+      )
+
+    {:ok, ref_b} =
+      Reference.new(
+        token: token_b,
+        media_type: "text/plain",
+        bytes: 10,
+        sha256: Reference.digest("failed out")
+      )
+
+    passed =
+      MingaAgent.Session.JobLedger.Record.admit(
+        "job-1",
+        1,
+        %{
+          command: "mix test test/a_test.exs --trace",
+          cwd: "/tmp",
+          background?: true,
+          timeout_secs: 30
+        },
+        now
+      )
+      |> MingaAgent.Session.JobLedger.Record.settle(
+        :completed,
+        0,
+        %{reference: ref_a, preview: "passed out"},
+        now
+      )
+      |> MingaAgent.Session.JobNotice.tool_call()
+
+    failed =
+      MingaAgent.Session.JobLedger.Record.admit(
+        "job-2",
+        1,
+        %{
+          command: "mix test test/b_test.exs --trace",
+          cwd: "/tmp",
+          background?: true,
+          timeout_secs: 30
+        },
+        now
+      )
+      |> MingaAgent.Session.JobLedger.Record.settle(
+        :failed,
+        1,
+        %{reference: ref_b, preview: "failed out"},
+        now
+      )
+      |> MingaAgent.Session.JobNotice.tool_call()
+
+    unavailable =
+      MingaAgent.Session.JobLedger.Record.admit(
+        "job-3",
+        1,
+        %{command: "cargo build --release", cwd: "/tmp", background?: true, timeout_secs: 30},
+        now
+      )
+      |> MingaAgent.Session.JobLedger.Record.interrupt(:restart, now)
+      |> MingaAgent.Session.JobNotice.tool_call()
+
+    messages = [{:tool_call, passed}, {:tool_call, failed}, {:tool_call, unavailable}]
+    source = SourceTranscript.new(messages, now, make_ref())
+    {:snapshot, snapshot} = SourceTranscript.since(source, :snapshot)
+    style = {nil, %{}, fn _message, _id, _syntax -> nil end}
+
+    projection =
+      TranscriptProjection.replace(
+        TranscriptProjection.new(),
+        snapshot.entries,
+        snapshot.pinned_ids,
+        snapshot.cursor,
+        style
+      )
+
+    panel = Panel.install_transcript(Panel.new(), projection, :keep)
+
+    assert [
+             {1, {:tool_call, %ToolCallView{} = passed_view}},
+             {2, {:tool_call, %ToolCallView{} = failed_view}},
+             {3, {:tool_call, %ToolCallView{} = unavailable_view}}
+           ] =
+             context(session, panel, connection: connection)
+             |> AgentChatBuilder.build()
+             |> Map.fetch!(:resident_messages)
+
+    assert passed_view.step == "Tests passed"
+    assert passed_view.summary == ""
+    assert passed_view.collapsed == true
+    assert passed_view.preview_lines == ["$ mix test test/a_test.exs --trace"]
+    assert <<_::128>> = offer_a = passed_view.retained_output_offer
+
+    assert failed_view.step == "Tests failed · exit 1"
+    assert failed_view.summary == ""
+    assert failed_view.collapsed == false
+    assert failed_view.state == :failed
+    assert failed_view.preview_lines == ["$ mix test test/b_test.exs --trace"]
+    assert <<_::128>> = offer_b = failed_view.retained_output_offer
+    refute offer_a == offer_b
+
+    assert unavailable_view.step == "Build interrupted · output unavailable"
+    assert unavailable_view.retained_output_offer == nil
+    assert unavailable_view.result == "Output unavailable."
+  end
+
   describe "the approval card's keys" do
     setup do
       session = fake_session_pid()
