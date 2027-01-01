@@ -157,9 +157,7 @@ defmodule MingaEditor.Input.TextCommit do
     case Ordered.replay_step(state, step) do
       {:continue, next} ->
         notice_published? =
-          NoticeWorkflow.message(next) != nil and
-            (witness not in [:legacy, :unowned] or
-               NoticeWorkflow.message(next) != NoticeWorkflow.message(state))
+          witness not in [:legacy, :unowned] and NoticeWorkflow.message(next) != nil
 
         if not notice_published? and
              MingaEditor.Input.Target.text_commit_owner_unchanged?(state, next) do
