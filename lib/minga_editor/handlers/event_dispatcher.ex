@@ -498,13 +498,15 @@ defmodule MingaEditor.Handlers.EventDispatcher do
         {:connection_changed,
          %ConnectionSnapshot{target: %{session_id: id, session: session_pid}} = connection}
       ) do
-    Conversations.update(state, id, fn
+    state
+    |> Conversations.update(id, fn
       %Conversation{session: ^session_pid, ui: ui} = entry ->
         Conversation.set_ui(entry, UIState.project_connection(ui, connection))
 
       replaced ->
         replaced
     end)
+    |> MingaEditor.Agent.DraftWorkflow.bind(id)
   end
 
   def background_conversation_event(state, id, session_pid, {:display_status_changed, status}) do

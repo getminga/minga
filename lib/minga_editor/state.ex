@@ -1962,6 +1962,20 @@ defmodule MingaEditor.State do
     %{state | workspace: workspace, shell_runtime: runtime}
   end
 
+  @doc "Updates a background tab's stored context without activating it or changing the front workspace."
+  @spec install_background_tab_context(t(), Tab.id(), Tab.context()) :: t()
+  def install_background_tab_context(%__MODULE__{} = state, tab_id, %Tab.Context{} = context)
+      when is_integer(tab_id) do
+    case traditional_tab_bar(state.shell_runtime) do
+      %TabBar{active_id: active_id} = tab_bar when active_id != tab_id ->
+        updated_bar = TabBar.update_context(tab_bar, tab_id, context)
+        %{state | shell_runtime: install_tab_bar(state.shell_runtime, updated_bar)}
+
+      _active_or_absent ->
+        state
+    end
+  end
+
   @doc "Purely switches tab-owned root values and returns the selected tab."
   @spec switch_tab(t(), Tab.id()) :: {t(), tab_switch_result()}
   def switch_tab(%__MODULE__{} = state, target_id) do

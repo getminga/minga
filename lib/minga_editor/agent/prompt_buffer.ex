@@ -521,11 +521,19 @@ defmodule MingaEditor.Agent.PromptBuffer do
   @doc "Seeds recall from the conversation's chronological transcript entries."
   @spec hydrate_history(UIState.t(), [Entry.t()]) :: UIState.t()
   def hydrate_history(%UIState{} = state, entries) do
+    entries
+    |> Enum.map(fn %Entry{message: message} -> message end)
+    |> then(&hydrate_history_messages(state, &1))
+  end
+
+  @doc "Seeds recall from chronological session messages."
+  @spec hydrate_history_messages(UIState.t(), [tuple()]) :: UIState.t()
+  def hydrate_history_messages(%UIState{} = state, messages) when is_list(messages) do
     newest_first =
-      entries
+      messages
       |> Enum.reverse()
       |> Stream.flat_map(fn
-        %Entry{message: message} when elem(message, 0) == :user ->
+        message when tuple_size(message) >= 2 and elem(message, 0) == :user ->
           text = message |> Message.text() |> plain_text()
           if history_text?(text), do: [text], else: []
 

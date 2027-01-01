@@ -38,49 +38,69 @@ defmodule MingaEditor.Agent.DraftWorkflow do
 
   @doc "Requests the initial saved revision for an attached composer."
   @spec bind(State.t()) :: State.t()
-  def bind(
-        %State{
-          workspace: %{
-            agent_ui:
-              %UIState{
-                draft_save: nil,
-                connection:
-                  %{
-                    persistent_drafts?: true,
-                    target: %{session: session, session_id: id}
-                  } = connection,
-                panel: %{prompt_buffer: buffer}
-              } = ui
-          }
-        } = state
-      )
-      when is_pid(session) and is_pid(buffer) do
-    with owner when is_binary(owner) <- front_owner(state),
-         false <- MingaEditor.Agent.SessionFollowUp.attached_task_pending?(state, owner),
-         ^session <- Conversations.session(state),
-         true <- node(session) == node() or Map.get(connection, :remote_composer_drafts?, false) do
-      ref = make_ref()
-      target = {session, id}
+  def bind(%State{} = state), do: bind(state, front_owner(state))
 
-      case request(state, target, {owner, ref}, :read) do
-        :ok ->
-          save = DraftSave.loading(target, buffer, ref, PromptBuffer.draft_marker(ui))
-          Workflow.install_agent_ui(state, UIState.project_draft_save(ui, save))
+  @doc "Requests the initial saved revision for the specified conversation's attached composer."
+  @spec bind(State.t(), Conversation.id() | nil) :: State.t()
+  def bind(%State{} = state, nil), do: state
 
-        {:error, :not_driver} ->
-          state
+  def bind(%State{} = state, owner) when is_binary(owner) do
+    case owner_ui_and_session(state, owner) do
+      {:ok,
+       %UIState{
+         draft_save: nil,
+         connection:
+           %{
+             persistent_drafts?: true,
+             target: %{session: session, session_id: id}
+           } = connection,
+         panel: %{prompt_buffer: buffer}
+       } = ui, session}
+      when is_pid(session) and is_pid(buffer) ->
+        maybe_send_bind_read(state, owner, ui, connection, session, id, buffer)
 
-        {:error, _reason} ->
-          report(state, :failed)
-      end
-    else
-      _not_an_active_agent -> state
+      _not_bindable ->
+        state
     end
   catch
     :exit, _reason -> state
   end
 
-  def bind(%State{} = state), do: state
+  @spec maybe_send_bind_read(
+          State.t(),
+          Conversation.id(),
+          UIState.t(),
+          map(),
+          pid(),
+          String.t(),
+          pid()
+        ) :: State.t()
+  defp maybe_send_bind_read(state, owner, ui, connection, session, id, buffer) do
+    if not MingaEditor.Agent.SessionFollowUp.attached_task_pending?(state, owner) and
+         (node(session) == node() or Map.get(connection, :remote_composer_drafts?, false)) do
+      send_bind_read(state, owner, ui, {session, id}, buffer)
+    else
+      state
+    end
+  end
+
+  @spec send_bind_read(State.t(), Conversation.id(), UIState.t(), DraftSave.target(), pid()) ::
+          State.t()
+  defp send_bind_read(state, owner, ui, target, buffer) do
+    ref = make_ref()
+
+    case request(state, target, {owner, ref}, :read) do
+      :ok ->
+        save = DraftSave.loading(target, buffer, ref, PromptBuffer.draft_marker(ui))
+        install_ui_for_owner(state, owner, UIState.project_draft_save(ui, save))
+
+      {:error, :not_driver} ->
+        state
+
+      {:error, _reason} ->
+        report_for_owner(state, owner, :failed)
+    end
+  end
 
   @doc "Resumes draft work when the original remote Session renews its driver receipt."
   @spec driver_reattached(State.t(), pid()) :: State.t()
@@ -592,89 +612,150 @@ defmodule MingaEditor.Agent.DraftWorkflow do
 
   @doc "Attaches a fresh prompt after a different durable record has been successfully opened."
   @spec after_reopen(State.t(), pid(), String.t()) :: State.t()
-  def after_reopen(
-        %State{
-          workspace: %{
-            agent_ui:
-              %UIState{
-                draft_save:
-                  %DraftSave{target: {session, incoming}, request: :attachment_review_required} =
-                    save
-              } = ui
-          }
-        } = state,
-        session,
-        incoming
-      ) do
-    case front_owner(state) do
-      nil ->
+  def after_reopen(%State{} = state, session, incoming)
+      when is_pid(session) and is_binary(incoming) do
+    owner =
+      Conversations.id_for_session(state, session) ||
+        existing_conversation_id(state, incoming) ||
+        front_owner(state)
+
+    after_reopen(state, owner, session, incoming)
+  end
+
+  @doc "Attaches a fresh prompt for `owner` (front or background) after opening a durable record."
+  @spec after_reopen(State.t(), Conversation.id() | nil, pid(), String.t()) :: State.t()
+  def after_reopen(%State{} = state, nil, _session, _incoming), do: state
+
+  def after_reopen(%State{} = state, owner, session, incoming)
+      when is_binary(owner) and is_pid(session) and is_binary(incoming) do
+    case owner_ui_and_session(state, owner) do
+      {:ok, ui, conv_session} ->
+        apply_after_reopen(state, owner, ui, conv_session, session, incoming)
+
+      :error ->
         state
-
-      owner ->
-        ref = make_ref()
-
-        case request(state, {session, incoming}, {owner, ref}, :read) do
-          :ok ->
-            Workflow.install_agent_ui(
-              state,
-              UIState.project_draft_save(ui, DraftSave.review_attachments(save, ref))
-            )
-
-          {:error, _reason} ->
-            report(state, :failed)
-        end
     end
   catch
-    :exit, _reason -> report(state, :failed)
+    :exit, _reason -> report_for_owner(state, owner, :failed)
   end
 
-  def after_reopen(
-        %State{
-          workspace: %{
-            agent_ui:
-              %UIState{
-                connection: %{target: %{session: session, session_id: incoming}},
-                draft_save:
-                  %DraftSave{
-                    target: {previous, incoming},
-                    request: {:submission_unconfirmed, revision, id, _}
-                  } = save
-              } = ui
-          }
-        } = state,
-        session,
-        incoming
-      )
-      when node(previous) == node(session) do
-    with ^session <- MingaEditor.State.Conversations.session(state),
-         owner when is_binary(owner) <- front_owner(state),
-         target = {session, incoming},
-         ref = make_ref(),
-         :ok <- request(state, target, {owner, ref}, {:reconcile_submission, revision, id}) do
-      save = DraftSave.check_submission(save, target, ref)
-      Workflow.install_agent_ui(state, UIState.project_draft_save(ui, save))
-    else
-      _unavailable -> report(state, :submission_uncertain)
+  @spec apply_after_reopen(
+          State.t(),
+          Conversation.id(),
+          UIState.t(),
+          pid() | nil,
+          pid(),
+          String.t()
+        ) :: State.t()
+  defp apply_after_reopen(
+         state,
+         owner,
+         %UIState{
+           draft_save:
+             %DraftSave{target: {session, incoming}, request: :attachment_review_required} = save
+         } = ui,
+         _conv_session,
+         session,
+         incoming
+       ) do
+    ref = make_ref()
+
+    case request(state, {session, incoming}, {owner, ref}, :read) do
+      :ok ->
+        install_ui_for_owner(
+          state,
+          owner,
+          UIState.project_draft_save(ui, DraftSave.review_attachments(save, ref))
+        )
+
+      {:error, _reason} ->
+        report_for_owner(state, owner, :failed)
     end
   end
 
-  def after_reopen(
-        %State{
-          workspace: %{agent_ui: %UIState{draft_save: %DraftSave{target: {session, incoming}}}}
-        } = state,
-        session,
-        incoming
-      ),
-      do: recover_recall_conflict(state, session, incoming)
+  defp apply_after_reopen(
+         state,
+         owner,
+         %UIState{
+           connection: %{target: %{session: session, session_id: incoming}},
+           draft_save:
+             %DraftSave{
+               target: {previous, incoming},
+               request: {:submission_unconfirmed, revision, id, _}
+             } = save
+         } = ui,
+         session,
+         session,
+         incoming
+       )
+       when node(previous) == node(session) do
+    target = {session, incoming}
+    ref = make_ref()
 
-  def after_reopen(
-        %State{workspace: %{agent_ui: %UIState{draft_save: nil}}} = state,
-        _session,
-        _incoming
-      ),
-      do: state
+    case request(state, target, {owner, ref}, {:reconcile_submission, revision, id}) do
+      :ok ->
+        save = DraftSave.check_submission(save, target, ref)
+        install_ui_for_owner(state, owner, UIState.project_draft_save(ui, save))
 
-  def after_reopen(%State{workspace: %{agent_ui: ui}} = state, session, _incoming) do
+      _unavailable ->
+        report_for_owner(state, owner, :submission_uncertain)
+    end
+  end
+
+  defp apply_after_reopen(
+         state,
+         owner,
+         %UIState{
+           draft_save: %DraftSave{
+             target: {_previous, incoming},
+             request: {:submission_unconfirmed, _, _, _}
+           }
+         },
+         _conv_session,
+         _session,
+         incoming
+       ),
+       do: report_for_owner(state, owner, :submission_uncertain)
+
+  defp apply_after_reopen(
+         state,
+         owner,
+         %UIState{draft_save: %DraftSave{target: {session, incoming}}},
+         _conv_session,
+         session,
+         incoming
+       ),
+       do: recover_recall_conflict(state, owner, session, incoming)
+
+  defp apply_after_reopen(
+         state,
+         owner,
+         %UIState{draft_save: nil} = ui,
+         _conv_session,
+         session,
+         incoming
+       ) do
+    case ui.connection do
+      %{target: %{session: ^session, session_id: ^incoming}} ->
+        state
+
+      _other ->
+        project_ui_for_owner(state, owner, UIState.reset_edit_timeline(ui))
+    end
+  end
+
+  defp apply_after_reopen(
+         state,
+         owner,
+         %UIState{draft_save: %DraftSave{target: {_old_session, old_record}} = save} = ui,
+         _conv_session,
+         session,
+         incoming
+       ) do
+    if old_record != incoming and unconfirmed?(ui, save) and not local_session_dead?(save.target) do
+      _flushed = persist(state, ui, save, owner)
+    end
+
     old_buffer = ui.panel.prompt_buffer
 
     fresh =
@@ -684,47 +765,218 @@ defmodule MingaEditor.Agent.DraftWorkflow do
       |> UIState.detach_prompt_buffer()
       |> UIState.reset_prompt_metadata()
       |> UIState.replace_prompt_history([])
+      |> UIState.reset_edit_timeline()
       |> UIState.project_draft_save(nil)
       |> PromptBuffer.ensure()
 
-    if is_pid(old_buffer), do: GenServer.stop(old_buffer, :normal)
+    stop_prompt_buffer(old_buffer, fresh.panel.prompt_buffer)
 
-    state
-    |> Workflow.install_agent_ui(fresh)
-    |> MingaEditor.AgentLifecycle.rebuild_agent_from_session(session)
+    if state.last_conversation == owner do
+      state
+      |> Workflow.install_agent_ui(fresh)
+      |> MingaEditor.AgentLifecycle.rebuild_agent_from_session(session)
+    else
+      state
+      |> Conversations.put_ui(owner, fresh)
+      |> MingaEditor.AgentLifecycle.rebuild_background_conversation(owner, session)
+    end
+  end
+
+  @doc "Resets stale composer, draft-save, and edit-timeline state before attaching a replacement session to an existing conversation."
+  @spec reset_reopened_ui(State.t(), Conversation.id(), pid(), [String.t()]) :: State.t()
+  def reset_reopened_ui(%State{} = state, owner, session, prompt_history)
+      when is_binary(owner) and is_pid(session) and is_list(prompt_history) do
+    case owner_ui_and_session(state, owner) do
+      {:ok, ui, _conv_session} ->
+        cleared_panel = MingaEditor.Agent.UIState.Panel.clear_transcript_cache(ui.panel)
+        ui = UIState.replace_panel(ui, cleared_panel)
+        fresh = rebuild_reopened_ui(state, owner, ui, session, prompt_history)
+        project_ui_for_owner(state, owner, fresh)
+
+      :error ->
+        state
+    end
+  end
+
+  @spec rebuild_reopened_ui(State.t(), Conversation.id(), UIState.t(), pid(), [String.t()]) ::
+          UIState.t()
+  defp rebuild_reopened_ui(
+         state,
+         owner,
+         %UIState{draft_save: %DraftSave{target: {old_session, old_record}} = save} = ui,
+         session,
+         prompt_history
+       )
+       when old_session != session or old_record != owner do
+    maybe_flush_replaced_record(state, owner, ui, save, old_record)
+    old_buffer = ui.panel.prompt_buffer
+
+    rebuilt =
+      ui
+      |> UIState.clear_connection()
+      |> PromptBuffer.return_to_draft()
+      |> UIState.detach_prompt_buffer()
+      |> UIState.reset_prompt_metadata()
+      |> UIState.replace_prompt_history(prompt_history)
+      |> UIState.reset_edit_timeline()
+      |> UIState.project_draft_save(nil)
+      |> UIState.transition_chat(:starting)
+      |> PromptBuffer.ensure()
+
+    stop_prompt_buffer(old_buffer, rebuilt.panel.prompt_buffer)
+    rebuilt
+  end
+
+  defp rebuild_reopened_ui(_state, _owner, ui, _session, prompt_history) do
+    ui
+    |> UIState.clear_connection()
+    |> PromptBuffer.return_to_draft()
+    |> UIState.replace_prompt_history(prompt_history)
+    |> UIState.reset_edit_timeline()
+    |> UIState.transition_chat(:starting)
+    |> PromptBuffer.ensure()
+  end
+
+  @spec maybe_flush_replaced_record(
+          State.t(),
+          Conversation.id(),
+          UIState.t(),
+          DraftSave.t(),
+          String.t()
+        ) :: :ok
+  defp maybe_flush_replaced_record(state, owner, ui, save, old_record) do
+    if old_record != owner and unconfirmed?(ui, save) and not local_session_dead?(save.target) do
+      _flushed = persist(state, ui, save, owner)
+    end
+
+    :ok
+  end
+
+  @doc "Ensures a background conversation has an attached prompt buffer without touching the front workspace."
+  @spec ensure_background_composer(State.t(), Conversation.id()) :: State.t()
+  def ensure_background_composer(%State{} = state, owner) when is_binary(owner) do
+    case Conversations.fetch(state, owner) do
+      {:ok, %Conversation{ui: ui}} ->
+        ensured = PromptBuffer.ensure(ui)
+        if ensured === ui, do: state, else: project_ui_for_owner(state, owner, ensured)
+
+      :error ->
+        state
+    end
   end
 
   @doc "Reloads a recalled draft only in the selected original session."
   @spec recover_recall_conflict(State.t(), pid() | nil, Conversation.id()) :: State.t()
-  def recover_recall_conflict(
-        %State{
-          workspace: %{
-            agent_ui:
-              %UIState{
-                draft_save:
-                  %DraftSave{target: {session, id}, request: :recall_conflicted, buffer: buffer} =
-                    save
-              } = ui
-          }
-        } = state,
-        session,
-        id
-      ) do
-    with true <- PromptBuffer.input_empty?(ui),
-         owner when is_binary(owner) <- front_owner(state),
-         ^session <- MingaEditor.State.Conversations.session(state) do
-      ref = make_ref()
-      pending = DraftSave.reload_recall(save, ref, Buffer.inspection_marker(buffer))
-      :ok = Session.request_composer_draft(session, id, {owner, ref}, :read)
-      Workflow.install_agent_ui(state, UIState.project_draft_save(ui, pending))
-    else
-      _blocked -> report(state, :recall_conflict)
-    end
-  catch
-    :exit, _reason -> report(state, :failed)
+  def recover_recall_conflict(state, session, id) when is_pid(session) and is_binary(id) do
+    owner =
+      Conversations.id_for_session(state, session) ||
+        existing_conversation_id(state, id) ||
+        front_owner(state)
+
+    recover_recall_conflict(state, owner, session, id)
   end
 
   def recover_recall_conflict(state, _session, _id), do: state
+
+  @doc "Reloads a recalled draft for `owner` only in the selected original session."
+  @spec recover_recall_conflict(
+          State.t(),
+          Conversation.id() | nil,
+          pid() | nil,
+          Conversation.id()
+        ) ::
+          State.t()
+  def recover_recall_conflict(state, nil, _session, _id), do: state
+
+  def recover_recall_conflict(state, owner, session, id)
+      when is_binary(owner) and is_pid(session) and is_binary(id) do
+    case owner_ui_and_session(state, owner) do
+      {:ok,
+       %UIState{
+         draft_save:
+           %DraftSave{target: {^session, ^id}, request: :recall_conflicted, buffer: buffer} = save
+       } = ui, ^session} ->
+        if PromptBuffer.input_empty?(ui) do
+          ref = make_ref()
+          pending = DraftSave.reload_recall(save, ref, Buffer.inspection_marker(buffer))
+          :ok = Session.request_composer_draft(session, id, {owner, ref}, :read)
+          install_ui_for_owner(state, owner, UIState.project_draft_save(ui, pending))
+        else
+          report_for_owner(state, owner, :recall_conflict)
+        end
+
+      {:ok,
+       %UIState{
+         draft_save: %DraftSave{target: {^session, ^id}, request: :recall_conflicted}
+       }, _other_session} ->
+        report_for_owner(state, owner, :recall_conflict)
+
+      _other ->
+        state
+    end
+  catch
+    :exit, _reason -> report_for_owner(state, owner, :failed)
+  end
+
+  def recover_recall_conflict(state, _owner, _session, _id), do: state
+
+  @spec existing_conversation_id(State.t(), Conversation.id()) :: Conversation.id() | nil
+  defp existing_conversation_id(state, id) do
+    case Conversations.fetch(state, id) do
+      {:ok, _conv} -> id
+      :error -> nil
+    end
+  end
+
+  @spec owner_ui_and_session(State.t(), Conversation.id()) ::
+          {:ok, UIState.t(), pid() | nil} | :error
+  defp owner_ui_and_session(%State{last_conversation: owner} = state, owner) do
+    case Conversations.fetch(state, owner) do
+      {:ok, %Conversation{session: session}} ->
+        {:ok, state.workspace.agent_ui, session}
+
+      :error ->
+        {:ok, state.workspace.agent_ui, Conversations.session(state)}
+    end
+  end
+
+  defp owner_ui_and_session(state, owner) do
+    case Conversations.fetch(state, owner) do
+      {:ok, %Conversation{ui: ui, session: session}} -> {:ok, ui, session}
+      :error -> :error
+    end
+  end
+
+  @spec install_ui_for_owner(State.t(), Conversation.id(), UIState.t()) :: State.t()
+  defp install_ui_for_owner(%State{last_conversation: owner} = state, owner, ui),
+    do: Workflow.install_agent_ui(state, ui)
+
+  defp install_ui_for_owner(state, owner, ui),
+    do: Conversations.put_ui(state, owner, ui)
+
+  @spec project_ui_for_owner(State.t(), Conversation.id(), UIState.t()) :: State.t()
+  defp project_ui_for_owner(%State{last_conversation: owner} = state, owner, ui),
+    do: Workflow.project_agent_ui(state, ui)
+
+  defp project_ui_for_owner(state, owner, ui),
+    do: Conversations.put_ui(state, owner, ui)
+
+  @spec report_for_owner(State.t(), Conversation.id(), term()) :: State.t()
+  defp report_for_owner(%State{last_conversation: owner} = state, owner, outcome),
+    do: report(state, outcome)
+
+  defp report_for_owner(state, owner, outcome),
+    do: report_inactive(state, outcome, owner)
+
+  @spec stop_prompt_buffer(pid() | nil, pid() | nil) :: :ok
+  defp stop_prompt_buffer(pid, new_pid) when is_pid(pid) and pid != new_pid do
+    if Process.alive?(pid), do: GenServer.stop(pid, :normal)
+    :ok
+  catch
+    :exit, _reason -> :ok
+  end
+
+  defp stop_prompt_buffer(_pid, _new_pid), do: :ok
 
   @doc "Coalesces a prompt-buffer edit without reading its text on every event."
   @spec edited(State.t(), pid()) :: State.t()
