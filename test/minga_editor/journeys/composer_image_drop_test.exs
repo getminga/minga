@@ -577,7 +577,13 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
     send(ctx.editor, {:minga_input, {:paste_event, missing}})
     expected = "E" <> missing <> "arlier prompt"
 
-    wait_until(ctx, fn state -> PromptBuffer.input_text(state.workspace.agent_ui) == expected end)
+    wait_until(ctx, fn
+      %{workspace: %{agent_ui: %{panel: %{history_preview: nil}} = ui}} ->
+        PromptBuffer.draft_input_text(ui) == expected
+
+      _browsing ->
+        false
+    end)
 
     send_key_sync(ctx, 0xF701, 0)
     assert prompt(ctx) == expected
