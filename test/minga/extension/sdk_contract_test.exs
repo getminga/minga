@@ -168,6 +168,7 @@ defmodule Minga.Extension.SdkContractTest do
     },
     MingaAgent.Event.Error => %{
       {:context_transition_message, 0} => :host_construction,
+      {:overload_message, 0} => :host_construction,
       {:usage_limit, 3} => :host_construction
     }
   }
