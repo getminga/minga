@@ -2076,6 +2076,8 @@ typedef struct MingaAgentChat {
     uint8_t scroll_cmd;
     /** Monotonic generation of the one-shot transcript scroll command; 0 for none (section 0x1B). */
     uint32_t scroll_gen;
+    /** Whether an in-flight stop request for the displayed turn is awaiting settlement (section 0x1E). */
+    bool stopping;
 } MingaAgentChat;
 
 /** The prompt's completion popup; `kind` is 0 an `@` mention, 1 a slash command. */

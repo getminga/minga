@@ -865,7 +865,8 @@ defmodule Minga.Test.Storyboard.Session do
           messages: [MingaAgent.Message.t()] | (pid() -> [MingaAgent.Message.t()]),
           notices: [{String.t(), :info | :warning | :error}],
           prompt: String.t(),
-          turn: :idle | :working | :stopped | :completed | {:provider_failure, String.t()},
+          turn:
+            :idle | :working | :stopping | :stopped | :completed | {:provider_failure, String.t()},
           turn_events: [MingaAgent.Event.t()],
           reply: String.t() | nil,
           send_from_composer?: boolean(),
@@ -1409,6 +1410,7 @@ defmodule Minga.Test.Storyboard.Session do
 
     # A stopped task cannot write another edit. Install the edits that it already made before stopping it.
     if conversation[:turn] == :stopped, do: stop_turn!(ctx, session)
+    if conversation[:turn] == :stopping, do: start_stopping_turn!(ctx, session)
 
     if conversation[:open?] do
       await_queue_contents!(ctx, conversation[:queue])
@@ -3031,7 +3033,7 @@ defmodule Minga.Test.Storyboard.Session do
 
         :ok
 
-      turn when turn in [:working, :stopped, :completed] ->
+      turn when turn in [:working, :stopping, :stopped, :completed] ->
         if conversation[:send_from_composer?] do
           prompt = conversation[:prompt]
 
@@ -3116,6 +3118,31 @@ defmodule Minga.Test.Storyboard.Session do
 
     EditorCase.wait_until(ctx, &(agent_status(&1) == :idle),
       message: "expected the storyboard conversation to finish its turn"
+    )
+
+    :ok
+  end
+
+  @spec start_stopping_turn!(EditorCase.editor_ctx(), pid()) :: :ok
+  defp start_stopping_turn!(ctx, session) do
+    %{stop_target: {_, _} = target} = MingaAgent.Session.editor_snapshot(session)
+
+    Call.replace_state(ctx.editor, fn state ->
+      request = %MingaEditor.Agent.TurnRequest{
+        token: make_ref(),
+        transport: :unsent,
+        conversation: MingaEditor.Agent.DraftWorkflow.front_owner(state),
+        session: session,
+        work: {:stop, target}
+      }
+
+      MingaEditor.State.track_agent_turn_request(state, request)
+    end)
+
+    EditorCase.wait_until(
+      ctx,
+      &MingaEditor.Agent.TurnRequest.stopping?(&1, session, target),
+      message: "expected the storyboard conversation to hold an in-flight stop request"
     )
 
     :ok
@@ -3513,9 +3540,15 @@ defmodule Minga.Test.Storyboard.Session do
         await_picker_load!(ctx, before)
         mark = transcript_mark(before)
         approval = approval_mark(before)
+        ignored_tokens = turn_request_tokens(before)
         state = press_step(session, before, key_step)
         state = await_parser_command!(ctx, state)
-        state = if action_pending?(ctx), do: await_action!(ctx), else: state
+
+        state =
+          if action_pending?(ctx, ignored_tokens),
+            do: await_action!(ctx, ignored_tokens),
+            else: state
+
         state = await_answered_approval!(ctx, state, approval)
         state = await_sent_messages!(ctx, state, mark)
         await_host_read(session, state, refresh_lookup(session.remote_scene, before, key_step))
@@ -3588,17 +3621,23 @@ defmodule Minga.Test.Storyboard.Session do
     :ok
   end
 
-  @spec await_action!(EditorCase.editor_ctx()) :: map()
-  defp await_action!(ctx) do
+  @spec turn_request_tokens(MingaEditor.State.t()) :: MapSet.t(term())
+  defp turn_request_tokens(%{agent_connection: %{turn_requests: requests}}),
+    do: MapSet.new(Map.keys(requests))
+
+  defp turn_request_tokens(_state), do: MapSet.new()
+
+  @spec await_action!(EditorCase.editor_ctx(), MapSet.t(term())) :: map()
+  defp await_action!(ctx, ignored_tokens) do
     EditorCase.wait_until(
       ctx,
-      fn _state -> not action_pending?(ctx) end,
+      fn _state -> not action_pending?(ctx, ignored_tokens) end,
       message: "expected the storyboard action to settle"
     )
   end
 
-  @spec action_pending?(EditorCase.editor_ctx()) :: boolean()
-  defp action_pending?(%{editor: editor}) do
+  @spec action_pending?(EditorCase.editor_ctx(), MapSet.t(term())) :: boolean()
+  defp action_pending?(%{editor: editor}, ignored_tokens) do
     owner = self()
     ref = make_ref()
 
@@ -3612,8 +3651,11 @@ defmodule Minga.Test.Storyboard.Session do
         match?(%MingaEditor.Agent.PendingQuestion{submitting: true}, agent.pending_question) or
           match?({:new_project, %{submitting?: true}}, state.shell_runtime.state.modal) or
           Enum.any?(state.agent_connection.turn_requests, fn
-            {_, %{work: {action, _}}} when action in [:stop, :continue] -> true
-            _other -> false
+            {token, %{work: {action, _}}} when action in [:stop, :continue] ->
+              not MapSet.member?(ignored_tokens, token)
+
+            _other ->
+              false
           end) or
           state.interaction.command_findings != nil or
           TaskReviewWorkflow.pending?(state) or
@@ -3819,15 +3861,17 @@ defmodule Minga.Test.Storyboard.Session do
   @doc "Sends one semantic click and waits for the editor's Review and picker match effects to settle, as for a key."
   @spec click(t(), click()) :: t()
   def click(%__MODULE__{ctx: %{editor: editor} = ctx} = session, {:mouse, row, col}) do
+    ignored_tokens = turn_request_tokens(EditorCase.editor_state(ctx))
     send(editor, {:minga_input, {:mouse_event, row, col, :left, 0, :press, 1}})
     send(editor, {:minga_input, {:mouse_event, row, col, :left, 0, :release, 1}})
-    await_action!(ctx)
+    await_action!(ctx, ignored_tokens)
     record(session, "click #{row},#{col}")
   end
 
   def click(%__MODULE__{ctx: %{editor: editor} = ctx} = session, {:gui_action, action}) do
+    ignored_tokens = turn_request_tokens(EditorCase.editor_state(ctx))
     send(editor, {:minga_input, {:gui_action, action}})
-    await_action!(ctx)
+    await_action!(ctx, ignored_tokens)
     record(session, "click #{inspect(action)}")
   end
 

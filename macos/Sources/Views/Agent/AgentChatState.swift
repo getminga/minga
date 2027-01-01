@@ -642,6 +642,7 @@ public final class AgentChatState {
     public private(set) var draftAttachmentOffer: UInt64 = 0
     public private(set) var question: AgentQuestionOffer?
     public private(set) var stopTarget: AgentStopTarget?
+    public private(set) var stopping = false
     public private(set) var continueTarget: AgentStopTarget?
     public private(set) var promptPresentation: UInt64 = 0
     public private(set) var queueTarget: AgentQueueTarget?
@@ -709,7 +710,7 @@ public final class AgentChatState {
     /// Updates the chat chrome (visibility, status, model, prompt).
     ///
     /// Message content is the core's committed transcript, published with `publishTranscript`.
-    public func update(visible: Bool, status: AgentStatus, model: String, thinkingLevel: String, prompt: String, promptLineCount: UInt8, promptCursorLine: UInt16, promptCursorCol: UInt16, promptMode: EditorMode, promptVisibleRows: UInt8, promptCompletion: Wire.PromptCompletion?, draftAttachmentCount: UInt8 = 0, draftAttachmentOffer: UInt64 = 0, question: AgentQuestionOffer? = nil, stopTarget: AgentStopTarget? = nil, promptPresentation: UInt64 = 0, queueTarget: AgentQueueTarget? = nil, lifecycle: AgentChatLifecycle = .conversation, composerHints: [AgentComposerHint] = [], continueTarget: AgentStopTarget? = nil, promptFocused: Bool = false) {
+    public func update(visible: Bool, status: AgentStatus, model: String, thinkingLevel: String, prompt: String, promptLineCount: UInt8, promptCursorLine: UInt16, promptCursorCol: UInt16, promptMode: EditorMode, promptVisibleRows: UInt8, promptCompletion: Wire.PromptCompletion?, draftAttachmentCount: UInt8 = 0, draftAttachmentOffer: UInt64 = 0, question: AgentQuestionOffer? = nil, stopTarget: AgentStopTarget? = nil, stopping: Bool = false, promptPresentation: UInt64 = 0, queueTarget: AgentQueueTarget? = nil, lifecycle: AgentChatLifecycle = .conversation, composerHints: [AgentComposerHint] = [], continueTarget: AgentStopTarget? = nil, promptFocused: Bool = false) {
         if self.visible != visible { self.visible = visible }
         if self.composerHints != composerHints { self.composerHints = composerHints }
         if promptCompletion == nil && !composerHints.isEmpty {
@@ -733,6 +734,7 @@ public final class AgentChatState {
         if self.draftAttachmentOffer != draftAttachmentOffer { self.draftAttachmentOffer = draftAttachmentOffer }
         if self.question != question { self.question = question }
         if self.stopTarget != stopTarget { self.stopTarget = stopTarget }
+        if self.stopping != stopping { self.stopping = stopping }
         if self.continueTarget != continueTarget { self.continueTarget = continueTarget }
         if self.promptPresentation != promptPresentation { self.promptPresentation = promptPresentation }
         if self.queueTarget != queueTarget { self.queueTarget = queueTarget }
@@ -777,6 +779,7 @@ public final class AgentChatState {
         draftAttachmentOffer = 0
         question = nil
         stopTarget = nil
+        stopping = false
         continueTarget = nil
         promptPresentation = 0
         queueTarget = nil

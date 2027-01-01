@@ -853,6 +853,7 @@ struct SharedState {
     last_visible_rows: u8,
     primary_action: Option<PrimaryAction>,
     stop_target: Option<(Vec<u8>, Vec<u8>)>,
+    stopping: bool,
     stop_tooltip: String,
     font: FontSpec,
     roles: RoleColors,
@@ -903,6 +904,7 @@ pub struct AgentComposer {
     primary_btn: gtk::Button,
     primary_icon_box: gtk::Box,
     stop_btn: gtk::Button,
+    stop_label: gtk::Label,
     pending_model_box: gtk::Box,
     pending_model_label: gtk::Label,
     question_note_label: gtk::Label,
@@ -1340,8 +1342,21 @@ impl AgentComposer {
         primary_btn.update_property(&[gtk::accessible::Property::Label("Send")]);
 
         // Stop button
+        let stop_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::XS as i32)
+            .valign(gtk::Align::Center)
+            .build();
+        stop_box.append(&build_icon(ComposerIcon::StopSquare, ICON_SIZE_STOP, &[]));
+        let stop_label = gtk::Label::builder()
+            .label("Stopping...")
+            .single_line_mode(true)
+            .visible(false)
+            .css_classes(["minga-text-small", "minga-semibold"])
+            .build();
+        stop_box.append(&stop_label);
         let stop_btn = gtk::Button::builder()
-            .child(&build_icon(ComposerIcon::StopSquare, ICON_SIZE_STOP, &[]))
+            .child(&stop_box)
             .can_focus(false)
             .focus_on_click(false)
             .visible(false)
@@ -1411,6 +1426,7 @@ impl AgentComposer {
             last_visible_rows: 1,
             primary_action: None,
             stop_target: None,
+            stopping: false,
             stop_tooltip: "Stop".to_string(),
             font: initial_font,
             roles: default_role_colors,
@@ -1505,8 +1521,11 @@ impl AgentComposer {
             let sink = sink.clone();
             let shared = Rc::clone(&state);
             stop_btn.connect_clicked(move |_| {
-                let target = shared.borrow().stop_target.clone();
-                if let Some((session_id, request_id)) = target {
+                let (stopping, target) = {
+                    let s = shared.borrow();
+                    (s.stopping, s.stop_target.clone())
+                };
+                if !stopping && let Some((session_id, request_id)) = target {
                     sink.action(GuiAction::AgentStopTurn {
                         session_id,
                         request_id,
@@ -1743,6 +1762,7 @@ impl AgentComposer {
             primary_btn,
             primary_icon_box,
             stop_btn,
+            stop_label,
             pending_model_box,
             pending_model_label,
             question_note_label,
@@ -2030,6 +2050,10 @@ impl AgentComposer {
             self.state.borrow_mut().changes_signature = None;
             self.primary_btn.set_visible(false);
             self.stop_btn.set_visible(false);
+            self.stop_label.set_visible(false);
+            self.stop_btn.remove_css_class("minga-composer-stopping");
+            self.state.borrow_mut().stopping = false;
+            self.state.borrow_mut().stop_target = None;
             self.pending_model_box.set_visible(false);
             self.question_note_label.set_visible(false);
             self.hints_box.set_visible(false);
@@ -2247,13 +2271,33 @@ impl AgentComposer {
         } else {
             None
         };
-        self.stop_btn.set_sensitive(stop_target.is_some());
-        let next_stop_tooltip = stop_tooltip(chat);
+        let stopping = show_stop && chat.stopping;
+        self.stop_label.set_visible(stopping);
+        if stopping {
+            self.stop_btn.add_css_class("minga-composer-stopping");
+            self.stop_btn.set_sensitive(false);
+            self.stop_btn
+                .update_property(&[gtk::accessible::Property::Label("Stopping...")]);
+        } else {
+            self.stop_btn.remove_css_class("minga-composer-stopping");
+            self.stop_btn.set_sensitive(stop_target.is_some());
+            self.stop_btn
+                .update_property(&[gtk::accessible::Property::Label("Stop")]);
+        }
+        let next_stop_tooltip = if stopping {
+            "Stopping...".to_string()
+        } else {
+            stop_tooltip(chat)
+        };
         if self.state.borrow().stop_tooltip != next_stop_tooltip {
             self.stop_btn.set_tooltip_text(Some(&next_stop_tooltip));
             self.state.borrow_mut().stop_tooltip = next_stop_tooltip;
         }
-        self.state.borrow_mut().stop_target = stop_target;
+        {
+            let mut state = self.state.borrow_mut();
+            state.stopping = stopping;
+            state.stop_target = if stopping { None } else { stop_target };
+        }
 
         // Pending model change note
         let pending_change = checked_text(&chat.pending_model_change);

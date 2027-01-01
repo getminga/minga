@@ -4121,6 +4121,35 @@ extension CoreCommittedStateTests {
         #expect(chat3.scrollCmd == 0)
         #expect(chat3.scrollGen == 0)
     }
+
+    @Test("Suite 3k: stopping decodes section 0x1E, defaults false when omitted, and clears on subsequent frame")
+    func agentChatStopping() throws {
+        let cmdWithStopping: (UInt8) -> Data = { pending in
+            var out = Data([OP_GUI_AGENT_CHAT, 2, 0x01, 0, 2, 1, 1, 0x1E, 0, 1, pending])
+            return out
+        }
+
+        var rust = MingaCoreSession()
+        let f1 = rust.feedData(Self.packet4(Self.overlayKeyframe([cmdWithStopping(1)])))
+        #expect(f1.ok && f1.framesCommitted == 1)
+        _ = rust.drainOutbound()
+        #expect(rust.conversationSnapshot().chat.stopping)
+
+        // Invalid pending > 1 refuses the frame without clearing committed stopping.
+        var bad = Self.beginFrameCmd(frameSeq: 2, baseFrameSeq: 1, generation: 1)
+        bad.append(cmdWithStopping(2))
+        bad.append(Self.commitFrameCmd(frameSeq: 2, inputSeq: 0))
+        let fBad = rust.feedData(Self.packet4(bad))
+        #expect(fBad.framesRejected == 1)
+        #expect(rust.conversationSnapshot().chat.stopping)
+
+        var delta2 = Self.beginFrameCmd(frameSeq: 3, baseFrameSeq: 1, generation: 1)
+        delta2.append(Self.agentChatCmd(visible: true))
+        delta2.append(Self.commitFrameCmd(frameSeq: 3, inputSeq: 0))
+        let f2 = rust.feedData(Self.packet4(delta2))
+        #expect(f2.ok && f2.framesCommitted == 1)
+        #expect(!rust.conversationSnapshot().chat.stopping)
+    }
 }
 
 // MARK: - Suite 3l: The agent transcript and the subagent peek from the core's committed conversation

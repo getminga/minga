@@ -23,7 +23,8 @@ enum PreviewSnapshotPolicy {
         "AgentChatMarkdownTableAstroDark", "AgentChatMarkdownTableFrappe", "AgentChatMarkdownTableLatte",
         "AgentChatRunningCommandsAstroDark", "AgentChatRunningCommandsFrappe", "AgentChatRunningCommandsLatte",
         "AgentChatRunningCommandsNarrowAstroDark", "AgentChatRunningCommandsNarrowFrappe", "AgentChatRunningCommandsNarrowLatte",
-        "AgentChatWorkingPlaceholderAstroDark"
+        "AgentChatWorkingPlaceholderAstroDark",
+        "AgentChatStoppingAstroDark", "AgentChatStoppingFrappe", "AgentChatStoppingLatte"
     ])
     private static let eagerLayoutViews: Set<String> = ["FileTreeView", "FileTreeEmpty", "FileTreeError", "FileTreeDeep", "FileTreeRename"]
 
@@ -69,7 +70,7 @@ enum PreviewSnapshotPolicy {
         case "AgentChatView", "AgentChatStreaming", "AgentChatLiveThinking", "AgentChatApproval", "AgentChatApprovalComposerFocused", "AgentChatError", "AgentChatCompletion", "AgentChatSummary", "AgentChatRollingRail", "AgentChatEmptyQueue", "AgentChatStickyPrompt", "AgentChatMarkdownFrappe", "AgentChatMarkdownLatte", "AgentChatScratchAstroDark", "AgentChatScratchFrappe", "AgentChatScratchLatte", "AgentChatFolderProjectAstroDark", "AgentChatFolderProjectFrappe", "AgentChatFolderProjectLatte", "AgentChatFolderRemoteAstroDark", "AgentChatFolderRemoteFrappe", "AgentChatFolderRemoteLatte", "AgentChatFolderLongPathPopoverAstroDark", "AgentChatFolderLongPathPopoverFrappe", "AgentChatFolderLongPathPopoverLatte", "AgentChatSendErrorRecoveryAstroDark", "AgentChatSendErrorRecoveryFrappe", "AgentChatSendErrorRecoveryLatte", "AgentChatSendErrorRecoveryPendingAstroDark", "AgentChatTimeoutContinueAstroDark", "AgentChatTimeoutContinueFrappe", "AgentChatTimeoutContinueLatte", "AgentChatTimeoutContinuePendingAstroDark", "AgentChatMarkdownTableAstroDark", "AgentChatMarkdownTableFrappe", "AgentChatMarkdownTableLatte", "AgentChatRunningCommandsAstroDark", "AgentChatRunningCommandsFrappe", "AgentChatRunningCommandsLatte": CGSize(width: 760, height: 600)
         case "AgentChatFolderNarrowAstroDark", "AgentChatFolderNarrowFrappe", "AgentChatFolderNarrowLatte", "AgentChatFolderLongPathNarrowPopoverAstroDark", "AgentChatFolderLongPathNarrowPopoverFrappe", "AgentChatFolderLongPathNarrowPopoverLatte": CGSize(width: 320, height: 600)
         case "AgentChatRunningCommandsNarrowAstroDark", "AgentChatRunningCommandsNarrowFrappe", "AgentChatRunningCommandsNarrowLatte": CGSize(width: 380, height: 360)
-        case "AgentChatWorkingPlaceholderAstroDark": CGSize(width: 760, height: 360)
+        case "AgentChatWorkingPlaceholderAstroDark", "AgentChatStoppingAstroDark", "AgentChatStoppingFrappe", "AgentChatStoppingLatte": CGSize(width: 760, height: 360)
         case "PickerOverlay": CGSize(width: 780, height: 400)
         case "PickerCommands", "PickerCommandsAstroDark", "PickerCommandsLatte": CGSize(width: 960, height: 640)
         case "PickerOptions", "PickerOptionsAstroDark", "PickerOptionsLatte": CGSize(width: 960, height: 480)

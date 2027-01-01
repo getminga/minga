@@ -924,3 +924,35 @@ fn send_error_recovery_section_decodes_and_enforces_v157_invariants() {
     let non_utf8_bytes = encode_cmd(&non_utf8);
     assert!(decode_command(&non_utf8_bytes, 0).is_ok());
 }
+
+#[test]
+fn stopping_section_decodes_and_rejects_invalid_pending() {
+    use crate::generated::encode::encode_gui_agent_chat_stopping;
+    use crate::generated::messages::GuiAgentChatStopping;
+
+    let encode_cmd = |s: &GuiAgentChatStopping| -> Vec<u8> {
+        let mut body = Vec::new();
+        encode_gui_agent_chat_stopping(s, &mut body).unwrap();
+        let mut packet = vec![GUI_AGENT_CHAT, 2, 0x01, 0, 2, 1, 0, 0x1E];
+        packet.extend_from_slice(&(body.len() as u16).to_be_bytes());
+        packet.extend_from_slice(&body);
+        packet
+    };
+
+    for pending in [0u8, 1u8] {
+        let msg = GuiAgentChatStopping { pending };
+        let bytes = encode_cmd(&msg);
+        let (cmd, end) = decode_command(&bytes, 0).expect("valid stopping decodes");
+        assert_eq!(end, bytes.len());
+        match cmd {
+            Command::GuiAgentChat(chat) => {
+                assert_eq!(chat.sections.last(), Some(&AgentChatSection::Stopping(msg)));
+            }
+            other => panic!("expected GuiAgentChat, got {other:?}"),
+        }
+    }
+
+    let bad_bytes = encode_cmd(&GuiAgentChatStopping { pending: 2 });
+    let err = decode_command(&bad_bytes, 0).expect_err("pending=2 must be rejected");
+    assert_eq!(err.kind, ErrorKind::UnknownEnumValue);
+}

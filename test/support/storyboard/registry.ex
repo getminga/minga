@@ -176,18 +176,23 @@ defmodule Minga.Test.Storyboard.Registry do
   defp conversation_starting?(%Model{ui: %{agent_chat: %{lifecycle: :starting}}}), do: true
   defp conversation_starting?(%Model{}), do: false
 
-  @spec seeded_turn_ready?(Model.t(), :working | :stopped | :idle | :completed | nil) :: boolean()
+  @spec seeded_turn_ready?(Model.t(), :working | :stopping | :stopped | :idle | :completed | nil) ::
+          boolean()
   defp seeded_turn_ready?(%Model{}, nil), do: true
 
   # Session.start/1 waited for the completed turn before the reach keys moved into another surface.
   defp seeded_turn_ready?(%Model{}, :completed), do: true
 
   defp seeded_turn_ready?(
-         %Model{ui: %{agent_chat: %{lifecycle: :conversation}}, conversation: %{status: status}},
+         %Model{
+           ui: %{agent_chat: %{lifecycle: :conversation, stopping?: stopping?}},
+           conversation: %{status: status}
+         },
          turn
        ) do
     case turn do
-      :working -> status in [:thinking, :tool_executing]
+      :working -> status in [:thinking, :tool_executing] and not stopping?
+      :stopping -> status in [:thinking, :tool_executing] and stopping?
       :stopped -> status == :stopped
       :idle -> status == :idle
     end

@@ -857,14 +857,19 @@ button.minga-composer-action {{
 button.minga-composer-primary {{ background-color: @minga_focus; color: @minga_surface; }}
 button.minga-composer-primary:hover {{ opacity: 0.90; }}
 button.minga-composer-primary:active {{ opacity: 0.80; }}
-button.minga-composer-primary:disabled {{ background-color: alpha(@minga_text, 0.06); color: alpha(@minga_text_muted, 0.55); border: none; }}
+button.minga-composer-primary:disabled {{ background-color: alpha(@minga_text, 0.06); color: @minga_text_muted; border: none; }}
+button.minga-composer-primary:disabled label,
+button.minga-composer-primary:disabled image {{ color: @minga_text_muted; }}
 button.minga-composer-primary:not(:disabled):backdrop {{ background-color: alpha(@minga_text_muted, 0.45); color: @minga_surface; }}
 
 button.minga-composer-stop {{ background-color: alpha(@minga_failure, 0.14); color: @minga_failure; }}
 button.minga-composer-stop:hover {{ background-color: alpha(@minga_failure, 0.18); }}
 button.minga-composer-stop:active {{ background-color: alpha(@minga_failure, 0.26); }}
-button.minga-composer-stop:disabled {{ background-color: alpha(@minga_text, 0.05); color: alpha(@minga_text, 0.35); }}
-button.minga-composer-stop:backdrop {{ color: alpha(@minga_failure, 0.78); }}
+button.minga-composer-stop:disabled {{ background-color: alpha(@minga_text, 0.05); color: @minga_text_muted; }}
+button.minga-composer-stop:disabled label,
+button.minga-composer-stop:disabled image {{ color: @minga_text_muted; }}
+button.minga-composer-stop:not(:disabled):backdrop {{ color: alpha(@minga_failure, 0.78); }}
+button.minga-composer-stop.minga-composer-stopping {{ padding: 0 {sm}px; }}
 
 .minga-composer-note {{ color: alpha(@minga_text, 0.78); }}
 .minga-composer-note:backdrop {{ color: @minga_text_muted; }}

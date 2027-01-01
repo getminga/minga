@@ -55,7 +55,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
     ]
   end
 
-  @spec turn_scene(:working | :stopped) :: keyword()
+  @spec turn_scene(:working | :stopping | :stopped) :: keyword()
   @long_mix_test_command "cd \"/Users/example/minga\" && mix test test/minga_agent/session/turn_execution_test.exs test/minga_agent/session/provider_retry_test.exs test/minga_agent/session/tool_approval_test.exs test/minga_agent/session/working_folder_test.exs test/minga_agent/session/queued_input_test.exs test/minga_agent/session/model_switch_test.exs test/minga_agent/session/context_usage_test.exs test/minga_agent/session/transcript_nav_test.exs"
 
   defp turn_scene(turn) do
@@ -233,13 +233,23 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
     ]
   end
 
-  @spec conversation?(Model.t(), :working | :stopped) :: boolean()
+  @spec conversation?(Model.t(), :working | :stopping | :stopped) :: boolean()
   # Routing into an idle or not-yet-connected composer also reaches this scene.
   # Direct captures of the seeded conversation wait for its turn in Registry.drive/2.
-  defp conversation?(%Model{conversation: %{status: status}} = model, turn) do
-    Model.open?(model, :agent_chat) and not match?(%{surface: :queue}, model.focus) and
-      not Model.open?(model, :subagent_peek) and
-      status == :stopped == (turn == :stopped) and not model_change_waiting?(model)
+  defp conversation?(
+         %Model{ui: %{agent_chat: %{stopping?: stopping?}}, conversation: %{status: status}} =
+           model,
+         turn
+       ) do
+    base =
+      Model.open?(model, :agent_chat) and not match?(%{surface: :queue}, model.focus) and
+        not Model.open?(model, :subagent_peek) and not model_change_waiting?(model)
+
+    case turn do
+      :stopped -> base and status == :stopped
+      :stopping -> base and status != :stopped and stopping?
+      :working -> base and status != :stopped and not stopping?
+    end
   end
 
   defp conversation?(%Model{}, _turn), do: false
@@ -590,7 +600,8 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
     model
   end
 
-  @spec conversation_checks(:working | :stopped, [{String.t(), String.t()}]) :: [Check.t()]
+  @spec conversation_checks(:working | :stopping | :stopped, [{String.t(), String.t()}]) ::
+          [Check.t()]
   defp conversation_checks(turn, hints) do
     [
       Check.new("the composer has the keyboard and a retained draft", fn model ->
@@ -657,7 +668,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
     ] ++ stop_checks(turn)
   end
 
-  @spec expected_steps(:working | :stopped) :: [{atom(), String.t()}]
+  @spec expected_steps(:working | :stopping | :stopped) :: [{atom(), String.t()}]
   defp expected_steps(:working) do
     [
       {:done, "Read lib/native.ex"},
@@ -673,6 +684,15 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
     ]
   end
 
+  defp expected_steps(:stopping) do
+    [
+      {:done, "Read lib/native.ex"},
+      {:done, "Searched for 429"},
+      {:done, "Edited lib/retry.ex"},
+      {:working, "Finding lib/other.ex"}
+    ]
+  end
+
   defp expected_steps(:stopped) do
     [
       {:done, "Read 1 file and searched for 1 pattern"},
@@ -683,8 +703,8 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
   # A deliberate stop reads as a stop: the step it interrupted is stopped, the
   # only notice is "Stopped", and no reconciliation wording or failure appears.
-  @spec stop_checks(:working | :stopped) :: [Check.t()]
-  defp stop_checks(:working), do: []
+  @spec stop_checks(:working | :stopping | :stopped) :: [Check.t()]
+  defp stop_checks(turn) when turn in [:working, :stopping], do: []
 
   defp stop_checks(:stopped) do
     [
@@ -2262,6 +2282,28 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       ),
       Entry.frontend("minga.conversation.working_folder", "minga.conversation"),
       Entry.frontend("minga.conversation.working_folder.narrow", "minga.subagent.peek"),
+      Entry.built("minga.conversation.stopping",
+        start: [conversation: turn_scene(:stopping)],
+        reach: "esc i",
+        recognize: &conversation?(&1, :stopping),
+        checks:
+          conversation_checks(:stopping, [
+            {"⌃C", "stop"},
+            {"↩", "queue"},
+            {"⌃X ⌃S", "send now"},
+            {"⌥↩", "new line"},
+            {"esc", "normal"}
+          ]) ++
+            [
+              Check.new("in-flight stop sets stopping? and keeps stop_target", fn model ->
+                chat = model.ui.agent_chat
+                assert chat.stopping?
+                assert {record, request} = chat.stop_target
+                assert is_binary(record) and is_binary(request)
+                model
+              end)
+            ]
+      ),
       Entry.built("minga.conversation.stopped",
         start: [conversation: turn_scene(:stopped)],
         reach: "esc",
