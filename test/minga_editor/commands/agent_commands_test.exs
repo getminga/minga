@@ -1111,7 +1111,8 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
         assert {:ok, "hello", sending} = DraftWorkflow.begin_send(state, ref, :all)
         BufferProcess.replace_content(buffer, "hello" <> typed_after)
 
-        answered = DraftWorkflow.send_answered(sending, owner, ref, "hello", {:sent_attached, 2})
+        answered =
+          DraftWorkflow.send_answered(sending, owner, ref, "hello", {:sent_attached, 2}, nil)
 
         assert composer(answered) == typed_after
 

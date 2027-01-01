@@ -8,6 +8,7 @@ defmodule MingaEditor.Agent.PromptBufferTest do
 
   use ExUnit.Case, async: true
 
+  alias MingaAgent.DraftFileMentions
   alias MingaAgent.DraftImages
   alias MingaAgent.DraftImages.Image
   alias MingaAgent.DraftSnapshot
@@ -133,7 +134,7 @@ defmodule MingaEditor.Agent.PromptBufferTest do
       panel = MingaEditor.Agent.PromptBuffer.insert_char(panel, "x")
       panel = MingaEditor.Agent.PromptBuffer.clear_input(panel)
       panel = MingaEditor.Agent.PromptBuffer.history_prev(panel)
-      assert BufferProcess.content(panel.panel.prompt_buffer) == "x"
+      assert PromptBuffer.input_text(panel) == "x"
     end
 
     test "history_next writes to buffer" do
@@ -146,7 +147,62 @@ defmodule MingaEditor.Agent.PromptBufferTest do
       panel = MingaEditor.Agent.PromptBuffer.history_prev(panel)
       panel = MingaEditor.Agent.PromptBuffer.history_prev(panel)
       panel = MingaEditor.Agent.PromptBuffer.history_next(panel)
-      assert BufferProcess.content(panel.panel.prompt_buffer) == "b"
+      assert PromptBuffer.input_text(panel) == "b"
+    end
+  end
+
+  describe "history round trip" do
+    test "restores the original caret and raw image, file mention and paste markers" do
+      {image, ui} = panel_with_image()
+      {:ok, mention, ui} = UIState.add_draft_file_mention(ui, "lib/a file.ex")
+      ui = UIState.remember_prompt(ui, "earlier prompt")
+      prefix = "  café " <> DraftImages.marker(image) <> " " <> DraftFileMentions.marker(mention)
+
+      draft =
+        ui
+        |> PromptBuffer.insert_char(prefix <> "\n")
+        |> PromptBuffer.insert_paste("one\ntwo\nthree")
+
+      buffer = draft.panel.prompt_buffer
+      BufferProcess.move_to(buffer, {0, 7})
+      original = BufferProcess.content_and_cursor(buffer)
+      saved = PromptBuffer.draft_snapshot(draft, [])
+
+      preview = PromptBuffer.history_prev(draft)
+      assert PromptBuffer.input_text(preview) == "earlier prompt"
+      assert BufferProcess.content_and_cursor(buffer) == original
+      assert preview.panel.prompt_buffer == buffer
+      assert preview.panel.history_preview != buffer
+
+      assert PromptBuffer.expand_text(preview, PromptBuffer.input_text(preview)) ==
+               "earlier prompt"
+
+      assert PromptBuffer.draft_snapshot(preview, []) == saved
+      assert PromptBuffer.history_prev(preview) == preview
+
+      restored = PromptBuffer.history_next(preview)
+      assert BufferProcess.content_and_cursor(buffer) == original
+      assert restored.panel.draft_images == draft.panel.draft_images
+      assert restored.panel.draft_file_mentions == draft.panel.draft_file_mentions
+      assert restored.panel.pasted_blocks == draft.panel.pasted_blocks
+    end
+
+    test "empty history leaves the draft and its caret alone" do
+      ui = focused_panel("still typing")
+      buffer = ui.panel.prompt_buffer
+      BufferProcess.move_to(buffer, {0, 5})
+
+      assert PromptBuffer.history_prev(ui) == ui
+      assert PromptBuffer.history_next(ui) == ui
+      assert BufferProcess.content_and_cursor(buffer) == {"still typing", {0, 5}}
+    end
+
+    test "in-memory history skips credential input even through general composer clearing" do
+      for text <- ["/AUTH openai fixture-key", " \t/login --complete fixture-ref fixture-code"] do
+        ui = text |> focused_panel() |> PromptBuffer.clear_input()
+        assert PromptBuffer.history_prev(ui) == ui
+        assert PromptBuffer.input_text(ui) == ""
+      end
     end
   end
 

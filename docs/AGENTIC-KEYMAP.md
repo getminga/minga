@@ -312,6 +312,10 @@ The menu opens as you type in Insert mode.
 | `Tab` or `↩` | Accept the suggestion |
 | `esc` | Close the menu |
 
+### Earlier prompts in the agent composer
+
+Up and Down move within the draft, then step through earlier prompts at the first or last line. Down past the newest prompt returns to the unsent draft. In Vim Insert, `⌃P` and `⌃N` also move up and down.
+
 ### While a list is open in the agent composer
 
 Typing `/` at the start of the draft lists commands, `/thinking` and a space lists thinking levels, `/model` and a space lists models, and `@` lists files. The composer's border names these keys while the list is open.

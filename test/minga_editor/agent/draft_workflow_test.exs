@@ -68,6 +68,218 @@ defmodule MingaEditor.Agent.DraftWorkflowTest do
     end
   end
 
+  @tag :tmp_dir
+  test "autosave writes a dirty underlying draft while the composer shows recalled text", %{
+    tmp_dir: dir
+  } do
+    {id, state} = start_draft_conversation(dir, "history-autosave", "still typing", :ready_dirty)
+    {:ok, %{session: session, ui: ui}} = Conversations.fetch(state, id)
+
+    state =
+      state
+      |> Conversations.remember(id)
+      |> MingaEditor.Shell.Traditional.Workflow.install_agent_ui(
+        ui
+        |> UIState.remember_prompt("sent earlier")
+        |> PromptBuffer.history_prev()
+      )
+      |> DraftWorkflow.edited(ui.panel.prompt_buffer)
+
+    browsing = state.workspace.agent_ui
+    assert PromptBuffer.input_text(browsing) == "sent earlier"
+    timer = browsing.draft_save.timer
+    assert is_reference(timer)
+    assert {:noreply, saving} = MingaEditor.handle_info({:composer_draft_due, id, timer}, state)
+    assert_receive {:composer_draft_result, ^session, ^id, {^id, _}, {:ok, 1}} = ack
+    assert {:noreply, confirmed} = MingaEditor.handle_info(ack, saving)
+    assert DraftWorkflow.unconfirmed_owners(confirmed, :all) == []
+
+    assert PromptBuffer.input_text(confirmed.workspace.agent_ui) == "sent earlier"
+
+    restored =
+      MingaEditor.Shell.Traditional.Workflow.install_agent_ui(
+        confirmed,
+        PromptBuffer.history_next(confirmed.workspace.agent_ui)
+      )
+
+    assert PromptBuffer.input_text(restored.workspace.agent_ui) == "still typing"
+    assert DraftWorkflow.unconfirmed_owners(restored, :all) == []
+
+    ref = make_ref()
+    assert :ok = Session.request_composer_draft(session, id, ref, :read)
+
+    assert_receive {:composer_draft_result, ^session, ^id, ^ref,
+                    {:ok, 1, %{text: "still typing"}}}
+  end
+
+  @tag :tmp_dir
+  test "an image drop still lands at its draft position after history recall", %{tmp_dir: dir} do
+    alias MingaAgent.DraftImages
+    alias MingaEditor.Agent.ImageAttach
+    alias MingaEditor.Commands.Agent
+    alias MingaEditor.Shell.Traditional.Workflow
+
+    {id, state} = start_draft_conversation(dir, "history-image-drop", "ab cd", :ready_dirty)
+    assert {:ok, %{session: session, ui: ui}} = Conversations.fetch(state, id)
+
+    state =
+      state
+      |> Conversations.remember(id)
+      |> Workflow.install_agent_ui(UIState.remember_prompt(ui, "Earlier prompt"))
+
+    image = Path.join(dir, "pending.png")
+    File.write!(image, <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A, "pending image">>)
+    state = ImageAttach.drop(state, 77, [image], {0, 2})
+    assert_receive {:composer_images_read, attempt, image_results}
+
+    browsing = Agent.scope_input_up(state)
+    assert PromptBuffer.input_text(browsing.workspace.agent_ui) == "Earlier prompt"
+    attaching = ImageAttach.read(browsing, attempt, image_results)
+
+    assert_receive {:composer_draft_result, ^session, ^id, {^id, _},
+                    {:ok, 1, {:images, [{object_id, _}]}}} = ack
+
+    assert {:noreply, attached} = MingaEditor.handle_info(ack, attaching)
+    restored = Agent.scope_input_down(attached)
+
+    assert PromptBuffer.input_text(restored.workspace.agent_ui) ==
+             "ab" <> DraftImages.marker(object_id) <> " cd"
+  end
+
+  @tag :tmp_dir
+  test "a text fallback from a paste in history is discarded after the selection changes",
+       %{tmp_dir: dir} do
+    alias MingaEditor.Agent.ImageAttach
+    alias MingaEditor.Commands.Agent
+    alias MingaEditor.Shell.Traditional.Workflow
+
+    {id, state} =
+      start_draft_conversation(dir, "history-image-paste", "Unsent draft", :ready_dirty)
+
+    assert {:ok, %{ui: ui}} = Conversations.fetch(state, id)
+
+    ui =
+      ui |> UIState.remember_prompt("Older prompt") |> UIState.remember_prompt("Earlier prompt")
+
+    state = state |> Conversations.remember(id) |> Workflow.install_agent_ui(ui)
+    browsing = Agent.scope_input_up(state)
+
+    assert {:ok, pasting} = ImageAttach.paste(browsing, Path.join(dir, "missing.png"))
+    assert_receive {:composer_images_read, attempt, results}
+
+    returned = pasting |> Agent.scope_input_up() |> Agent.scope_input_down()
+    assert PromptBuffer.input_text(returned.workspace.agent_ui) == "Earlier prompt"
+    settled = ImageAttach.read(returned, attempt, results)
+
+    assert PromptBuffer.input_text(settled.workspace.agent_ui) == "Earlier prompt"
+    restored = Agent.scope_input_down(settled)
+    assert PromptBuffer.input_text(restored.workspace.agent_ui) == "Unsent draft"
+  end
+
+  @tag :tmp_dir
+  test "a remote submission acknowledged during preview cannot resurrect the submitted draft", %{
+    tmp_dir: dir
+  } do
+    alias MingaEditor.Commands.Agent
+    alias MingaEditor.Shell.Traditional.Workflow
+
+    {id, state} =
+      start_draft_conversation(dir, "history-submit", "Submit this draft", :ready_dirty)
+
+    assert {:ok, %{session: session, ui: ui}} = Conversations.fetch(state, id)
+
+    buffer = ui.panel.prompt_buffer
+    ref = make_ref()
+
+    assert {:ok, pending} =
+             DraftSave.begin_submission(
+               ui.draft_save,
+               ref,
+               Buffer.inspection_marker(buffer),
+               "fixture-submission",
+               Buffer.sync_revision(buffer)
+             )
+
+    browsing =
+      state
+      |> Conversations.remember(id)
+      |> Workflow.install_agent_ui(
+        ui
+        |> UIState.project_draft_save(pending)
+        |> UIState.remember_prompt("Earlier prompt")
+      )
+      |> Agent.scope_input_up()
+
+    assert PromptBuffer.input_text(browsing.workspace.agent_ui) == "Earlier prompt"
+
+    submitted = DraftWorkflow.handle_result(browsing, session, id, id, ref, {:ok, 1})
+    refute Buffer.content(buffer) == "Submit this draft"
+    assert PromptBuffer.input_text(Agent.scope_input_down(submitted).workspace.agent_ui) == ""
+  end
+
+  test "history browsing keeps credential drafts out of active and retained editor diagnostics" do
+    callback = "fixture-private-oauth-callback"
+    credential = "/login --complete fixture-ref " <> callback
+
+    for input <- [credential, credential <> "\none\ntwo"] do
+      ui =
+        UIState.new()
+        |> PromptBuffer.ensure()
+        |> PromptBuffer.insert_paste(input)
+        |> UIState.remember_prompt("Earlier ordinary prompt")
+
+      original = Buffer.content_and_cursor(ui.panel.prompt_buffer)
+      browsing = PromptBuffer.history_prev(ui)
+
+      assert PromptBuffer.input_text(browsing) == "Earlier ordinary prompt"
+      preview = browsing.panel.history_preview
+
+      assert %{prompt_buffer: ^preview, history_preview: nil, pasted_blocks: []} =
+               UIState.render_snapshot(browsing).panel
+
+      refute inspect(browsing.panel, limit: :infinity, printable_limit: :infinity) =~ callback
+
+      active = %State{workspace: %Workspace{agent_ui: browsing}}
+
+      retained =
+        %State{workspace: %Workspace{}}
+        |> Conversations.open(Conversation.new("retained-history", browsing))
+
+      for state <- [active, retained] do
+        status = MingaEditor.format_status(%{state: state, message: :tick, reason: :boom})
+        assert status.state == :redacted
+        refute inspect(status, limit: :infinity, printable_limit: :infinity) =~ callback
+      end
+
+      assert {:error, :private_input} = PromptBuffer.draft_snapshot(browsing, [])
+      restored = PromptBuffer.history_next(browsing)
+      assert Buffer.content_and_cursor(restored.panel.prompt_buffer) == original
+      assert PromptBuffer.prompt_text(restored) == input
+      assert UIState.render_snapshot(restored).panel.pasted_blocks == ui.panel.pasted_blocks
+    end
+  end
+
+  test "a recalled file read remains private in editor diagnostics after leaving the preview" do
+    text = "fixture-private-recalled-file-contents"
+    selection = make_ref()
+
+    pending = %MingaEditor.Agent.TurnRequest{
+      token: make_ref(),
+      transport: :unsent,
+      conversation: "fixture",
+      session: self(),
+      work: {:recall, {:send, "fixture"}, text, "Earlier prompt", selection}
+    }
+
+    idle = %State{workspace: %Workspace{}}
+    active = State.track_agent_turn_request(idle, pending)
+    message = {:composer_mentions_read, %{selection: selection}, {:ok, text}}
+
+    assert %{state: :redacted} = MingaEditor.format_status(%{state: active, reason: :boom})
+    assert %{state: :redacted} = MingaEditor.format_status(%{state: idle, message: message})
+    assert %{queue: [:redacted]} = MingaEditor.format_status(%{state: idle, queue: [message]})
+  end
+
   test "the mention worker replies with an error when its editor's project call exits" do
     project =
       start_supervised!(

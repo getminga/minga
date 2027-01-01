@@ -72,7 +72,7 @@ defmodule MingaEditor.Input.CUA.SpaceTarget do
         :overlay
 
       side_panel_composer?(workspace) ->
-        {:composer, workspace.agent_ui.panel.prompt_buffer}
+        {:composer, MingaEditor.Agent.UIState.Panel.input_buffer(workspace.agent_ui.panel)}
 
       generic_sidebar_focused?(state) ->
         :no_text
@@ -81,7 +81,7 @@ defmodule MingaEditor.Input.CUA.SpaceTarget do
         :no_text
 
       agent_composer?(workspace) ->
-        {:composer, workspace.agent_ui.panel.prompt_buffer}
+        {:composer, MingaEditor.Agent.UIState.Panel.input_buffer(workspace.agent_ui.panel)}
 
       true ->
         file_target(workspace)

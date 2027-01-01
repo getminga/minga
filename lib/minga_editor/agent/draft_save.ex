@@ -63,7 +63,7 @@ defmodule MingaEditor.Agent.DraftSave do
           retirement: {reference(), TurnExecution.queue_receipt()} | nil,
           held_presses: [held_press()],
           held_recalls: [QueuedInputSummary.identity()],
-          sending: {reference(), String.t()} | nil,
+          sending: {reference(), String.t() | nil} | nil,
           queued_raw: String.t() | nil,
           next_input: {String.t(), pos_integer()} | nil,
           submission_revision: {non_neg_integer(), Minga.Buffer.ChangeLog.sequence()} | nil,
@@ -328,7 +328,8 @@ defmodule MingaEditor.Agent.DraftSave do
   The raw composer text an earlier press has already taken and not yet seen answered: the queue in flight, then every held press in order.
   """
   @spec submitted(t() | nil) :: [String.t()]
-  def submitted(%__MODULE__{sending: {_ref, raw}} = save), do: [raw | held_raws(save)]
+  def submitted(%__MODULE__{sending: {_ref, raw}} = save) when is_binary(raw),
+    do: [raw | held_raws(save)]
 
   def submitted(%__MODULE__{request: {:queueing, _, _, _, _, _}, queued_raw: raw} = save)
       when is_binary(raw),
@@ -355,6 +356,15 @@ defmodule MingaEditor.Agent.DraftSave do
     do: {:ok, %{save | sending: nil}}
 
   def send_answered(%__MODULE__{}, _ref), do: :stale
+
+  @doc "Keeps outstanding receipts bound to their requests after replacing the draft they took."
+  @spec supersede_input(t() | nil) :: t() | nil
+  def supersede_input(%__MODULE__{} = save) do
+    sending = if save.sending, do: {elem(save.sending, 0), nil}
+    %{save | sending: sending, queued_raw: nil, submission_revision: nil, held_presses: []}
+  end
+
+  def supersede_input(nil), do: nil
 
   @doc "Whether a send from this composer is out to the Session and not yet answered."
   @spec sending?(t() | nil) :: boolean()
@@ -385,8 +395,9 @@ defmodule MingaEditor.Agent.DraftSave do
   The raw composer text left once the text a send or a queue in flight has taken is removed from its start. Held presses are not removed: their text is still waiting in the composer.
   """
   @spec not_in_flight(t() | nil, String.t()) :: String.t()
-  def not_in_flight(%__MODULE__{sending: {_ref, raw}}, text) when is_binary(text),
-    do: String.replace_prefix(text, raw, "")
+  def not_in_flight(%__MODULE__{sending: {_ref, raw}}, text)
+      when is_binary(raw) and is_binary(text),
+      do: String.replace_prefix(text, raw, "")
 
   def not_in_flight(
         %__MODULE__{request: {:queueing, _, _, _, _, _}, queued_raw: raw},

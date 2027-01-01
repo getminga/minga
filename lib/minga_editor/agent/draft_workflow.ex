@@ -64,7 +64,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
 
       case request(state, target, {owner, ref}, :read) do
         :ok ->
-          save = DraftSave.loading(target, buffer, ref, Buffer.inspection_marker(buffer))
+          save = DraftSave.loading(target, buffer, ref, PromptBuffer.draft_marker(ui))
           Workflow.install_agent_ui(state, UIState.project_draft_save(ui, save))
 
         {:error, :not_driver} ->
@@ -194,7 +194,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
       owner,
       {session, record},
       buffer,
-      Buffer.inspection_marker(buffer)
+      PromptBuffer.draft_marker(ui)
     )
   catch
     :exit, _reason -> {:unchanged, ui}
@@ -441,11 +441,11 @@ defmodule MingaEditor.Agent.DraftWorkflow do
 
   @spec start_quit_draft_save(State.t(), UIState.t(), DraftSave.t(), Conversation.id()) ::
           :confirmed | {:pending, State.t()} | {:failed, State.t(), String.t()}
-  defp start_quit_draft_save(state, ui, %DraftSave{target: target, buffer: buffer} = save, owner) do
+  defp start_quit_draft_save(state, ui, %DraftSave{target: target} = save, owner) do
     if MingaEditor.Agent.SessionFollowUp.attached_task_pending?(state, owner) do
       {:failed, state, "new task is still starting"}
     else
-      do_start_quit_draft_save(state, ui, save, owner, target, buffer)
+      do_start_quit_draft_save(state, ui, save, owner, target)
     end
   end
 
@@ -454,12 +454,11 @@ defmodule MingaEditor.Agent.DraftWorkflow do
           UIState.t(),
           DraftSave.t(),
           Conversation.id(),
-          DraftSave.target(),
-          pid()
+          DraftSave.target()
         ) :: :confirmed | {:pending, State.t()} | {:failed, State.t(), String.t()}
-  defp do_start_quit_draft_save(state, ui, save, owner, target, buffer) do
+  defp do_start_quit_draft_save(state, ui, save, owner, target) do
     ref = make_ref()
-    marker = Buffer.inspection_marker(buffer)
+    marker = PromptBuffer.draft_marker(ui)
 
     case DraftSave.begin_save(save, ref, marker) do
       :unchanged ->
@@ -571,8 +570,8 @@ defmodule MingaEditor.Agent.DraftWorkflow do
   defp unconfirmed?(_ui, %DraftSave{sending: {_, _}, attachments: [_ | _]}), do: true
   defp unconfirmed?(_ui, %DraftSave{request: {:queueing, _, _, _, _, _}}), do: true
 
-  defp unconfirmed?(_ui, %DraftSave{request: {:ready, _, {_, _} = marker}, buffer: buffer}) do
-    Buffer.inspection_marker(buffer) != marker
+  defp unconfirmed?(ui, %DraftSave{request: {:ready, _, {_, _} = marker}}) do
+    PromptBuffer.draft_marker(ui) != marker
   catch
     :exit, _reason -> false
   end
@@ -586,7 +585,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
   defp unconfirmed?(_ui, %DraftSave{request: {:removing, _, _, _, _, _}}), do: true
 
   defp unconfirmed?(ui, _save) do
-    not PromptBuffer.input_empty?(ui)
+    not PromptBuffer.draft_empty?(ui)
   catch
     :exit, _reason -> false
   end
@@ -681,8 +680,10 @@ defmodule MingaEditor.Agent.DraftWorkflow do
     fresh =
       ui
       |> UIState.clear_connection()
+      |> PromptBuffer.return_to_draft()
       |> UIState.detach_prompt_buffer()
       |> UIState.reset_prompt_metadata()
+      |> UIState.replace_prompt_history([])
       |> UIState.project_draft_save(nil)
       |> PromptBuffer.ensure()
 
@@ -1002,14 +1003,14 @@ defmodule MingaEditor.Agent.DraftWorkflow do
         ) :: {term(), UIState.t()}
   defp request_images(
          state,
-         %UIState{draft_save: %DraftSave{target: target, buffer: buffer} = save} = ui,
+         %UIState{draft_save: %DraftSave{target: target} = save} = ui,
          owner,
          images,
          attempt,
          object_ids
        ) do
     ref = make_ref()
-    marker = Buffer.inspection_marker(buffer)
+    marker = PromptBuffer.draft_marker(ui)
     numbers = MingaAgent.DraftImages.upcoming_numbers(ui.panel.draft_images, length(images))
 
     entries =
@@ -1111,7 +1112,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
          identity
        ) do
     ref = make_ref()
-    marker = Buffer.inspection_marker(buffer)
+    marker = PromptBuffer.draft_marker(ui)
 
     with {:ok, revision, pending, remaining} <-
            DraftSave.begin_removal(save, ref, marker, identity),
@@ -1148,7 +1149,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
          snapshot
        ) do
     ref = make_ref()
-    marker = Buffer.inspection_marker(buffer)
+    marker = PromptBuffer.draft_marker(ui)
 
     with {:ok, revision, pending} <- DraftSave.begin_attachment(save, ref, marker),
          {:ok, draft} <- PromptBuffer.draft_snapshot(ui, save.attachments),
@@ -1197,37 +1198,69 @@ defmodule MingaEditor.Agent.DraftWorkflow do
         ) ::
           {:saved, State.t()} | :ordinary
   def queue(%State{} = state, kind, content, expected, press) do
-    agent = TraditionalState.agent(state.shell_runtime.state)
-
-    owner = front_owner(state)
-
-    if MingaEditor.Agent.SessionFollowUp.attached_task_pending?(state, owner) or
-         MingaEditor.Agent.SessionFollowUp.first_task_open?(state, owner) do
+    if first_task_required?(state) do
       {:saved,
        NoticeWorkflow.publish(state, "Send the first task before queueing another message.")}
     else
-      queue_active(state, agent, kind, content, expected, press)
+      queue_active(state, kind, content, expected, press)
     end
+  end
+
+  @doc "Checks that a displayed queue press still has the saved composer and turn that offered it."
+  @spec queue_offer?(State.t(), Session.queue_target()) :: boolean()
+  def queue_offer?(state, expected) do
+    with false <- first_task_required?(state),
+         {:ok, _owner, destination, _target} <- queue_destination(state, expected),
+         %UIState{
+           draft_save: %DraftSave{target: ^destination, buffer: buffer},
+           panel: %{prompt_buffer: buffer}
+         } <- state.workspace.agent_ui do
+      true
+    else
+      _unavailable -> false
+    end
+  end
+
+  @spec first_task_required?(State.t()) :: boolean()
+  defp first_task_required?(state) do
+    owner = front_owner(state)
+
+    MingaEditor.Agent.SessionFollowUp.attached_task_pending?(state, owner) or
+      MingaEditor.Agent.SessionFollowUp.first_task_open?(state, owner)
   end
 
   @spec queue_active(
           State.t(),
-          MingaEditor.State.Agent.t(),
           TurnExecution.prompt_kind(),
           TurnExecution.content(),
           Session.queue_target() | :current,
           DraftSave.press() | :now
         ) ::
           {:saved, State.t()} | :ordinary
-  defp queue_active(state, agent, kind, content, expected, press) do
+  defp queue_active(state, kind, content, expected, press) do
+    case queue_destination(state, expected) do
+      {:ok, owner, destination, target} ->
+        update =
+          &capture_pressed_queue(&1, state, owner, destination, target, kind, content, press)
+
+        {:saved, update_origin(state, owner, update)}
+
+      :ordinary ->
+        :ordinary
+    end
+  end
+
+  @spec queue_destination(State.t(), Session.queue_target() | :current) ::
+          {:ok, Conversation.id(), DraftSave.target(), Session.queue_target()} | :ordinary
+  defp queue_destination(state, expected) do
+    agent = TraditionalState.agent(state.shell_runtime.state)
+
     with {session, {record, _, _} = target} <- agent.queue_target,
          true <- expected in [:current, target],
          true <- supports_saved_queue?(state.workspace.agent_ui, session),
          ^session <- MingaEditor.State.Conversations.session(state),
          owner when is_binary(owner) <- front_owner(state) do
-      destination = {session, record}
-      update = &capture_pressed_queue(&1, state, owner, destination, target, kind, content, press)
-      {:saved, update_origin(state, owner, update)}
+      {:ok, owner, {session, record}, target}
     else
       _no_active_target -> :ordinary
     end
@@ -1254,7 +1287,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
   """
   @spec only_pressed_text?(State.t(), String.t()) :: boolean()
   def only_pressed_text?(%State{workspace: %{agent_ui: %UIState{} = ui}}, raw),
-    do: PromptBuffer.input_text(ui) == raw
+    do: PromptBuffer.draft_input_text(ui) == raw
 
   @doc """
   Whether `raw`, the text a held press took, is still at the front of the composer once the text a send or queue in flight has taken is left out. Only then may the press send: its text was not edited and no other press took it. Text after it (typing, or a press waiting behind it) stays in the composer, because a send removes only the text it took.
@@ -1264,7 +1297,10 @@ defmodule MingaEditor.Agent.DraftWorkflow do
         %State{workspace: %{agent_ui: %UIState{draft_save: save} = ui}},
         raw
       ),
-      do: save |> DraftSave.not_in_flight(PromptBuffer.input_text(ui)) |> String.starts_with?(raw)
+      do:
+        save
+        |> DraftSave.not_in_flight(PromptBuffer.draft_input_text(ui))
+        |> String.starts_with?(raw)
 
   @doc "Returns the retained conversation owning the currently projected composer."
   @spec front_owner(State.t()) :: Conversation.id() | nil
@@ -1308,31 +1344,45 @@ defmodule MingaEditor.Agent.DraftWorkflow do
 
   def holding?(%State{}), do: false
 
+  @doc "Records a send that already has a request, returning the raw input it took."
+  @spec begin_send(State.t(), reference(), String.t() | :all) ::
+          {:ok, String.t(), State.t()} | :pending
+  def begin_send(state, ref, pressed) do
+    with {:ok, raw, save} <- prepare_send(state, ref, pressed),
+         do: {:ok, raw, accept_send(state, save)}
+  end
+
   @doc """
-  Marks `pressed`, the raw composer text a press took (`:all` for everything the composer in front holds), as taken by a send that is out to the Session under `ref`, and returns that raw text. Until `send_answered/5`, a later press leaves the text out and waits in line behind the send.
+  Prepares the text and draft state of a send press. `pressed` is its previously captured raw text, or `:all` to take all current input. The caller installs it with `accept_send/2` once the request starts.
 
   A composer without a saved draft keeps no line; its caller refuses a second send while one is out. `:pending` when this composer already has a send out.
   """
-  @spec begin_send(State.t(), reference(), String.t() | :all) ::
-          {:ok, String.t(), State.t()} | :pending
-  def begin_send(
-        %State{workspace: %{agent_ui: %UIState{draft_save: save} = ui}} = state,
+  @spec prepare_send(State.t(), reference(), String.t() | :all) ::
+          {:ok, String.t(), DraftSave.t() | nil} | :pending
+  def prepare_send(
+        %State{workspace: %{agent_ui: %UIState{draft_save: save} = ui}},
         ref,
         pressed
       )
       when is_reference(ref) do
-    raw = if pressed == :all, do: PromptBuffer.input_text(ui), else: pressed
+    raw = if pressed == :all, do: PromptBuffer.draft_input_text(ui), else: pressed
 
     case save do
       %DraftSave{} ->
         with {:ok, sending} <- DraftSave.begin_send(save, ref, raw) do
-          {:ok, raw, Workflow.install_agent_ui(state, UIState.project_draft_save(ui, sending))}
+          {:ok, raw, sending}
         end
 
       nil ->
-        {:ok, raw, state}
+        {:ok, raw, nil}
     end
   end
+
+  @doc "Installs a canonical draft send once its request starts."
+  @spec accept_send(State.t(), DraftSave.t() | nil) :: State.t()
+  def accept_send(state, save),
+    do:
+      Workflow.install_agent_ui(state, UIState.project_draft_save(state.workspace.agent_ui, save))
 
   @typedoc """
   What the Session answered to a send: `{:sent, toast}` took the text (an optional line is shown in that composer), `{:sent_attached, revision}` took it with the draft's attachments, and `:kept` refused it or never answered.
@@ -1344,12 +1394,21 @@ defmodule MingaEditor.Agent.DraftWorkflow do
 
   A send that went removes only the text it took: what was typed after the press stays, and if the user edited the pressed text itself the whole composer stays and one line says so. The next press waiting behind it then runs. A send that did not go keeps the composer as it is, and the presses behind it stop waiting; the caller says why.
   """
-  @spec send_answered(State.t(), Conversation.id(), reference(), String.t(), send_answer()) ::
+  @spec send_answered(
+          State.t(),
+          Conversation.id(),
+          reference(),
+          String.t(),
+          send_answer(),
+          reference() | nil
+        ) ::
           State.t()
-  def send_answered(state, owner, ref, raw, answer) do
+  def send_answered(state, owner, ref, raw, answer, adoption) do
     update_origin(state, owner, fn ui ->
+      taken = if ui.draft_adoption == adoption, do: raw
+
       case end_send(ui, ref) do
-        {:ok, ended} -> apply_send_answer(ended, state, owner, raw, answer)
+        {:ok, ended} -> apply_send_answer(ended, state, owner, taken, answer)
         :stale -> {:unchanged, ui}
       end
     end)
@@ -1369,12 +1428,16 @@ defmodule MingaEditor.Agent.DraftWorkflow do
       %UIState{
         draft_save: %DraftSave{
           target: ^target,
-          request: {:ready, ^previous, marker},
-          buffer: buffer
+          request: {:ready, ^previous, marker}
         }
       } = ui ->
-        unchanged? = marker == Buffer.inspection_marker(buffer)
-        taken = if unchanged?, do: PromptBuffer.clear_input_and_scroll(ui), else: ui
+        unchanged? = marker == PromptBuffer.draft_marker(ui)
+
+        taken =
+          if unchanged?,
+            do: ui |> PromptBuffer.return_to_draft() |> PromptBuffer.clear_input_and_scroll(),
+            else: ui
+
         {:unchanged, taken |> consume_sent_draft(revision, unchanged?) |> arm(owner)}
 
       %UIState{draft_save: %DraftSave{target: ^target, request: {:loading, _, _}}} = ui ->
@@ -1424,7 +1487,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
              panel: %{prompt_buffer: buffer}
            } = ui
        }} ->
-        ready_first_task_offer(ui, buffer, marker, revision, attachments)
+        ready_first_task_offer(ui, marker, revision, attachments)
 
       :error ->
         {:ok, :current, :current}
@@ -1436,13 +1499,13 @@ defmodule MingaEditor.Agent.DraftWorkflow do
     :exit, _reason -> {:error, "The first task's composer is unavailable."}
   end
 
-  @spec ready_first_task_offer(UIState.t(), pid(), term(), DraftSave.revision(), [
+  @spec ready_first_task_offer(UIState.t(), term(), DraftSave.revision(), [
           DraftSnapshot.attachment()
         ]) ::
           {:ok, DraftSave.revision(), [DraftAttachment.identity()]} | {:error, String.t()}
-  defp ready_first_task_offer(ui, buffer, marker, revision, attachments) do
-    if marker == Buffer.inspection_marker(buffer) and
-         String.trim(PromptBuffer.prompt_text(ui)) != "" do
+  defp ready_first_task_offer(ui, marker, revision, attachments) do
+    if marker == PromptBuffer.draft_marker(ui) and
+         String.trim(PromptBuffer.draft_prompt_text(ui)) != "" do
       shown = Enum.map(attachments, &DraftAttachment.identity/1)
 
       if nil in shown,
@@ -1463,7 +1526,13 @@ defmodule MingaEditor.Agent.DraftWorkflow do
 
   defp end_send(%UIState{draft_save: nil} = ui, _ref), do: {:ok, ui}
 
-  @spec apply_send_answer(UIState.t(), State.t(), Conversation.id(), String.t(), send_answer()) ::
+  @spec apply_send_answer(
+          UIState.t(),
+          State.t(),
+          Conversation.id(),
+          String.t() | nil,
+          send_answer()
+        ) ::
           {term(), UIState.t()}
   defp apply_send_answer(
          %UIState{draft_save: %DraftSave{} = save} = ui,
@@ -1480,7 +1549,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
     {outcome, taken} = take_sent_text(ui, raw)
 
     taken
-    |> consume_sent_draft(revision, PromptBuffer.input_empty?(taken))
+    |> consume_sent_draft(revision, PromptBuffer.draft_empty?(taken))
     |> release_after_send(outcome, state, owner)
   end
 
@@ -1494,9 +1563,12 @@ defmodule MingaEditor.Agent.DraftWorkflow do
 
   # The composer still holds exactly the pressed text: clear it as a send always has
   # (the text joins the prompt history). Text typed after the press stays.
-  @spec take_sent_text(UIState.t(), String.t()) :: {:unchanged | :sent_older_draft, UIState.t()}
+  @spec take_sent_text(UIState.t(), String.t() | nil) ::
+          {:unchanged | :sent_older_draft, UIState.t()}
+  defp take_sent_text(ui, nil), do: {:sent_older_draft, ui}
+
   defp take_sent_text(ui, raw) do
-    if PromptBuffer.input_text(ui) == raw do
+    if PromptBuffer.draft_input_text(ui) == raw do
       {:unchanged, PromptBuffer.clear_input_and_scroll(ui)}
     else
       case PromptBuffer.drop_prefix(ui, raw) do
@@ -1547,7 +1619,8 @@ defmodule MingaEditor.Agent.DraftWorkflow do
   @spec pressed(UIState.t()) :: DraftSave.press()
   def pressed(%UIState{draft_save: save, panel: %{prompt_buffer: buffer}} = ui)
       when is_pid(buffer) do
-    raw = DraftSave.unsubmitted(save, PromptBuffer.input_text(ui))
+    raw = DraftSave.unsubmitted(save, PromptBuffer.draft_input_text(ui))
+
     {PromptBuffer.expand_text(ui, raw), raw, Buffer.inspection_marker(buffer)}
   end
 
@@ -1835,7 +1908,8 @@ defmodule MingaEditor.Agent.DraftWorkflow do
   defp queue_while_busy(state, kind, content), do: queue(state, kind, content)
 
   @spec supports_saved_queue?(UIState.t(), pid()) :: boolean()
-  defp supports_saved_queue?(_ui, session) when node(session) == node(), do: true
+  defp supports_saved_queue?(_ui, session) when node(session) == node(),
+    do: Process.alive?(session)
 
   defp supports_saved_queue?(
          %UIState{connection: %{remote_composer_drafts?: true, target: %{session: session}}},
@@ -2844,7 +2918,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
 
   defp apply_volatile_queue_entries(ui, queued, announce?) do
     restored = Session.combine_queue_entries_to_text(queued)
-    draft = PromptBuffer.prompt_text(ui)
+    draft = PromptBuffer.draft_prompt_text(ui)
     text = if draft == "", do: restored, else: restored <> "\n\n" <> draft
     outcome = if announce?, do: {:volatile_queue_restored, length(queued)}, else: :unchanged
     {outcome, PromptBuffer.set_prompt_text(ui, text)}
@@ -2864,7 +2938,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
          scope
        )
        when node(session) == node() do
-    marker = Buffer.inspection_marker(buffer)
+    marker = PromptBuffer.draft_marker(ui)
 
     case DraftSave.begin_recall(save, ref, marker) do
       {:ok, revision, pending} ->
@@ -3207,9 +3281,9 @@ defmodule MingaEditor.Agent.DraftWorkflow do
 
   @spec persist_ready(State.t(), UIState.t(), DraftSave.t(), Conversation.id()) ::
           {term(), UIState.t()}
-  defp persist_ready(state, ui, %DraftSave{target: target, buffer: buffer} = save, owner) do
+  defp persist_ready(state, ui, %DraftSave{target: target} = save, owner) do
     ref = make_ref()
-    marker = Buffer.inspection_marker(buffer)
+    marker = PromptBuffer.draft_marker(ui)
 
     with {:ok, revision, pending} <- DraftSave.begin_save(save, ref, marker),
          {:ok, snapshot} <- PromptBuffer.draft_snapshot(ui, save.attachments),
@@ -3434,7 +3508,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
     # Clear only a composer that holds exactly the queued text: a press that left
     # the line can leave its text in front without moving the marker.
     if Buffer.inspection_marker(buffer) == initial and
-         PromptBuffer.input_text(ui) == save.queued_raw do
+         PromptBuffer.draft_input_text(ui) == save.queued_raw do
       cleared = PromptBuffer.clear_input_and_scroll(ui)
       updated = DraftSave.queue_saved(save, ref, revision, Buffer.inspection_marker(buffer))
       {{:queued, kind}, UIState.project_draft_save(cleared, updated)}
@@ -3833,15 +3907,15 @@ defmodule MingaEditor.Agent.DraftWorkflow do
 
   @spec restore_loaded(UIState.t(), DraftSave.t(), DraftSave.marker(), DraftSnapshot.t() | nil) ::
           {:ok, UIState.t(), DraftSave.t(), DraftSave.marker() | nil} | :edited
-  defp restore_loaded(ui, %DraftSave{buffer: buffer} = save, _initial, nil) do
-    marker = if PromptBuffer.input_empty?(ui), do: Buffer.inspection_marker(buffer), else: nil
+  defp restore_loaded(ui, save, _initial, nil) do
+    marker = if PromptBuffer.draft_empty?(ui), do: PromptBuffer.draft_marker(ui)
     {:ok, ui, save, marker}
   catch
     :exit, _reason -> :edited
   end
 
   defp restore_loaded(ui, save, initial, %DraftSnapshot{} = draft) do
-    if PromptBuffer.input_empty?(ui),
+    if PromptBuffer.draft_empty?(ui),
       do: install_snapshot(ui, save, initial, draft),
       else: :edited
   end
@@ -3849,8 +3923,12 @@ defmodule MingaEditor.Agent.DraftWorkflow do
   @spec install_snapshot(UIState.t(), DraftSave.t(), DraftSave.marker(), DraftSnapshot.t()) ::
           {:ok, UIState.t(), DraftSave.t(), DraftSave.marker()} | :edited
   defp install_snapshot(ui, %DraftSave{buffer: buffer} = save, initial, %DraftSnapshot{} = draft) do
-    with ^initial <- Buffer.inspection_marker(buffer),
-         {:ok, restored} <- PromptBuffer.restore_draft(UIState.detach_prompt_buffer(ui), draft) do
+    with ^initial <- PromptBuffer.draft_marker(ui),
+         {:ok, restored} <-
+           PromptBuffer.restore_draft(
+             ui |> PromptBuffer.return_to_draft() |> UIState.detach_prompt_buffer(),
+             draft
+           ) do
       restored_buffer = restored.panel.prompt_buffer
       restored = rebind_held_image_attaches(restored, buffer, restored_buffer)
       GenServer.stop(buffer, :normal)
@@ -3911,6 +3989,20 @@ defmodule MingaEditor.Agent.DraftWorkflow do
     case DraftSave.failed(save, ref, retry) do
       {:ok, failed} -> {:failed, UIState.project_draft_save(ui, failed)}
       :stale -> {:unchanged, ui}
+    end
+  end
+
+  @doc "Records a confirmed recalled prompt in its original conversation without consuming its draft."
+  @spec recall_answered(State.t(), Conversation.id(), pid(), reference(), String.t()) :: State.t()
+  def recall_answered(state, owner, session, selection, text) do
+    case Conversations.fetch(state, owner) do
+      {:ok, %Conversation{session: ^session}} ->
+        update_origin(state, owner, fn ui ->
+          {:unchanged, PromptBuffer.recall_admitted(ui, selection, text)}
+        end)
+
+      _detached ->
+        state
     end
   end
 

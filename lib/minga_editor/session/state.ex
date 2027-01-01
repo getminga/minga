@@ -878,7 +878,7 @@ defmodule MingaEditor.Session.State do
   @doc "Forgets a retired process when it owns the agent prompt buffer."
   @spec retire_agent_prompt_buffer(t(), pid()) :: t()
   def retire_agent_prompt_buffer(%__MODULE__{} = workspace, pid) when is_pid(pid) do
-    %{workspace | agent_ui: UIState.retire_prompt_buffer(workspace.agent_ui, pid)}
+    %{workspace | agent_ui: MingaEditor.Agent.PromptBuffer.retire(workspace.agent_ui, pid)}
   end
 
   @doc "Sets or clears the launchpad (zero-buffers empty state)."

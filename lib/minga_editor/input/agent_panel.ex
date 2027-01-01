@@ -17,6 +17,8 @@ defmodule MingaEditor.Input.AgentPanel do
 
   @type state :: MingaEditor.Input.Handler.handler_state()
 
+  alias MingaEditor.Agent.PromptBuffer
+  alias MingaEditor.Agent.UIState.Panel
   alias MingaEditor.Agent.UIState
   alias MingaEditor.Commands
   alias MingaEditor.Commands.Agent, as: AgentCommands
@@ -325,7 +327,7 @@ defmodule MingaEditor.Input.AgentPanel do
           EditorState.t()
   def dispatch_prompt_via_mode_fsm(state, cp, mods) do
     panel = state.workspace.agent_ui.panel
-    prompt_pid = panel.prompt_buffer
+    prompt_pid = Panel.input_buffer(panel)
 
     cond do
       Minga.Editing.in_leader?(state) ->
@@ -364,7 +366,7 @@ defmodule MingaEditor.Input.AgentPanel do
   @spec with_prompt_buffer(EditorState.t(), (EditorState.t() -> EditorState.t())) ::
           EditorState.t()
   def with_prompt_buffer(state, operation) do
-    prompt = state.workspace.agent_ui.panel.prompt_buffer
+    prompt = Panel.input_buffer(state.workspace.agent_ui.panel)
 
     if is_pid(prompt) do
       marker = Minga.Buffer.inspection_marker(prompt)
@@ -376,25 +378,35 @@ defmodule MingaEditor.Input.AgentPanel do
           do: set_active_buffer_override(state, real_active),
           else: state
 
-      {version, _} = marker
-
-      case Minga.Buffer.inspection_marker(prompt) do
-        ^marker ->
-          state
-
-        {^version, _} ->
-          MingaEditor.Agent.PromptInput.follow_cursor(state)
-
-        {_new_version, _} ->
-          MingaEditor.Shell.Traditional.Workflow.install_agent_ui(
-            state,
-            UIState.record_prompt_edit(state.workspace.agent_ui)
-          )
-      end
+      if Panel.input_buffer(state.workspace.agent_ui.panel) == prompt,
+        do: finish_prompt_operation(state, prompt, marker),
+        else: state
     else
       state
     end
   catch
     :exit, _reason -> state
+  end
+
+  @spec finish_prompt_operation(
+          EditorState.t(),
+          pid(),
+          {non_neg_integer(), Minga.Buffer.position()}
+        ) ::
+          EditorState.t()
+  defp finish_prompt_operation(state, prompt, {version, _} = marker) do
+    case Minga.Buffer.inspection_marker(prompt) do
+      ^marker ->
+        state
+
+      {^version, _} ->
+        MingaEditor.Agent.PromptInput.follow_cursor(state)
+
+      {_new_version, _} ->
+        MingaEditor.Shell.Traditional.Workflow.install_agent_ui(
+          state,
+          PromptBuffer.record_edit(state.workspace.agent_ui)
+        )
+    end
   end
 end

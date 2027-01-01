@@ -2179,7 +2179,7 @@ title = "A draft with an attached image and a collapsed paste, Insert mode"
 surfaces = ["split:conversation", "composer", "modeline"]
 states = ["idle"]
 frontends = ["macos", "tui"]
-reached_by = "pasting three or more lines of text into the composer"
+reached_by = "recalling an earlier prompt with Up from the first line, then pressing Down to return to the draft"
 status = "designed"
 boards = { macos = "Composer_Image.dc.html", tui = "Composer_Image.dc.html" }
 exits = [

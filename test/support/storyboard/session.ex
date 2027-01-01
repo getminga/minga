@@ -868,6 +868,7 @@ defmodule Minga.Test.Storyboard.Session do
           turn: :idle | :working | :stopped | :completed | {:provider_failure, String.t()},
           turn_events: [MingaAgent.Event.t()],
           reply: String.t() | nil,
+          send_from_composer?: boolean(),
           queue: [String.t()],
           draft: String.t() | [draft_piece()],
           images?: boolean() | nil,
@@ -1331,6 +1332,7 @@ defmodule Minga.Test.Storyboard.Session do
         turn: :idle,
         turn_events: [],
         reply: nil,
+        send_from_composer?: false,
         queue: [],
         draft: "",
         images?: nil,
@@ -3024,7 +3026,31 @@ defmodule Minga.Test.Storyboard.Session do
         :ok
 
       turn when turn in [:working, :stopped, :completed] ->
-        :ok = MingaAgent.Session.send_prompt(session, conversation[:prompt] || "Keep going")
+        if conversation[:send_from_composer?] do
+          prompt = conversation[:prompt]
+
+          EditorCase.wait_until(
+            ctx,
+            &match?(%{request: {:ready, _, _}}, &1.workspace.agent_ui.draft_save),
+            message: "expected the saved composer to finish loading"
+          )
+
+          Call.replace_state(ctx.editor, fn state ->
+            ui = UIState.set_model_name(state.workspace.agent_ui, "openai:test-model")
+            MingaEditor.Shell.Traditional.Workflow.install_agent_ui(state, ui)
+          end)
+
+          EditorCase.send_keys_sync(ctx, prompt <> "<CR>")
+
+          EditorCase.wait_until(
+            ctx,
+            &(prompt in &1.workspace.agent_ui.panel.prompt_history),
+            message: "expected the composer to record the sent prompt in history"
+          )
+        else
+          :ok = MingaAgent.Session.send_prompt(session, conversation[:prompt] || "Keep going")
+        end
+
         await_working!(ctx)
         %{stop_target: {_, request}} = MingaAgent.Session.editor_snapshot(session)
 

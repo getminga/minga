@@ -902,7 +902,7 @@ defmodule MingaEditor.Mouse do
     do:
       state.workspace.keymap_scope == :agent and
         state.workspace.agent_ui.panel.input_focused and
-        state.workspace.agent_ui.panel.prompt_buffer == buffer
+        MingaEditor.Agent.UIState.Panel.input_buffer(state.workspace.agent_ui.panel) == buffer
 
   defp selection_source_matches?(state, target),
     do:

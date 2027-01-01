@@ -15,7 +15,7 @@ Keys are chords and mnemonics, not shortcuts. This is [principle 11](principles.
 1. **Mnemonic leader sequences first.** `SPC`, then the which-key group letter, then the action letter. The groups are `a` agent, `b` buffers, `c` code, `f` files, `g` git, `h` help, `o` open, `p` project, `q` quit and session, `s` search, `t` toggles, `w` windows.
 2. **Vim grammar inside buffers.** Operators, motions, text objects, `]x` / `[x` pairs and the `g` prefix.
 3. **Single mnemonic letters only in special buffers.** `y` yes or keep, `n` no or reject, `r` retry, `o` output, `q` quit, and so on, in buffers where letters are not text.
-4. **Modifiers only where letters must type text,** and only from established conventions. The allow-list: `⌃J` / `⌃K` to move in a list, `⌃V` / `⌃T` / `⌃Q` in pickers (Telescope), `⌥↩`, `⌃↩` and `⌃X ⌃S` in the composer, `⌃↩` / `⌃⌫` to keep or reject a pending Minga change in a file on terminals and Linux, `⌃\ ⌃N` to leave the terminal, `⌃.` for the act menu. Never a chord that collides with text editing: `⌃A`, `⌃E`, `⌃H`, `⌃W`, `⌃U`, `⌃K` (outside list movement).
+4. **Modifiers only where letters must type text,** and only from established conventions. The allow-list: `⌃J` / `⌃K` to move in a list, `⌃V` / `⌃T` / `⌃Q` in pickers (Telescope), `⌥↩`, `⌃↩`, `⌃X ⌃S` and `⌃P` / `⌃N` in the composer, `⌃↩` / `⌃⌫` to keep or reject a pending Minga change in a file on terminals and Linux, `⌃\ ⌃N` to leave the terminal, `⌃.` for the act menu. Never a chord that collides with text editing: `⌃A`, `⌃E`, `⌃H`, `⌃W`, `⌃U`, `⌃K` (outside list movement).
 5. **macOS platform keys only as aliases** of a binding that needs no modifier: ⌘S, ⌘Z, ⌘W, ⌘Q, ⌘., ⌘1 to ⌘4, ⌘[ and ⌘]. In the composer only, ⌘↩ sends, as `↩` does in the composer's Normal mode. In a file, ⌘↩ and ⌘⌫ keep or reject a pending Minga change, aliasing `SPC a y` and `SPC a d`.
 6. **Never** three-modifier chords, ⌃⌘ or ⌥⌘ combinations, or function keys.
 
@@ -376,6 +376,7 @@ The composer is a buffer with Vim editing that opens in Insert when `SPC a v` op
 | Keys | Action | Status |
 |---|---|---|
 | `↩` in Insert or Normal, ⌘↩ | Send; queues the next message while Minga works | shipped (#5242); `↩` in Insert was newline and Normal `↩` steered (#4055) |
+| `↑` / `↓` (`⌃P` / `⌃N` in Vim Insert) | Move within the draft. At its top or bottom, step through earlier prompts; after the newest, return to the unsent draft | #6756 |
 | `↩` on an empty composer while a message waits | Interrupt the current turn and send the first queued message immediately. The hint reads "↩ send queued now" | shipped (#5433) |
 | `⌃↩` in Insert, and with desktop shortcuts | Send now: Minga reads the draft after its current step. Hinted only where the frontend can send it | shipped (#5242); hinted "steer" until #5433; desktop shortcuts new (#5433) |
 | `⌃X ⌃S` in Insert | Send now from any terminal, as in Claude Code; the hint names it where `⌃↩` arrives as `↩` | shipped (#5242) |

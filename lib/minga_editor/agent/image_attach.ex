@@ -39,6 +39,7 @@ defmodule MingaEditor.Agent.ImageAttach do
 
   @typedoc "A paste or drop being read: whose composer, where the markers go and what was pasted. `drop` is nil for a paste."
   @type attempt :: %{
+          optional(:history_paste) => PromptBuffer.history_paste_target() | nil,
           owner: String.t(),
           buffer: pid(),
           mark: String.t(),
@@ -104,7 +105,8 @@ defmodule MingaEditor.Agent.ImageAttach do
         text: text,
         paths: paths,
         mode: mode,
-        drop: nil
+        drop: nil,
+        history_paste: history_paste_target(state.workspace.agent_ui.panel, mode)
       })
 
       {:ok, state}
@@ -139,7 +141,7 @@ defmodule MingaEditor.Agent.ImageAttach do
          %UIState{panel: %{prompt_buffer: buffer}} when is_pid(buffer) <-
            state.workspace.agent_ui,
          owner when is_binary(owner) <- DraftWorkflow.front_owner(state),
-         {:ok, mark} <- mark_drop_point(buffer, at) do
+         {:ok, mark} <- mark_drop_point(buffer, draft_drop_position(state, at)) do
       read_off_editor(state, %{
         owner: owner,
         buffer: buffer,
@@ -205,7 +207,7 @@ defmodule MingaEditor.Agent.ImageAttach do
     with %UIState{panel: %{prompt_buffer: buffer}} when is_pid(buffer) <-
            state.workspace.agent_ui,
          owner when is_binary(owner) <- DraftWorkflow.front_owner(state),
-         {:ok, mark} <- mark_drop_point(buffer, at) do
+         {:ok, mark} <- mark_drop_point(buffer, draft_drop_position(state, at)) do
       validate_data_off_editor(
         state,
         %{
@@ -246,6 +248,17 @@ defmodule MingaEditor.Agent.ImageAttach do
     |> Notifications.conversation_read_only(message)
     |> NoticeWorkflow.publish(message)
   end
+
+  # A pointer position in the history preview has no corresponding position in the draft.
+  @spec draft_drop_position(State.t(), Buffer.position() | :cursor) :: Buffer.position() | :cursor
+  defp draft_drop_position(
+         %State{workspace: %{agent_ui: %{panel: %{history_preview: preview}}}},
+         _at
+       )
+       when is_pid(preview),
+       do: :cursor
+
+  defp draft_drop_position(_state, at), do: at
 
   @spec mark_drop_point(pid(), Buffer.position() | :cursor) ::
           {:ok, String.t()} | :read_only | :gone
@@ -294,6 +307,14 @@ defmodule MingaEditor.Agent.ImageAttach do
       nil -> {line, col}
     end
   end
+
+  @spec history_paste_target(UIState.Panel.t(), :insert | :normal) ::
+          PromptBuffer.history_paste_target() | nil
+  defp history_paste_target(%{history_preview: preview, history_selection: selection}, mode)
+       when is_pid(preview),
+       do: {selection, Buffer.file_sync_revision(preview), insert_position(preview, mode)}
+
+  defp history_paste_target(_panel, _mode), do: nil
 
   @spec read_off_editor(State.t(), attempt()) :: :ok
   defp read_off_editor(%State{effect_scheduler: scheduler}, attempt) when scheduler != nil do
@@ -391,6 +412,22 @@ defmodule MingaEditor.Agent.ImageAttach do
 
   # A path that names no file means this was typed or copied text, not a drop.
   @spec paste_as_text(State.t(), attempt()) :: State.t()
+  defp paste_as_text(state, %{
+         buffer: buffer,
+         mark: mark,
+         text: text,
+         history_paste: {_, _, _} = target
+       }) do
+    case take_mark(buffer, mark) do
+      {:ok, _position} ->
+        ui = PromptBuffer.insert_history_paste(state.workspace.agent_ui, target, text)
+        Workflow.install_agent_ui(state, ui)
+
+      :unset ->
+        state
+    end
+  end
+
   defp paste_as_text(state, %{buffer: buffer, mark: mark, text: text}) do
     case take_mark(buffer, mark) do
       {:ok, position} ->
@@ -417,10 +454,10 @@ defmodule MingaEditor.Agent.ImageAttach do
 
   @spec front_buffer?(State.t(), pid()) :: boolean()
   defp front_buffer?(
-         %{workspace: %{agent_ui: %UIState{panel: %{prompt_buffer: buffer}}}},
+         %{workspace: %{agent_ui: %UIState{panel: panel}}},
          buffer
        ),
-       do: true
+       do: MingaEditor.Agent.UIState.Panel.input_buffer(panel) == buffer
 
   defp front_buffer?(_state, _buffer), do: false
 

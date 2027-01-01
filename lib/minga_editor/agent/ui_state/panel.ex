@@ -36,7 +36,6 @@ defmodule MingaEditor.Agent.UIState.Panel do
   @typedoc "A one-shot transcript scroll command emitted via section 0x1B."
   @type scroll_cmd :: :none | :page_down | :page_up | :bottom | :top
 
-  @typedoc "Prompt editing and chat display state."
   @type t :: %__MODULE__{
           visible: boolean(),
           scroll: Scroll.t(),
@@ -44,6 +43,8 @@ defmodule MingaEditor.Agent.UIState.Panel do
           prompt_viewport: PromptViewport.t(),
           prompt_history: [String.t()],
           history_index: integer(),
+          history_preview: pid() | nil,
+          history_selection: reference() | nil,
           spinner_frame: non_neg_integer(),
           provider_name: String.t(),
           provider_label: String.t() | nil,
@@ -77,13 +78,15 @@ defmodule MingaEditor.Agent.UIState.Panel do
           credential_readiness: Credentials.readiness()
         }
 
-  @derive {Inspect, except: [:held_image_attaches]}
+  @derive {Inspect, except: [:held_image_attaches, :pasted_blocks]}
   defstruct visible: false,
             scroll: %Scroll{},
             prompt_buffer: nil,
             prompt_viewport: %PromptViewport{},
             prompt_history: [],
             history_index: -1,
+            history_preview: nil,
+            history_selection: nil,
             spinner_frame: 0,
             provider_name: "",
             provider_label: nil,
@@ -436,8 +439,17 @@ defmodule MingaEditor.Agent.UIState.Panel do
     %{panel | model_name: model, provider_label: nil}
   end
 
-  @doc "Returns a renderer-boundary copy without the retained transcript display."
+  @doc "Returns the buffer currently displayed and edited by the composer."
+  @spec input_buffer(t()) :: pid() | nil
+  def input_buffer(%__MODULE__{history_preview: preview, prompt_buffer: draft}),
+    do: preview || draft
+
+  @doc "Returns a renderer-boundary copy without retained transcript or hidden draft paste contents."
   @spec render_snapshot(t()) :: t()
+  def render_snapshot(%__MODULE__{history_preview: preview} = panel) when is_pid(preview) do
+    render_snapshot(%{panel | prompt_buffer: preview, history_preview: nil, pasted_blocks: []})
+  end
+
   def render_snapshot(%__MODULE__{transcript: projection} = panel) do
     case TranscriptProjection.render_snapshot(projection) do
       ^projection -> panel

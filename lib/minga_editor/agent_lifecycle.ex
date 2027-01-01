@@ -14,6 +14,7 @@ defmodule MingaEditor.AgentLifecycle do
   alias MingaEditor.Agent.EditTimeline
   alias MingaEditor.Agent.QuestionResponse
   alias MingaEditor.Agent.TaskWorkflow
+  alias MingaEditor.Agent.PromptBuffer
   alias MingaEditor.Agent.MarkdownHighlight
   alias MingaEditor.Agent.QueueWorkflow
   alias MingaEditor.Agent.Transcript
@@ -196,7 +197,9 @@ defmodule MingaEditor.AgentLifecycle do
 
   @doc "Installs the active driver's atomic snapshot including its live request boundary."
   @spec install_remote_transcript(state(), AgentSession.editor_transcript_snapshot()) :: state()
-  def install_remote_transcript(state, {live_from, {:replace, _outcome, snapshot, _files}}) do
+  def install_remote_transcript(state, {live_from, {:replace, outcome, snapshot, _files}}) do
+    state = hydrate_prompt_history(state, snapshot, outcome)
+
     projection =
       TranscriptProjection.refresh_remote(
         state.workspace.agent_ui.panel.transcript,
@@ -262,6 +265,8 @@ defmodule MingaEditor.AgentLifecycle do
           pos_integer()
         ) :: state()
   defp install_transcript_snapshot(state, snapshot, outcome, live_from, session_calls) do
+    state = hydrate_prompt_history(state, snapshot, outcome)
+
     projection = state.workspace.agent_ui.panel.transcript
 
     projection =
@@ -387,7 +392,10 @@ defmodule MingaEditor.AgentLifecycle do
   @doc "Installs the remote attachment's atomic snapshot before replaying any catch-up events."
   @spec restore_remote_transcript(state(), AgentSession.editor_transcript_snapshot()) :: state()
   def restore_remote_transcript(state, {live_from, {:replace, :changed, snapshot, files}}) do
-    state = apply_changed_file_counts(state, files)
+    state =
+      state
+      |> apply_changed_file_counts(files)
+      |> install_prompt_history(snapshot)
 
     projection =
       TranscriptProjection.replace(
@@ -400,6 +408,23 @@ defmodule MingaEditor.AgentLifecycle do
       )
 
     install_projection(state, projection, :keep)
+  end
+
+  @spec hydrate_prompt_history(state(), Snapshot.t(), :changed | :reset) :: state()
+  defp hydrate_prompt_history(state, snapshot, outcome) do
+    ui = state.workspace.agent_ui
+
+    if outcome == :reset or ui.panel.transcript.index == nil,
+      do: install_prompt_history(state, snapshot),
+      else: state
+  end
+
+  @spec install_prompt_history(state(), Snapshot.t()) :: state()
+  defp install_prompt_history(state, snapshot) do
+    MingaEditor.Shell.Traditional.Workflow.project_agent_ui(
+      state,
+      PromptBuffer.hydrate_history(state.workspace.agent_ui, snapshot.entries)
+    )
   end
 
   @spec empty_state_for_panel(Panel.t()) :: Transcript.empty_state()

@@ -32,6 +32,7 @@ defmodule MingaAgent.Session do
   alias MingaAgent.Credentials.Snapshot, as: CredentialSnapshot
   alias MingaAgent.Credentials.Secret
   alias MingaAgent.DraftAttachment
+  alias MingaAgent.DraftFileMentions
   alias MingaAgent.DraftImages
   alias MingaAgent.DraftSnapshot
   alias MingaAgent.Event
@@ -497,7 +498,7 @@ defmodule MingaAgent.Session do
   @doc """
   Starts a composer send without blocking the caller.
 
-  `send` names the send: `{:idle, record_id}` sends only while no turn is active, `:prompt` sends or steers, `:follow_up` queues, and `{:attached, record_id, shown}` sends a draft with attachments. The reply is the answer of the matching synchronous send, except that a prompt that started a turn answers `{:sent, queue_target}` instead of `:ok`, so the caller knows the turn's queue target without waiting for its event.
+  `send` names the send: `{:idle, record_id}` and `{:recalled, record_id}` send only while no turn is active, `:prompt` sends or steers, `:follow_up` queues, and `{:attached, record_id, shown}` sends a draft with attachments. A recalled prompt is separate from the saved draft and cannot reference its attachments. The reply is the answer of the matching synchronous send, except that a prompt that started a turn answers `{:sent, queue_target}` instead of `:ok`, so the caller knows the turn's queue target without waiting for its event.
 
   The Session never waits for the provider's prefix on this path. A send whose prefix is still being counted is admitted when the count ends, and the reply arrives then; meanwhile the Session reports the turn as working, and Stop ends the admission. The request monitors the Session, so a Session that exits answers with its exit.
 
@@ -928,6 +929,9 @@ defmodule MingaAgent.Session do
           | {:inspect_attachment, DraftAttachment.identity()}
           | {:submit, SessionStore.draft_revision(), String.t(), [DraftAttachment.identity()],
              String.t() | [ReqLLM.Message.ContentPart.t()]}
+          | {:send_recalled, String.t(), String.t() | nil}
+          | {:queue_recalled, queue_target(), TurnExecution.prompt_kind(), String.t(),
+             String.t() | nil}
           | {:reconcile_submission, SessionStore.draft_revision(), String.t()}
           | {:confirm_queue_receipt, TurnExecution.queue_receipt()}
           | :read_queue
@@ -948,6 +952,8 @@ defmodule MingaAgent.Session do
           | {:ok, queue_contents()}
           | {:ok, String.t()}
           | :ok
+          | {:sent, queue_target() | nil}
+          | {:queued, TurnExecution.prompt_kind()}
           | {:accepted, SessionStore.draft_revision(), term()}
           | {:admitted, SessionStore.draft_revision()}
           | {:not_admitted, SessionStore.draft_revision()}
@@ -970,6 +976,8 @@ defmodule MingaAgent.Session do
   defp remote_composer_timeout({:attach_images, _, _, _}), do: 30_000
   defp remote_composer_timeout({:submit, _, _, _, _}), do: 15_000
   defp remote_composer_timeout({:queue, _, _, _, _}), do: 15_000
+  defp remote_composer_timeout({:send_recalled, _, _}), do: 15_000
+  defp remote_composer_timeout({:queue_recalled, _, _, _, _}), do: 15_000
   defp remote_composer_timeout(_operation), do: 5_000
 
   @type composer_draft_correlation :: reference() | {String.t() | non_neg_integer(), reference()}
@@ -2270,6 +2278,7 @@ defmodule MingaAgent.Session do
   @typedoc "Which composer send `request_composer_send/3` starts."
   @type composer_send ::
           {:idle, record_id :: String.t()}
+          | {:recalled, record_id :: String.t()}
           | :prompt
           | :follow_up
           | {:attached, record_id :: String.t(), [DraftAttachment.identity()]}
@@ -2281,8 +2290,23 @@ defmodule MingaAgent.Session do
 
   @doc "Returns the exact active turn and queue fence for a saved composer to display."
   @spec queue_target(GenServer.server(), String.t()) ::
-          {:ok, queue_target()} | {:error, :not_persistent | :stale_target | :turn_not_active}
+          {:ok, queue_target()}
+          | {:error,
+             :not_persistent | :stale_target | :turn_not_active | :effect_reconciliation_required}
   def queue_target(session, record_id), do: GenServer.call(session, {:queue_target, record_id})
+
+  @doc "Requests queueing an independent recalled prompt against the exact displayed target, keeping the saved draft intact."
+  @spec request_queued_recall(
+          pid(),
+          queue_target(),
+          TurnExecution.prompt_kind(),
+          TurnExecution.content(),
+          String.t() | nil
+        ) :: :gen_server.request_id()
+  def request_queued_recall(session, target, kind, content, authored_text)
+      when is_pid(session) and node(session) == node(),
+      do:
+        :gen_server.send_request(session, {:queue_recalled, target, kind, content, authored_text})
 
   @doc "Consumes the exact saved draft only when this displayed turn accepts the queued submission."
   @spec submit_queued_draft(
@@ -2988,23 +3012,16 @@ defmodule MingaAgent.Session do
          {caller, _tag} = from,
          state
        )
-       when node(caller) == node() and (is_binary(content) or is_list(content)) do
-    cond do
-      state.session_id != record_id ->
-        {:reply, {:error, :stale_target}, state}
+       when node(caller) == node() and (is_binary(content) or is_list(content)),
+       do: handle_idle_composer_send(state, record_id, {content, authored_text}, from)
 
-      blocked_effect_state?(state) ->
-        {:reply, {:error, :effect_reconciliation_required}, state}
-
-      TurnExecution.active?(state.turn_execution) ->
-        {:reply, {:error, :queue_target_unavailable}, state}
-
-      true ->
-        {content, authored_text}
-        |> handle_prompt(:steering, state, :preserve, from)
-        |> reply_to_composer_send()
-    end
-  end
+  defp session_call(
+         {:composer_send, {:recalled, record_id}, content, authored_text},
+         {caller, _tag} = from,
+         state
+       )
+       when node(caller) == node(),
+       do: handle_recalled_send(state, record_id, {content, authored_text}, from)
 
   defp session_call({:composer_send, :prompt, content, authored_text}, from, state)
        when is_binary(content) or is_list(content),
@@ -3202,6 +3219,17 @@ defmodule MingaAgent.Session do
   end
 
   defp session_call({:submit_queued_draft, _target, _kind, _draft, _content}, _from, state),
+    do: {:reply, {:error, :stale_target}, state}
+
+  defp session_call(
+         {:queue_recalled, target, kind, content, authored_text},
+         {caller, _tag},
+         state
+       )
+       when node(caller) == node(),
+       do: handle_queued_recall(state, target, kind, {content, authored_text})
+
+  defp session_call({:queue_recalled, _, _, _, _}, _from, state),
     do: {:reply, {:error, :stale_target}, state}
 
   defp session_call({:queue_target, record_id}, {caller, _tag}, state)
@@ -11155,6 +11183,75 @@ defmodule MingaAgent.Session do
   defp prompt_input(content) when is_binary(content), do: {content, content}
   defp prompt_input(parts) when is_list(parts), do: {parts, nil}
 
+  @spec handle_idle_composer_send(state(), String.t(), prompt_input(), prompt_reply()) ::
+          {:reply, term(), state()} | {:noreply, state()}
+  defp handle_idle_composer_send(state, record_id, input, reply_to) do
+    cond do
+      state.session_id != record_id ->
+        {:reply, {:error, :stale_target}, state}
+
+      blocked_effect_state?(state) ->
+        {:reply, {:error, :effect_reconciliation_required}, state}
+
+      TurnExecution.active?(state.turn_execution) ->
+        {:reply, {:error, :queue_target_unavailable}, state}
+
+      true ->
+        input
+        |> handle_prompt(:steering, state, :preserve, reply_to)
+        |> reply_to_composer_send()
+    end
+  end
+
+  @spec handle_recalled_send(state(), String.t(), prompt_input(), prompt_reply()) ::
+          {:reply, term(), state()} | {:noreply, state()}
+  defp handle_recalled_send(state, record_id, input, reply_to) do
+    case validate_recalled_input(input) do
+      :ok -> handle_idle_composer_send(state, record_id, input, reply_to)
+      {:error, _reason} = error -> {:reply, error, state}
+    end
+  end
+
+  @spec validate_recalled_input(prompt_input()) :: :ok | {:error, :invalid_recalled_input}
+  defp validate_recalled_input({content, authored_text}) do
+    if recalled_content?(content) and (is_nil(authored_text) or recalled_text?(authored_text)),
+      do: :ok,
+      else: {:error, :invalid_recalled_input}
+  end
+
+  @spec recalled_content?(term()) :: boolean()
+  defp recalled_content?(parts) when is_list(parts) do
+    Enum.all?(parts, fn
+      %ReqLLM.Message.ContentPart{type: :text, text: text, metadata: metadata}
+      when is_map(metadata) and map_size(metadata) == 0 ->
+        recalled_text?(text)
+
+      %ReqLLM.Message.ContentPart{
+        type: :image,
+        data: data,
+        media_type: "image/" <> _format,
+        metadata: %{filename: filename, size_display: size_display} = metadata
+      }
+      when is_binary(data) and is_binary(filename) and is_binary(size_display) and
+             map_size(metadata) == 2 ->
+        true
+
+      _invalid ->
+        false
+    end)
+  end
+
+  defp recalled_content?(text), do: recalled_text?(text)
+
+  # A recalled prompt has no draft object table. A marker in it must never resolve against the saved draft.
+  @spec recalled_text?(term()) :: boolean()
+  defp recalled_text?(text) when is_binary(text),
+    do:
+      String.valid?(text) and not String.contains?(text, <<0>>) and
+        not DraftImages.markers?(text) and not DraftFileMentions.markers?(text)
+
+  defp recalled_text?(_text), do: false
+
   @spec handle_prompt(
           prompt_input(),
           TurnExecution.prompt_kind(),
@@ -11587,6 +11684,30 @@ defmodule MingaAgent.Session do
   @spec queued_preview(TurnExecution.content()) :: String.t()
   defp queued_preview(content) when is_binary(content), do: content
   defp queued_preview(parts), do: combine_queue_entries_to_text([parts])
+
+  @spec handle_queued_recall(state(), queue_target(), TurnExecution.prompt_kind(), prompt_input()) ::
+          {:reply, {:queued, TurnExecution.prompt_kind()} | {:error, term()}, state()}
+  defp handle_queued_recall(
+         state,
+         {record_id, _, _} = target,
+         kind,
+         {content, authored_text} = input
+       )
+       when is_binary(record_id) and kind in [:steering, :follow_up] do
+    with {:ok, ^target} <- queue_target_for_record(state, record_id),
+         :ok <- validate_recalled_input(input),
+         :ok <- images_accepted(state, resolved_image_count(content)),
+         {:queued, execution} <-
+           TurnExecution.queue_active_prompt(state.turn_execution, kind, content, authored_text) do
+      admit_queued_input(state, execution, kind, authored_text || content)
+    else
+      {:ok, _other_target} -> {:reply, {:error, :queue_submission_stale}, state}
+      {:error, _reason} = error -> {:reply, error, state}
+    end
+  end
+
+  defp handle_queued_recall(state, _target, _kind, _input),
+    do: {:reply, {:error, :invalid_queue_submission}, state}
 
   @spec handle_queued_draft(
           state(),
@@ -20435,6 +20556,31 @@ defmodule MingaAgent.Session do
   defp handle_remote_composer(
          state,
          record_id,
+         {:send_recalled, content, authored_text}
+       )
+       when is_binary(content),
+       do: handle_recalled_send(state, record_id, {content, authored_text}, nil)
+
+  defp handle_remote_composer(state, _record_id, {:send_recalled, _, _}),
+    do: {:reply, {:error, :invalid_recalled_input}, state}
+
+  defp handle_remote_composer(
+         state,
+         record_id,
+         {:queue_recalled, {record_id, _, _} = target, kind, content, authored_text}
+       )
+       when is_binary(content),
+       do: handle_queued_recall(state, target, kind, {content, authored_text})
+
+  defp handle_remote_composer(state, record_id, {:queue_recalled, {record_id, _, _}, _, _, _}),
+    do: {:reply, {:error, :invalid_recalled_input}, state}
+
+  defp handle_remote_composer(state, _record_id, {:queue_recalled, _, _, _, _}),
+    do: {:reply, {:error, :stale_target}, state}
+
+  defp handle_remote_composer(
+         state,
+         record_id,
          {:queue, {record_id, _, _} = target, kind, draft, content}
        ),
        do: handle_queued_draft(state, target, kind, draft, content)
@@ -22023,7 +22169,8 @@ defmodule MingaAgent.Session do
     |> Map.replace(:reason, :redacted)
   end
 
-  def format_status(%{message: {:composer_send, _, parts, _}} = status) when is_list(parts) do
+  def format_status(%{message: {:composer_send, intent, content, _}} = status)
+      when is_list(content) or (is_tuple(intent) and elem(intent, 0) == :recalled) do
     status
     |> redact_status_state()
     |> Map.replace(:message, :composer_send)
@@ -22037,8 +22184,9 @@ defmodule MingaAgent.Session do
       %{message: {:commit_gateway_token, _, _, _, _, _}} ->
         status |> Map.replace(:message, :commit_gateway_token) |> Map.replace(:reason, :redacted)
 
-      %{message: {:submit_queued_draft, _, _, _, _}} ->
-        status |> Map.replace(:message, :submit_queued_draft) |> Map.replace(:reason, :redacted)
+      %{message: {operation, _, _, _, _}}
+      when operation in [:submit_queued_draft, :queue_recalled] ->
+        status |> Map.replace(:message, operation) |> Map.replace(:reason, :redacted)
 
       %{message: {:composer_draft, _, _, _, {:queue, _, _, _, _}}} ->
         status |> Map.replace(:message, :submit_queued_draft) |> Map.replace(:reason, :redacted)
@@ -23458,15 +23606,18 @@ defmodule MingaAgent.Session do
   defp turn_start({:send_idle_composer, _record, _content}), do: :immediate
   defp turn_start({:send_prompt_for_id, _id, _content}), do: :immediate
   defp turn_start({:send_attached_prompt, _record, _shown, _content}), do: :immediate
+  defp turn_start({:remote_composer, _, _, {:send_recalled, _, _}}), do: :immediate
   defp turn_start({:send_follow_up, _content}), do: :immediate
   defp turn_start({:continue_stopped_as, _authority, _target}), do: :immediate
   defp turn_start(:continue), do: :immediate
   defp turn_start(_request), do: :other
 
   @spec starts_request?(term()) :: boolean()
+  defp starts_request?({:queue_recalled, _, _, _, _}), do: true
   defp starts_request?({:send_queued_input_now, _, _}), do: true
   defp starts_request?({:remote_composer, _, _, {:submit, _, _, _, _}}), do: true
   defp starts_request?({:remote_composer, _, _, {:queue, _, _, _, _}}), do: true
+  defp starts_request?({:remote_composer, _, _, {:queue_recalled, _, _, _, _}}), do: true
   defp starts_request?({:remote_composer, _, _, {:send_queued_input_now, _}}), do: true
   defp starts_request?(request), do: turn_start(request) != :other
 

@@ -421,6 +421,8 @@ defmodule Minga.Keymap.Scope.Agent do
         |> Bindings.bind([{0xF701, 0}], :agent_input_down, "Move down / history next")
         |> Bindings.bind([{57_352, 0}], :agent_input_up, "Move up / history prev")
         |> Bindings.bind([{57_353, 0}], :agent_input_down, "Move down / history next")
+        |> Bindings.bind(~k(C-p), :agent_input_up, "Move up / history prev")
+        |> Bindings.bind(~k(C-n), :agent_input_down, "Move down / history next")
       end
     )
   end

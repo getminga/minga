@@ -112,7 +112,14 @@ defmodule MingaEditor.State.Conversations do
 
   @spec close(EditorState.t(), Conversation.id()) :: EditorState.t()
   def close(%EditorState{conversations: conversations, last_conversation: last} = state, id) do
-    %{state | conversations: Map.delete(conversations, id), last_conversation: without(last, id)}
+    case Map.pop(conversations, id) do
+      {%Conversation{ui: ui}, retained} ->
+        _dismissed = MingaEditor.Agent.PromptBuffer.return_to_draft(ui)
+        %{state | conversations: retained, last_conversation: without(last, id)}
+
+      {nil, _retained} ->
+        %{state | last_conversation: without(last, id)}
+    end
   end
 
   @spec without(Conversation.id() | nil, Conversation.id()) :: Conversation.id() | nil
@@ -158,7 +165,8 @@ defmodule MingaEditor.State.Conversations do
   @spec retire_prompt_buffer(EditorState.t(), pid()) :: EditorState.t()
   def retire_prompt_buffer(%EditorState{conversations: conversations} = state, buffer) do
     Enum.reduce(conversations, state, fn
-      {id, %Conversation{ui: %{panel: %{prompt_buffer: ^buffer}}}}, acc ->
+      {id, %Conversation{ui: %{panel: panel}}}, acc
+      when panel.prompt_buffer == buffer or panel.history_preview == buffer ->
         update(acc, id, &Conversation.retire_prompt_buffer(&1, buffer))
 
       _entry, acc ->

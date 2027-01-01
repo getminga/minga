@@ -303,7 +303,8 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
 
     with %Window{id: window, content: {:agent_chat, _conversation_id}} <-
            SessionState.active_window_struct(state.workspace),
-         %{input_focused: true, prompt_buffer: buffer} when is_pid(buffer) <- ui.panel,
+         %{input_focused: true} <- ui.panel,
+         buffer when is_pid(buffer) <- MingaEditor.Agent.UIState.Panel.input_buffer(ui.panel),
          %CursorContext{} = cursor <- Buffer.cursor_context(buffer) do
       owner = PromptInput.current_owner(state)
       attachment = DraftSave.attachment_offer(ui.draft_save)
