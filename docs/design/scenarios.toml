@@ -1110,6 +1110,7 @@ id = "edit.external_conflict"
 journey = "edit"
 title = "An open dirty file changes on disk"
 surfaces = ["minibuffer"]
+states = ["needs_you"]
 frontends = ["macos", "tui"]
 status = "designed"
 boards = { macos = "Batch2_start_quit_confirm.dc.html", tui = "Batch2_start_quit_confirm.dc.html" }
