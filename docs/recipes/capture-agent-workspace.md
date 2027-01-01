@@ -12,10 +12,10 @@ From a development checkout on macOS, run:
 
 ```bash
 scripts/check_storyboard --only minga.conversation
-python3 design/tools/storyboard/review.py board Chrome_Chat
+python3 design/tools/storyboard/review.py board V41Talk
 ```
 
-Replace `minga.conversation` and `Chrome_Chat` with the scenarios and boards relevant to your change (for example `minga.sessions_sidebar` against `Chrome_Sessions_Sidebar`, or `minga.review.buffer` against `Chrome_Guided_Review`). Run `scripts/check_storyboard` without `--only` whenever shared chrome, tokens, themes, or the render pipeline change.
+Replace `minga.conversation` and `V41Talk` with the scenario ID and matching board from `docs/design/scenarios.toml` (for example `minga.sessions_sidebar` against `Chrome_Sessions_Sidebar`, or `minga.review.buffer` against `V41Review`). Always look up the scenario's `boards` entry in `docs/design/scenarios.toml` so you compare against the exact board assigned in the inventory. Run `scripts/check_storyboard` without `--only` whenever shared chrome, tokens, themes, or the render pipeline change.
 
 Inspect the full shell, transcript, activity rail, composer, popovers, and modeline across all three themes at normal and narrow widths. Never treat exit code 0 or `audit.py` bounds checks alone as visual proof, and never commit Storyboard PNG baselines (CI on `main` records accepted renders after merge).
 
