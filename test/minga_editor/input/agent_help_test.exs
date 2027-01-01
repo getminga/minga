@@ -94,6 +94,12 @@ defmodule MingaEditor.Input.AgentHelpTest do
     refute Enum.any?(all_bindings, fn {keys, desc} ->
              String.contains?(keys, "Ctrl-c") and String.contains?(desc, "stop")
            end)
+
+    refute Enum.any?(all_bindings, fn {keys, desc} ->
+             keys == "a" and String.contains?(desc, "session")
+           end)
+
+    assert {"a / t / l", "Choose a trust or rule grant shown on the active card"} in all_bindings
   end
 
   test "Linux GTK4 CUA opens Agent Help with ? from the transcript while keeping ? as text in the composer" do
