@@ -312,7 +312,7 @@ defmodule MingaEditor.Agent.ImageAttach do
           PromptBuffer.history_paste_target() | nil
   defp history_paste_target(%{history_preview: preview, history_selection: selection}, mode)
        when is_pid(preview),
-       do: {selection, Buffer.version(preview), insert_position(preview, mode)}
+       do: {selection, Buffer.file_sync_revision(preview), insert_position(preview, mode)}
 
   defp history_paste_target(_panel, _mode), do: nil
 

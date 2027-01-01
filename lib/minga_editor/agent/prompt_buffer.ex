@@ -8,6 +8,7 @@ defmodule MingaEditor.Agent.PromptBuffer do
   """
 
   alias Minga.Buffer
+  alias Minga.Buffer.TextSnapshot
   alias Minga.Editing.LineEdit
   alias MingaAgent.DraftFileMentions
   alias MingaAgent.DraftImages
@@ -24,8 +25,8 @@ defmodule MingaEditor.Agent.PromptBuffer do
   @typep expanded_match ::
            {index :: non_neg_integer(), start_line :: non_neg_integer(), count :: pos_integer()}
 
-  @typedoc "The history selection, buffer version, and byte position where a paste started."
-  @type history_paste_target :: {reference(), non_neg_integer(), Buffer.position()}
+  @typedoc "The history selection, buffer snapshot, and byte position where a paste started."
+  @type history_paste_target :: {reference(), TextSnapshot.identity(), Buffer.position()}
 
   @doc "Ensures the prompt buffer is alive and attached to the UI metadata."
   @spec ensure(UIState.t()) :: UIState.t()
@@ -442,14 +443,14 @@ defmodule MingaEditor.Agent.PromptBuffer do
   @spec insert_history_paste(UIState.t(), history_paste_target(), String.t()) :: UIState.t()
   def insert_history_paste(
         %UIState{panel: %Panel{history_selection: selection}} = state,
-        {selection, version, position},
+        {selection, snapshot, position},
         text
       ) do
     state = ensure(state)
 
     with %Panel{history_selection: ^selection, history_preview: preview} when is_pid(preview) <-
            state.panel,
-         {:ok, ^position} <- Buffer.move_to_if_version(preview, version, position) do
+         {:ok, ^position} <- Buffer.move_to_if_snapshot(preview, snapshot, position) do
       insert_paste(state, text)
     else
       _changed -> state
