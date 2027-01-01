@@ -118,5 +118,9 @@ harness = false
 name = "sidebars_structured_list"
 harness = false
 
+[[test]]
+name = "file_tree"
+harness = false
+
 [lints]
 workspace = true
