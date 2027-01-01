@@ -2747,10 +2747,10 @@ status = "designed"
 boards = { macos = "V41Talk.dc.html", gtk = "V41Talk.dc.html" }
 reached_by = "Background shell commands finish in the conversation"
 exits = [
-  { key = "g o", click = "View output", to = "minga.conversation.background_job.output_picker" },
+  { key = "g o", to = "minga.conversation.background_job.output_picker" },
   { key = "q", click = "close split", to = "edit.plain" },
 ]
-notes = "Successful background jobs stay quiet inside the activity rail while a failed background job stays expanded with its short outcome label (Tests failed · exit 1), full command in expanded details, and a visible View output button. Visible chat never exposes raw fetch_output JSON, checksums, tokens, or job_output instructions."
+notes = "Successful background jobs stay quiet inside the activity rail while a failed background job stays expanded with its short outcome label (Tests failed · exit 1), full command in expanded details, and a visible View output button (clicking View output opens that run's retained output directly). Visible chat never exposes raw fetch_output JSON, checksums, tokens, or job_output instructions."
 
 [[scenario]]
 id = "minga.conversation.background_job.output_picker"
@@ -2762,7 +2762,7 @@ frontends = ["macos", "gtk"]
 status = "designed"
 boards = { macos = "V41Talk.dc.html", gtk = "V41Talk.dc.html" }
 transient = true
-reached_by = "Pressing g o in transcript Normal mode or clicking View output on a background job card"
+reached_by = "Pressing g o in transcript Normal mode"
 exits = [
   { key = "esc", click = "click outside picker", to = "minga.conversation.background_job", back = true },
 ]
