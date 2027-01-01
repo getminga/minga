@@ -267,9 +267,10 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert Session.editor_snapshot(session).model_selection == selection
     assert {:ok, _skills, []} = Session.list_skills(session)
     send(worker, :continue_start)
-    await_done(session)
+    assert_receive {:agent_event, ^session, {:tool_ended, %Event.ToolEnd{name: "prefix_write"}}}
     # The queued level yields the request at its tool round; the task resumes at that level.
-    assert_receive {:agent_event, ^session, {:resumable_boundary, _boundary}}
+    assert_receive {:agent_event, ^session, {:resumable_boundary, _yielded_boundary}}
+    await_idle(session)
     assert Session.editor_snapshot(session).model_selection.policy.reasoning.effort == "low"
 
     assert {:error, {:portable_context_transition_required, _}} =

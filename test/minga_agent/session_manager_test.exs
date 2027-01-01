@@ -465,6 +465,38 @@ defmodule MingaAgent.SessionManagerTest do
       assert active_request_id(manager, session_id) == nil
       assert {:error, :not_found} = SessionManager.abort(manager, "unknown", replacement)
     end
+
+    test "session descriptions never report idle while active_request_id is set before AgentStart",
+         %{manager: manager} do
+      {:ok, session_id, pid} =
+        SessionManager.start_session(manager,
+          provider: Minga.Test.SessionDeferredMockProvider,
+          provider_opts: [test_pid: self()],
+          persist?: false
+        )
+
+      assert [%{session_id: ^session_id, status: :idle, active_request_id: nil}] =
+               MingaAgent.Introspection.describe_sessions(manager)
+
+      assert :ok = SessionManager.send_prompt(manager, session_id, "held before AgentStart")
+      provider = Session.get_provider(pid)
+      assert_receive {:deferred_provider_prompt_received, ^provider, "held before AgentStart"}
+
+      assert [%{session_id: ^session_id, status: :thinking, active_request_id: request_id}] =
+               MingaAgent.Introspection.describe_sessions(manager)
+
+      assert is_binary(request_id)
+
+      assert :ok = Minga.Test.SessionDeferredMockProvider.release_start(provider)
+
+      assert [%{session_id: ^session_id, status: :thinking, active_request_id: ^request_id}] =
+               MingaAgent.Introspection.describe_sessions(manager)
+
+      assert :ok = Minga.Test.SessionDeferredMockProvider.release_end(provider)
+
+      assert [%{session_id: ^session_id, status: :idle, active_request_id: nil}] =
+               MingaAgent.Introspection.describe_sessions(manager)
+    end
   end
 
   describe "stop_session_by_pid/2" do
