@@ -26,7 +26,7 @@ use minga_gtk::shell::quit::{QuitHandshake, QuitOutcome};
 use minga_gtk::style::{RoleColors, Stylesheet, bundled_themes};
 use minga_gtk::surface::editor::EditorSurface;
 use minga_gtk::surface::{
-    Placement, Presented, Surface, SurfacePlacement, act_menu, agent, drawers, file_tree,
+    Placement, Presented, Surface, SurfacePlacement, act_menu, agent, drawers, file_tree, home,
     minibuffer, modeline, new_project_modal, notifications, onboarding, panels, picker, popups,
     task_review, tasks_drawer, which_key,
 };
@@ -627,6 +627,10 @@ impl Shell {
                 );
                 self.assets.reset();
                 self.extension_focus.borrow_mut().reset_connection();
+                self.editor.set_link_cursor(false);
+                if let Some(home_panel) = &self.home_panel {
+                    home_panel.reset_home_connection_state();
+                }
                 if let Some(chat) = &self.agent_chat {
                     chat.reset_connection_state();
                 }
@@ -837,7 +841,12 @@ impl Shell {
                 // The editor reads a frame's registered fonts from the committed model (`apply_font`).
                 Effect::RegisterFont(_) => {}
                 Effect::DropResult(result) => {
-                    if let Some(chat) = self.agent_chat.as_ref().and_then(|s| s.as_chat())
+                    if (result.drop_id & home::HOME_DROP_ID_MASK) != 0
+                        && (result.drop_id & 0x8000_0000) == 0
+                        && let Some(home_panel) = &self.home_panel
+                    {
+                        home_panel.handle_home_drop_result(&result);
+                    } else if let Some(chat) = self.agent_chat.as_ref().and_then(|s| s.as_chat())
                         && (result.drop_id & 0x8000_0000) == 0
                     {
                         chat.handle_drop_result(&result);
@@ -859,11 +868,17 @@ impl Shell {
                     }
                 }
                 Effect::MessageImages(images) => self.assets.set_message_images(&images),
-                // The Linux shell has no link cursor, presentation receipts, native file dialog or file location actions yet, so these have no reader.
-                Effect::LinkCursor(_)
-                | Effect::PresentationOperation(_)
-                | Effect::FileDialog(_)
-                | Effect::FileLocation(_) => {}
+                Effect::LinkCursor(active) => self.editor.set_link_cursor(active),
+                Effect::FileLocation(action) => {
+                    let notice = self.notice.clone();
+                    let sink = self.sink.clone();
+                    minga_gtk::shell::file_location::execute(&action, move |msg| {
+                        notice.show(&msg);
+                        sink.log_warning(&msg);
+                    });
+                }
+                // The Linux shell has no presentation receipts or native file dialog yet, so these have no reader.
+                Effect::PresentationOperation(_) | Effect::FileDialog(_) => {}
             }
         }
     }

@@ -184,6 +184,8 @@ pub(super) struct State {
     file_icon: Option<gtk::IconPaintable>,
     /// The inline object capsule currently under the pointer.
     hovered_capsule: Option<HoveredCapsule>,
+    /// Whether `set_link_cursor` (`Effect::LinkCursor`) wants the pointing-hand cursor.
+    link_cursor: bool,
     /// Active left-button press on an image capsule (click vs drag-to-move).
     capsule_press: Option<CapsulePress>,
     /// Fade-in animation state for newly attached inline image capsules (160 ms).
@@ -233,6 +235,7 @@ impl Default for State {
             paste_icon: None,
             file_icon: None,
             hovered_capsule: None,
+            link_cursor: false,
             capsule_press: None,
             inline_fade: InlineObjectFade::new(),
             fade_tick: None,
@@ -517,6 +520,43 @@ impl EditorView {
         }
     }
 
+    /// Updates whether the BEAM's `set_link_cursor` wants the pointing-hand cursor on this view.
+    pub fn set_link_cursor(&self, active: bool) {
+        let changed = {
+            let mut state = self.state_mut();
+            if state.link_cursor == active {
+                false
+            } else {
+                state.link_cursor = active;
+                true
+            }
+        };
+        if changed {
+            self.sync_pointer_cursor();
+        }
+    }
+
+    /// Returns whether `Effect::LinkCursor` is active on this view.
+    pub fn link_cursor(&self) -> bool {
+        self.state().link_cursor
+    }
+
+    fn sync_pointer_cursor(&self) {
+        let wants_hand = {
+            let state = self.state();
+            state.link_cursor
+                || state.hovered_capsule.is_some_and(|h| {
+                    h.kind == CapsuleKind::Image || (h.kind == CapsuleKind::File && h.on_remove)
+                })
+        };
+        if wants_hand {
+            let cursor = gdk::Cursor::from_name("pointer", None);
+            self.set_cursor(cursor.as_ref());
+        } else {
+            self.set_cursor(None);
+        }
+    }
+
     /// Moves the presented rows by `offset` logical pixels from the BEAM's committed top, as a local scroll does before the BEAM catches up. It changes only where rows are drawn: the source, and so what the BEAM said is visible, is untouched.
     pub fn set_local_offset(&self, offset: f64) {
         let mut state = self.state_mut();
@@ -628,10 +668,7 @@ impl EditorView {
             }
         };
         if changed {
-            let wants_hand = hover.is_some_and(|h| {
-                h.kind == CapsuleKind::Image || (h.kind == CapsuleKind::File && h.on_remove)
-            });
-            self.set_cursor_from_name(wants_hand.then_some("pointer"));
+            self.sync_pointer_cursor();
             self.emit_inline_object(&InlineObjectEvent::HoverChanged(hover));
             self.queue_draw();
         }
@@ -716,7 +753,7 @@ impl EditorView {
             (had_hover, had_press || had_caret || had_hover)
         };
         if cleared_hover {
-            self.set_cursor_from_name(None);
+            self.sync_pointer_cursor();
             self.emit_inline_object(&InlineObjectEvent::HoverChanged(None));
         }
         if needs_draw {
@@ -1407,10 +1444,7 @@ impl EditorView {
             }
         };
         if changed {
-            let wants_hand = next.is_some_and(|h| {
-                h.kind == CapsuleKind::Image || (h.kind == CapsuleKind::File && h.on_remove)
-            });
-            self.set_cursor_from_name(wants_hand.then_some("pointer"));
+            self.sync_pointer_cursor();
             self.emit_inline_object(&InlineObjectEvent::HoverChanged(next));
             self.queue_draw();
         }
@@ -2325,7 +2359,7 @@ impl EditorView {
         drop(guard);
 
         if hover_cleared {
-            self.set_cursor_from_name(None);
+            self.sync_pointer_cursor();
             self.emit_inline_object(&InlineObjectEvent::HoverChanged(None));
         }
         if let Some(callback) = self.imp().drawn_callback.borrow().as_ref() {

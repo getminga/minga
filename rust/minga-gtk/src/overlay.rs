@@ -346,6 +346,7 @@ pub fn route_overlay_key_press(
 }
 
 /// A one-line notice at the bottom of the window.
+#[derive(Clone)]
 pub struct Notice {
     label: gtk::Label,
 }

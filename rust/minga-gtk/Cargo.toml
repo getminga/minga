@@ -122,5 +122,9 @@ harness = false
 name = "file_tree"
 harness = false
 
+[[test]]
+name = "link_cursor"
+harness = false
+
 [lints]
 workspace = true

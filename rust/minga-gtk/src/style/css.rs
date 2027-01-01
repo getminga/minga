@@ -4248,6 +4248,59 @@ textview.minga-home-composer-view:backdrop text {{
 .minga-home-composer-controls {{
   padding: {ctrl_t}px {ctrl_h}px {ctrl_b}px {ctrl_h}px;
 }}
+.minga-home-composer-drop-overlay:drop(active) > .minga-home-composer {{
+  border-color: @minga_focus;
+  box-shadow: 0 0 0 {bar_w}px alpha(@minga_focus, 0.25);
+}}
+.minga-drop-outline.minga-home-drop-outline {{
+  margin: 0;
+  border-radius: {card_r}px;
+}}
+flowbox.minga-home-attachments {{
+  padding: 0 {ctrl_h}px {sm}px {ctrl_h}px;
+  background-color: transparent;
+}}
+flowbox.minga-home-attachments flowboxchild {{
+  padding: 0;
+  background-color: transparent;
+}}
+.minga-home-attachment-chip {{
+  min-height: {target_h}px;
+  padding-left: {sm}px;
+  padding-right: {hairline}px;
+  border-radius: {btn_r}px;
+  background-color: @minga_surface;
+  border: 1px solid @minga_border;
+  color: @minga_text;
+  font-size: {body}px;
+}}
+.minga-home-attachment-icon {{
+  color: @minga_text_muted;
+}}
+.minga-home-attachment-name {{
+  font-size: {body}px;
+  color: @minga_text;
+}}
+button.minga-home-attachment-remove {{
+  min-width: {send_sz}px;
+  min-height: {send_sz}px;
+  padding: 0;
+  border-radius: 999px;
+  background-color: transparent;
+  color: @minga_text_muted;
+}}
+button.minga-home-attachment-remove:hover {{
+  background-color: alpha(@minga_text, 0.08);
+  color: @minga_text;
+}}
+.minga-home-drop-refusal {{
+  padding: {xs}px {md}px;
+  border-radius: {btn_r}px;
+  background-color: alpha(@minga_failure, 0.12);
+  border: 1px solid alpha(@minga_failure, 0.45);
+  color: @minga_failure;
+  font-size: {small}px;
+}}
 .minga-home-target-tag {{
   min-height: {target_h}px;
   padding: 0 {md}px;
@@ -6889,6 +6942,12 @@ mod tests {
             ".minga-home-composer {",
             ".minga-home-composer.minga-home-composer-focused {",
             ".minga-home-composer.minga-home-composer-focused:backdrop {",
+            ".minga-home-composer-drop-overlay:drop(active) > .minga-home-composer {",
+            ".minga-drop-outline.minga-home-drop-outline {",
+            "flowbox.minga-home-attachments {",
+            ".minga-home-attachment-chip {",
+            "button.minga-home-attachment-remove {",
+            ".minga-home-drop-refusal {",
             ".minga-home-target-tag.minga-home-target-scratch {",
             "button.minga-home-provider-btn.minga-home-connect-provider {",
             "button.minga-home-send {",

@@ -3631,7 +3631,7 @@ defmodule MingaEditor.ProjectHomeTest do
     end
 
     defp with_linux_gtk(state) do
-      caps = %Capabilities{frontend_type: :native_gui, platform: :linux, semantic_ui: true}
+      caps = Capabilities.for_backend(:gtk)
       %{state | frontend: %{state.frontend | capabilities: caps}}
     end
 
@@ -3642,7 +3642,7 @@ defmodule MingaEditor.ProjectHomeTest do
       {model, model.lead ++ model.rows}
     end
 
-    test "g. and Ctrl+. open the Project Act Menu on a focused recent project row, gating macOS file-location actions",
+    test "g. and Ctrl+. open the Project Act Menu on a focused recent project row, offering platform file-location actions on macOS and Linux GTK4",
          %{root: root} do
       second_project = Path.join(Minga.Test.TempDir.create!(), "second-proj")
       File.mkdir_p!(second_project)
@@ -3661,7 +3661,7 @@ defmodule MingaEditor.ProjectHomeTest do
       assert model.title == Path.basename(root)
       assert hd(model.lead).label == "Open project"
       assert "Copy path" in labels
-      assert MingaEditor.UI.Picker.ProjectSource.reveal_label() in labels
+      assert "Reveal in Finder" in labels
       assert "Open in Terminal" in labels
       last_row = Enum.at(rows, -1)
       assert last_row.label == "Remove from known projects"
@@ -3673,7 +3673,7 @@ defmodule MingaEditor.ProjectHomeTest do
       {ctrl_model, _ctrl_rows} = menu_rows(via_ctrl_dot)
       assert ctrl_model.title == Path.basename(root)
 
-      # Linux GTK omits macOS-only FileLocation actions
+      # Linux GTK offers Reveal in File Manager and Open in Terminal
       linux_state =
         base
         |> with_linux_gtk()
@@ -3683,10 +3683,10 @@ defmodule MingaEditor.ProjectHomeTest do
       linux_labels = Enum.map(linux_rows, & &1.label)
       assert "Open project" in linux_labels
       assert "Copy path" in linux_labels
+      assert "Reveal in File Manager" in linux_labels
+      assert "Open in Terminal" in linux_labels
       assert "Remove from known projects" in linux_labels
       refute "Reveal in Finder" in linux_labels
-      refute "Reveal in File Manager" in linux_labels
-      refute "Open in Terminal" in linux_labels
     end
 
     test "right-clicking a project row via surface_action_payload focuses it and confirming removal refreshes *home* live",
@@ -3767,7 +3767,7 @@ defmodule MingaEditor.ProjectHomeTest do
       assert "Pin" in labels
       assert "Copy path" in labels
       assert "Copy relative path" in labels
-      assert MingaEditor.UI.Picker.ProjectSource.reveal_label() in labels
+      assert "Reveal in Finder" in labels
 
       # Pinning toggles to Unpin on reopen
       pin_row = Enum.find(rows, &(&1.label == "Pin"))
@@ -3789,10 +3789,12 @@ defmodule MingaEditor.ProjectHomeTest do
 
       assert copied.shell_runtime.state.notice.message == "Copied lib/a.ex"
 
-      # Linux GTK omits Reveal
+      # Linux GTK offers Reveal in File Manager
       linux_opened = state |> with_linux_gtk() |> decoded_keys(~c"g.")
       {_lm, linux_rows} = menu_rows(linux_opened)
-      refute Enum.any?(linux_rows, &String.starts_with?(&1.label, "Reveal"))
+      linux_labels = Enum.map(linux_rows, & &1.label)
+      assert "Reveal in File Manager" in linux_labels
+      refute "Reveal in Finder" in linux_labels
 
       # Open in split creates a split and opens the file
       split_row = Enum.find(rows, &(&1.label == "Open in split"))

@@ -144,7 +144,7 @@ defmodule MingaEditor.UI.Picker.PickerActMenusTest do
 
       base = TestHelpers.base_state()
 
-      for {backend, expect_native?} <- [{:gui, true}, {:gtk, false}, {:tui, false}] do
+      for {backend, expect_native?} <- [{:gui, true}, {:gtk, true}, {:tui, false}] do
         caps = Capabilities.for_backend(backend)
         assert Capabilities.supports_file_location_actions?(caps) == expect_native?
 

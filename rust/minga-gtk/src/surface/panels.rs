@@ -16,6 +16,7 @@ use minga_frontend_core::StructuredListChrome;
 use minga_wire::generated::enums::{
     StructuredListControlKind, StructuredListStatus, StructuredListSurface,
 };
+use minga_wire::hand::gui_drop_result::GuiDropResult;
 use minga_wire::outbound::GuiAction;
 
 use super::drawers::StructuredListDrawer;
@@ -977,6 +978,20 @@ impl Panel {
         match &self.inner {
             PanelInner::Home(home) => Some(home.composer_view()),
             _ => None,
+        }
+    }
+
+    /// Routes `Effect::DropResult` to `HomeSurface` when this panel is `SurfaceKind::EmptyState`.
+    pub fn handle_home_drop_result(&self, result: &GuiDropResult) {
+        if let PanelInner::Home(home) = &self.inner {
+            home.handle_drop_result(result);
+        }
+    }
+
+    /// Clears transient Home drop/refusal state on BEAM reconnect.
+    pub fn reset_home_connection_state(&self) {
+        if let PanelInner::Home(home) = &self.inner {
+            home.reset_connection_state();
         }
     }
 

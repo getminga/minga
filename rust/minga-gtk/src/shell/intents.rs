@@ -13,8 +13,8 @@ use std::rc::Rc;
 
 use minga_model::window::Window;
 use minga_wire::outbound::{
-    EditorTextEvent, GuiAction, HorizontalPan, KeyPress, MouseEvent, Outbound, PasteEvent,
-    PresentationLifetime, SURFACE_EXTENSION_CARD_FOCUS, ScrollBatch, ScrollDirection,
+    EditorTextEvent, GuiAction, HorizontalPan, KeyPress, LogMessage, MouseEvent, Outbound,
+    PasteEvent, PresentationLifetime, SURFACE_EXTENSION_CARD_FOCUS, ScrollBatch, ScrollDirection,
     SpaceLeaderGesture, TextCommit, TextPresentationState,
 };
 
@@ -202,6 +202,14 @@ impl IntentSink {
     /// A `gui_action`, such as `cmd_copy`.
     pub fn action(&self, action: GuiAction) -> bool {
         self.send(&Outbound::GuiAction(action))
+    }
+
+    /// Sends a warning log line (`log_message`, `0x60`, level 1) to the BEAM so it appears in `*Messages*`.
+    pub fn log_warning(&self, message: &str) -> bool {
+        self.send(&Outbound::LogMessage(LogMessage {
+            level: 1,
+            message: message.as_bytes().to_vec(),
+        }))
     }
 
     pub fn space_leader_gesture(&self, gesture: SpaceLeaderGesture) -> bool {
