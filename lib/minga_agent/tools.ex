@@ -605,7 +605,8 @@ defmodule MingaAgent.Tools do
              Minga.Project.WriteTarget.require_writable(context.project_root, [
                requested,
                canonical
-             ]) do
+             ]),
+           :ok <- require_approved_if_protected(context, [requested, canonical]) do
         ToolRouter.conditional_mutate(
           context.router_context,
           requested,
@@ -632,6 +633,22 @@ defmodule MingaAgent.Tools do
 
       {:error, reason} ->
         {:error, mutation_refusal(fallback_path, shown, operation, reason)}
+    end
+  end
+
+  @spec require_approved_if_protected(Context.t(), [String.t()]) ::
+          :ok | {:error, {:protected_path, String.t()}}
+  defp require_approved_if_protected(context, paths) do
+    if Map.get(context.metadata, :unapproved_file_mutation?, false) do
+      extra_opts = Map.get(context.metadata, :protected_path_opts, [])
+      opts = [{:project_root, context.project_root} | extra_opts]
+
+      case Enum.find_value(paths, &Minga.Project.ProtectedPaths.classify(&1, opts)) do
+        nil -> :ok
+        %{effect: effect} -> {:error, {:protected_path, effect}}
+      end
+    else
+      :ok
     end
   end
 
@@ -699,6 +716,9 @@ defmodule MingaAgent.Tools do
 
   defp mutation_refusal(path, _shown, _operation, :git_metadata),
     do: "Git metadata cannot be modified by file tools: #{path}"
+
+  defp mutation_refusal(path, _shown, _operation, {:protected_path, effect}),
+    do: "Did not mutate #{path}: protected path requires per-call approval (#{effect})."
 
   defp mutation_refusal(path, _shown, _operation, :write_target_changed),
     do:

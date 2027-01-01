@@ -510,6 +510,8 @@ Use the card's buttons directly, or leave the composer to use the keys. While th
 
 Trust applies to the named tool, not to every tool the agent might use. Turn trust ends before your next message. A key held with a modifier, such as `⌃A`, is never an approval decision.
 
+Writes, edits, deletes, or renames touching protected files that Minga, the Agent, or Git later load as code or instructions (your active user configuration, `.minga.exs`, `.minga/mcp.json`, `.minga/plugins/`, root or directory `AGENTS.md`, `.agents/skills/`, `.minga/AGENTS.md`, `.minga/skills/`, and `.git/hooks/`) always ask per call regardless of `:agent_tool_approval`, per-tool `"allow"` rules, or earlier session/turn trust. Their card explains what the file does and when changes take effect, and offers only **Allow once** (`y` or `↩`) and **Deny** (`n`).
+
 With the [agent command sandbox](AGENT-COMMAND-SANDBOX.md) on, a shell command that stays inside the sandbox runs without a card. A command that needs more, such as network access or a write outside the project, asks with a card that names what it needs and why. When Minga can tell what kind of command it is, the card offers a trust rule instead of the session and turn keys:
 
 | Keys | Action |

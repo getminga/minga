@@ -219,6 +219,17 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
       assert File.exists?(Path.join(ctx.workspace, "ordinary.txt"))
     end
 
+    test "renaming an ordinary directory with no instructions succeeds inside the sandbox", ctx do
+      File.mkdir_p!(Path.join(ctx.workspace, "ordinary_dir/sub"))
+      File.write!(Path.join(ctx.workspace, "ordinary_dir/sub/file.ex"), "ok\n")
+      policy = policy!(ctx)
+
+      assert {:ok, ""} = run("mv ordinary_dir renamed_dir", ctx, policy: policy)
+
+      refute File.exists?(Path.join(ctx.workspace, "ordinary_dir"))
+      assert File.read!(Path.join(ctx.workspace, "renamed_dir/sub/file.ex")) == "ok\n"
+    end
+
     test "Git hooks and config stay read-only so a command cannot plant code for later", ctx do
       git_dir = Path.join(ctx.workspace, ".git")
       File.mkdir_p!(Path.join(git_dir, "hooks"))

@@ -328,6 +328,97 @@ defmodule MingaAgent.Tools.SandboxPolicyScopeTest do
       assert SandboxPolicy.scope(policy).write_paths ==
                policy.scratch_paths ++ policy.device_paths
     end
+
+    test "protects deep directory-level AGENTS.md and writable sibling checkout sources matching ProtectedPaths",
+         %{dir: dir} do
+      main = Path.join(dir, "main")
+      File.mkdir_p!(main)
+      git!(main, ["init", "-q", "."])
+      git!(main, ["commit", "-q", "--allow-empty", "-m", "first"])
+      git!(main, ["worktree", "add", "-q", "../sibling", "-b", "sibling"])
+
+      sibling = Path.join(dir, "sibling")
+      deep_main = Path.join(main, "a/b/c/d/AGENTS.md")
+      deep_sibling = Path.join(sibling, "apps/platform/services/billing/AGENTS.md")
+      sibling_skills = Path.join(sibling, ".agents/skills")
+      File.mkdir_p!(Path.dirname(deep_main))
+      File.mkdir_p!(Path.dirname(deep_sibling))
+      File.mkdir_p!(sibling_skills)
+      File.write!(deep_main, "Deep main rules\n")
+      File.write!(deep_sibling, "Deep sibling rules\n")
+      File.write!(Path.join(sibling, "AGENTS.md"), "Sibling root rules\n")
+      File.write!(Path.join(sibling, ".minga.exs"), "use Minga.Config\n")
+
+      canon_main = SandboxPolicy.canonical_path(main)
+      canon_sibling = SandboxPolicy.canonical_path(sibling)
+      canon_deep_main = SandboxPolicy.canonical_path(deep_main)
+      canon_deep_sibling = SandboxPolicy.canonical_path(deep_sibling)
+
+      {:ok, base_policy} = SandboxPolicy.for_workspace(main, settings: no_settings())
+      base_scope = SandboxPolicy.scope(base_policy)
+
+      assert %{category: :agent_instructions} =
+               Minga.Project.ProtectedPaths.classify(
+                 "a/b/c/d/AGENTS.md",
+                 project_root: canon_main
+               )
+
+      assert canon_deep_main in base_policy.protected_paths
+      assert canon_deep_main in base_scope.read_only_paths
+
+      widened = SandboxPolicy.widen(base_policy, %SandboxPolicy.Access{write_paths: [sibling]})
+      widened_scope = SandboxPolicy.scope(widened)
+
+      for expected <- [
+            Path.join(canon_sibling, ".minga.exs"),
+            Path.join(canon_sibling, ".minga"),
+            Path.join(canon_sibling, "AGENTS.md"),
+            canon_deep_sibling,
+            Path.join(canon_sibling, ".agents/skills"),
+            Path.join(canon_sibling, ".git")
+          ] do
+        assert expected in widened.protected_paths
+        assert expected in widened_scope.read_only_paths
+      end
+
+      nested_plugin = Path.join(sibling, ".minga/plugins/custom")
+      File.mkdir_p!(nested_plugin)
+      canon_nested_plugin = SandboxPolicy.canonical_path(nested_plugin)
+
+      nested_widened =
+        SandboxPolicy.widen(base_policy, %SandboxPolicy.Access{write_paths: [nested_plugin]})
+
+      assert Path.join(canon_sibling, ".minga") in nested_widened.protected_paths
+      assert canon_nested_plugin in nested_widened.protected_paths
+    end
+
+    test "does not pin ordinary directories with no instructions so confined commands can rename them",
+         %{dir: dir} do
+      src_dir = Path.join(dir, "src")
+      File.mkdir_p!(src_dir)
+      File.write!(Path.join(src_dir, "app.ex"), "defmodule App, do: :ok\n")
+      canon_src = SandboxPolicy.canonical_path(src_dir)
+
+      {:ok, macos_policy} =
+        SandboxPolicy.for_workspace(dir, platform: :macos, settings: no_settings())
+
+      profile = MingaAgent.Tools.SandboxBackend.SandboxExec.build_profile(macos_policy)
+      refute Path.join(canon_src, "AGENTS.md") in macos_policy.protected_paths
+      refute profile =~ ~s|(literal "#{canon_src}")|
+      # Regex still blocks writing AGENTS.md under src/ on macOS
+      assert profile =~ "AGENTS\\.md"
+
+      {:ok, linux_policy} =
+        SandboxPolicy.for_workspace(dir, platform: :linux, settings: no_settings())
+
+      bwrap_chunks =
+        linux_policy
+        |> MingaAgent.Tools.SandboxBackend.Bubblewrap.build_args()
+        |> Enum.chunk_every(3, 1, :discard)
+
+      refute Path.join(canon_src, "AGENTS.md") in linux_policy.protected_paths
+      refute ["--ro-bind", canon_src, canon_src] in bwrap_chunks
+    end
   end
 
   describe "canonical_path/1" do

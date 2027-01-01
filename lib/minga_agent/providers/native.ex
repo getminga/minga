@@ -36,6 +36,7 @@ defmodule MingaAgent.Providers.Native do
   use GenServer
 
   alias Minga.Git
+  alias Minga.Project.ProtectedPaths
   alias MingaAgent.ArtifactStore
   alias MingaAgent.Compaction
   alias MingaAgent.Config, as: AgentConfig
@@ -372,6 +373,7 @@ defmodule MingaAgent.Providers.Native do
       shell_output_callback: Keyword.get(opts, :shell_output_callback),
       process_backend: Keyword.get(opts, :process_backend, SystemProcessBackend),
       tool_registry: Keyword.get(opts, :tool_registry, ToolRegistry),
+      protected_path_opts: Keyword.get(opts, :protected_path_opts, []),
       session_jobs?: Keyword.get(opts, :session_jobs?, false),
       session_worktree?: Keyword.get(opts, :session_worktree?, false)
     }
@@ -461,7 +463,7 @@ defmodule MingaAgent.Providers.Native do
       max_cost: max_cost,
       session_cost: 0.0,
       project_view: project_view,
-      worktree_views: nil,
+      worktree_views: Keyword.get(opts, :worktree_views),
       worktree_scope?:
         WorkingFolder.project_config_allowed?(working_folder) and not read_only? and
           tool_allowlist == :all and Keyword.get(opts, :worktree_scope?, true),
@@ -1136,6 +1138,10 @@ defmodule MingaAgent.Providers.Native do
 
   def handle_call(:invalidate_worktree_scope, _from, state),
     do: {:reply, :ok, %{state | worktree_views: nil}}
+
+  def handle_call(:mcp_server_cwds, _from, state) do
+    {:reply, Map.new(state.mcp_configs, &{&1.name, &1.cwd}), state}
+  end
 
   def handle_call(:get_state, _from, state) do
     system_prompt =
@@ -3070,6 +3076,7 @@ defmodule MingaAgent.Providers.Native do
       lctx.tool_metadata
       |> Map.put(:worktree_views, views)
       |> Map.put(:worktree_reset, reset)
+      |> maybe_put_mcp_server_cwds(tool_call.name, lctx.provider_pid)
 
     metadata =
       if managed? and tool_call.name == "set_worktree" do
@@ -3430,7 +3437,12 @@ defmodule MingaAgent.Providers.Native do
 
     case GenServer.call(lctx.session_pid, {:prepare_tool_invocation, invocation}) do
       {:ok, :ready} ->
-        execute_live_tool(lctx, tool_call, invocation, tool_context, signal_execution)
+        ready_context = %{
+          tool_context
+          | metadata: Map.put(tool_context.metadata, :unapproved_file_mutation?, true)
+        }
+
+        execute_live_tool(lctx, tool_call, invocation, ready_context, signal_execution)
 
       {:ok, :approval_required} ->
         request_approval(lctx, tool_call, invocation, tool_context, signal_execution)
@@ -3453,12 +3465,62 @@ defmodule MingaAgent.Providers.Native do
 
   defp tool_requires_approval?(tool_call, lctx, mode) do
     case tool_permission(tool_call.name, lctx.config) do
-      :ask -> true
-      :allow -> false
-      :deny -> false
-      nil -> global_mode_requires_approval?(tool_call, lctx, mode)
+      :deny ->
+        false
+
+      :ask ->
+        true
+
+      :allow ->
+        protected_call?(tool_call, lctx)
+
+      nil ->
+        protected_call?(tool_call, lctx) or global_mode_requires_approval?(tool_call, lctx, mode)
     end
   end
+
+  @spec protected_call?(map(), loop_ctx()) :: boolean()
+  defp protected_call?(%{name: "call_mcp_tool"} = tool_call, lctx) do
+    root = working_root(lctx.working_folder)
+    extra = Map.get(lctx.tool_metadata, :protected_path_opts, [])
+    opts = [{:project_root, root} | extra]
+
+    cwds =
+      try do
+        GenServer.call(lctx.provider_pid, :mcp_server_cwds)
+      catch
+        :exit, _reason -> nil
+      end
+
+    ctx =
+      ToolContext.new(
+        project_root: root,
+        metadata: if(is_map(cwds), do: %{mcp_server_cwds: cwds}, else: %{})
+      )
+
+    ToolContext.classify_call(ctx, tool_call.name, tool_call.arguments || %{}, opts) != :clear
+  end
+
+  defp protected_call?(tool_call, lctx) do
+    root = working_root(lctx.working_folder)
+    extra = Map.get(lctx.tool_metadata, :protected_path_opts, [])
+    opts = [{:project_root, root} | extra]
+    ProtectedPaths.for_tool_call(tool_call.name, tool_call.arguments || %{}, opts) != nil
+  end
+
+  @spec maybe_put_mcp_server_cwds(map(), String.t(), pid()) :: map()
+  defp maybe_put_mcp_server_cwds(metadata, "call_mcp_tool", provider_pid) do
+    cwds =
+      try do
+        GenServer.call(provider_pid, :mcp_server_cwds)
+      catch
+        :exit, _reason -> nil
+      end
+
+    if is_map(cwds), do: Map.put(metadata, :mcp_server_cwds, cwds), else: metadata
+  end
+
+  defp maybe_put_mcp_server_cwds(metadata, _tool_name, _provider_pid), do: metadata
 
   @spec global_mode_requires_approval?(map(), loop_ctx(), approval_mode()) :: boolean()
   defp global_mode_requires_approval?(_tool_call, _lctx, :none), do: false
@@ -3573,7 +3635,8 @@ defmodule MingaAgent.Providers.Native do
       name: tool_call.name,
       args: args,
       reply_to: self(),
-      working_directory: tool_context.project_root,
+      working_directory:
+        ToolContext.routed_working_directory(tool_context, tool_call.name, tool_call.arguments),
       preview: preview,
       move_binding: move_binding
     })

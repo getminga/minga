@@ -1799,6 +1799,9 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
     end
   end
 
+  defp approval_menu_title(%{offer: %{access_lines: [_ | _] = lines}}),
+    do: "Needs you · " <> Enum.join(lines, " · ")
+
   defp approval_menu_title(_approval), do: "Needs you · Tool approval"
 
   @doc """

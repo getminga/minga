@@ -20,6 +20,7 @@ defmodule MingaAgent.Tools.SandboxPolicy do
   Path settings accept `/absolute`, `~/home-relative` and `./workspace-relative` forms (Claude Code's prefixes; a bare relative path means the workspace). A trailing `/**` means the directory. Other wildcards are not supported and the entry is ignored.
   """
 
+  alias Minga.Project.ProtectedPaths
   alias MingaAgent.Tools.SandboxGit
   alias MingaAgent.Tools.SandboxPolicy.Access
   alias MingaAgent.Tools.SandboxTemp
@@ -52,7 +53,9 @@ defmodule MingaAgent.Tools.SandboxPolicy do
           excluded_commands: [String.t()],
           unconfined: boolean(),
           home: String.t() | nil,
-          host_env: %{String.t() => String.t()} | nil
+          host_env: %{String.t() => String.t()} | nil,
+          protected_opts: [ProtectedPaths.option()],
+          git_backend: module()
         }
 
   @type scope :: %{
@@ -95,13 +98,11 @@ defmodule MingaAgent.Tools.SandboxPolicy do
   # `RELEASE_COOKIE` is the Erlang distribution cookie of a Minga release, which gives full control of the node.
   @default_env_deny ~w(RELEASE_COOKIE)
 
-  # Claude Code keeps these write-protected inside a writable working directory:
-  # shell startup files, `.gitconfig`, `.gitmodules`, editor and tool configuration,
-  # and `hooks` and `config` inside `.git`.
-  # Minga adds its own configuration, which is code that runs with the user's access.
-  @protected_workspace_files ~w(
+  # Claude Code keeps these shell, Git, and editor files write-protected inside a writable working directory.
+  # Minga's own protected workspace paths come from `Minga.Project.ProtectedPaths`.
+  @shell_and_editor_protected_files ~w(
     .gitconfig .gitmodules .bashrc .bash_profile .zshrc .zprofile .profile .ripgreprc
-    .vscode .idea .minga .minga.exs
+    .vscode .idea
   )
 
   @macos_device_paths ~w(/dev/null /dev/zero /dev/tty /dev/dtracehelper /dev/fd)
@@ -156,7 +157,9 @@ defmodule MingaAgent.Tools.SandboxPolicy do
     device_paths: [],
     allow_mach_lookup: [],
     excluded_commands: [],
-    unconfined: false
+    unconfined: false,
+    protected_opts: [],
+    git_backend: Minga.Git.System
   ]
 
   @doc """
@@ -186,11 +189,34 @@ defmodule MingaAgent.Tools.SandboxPolicy do
       resolve = &resolve_paths(&1, home, canonical)
 
       read_write? = Keyword.get(opts, :workspace_access, :read_write) == :read_write
+      names = protected_names()
 
       git =
         if read_write?,
-          do: SandboxGit.layout(canonical, home, @protected_workspace_files),
+          do: SandboxGit.layout(canonical, home, names),
           else: SandboxGit.empty()
+
+      protected_opts =
+        Keyword.take(opts, [:loader, :config_home, :cli_startup_flags, :xdg_config_home, :home])
+
+      git_backend = Keyword.get(opts, :git_backend, Minga.Git.System)
+      allow_write = resolve.(settings.allow_write)
+      git_rw_roots = Enum.map(git.rw_binds, fn {source, _dest} -> source end)
+      writable_roots = if(read_write?, do: [canonical], else: []) ++ allow_write
+
+      known_workspaces =
+        Enum.uniq([canonical | registered_worktree_roots(canonical, git_backend)])
+
+      protected =
+        ProtectedPaths.protected_paths_in(
+          writable_roots,
+          [{:roots, known_workspaces}, {:platform, platform} | protected_opts]
+        ) ++
+          ProtectedPaths.user_config_paths_in(git_rw_roots, [
+            {:platform, platform} | protected_opts
+          ])
+
+      extra_git = extra_workspace_git(allow_write, canonical, home, names)
 
       warn_ignored_sockets(platform, settings)
 
@@ -205,18 +231,24 @@ defmodule MingaAgent.Tools.SandboxPolicy do
          env_deny: @default_env_deny ++ settings.credential_env_vars,
          deny_read: resolve.(settings.deny_read),
          allow_read: resolve.(settings.allow_read),
-         allow_write: resolve.(settings.allow_write),
+         allow_write: allow_write,
          deny_write: resolve.(settings.deny_write),
          allow_mach_lookup: settings.allow_mach_lookup,
          allow_unix_sockets: resolve.(Map.get(settings, :allow_unix_sockets, [])),
          allow_all_unix_sockets: Map.get(settings, :allow_all_unix_sockets, false),
          allow_local_binding: Map.get(settings, :allow_local_binding, false),
          excluded_commands: settings.excluded_commands,
-         protected_paths: Enum.uniq(root_protected(canonical) ++ git.protected),
-         pinned_paths: git.pinned,
+         protected_paths:
+           Enum.uniq(
+             root_protected(canonical, platform, read_write?) ++
+               git.protected ++ extra_git.protected ++ protected
+           ),
+         pinned_paths: Enum.uniq(git.pinned ++ extra_git.pinned),
          extra_rw_binds: git.rw_binds,
          scratch_paths: [temp_dir(home)],
-         device_paths: device_paths(platform)
+         device_paths: device_paths(platform),
+         protected_opts: protected_opts,
+         git_backend: git_backend
        }}
     else
       {:error, {:invalid_workspace, workspace}}
@@ -235,10 +267,25 @@ defmodule MingaAgent.Tools.SandboxPolicy do
     %Access{network: network, write_paths: paths} =
       normalize_access(access, policy.workspace, policy.home)
 
+    known_workspaces =
+      Enum.uniq([
+        policy.workspace | registered_worktree_roots(policy.workspace, policy.git_backend)
+      ])
+
+    protected =
+      ProtectedPaths.protected_paths_in(
+        paths,
+        [{:roots, known_workspaces}, {:platform, policy.platform} | policy.protected_opts]
+      )
+
+    extra_git = extra_workspace_git(paths, policy.workspace, policy.home, protected_names())
+
     %{
       policy
       | allow_network: policy.allow_network or network,
-        allow_write: Enum.uniq(policy.allow_write ++ paths)
+        allow_write: Enum.uniq(policy.allow_write ++ paths),
+        protected_paths: Enum.uniq(policy.protected_paths ++ extra_git.protected ++ protected),
+        pinned_paths: Enum.uniq(policy.pinned_paths ++ extra_git.pinned)
     }
   end
 
@@ -301,7 +348,8 @@ defmodule MingaAgent.Tools.SandboxPolicy do
 
   @doc "The file and directory names a command may never change, in the workspace or nested below it."
   @spec protected_names() :: [String.t()]
-  def protected_names, do: @protected_workspace_files
+  def protected_names,
+    do: @shell_and_editor_protected_files ++ ProtectedPaths.workspace_entry_names()
 
   @doc "Returns the access this policy grants, as plain data."
   @spec scope(t()) :: scope()
@@ -580,7 +628,45 @@ defmodule MingaAgent.Tools.SandboxPolicy do
   # tools touch the workspace, so a confined command may read them but never change them,
   # even when they do not exist yet.
   # Git's hooks and config come from `SandboxGit`.
-  @spec root_protected(String.t()) :: [String.t()]
-  defp root_protected(workspace),
-    do: Enum.map(@protected_workspace_files, &Path.join(workspace, &1))
+  @spec root_protected(String.t(), platform(), boolean()) :: [String.t()]
+  defp root_protected(workspace, platform, read_write?) do
+    shell_and_editor = Enum.map(@shell_and_editor_protected_files, &Path.join(workspace, &1))
+
+    if read_write? do
+      shell_and_editor
+    else
+      Enum.uniq(
+        shell_and_editor ++
+          ProtectedPaths.workspace_protected_paths(workspace, platform: platform)
+      )
+    end
+  end
+
+  @spec registered_worktree_roots(String.t(), module()) :: [String.t()]
+  defp registered_worktree_roots(workspace, git_backend) do
+    case Minga.Git.Metadata.registered_worktrees(workspace, git_backend) do
+      {:ok, _common, paths} -> paths
+      :error -> []
+    end
+  end
+
+  @spec extra_workspace_git([String.t()], String.t(), String.t() | nil, [String.t()]) ::
+          %{pinned: [String.t()], protected: [String.t()]}
+  defp extra_workspace_git(paths, primary, home, names) do
+    paths
+    |> Enum.filter(&extra_git_workspace?(&1, primary))
+    |> Enum.reduce(%{pinned: [], protected: []}, fn dir, acc ->
+      layout = SandboxGit.layout(dir, home, names)
+
+      %{
+        pinned: acc.pinned ++ layout.pinned,
+        protected: acc.protected ++ layout.protected
+      }
+    end)
+  end
+
+  @spec extra_git_workspace?(String.t(), String.t()) :: boolean()
+  defp extra_git_workspace?(path, primary) do
+    path != primary and File.dir?(path) and match?({:ok, _}, File.lstat(Path.join(path, ".git")))
+  end
 end
