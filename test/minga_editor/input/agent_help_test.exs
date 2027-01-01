@@ -96,6 +96,60 @@ defmodule MingaEditor.Input.AgentHelpTest do
            end)
   end
 
+  test "Linux GTK4 CUA opens Agent Help with ? from the transcript while keeping ? as text in the composer" do
+    options = start_supervised!({Minga.Config.Options, name: nil})
+
+    {state, prompt} =
+      help_state(:normal, Capabilities.for_backend(:gtk),
+        help_visible: false,
+        input_focused: false,
+        options_server: options
+      )
+
+    cua_transcript = %{
+      state
+      | interaction:
+          MingaEditor.State.Interaction.new(editing_model: :cua, options_server: options),
+        workspace: SessionState.set_keymap_scope(state.workspace, :agent)
+    }
+
+    refute AgentHelp.active?(cua_transcript)
+
+    opened = Router.route_key(cua_transcript, ??, 0)
+    assert AgentHelp.active?(opened)
+
+    help = AgentHelpBuilder.build(Context.from_editor_state(opened))
+    assert help.visible?
+
+    all_bindings = Enum.flat_map(help.groups, fn {_title, bindings} -> bindings end)
+    assert {"?", "This help overlay"} in all_bindings
+    assert {"Alt+. (⌥.)", "Stop; the queue is kept"} in all_bindings
+
+    closed = Router.route_key(opened, ??, 0)
+    refute AgentHelp.active?(closed)
+    assert Minga.Buffer.content(prompt) == @draft
+
+    for panel_visible <- [false, true] do
+      Minga.Buffer.replace_content(prompt, @draft)
+      Minga.Buffer.move_to(prompt, {0, String.length(@draft)})
+
+      focused_ui = %{
+        cua_transcript.workspace.agent_ui
+        | panel: %{
+            cua_transcript.workspace.agent_ui.panel
+            | visible: panel_visible,
+              input_focused: true
+          }
+      }
+
+      cua_composer = Workflow.install_agent_ui(cua_transcript, focused_ui)
+      after_question = Router.route_key(cua_composer, ??, 0)
+
+      refute AgentHelp.active?(after_question)
+      assert Minga.Buffer.content(prompt) == @draft <> "?"
+    end
+  end
+
   test "Help placement covers only the active fitted pane and yields to the picker" do
     {state, _prompt} = help_state(:normal)
     id = state.workspace.windows.active
@@ -151,15 +205,28 @@ defmodule MingaEditor.Input.AgentHelpTest do
     end
   end
 
-  defp help_state(mode, capabilities \\ %Capabilities{}) do
-    prompt = start_supervised!({Minga.Buffer, content: @draft}, id: {:help_prompt, make_ref()})
+  defp help_state(mode, capabilities \\ %Capabilities{}, opts \\ []) do
+    options_opts =
+      case Keyword.fetch(opts, :options_server) do
+        {:ok, server} -> [options_server: server]
+        :error -> []
+      end
+
+    prompt =
+      start_supervised!({Minga.Buffer, [content: @draft] ++ options_opts},
+        id: {:help_prompt, make_ref()}
+      )
 
     ui = %UIState{
-      panel: %UIState.Panel{input_focused: true, prompt_buffer: prompt, help_visible: true}
+      panel: %UIState.Panel{
+        input_focused: Keyword.get(opts, :input_focused, true),
+        prompt_buffer: prompt,
+        help_visible: Keyword.get(opts, :help_visible, true)
+      }
     }
 
     state =
-      TestHelpers.base_state(backend: :gui, capabilities: capabilities)
+      TestHelpers.base_state([backend: :gui, capabilities: capabilities] ++ options_opts)
       |> Workflow.install_agent_ui(ui)
 
     id = state.workspace.windows.active

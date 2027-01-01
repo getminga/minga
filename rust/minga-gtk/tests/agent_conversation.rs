@@ -39,9 +39,9 @@ use minga_wire::generated::enums::{
 };
 use minga_wire::generated::messages::{
     AgentTranscriptEntryDetails, GuiAgentChatContinueTarget, GuiAgentChatConversationTitle,
-    GuiAgentChatHeader, GuiAgentChatPaneLabel, GuiAgentChatTranscriptFocus,
-    GuiAgentChatWorkingFolder, GuiAgentTranscriptDetails, GuiStructuredList, GuiSurfaceLayout,
-    Rect, StructuredListBanner, SurfacePlacement,
+    GuiAgentChatHeader, GuiAgentChatPaneLabel, GuiAgentChatStopKeyHint,
+    GuiAgentChatTranscriptFocus, GuiAgentChatWorkingFolder, GuiAgentTranscriptDetails,
+    GuiStructuredList, GuiSurfaceLayout, Rect, StructuredListBanner, SurfacePlacement,
 };
 use minga_wire::hand::agent_conversation::{
     ApprovalAction, ApprovalCard, AutoApproval, MarkdownBlock, MarkdownContent, MessageBody,
@@ -2540,22 +2540,11 @@ fn child() {
     }
 
     window.destroy();
+
+    running_activity_rail_shows_cua_stop_hint_only_while_advertised(&frappe.roles);
 }
 
-#[test]
-fn running_activity_rail_shows_cua_stop_hint_only_while_advertised() {
-    if !gtk_available() {
-        return;
-    }
-
-    let display = gdk::Display::default().expect("GTK display");
-    let themes = bundled_themes().expect("bundled themes load");
-    let frappe = themes
-        .iter()
-        .find(|t| t.id == "catppuccin_frappe")
-        .expect("catppuccin_frappe");
-    let _sheet = Stylesheet::install(&display, &frappe.roles);
-
+fn running_activity_rail_shows_cua_stop_hint_only_while_advertised(frappe_roles: &RoleColors) {
     let sink = IntentSink::new(|_| true);
     let agent_surface = AgentSurface::new(SurfaceKind::AgentChat, sink);
 
@@ -2584,31 +2573,27 @@ fn running_activity_rail_shows_cua_stop_hint_only_while_advertised() {
             },
             result: Vec::new(),
             footer: ToolCallFooter {
-                auto_approved: AutoApproval::None,
+                auto_approved: AutoApproval::No,
                 preview_kind: PreviewKind::Command,
                 preview_lines: Vec::new(),
             },
         }),
     };
 
-    let details = Command::GuiAgentTranscriptDetails(
-        minga_wire::generated::messages::GuiAgentTranscriptDetails {
-            epoch: 1,
-            entries: vec![
-                minga_wire::generated::messages::AgentTranscriptEntryDetails {
-                    id: 1,
-                    stop_key: "\u{2325}.".as_bytes().to_vec(),
-                    ..Default::default()
-                },
-            ],
-        },
-    );
+    let details = Command::GuiAgentTranscriptDetails(GuiAgentTranscriptDetails {
+        epoch: 1,
+        entries: vec![AgentTranscriptEntryDetails {
+            id: 1,
+            stop_key: "\u{2325}.".as_bytes().to_vec(),
+            ..Default::default()
+        }],
+    });
 
     publish_frame(
         &mut model,
         &mut chrome,
         1,
-        &frappe.roles,
+        frappe_roles,
         vec![
             Command::GuiAgentChat(GuiAgentChat {
                 sections: vec![
@@ -2625,13 +2610,13 @@ fn running_activity_rail_shows_cua_stop_hint_only_while_advertised() {
                     }),
                 ],
             }),
+            details.clone(),
             Command::GuiAgentTranscript(Transcript {
                 epoch: 1,
                 truncated: false,
                 update: TranscriptUpdate::FullReplace,
                 messages: vec![running_msg.clone()],
             }),
-            details.clone(),
         ],
     );
     agent_surface.present(Presented {
@@ -2660,7 +2645,7 @@ fn running_activity_rail_shows_cua_stop_hint_only_while_advertised() {
         &mut model,
         &mut chrome,
         2,
-        &frappe.roles,
+        frappe_roles,
         vec![
             Command::GuiAgentChat(GuiAgentChat {
                 sections: vec![

@@ -98,6 +98,9 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
 
         assert MingaEditor.Input.Scoped.command_route(current, {?c, 0x02}) ==
                  {:command, :agent_copy_code_block}
+
+        expected_help_route = if focused, do: :not_found, else: {:command, :agent_toggle_help}
+        assert MingaEditor.Input.Scoped.command_route(current, {??, 0}) == expected_help_route
       end
 
       editor_state = %{
