@@ -5,6 +5,7 @@ defmodule MingaAgent.SessionManagerTest do
 
   alias Minga.Test.Call
   alias Minga.Test.HandledObserver
+  alias MingaAgent.EventLog
   alias MingaAgent.Providers.RecordingProvider
   alias MingaAgent.Session
   alias MingaAgent.Session.SubscriberLifecycle
@@ -15,14 +16,27 @@ defmodule MingaAgent.SessionManagerTest do
   alias MingaAgent.SessionStore
   alias MingaAgent.Subagent.Handle
 
-  setup do
+  setup context do
     session_supervisor = start_supervised!({DynamicSupervisor, strategy: :one_for_one})
 
     # Start an isolated SessionManager and session supervisor per test.
     name = :"session_manager_#{System.unique_integer([:positive])}"
 
+    events_registry =
+      if context[:isolated_lifecycle_events] do
+        registry = :"#{name}_events"
+        start_supervised!({Minga.Events, name: registry})
+        registry
+      else
+        Minga.Events.default_registry()
+      end
+
     {:ok, manager} =
-      SessionManager.start_link(name: name, session_supervisor: session_supervisor)
+      SessionManager.start_link(
+        name: name,
+        session_supervisor: session_supervisor,
+        events_registry: events_registry
+      )
 
     Process.unlink(manager)
 
@@ -36,7 +50,7 @@ defmodule MingaAgent.SessionManagerTest do
       end
     end)
 
-    %{manager: manager, session_supervisor: session_supervisor}
+    %{manager: manager, session_supervisor: session_supervisor, events_registry: events_registry}
   end
 
   describe "start_session/2" do
@@ -526,6 +540,50 @@ defmodule MingaAgent.SessionManagerTest do
   end
 
   describe "session DOWN monitoring" do
+    @tag :isolated_lifecycle_events
+    @tag :tmp_dir
+    test "stopping a crashed session during restart backoff announces an explicit stop", %{
+      manager: manager,
+      events_registry: events,
+      tmp_dir: dir
+    } do
+      Minga.Events.subscribe(:agent_session_stopped, registry: events)
+      Minga.Events.subscribe(:agent_session_restarted, registry: events)
+
+      session_opts =
+        [restart_backoff_base_ms: 120_000, restart_backoff_max_ms: 120_000] ++
+          isolated_session_opts(events, dir)
+
+      assert {:ok, session_id, session_pid} =
+               SessionManager.start_session(manager, session_opts)
+
+      assert :ok = observe_restart_timer(manager, session_id, self())
+      crash_session(manager, session_pid)
+      assert_receive {:restart_timer, ^session_id, token}
+
+      refute_received {:minga_event, :agent_session_stopped,
+                       %SessionStoppedEvent{session_id: ^session_id}}
+
+      assert :ok = SessionManager.stop_session(manager, session_id)
+
+      assert_received {:minga_event, :agent_session_stopped,
+                       %SessionStoppedEvent{
+                         session_id: ^session_id,
+                         pid: ^session_pid,
+                         reason: :shutdown
+                       }}
+
+      # Simulate the timer firing just before it was canceled.
+      send(manager, {:restart_session, session_id, token})
+      assert {:error, :not_found} = SessionManager.stop_session(manager, session_id)
+
+      refute_received {:minga_event, :agent_session_stopped,
+                       %SessionStoppedEvent{session_id: ^session_id}}
+
+      refute_received {:minga_event, :agent_session_restarted,
+                       %SessionRestartedEvent{session_id: ^session_id}}
+    end
+
     test "does not restart a crashed session until its provider and effect workers exit", %{
       manager: manager
     } do
@@ -687,13 +745,20 @@ defmodule MingaAgent.SessionManagerTest do
       assert {:ok, ^new_pid} = SessionManager.get_session(manager, session_id)
     end
 
+    @tag :isolated_lifecycle_events
+    @tag :tmp_dir
     test "stopping a restart-pending session keeps its ID reserved until the provider exits", %{
-      manager: manager
+      manager: manager,
+      events_registry: events,
+      tmp_dir: dir
     } do
+      Minga.Events.subscribe(:agent_session_stopped, registry: events)
+      Minga.Events.subscribe(:agent_session_restarted, registry: events)
       session_id = "stopped-provider-drain-#{System.unique_integer([:positive])}"
+      session_opts = [session_id: session_id] ++ isolated_session_opts(events, dir)
 
       assert {:ok, ^session_id, session_pid} =
-               SessionManager.start_session(manager, session_id: session_id)
+               SessionManager.start_session(manager, session_opts)
 
       # Finish initial provider attachment before installing the controlled draining provider.
       Session.get_provider(session_pid)
@@ -705,6 +770,8 @@ defmodule MingaAgent.SessionManagerTest do
             :stop -> :ok
           end
         end)
+
+      on_exit(fn -> send(provider_pid, :stop) end)
 
       Call.replace_state(manager, fn state ->
         Map.update!(state, :sessions, fn sessions ->
@@ -719,22 +786,40 @@ defmodule MingaAgent.SessionManagerTest do
       end)
 
       crash_session(manager, session_pid)
-      Call.state(manager)
+
+      HandledObserver.await(manager, fn state ->
+        match?(%{restart_state: %{old_pid: ^session_pid}}, state.sessions[session_id])
+      end)
+
+      assert :ok = SessionManager.stop_session(manager, session_id)
+
+      assert_received {:minga_event, :agent_session_stopped,
+                       %SessionStoppedEvent{
+                         session_id: ^session_id,
+                         pid: ^session_pid,
+                         reason: :shutdown
+                       }}
 
       assert :ok = SessionManager.stop_session(manager, session_id)
 
       assert {:error, :restart_pending} =
-               SessionManager.start_session(manager, session_id: session_id)
+               SessionManager.start_session(manager, session_opts)
 
       provider_ref = Process.monitor(provider_pid)
       send(provider_pid, :stop)
       assert_receive {:DOWN, ^provider_ref, :process, ^provider_pid, :normal}
-      Call.state(manager)
+      assert :ok = SessionManager.await_stopped(manager, session_id)
+
+      refute_received {:minga_event, :agent_session_stopped,
+                       %SessionStoppedEvent{session_id: ^session_id}}
+
+      refute_received {:minga_event, :agent_session_restarted,
+                       %SessionRestartedEvent{session_id: ^session_id}}
 
       assert {:error, :not_found} = SessionManager.get_session(manager, session_id)
 
       assert {:ok, ^session_id, _new_pid} =
-               SessionManager.start_session(manager, session_id: session_id)
+               SessionManager.start_session(manager, session_opts)
     end
 
     test "a session that dies during metadata lookup is listed under its old registration and restarted only by its matching monitor",
@@ -1598,6 +1683,20 @@ defmodule MingaAgent.SessionManagerTest do
 
     assert log =~ "disk durability after checkpoint reconciliation is uncertain"
     refute log =~ "could not restore prior context"
+  end
+
+  @spec isolated_session_opts(Minga.Events.registry(), String.t()) :: keyword()
+  defp isolated_session_opts(events, dir) do
+    journal = start_supervised!({EventLog, name: nil, db_dir: dir})
+
+    [
+      provider: Minga.Test.StubProvider,
+      persist?: false,
+      recover_interrupted_work?: false,
+      session_store_dir: dir,
+      events_registry: events,
+      event_log_server: journal
+    ]
   end
 
   @spec write_legacy_session(String.t(), String.t(), String.t()) :: :ok
