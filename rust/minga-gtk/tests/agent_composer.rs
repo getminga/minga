@@ -1266,19 +1266,26 @@ fn child() {
             );
 
             // Round-trip every grapheme boundary col -> x -> col.
-            for &(c, _) in &shaped.col_stops {
-                let x = shaped.x_at_col(c, metrics.cell_w);
+            for vc in &shaped.visual_clusters {
+                let x = shaped.x_at_col(vc.start_col, metrics.cell_w);
                 assert_eq!(
-                    shaped.snap_col_at_x(x, metrics.cell_w),
-                    c,
-                    "col -> x -> col round-trip failed for {sample:?} at col {c} (x={x})"
+                    shaped.col_at_x(x + 0.1, metrics.cell_w),
+                    vc.start_col,
+                    "col -> x -> col round-trip failed for {sample:?} at col {} (x={x})",
+                    vc.start_col
+                );
+                assert_eq!(
+                    shaped.snap_col_at_x(x + 0.01, metrics.cell_w),
+                    vc.start_col,
+                    "snap_col_at_x failed for {sample:?} at col {} (x={x})",
+                    vc.start_col
                 );
             }
             // Wide glyphs must never split mid-glyph.
             for cluster in cols.clusters() {
                 if cluster.width == 2 {
-                    let x0 = shaped.x_at_col(cluster.col, metrics.cell_w);
-                    let x1 = shaped.x_at_col(cluster.col + 2, metrics.cell_w);
+                    let (x0, w) = shaped.caret_span_at_col(cluster.col, metrics.cell_w);
+                    let x1 = x0 + w;
                     assert_eq!(shaped.x_at_col(cluster.col + 1, metrics.cell_w), x0);
                     let left_hit = shaped.snap_col_at_x((x0 + x1) * 0.5 - 0.1, metrics.cell_w);
                     let right_hit = shaped.snap_col_at_x((x0 + x1) * 0.5 + 0.1, metrics.cell_w);
@@ -1364,7 +1371,7 @@ fn child() {
             "trailing text after capsule must advance past capsule right edge"
         );
 
-        // Click hit-testing inside the live proportional EditorView matches shaped coordinates.
+        // Click hit-testing inside the live proportional EditorView targets the glyph under the pointer (not next char).
         let mut hit_chat = base_chat();
         hit_chat.prompt.prompt = b"iiiiWWWW".to_vec();
         hit_chat.prompt.cursor_line = 0;
@@ -1373,14 +1380,62 @@ fn child() {
         composer.present_chat(&hit_chat, None, Some(frappe.roles.clone()), false);
         settle(&window);
         let hit_shaped = shape_plain("iiiiWWWW");
-        let x_after_iiii = hit_shaped.x_at_col(4, metrics.cell_w);
-        let clicked_mid = composer
+        let (w_x, w_width) = hit_shaped.caret_span_at_col(4, metrics.cell_w);
+        let w_three_quarters = w_x + w_width * 0.75;
+        let clicked_w = composer
             .editor_view()
-            .cell_at(x_after_iiii + 0.1, metrics.pitch * 0.5);
-        assert_eq!(clicked_mid.row, 0);
+            .cell_at(w_three_quarters, metrics.pitch * 0.5);
+        assert_eq!(clicked_w.row, 0);
         assert_eq!(
-            clicked_mid.col, 4,
-            "clicking at proportional boundary after 'iiii' must hit col 4, not a fixed cell grid col"
+            clicked_w.col, 4,
+            "clicking 3/4 across first 'W' in 'iiiiWWWW' must hit col 4, not col 5"
+        );
+        // Insertion/drop-caret snapping still uses the nearest boundary.
+        let (snapped_w, _) = composer
+            .editor_view()
+            .snapped_cell_at(w_three_quarters, metrics.pitch * 0.5);
+        assert_eq!(
+            snapped_w.col, 5,
+            "snapped_cell_at 3/4 across first 'W' must snap to insertion boundary col 5"
+        );
+
+        // Right-to-left Hebrew draft preserves distinct visual cluster positions for caret and hit-testing.
+        let rtl_text = "\u{05e9}\u{05dc}\u{05d5}\u{05dd}"; // שלום
+        let mut rtl_chat = base_chat();
+        rtl_chat.prompt.prompt = rtl_text.as_bytes().to_vec();
+        rtl_chat.prompt.cursor_line = 0;
+        rtl_chat.prompt.cursor_col = 0;
+        rtl_chat.prompt.visible_rows = 1;
+        composer.present_chat(&rtl_chat, None, Some(frappe.roles.clone()), false);
+        settle(&window);
+        let rtl_shaped = shape_plain(rtl_text);
+        let xs: Vec<f64> = (0..4)
+            .map(|c| rtl_shaped.x_at_col(c, metrics.cell_w))
+            .collect();
+        for i in 0..xs.len() {
+            for j in (i + 1)..xs.len() {
+                assert!(
+                    (xs[i] - xs[j]).abs() > 0.5,
+                    "RTL logical cols {i} and {j} in {rtl_text:?} collapsed to same x: {xs:?}"
+                );
+            }
+            let (gx, gw) = rtl_shaped.caret_span_at_col(i as u32, metrics.cell_w);
+            assert!(gw > 0.5, "RTL glyph {i} must have positive width");
+            let hit = composer
+                .editor_view()
+                .cell_at(gx + gw * 0.5, metrics.pitch * 0.5);
+            assert_eq!(
+                hit.col,
+                i as u32,
+                "clicking RTL glyph {i} at x={} must hit logical col {i}, got {}",
+                gx + gw * 0.5,
+                hit.col
+            );
+        }
+        let rtl_sel = rtl_shaped.x_ranges_for_cols(0, 2, metrics.cell_w);
+        assert!(
+            !rtl_sel.is_empty() && rtl_sel.iter().all(|&(_, w)| w > 0.5),
+            "RTL selection range 0..2 must produce positive-width visual span, got {rtl_sel:?}"
         );
     }
 

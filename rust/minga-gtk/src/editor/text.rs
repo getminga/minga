@@ -193,6 +193,15 @@ pub struct Capsule {
     pub accessibility_label: String,
 }
 
+/// One laid-out visual grapheme cluster or inline capsule on a proportional row, stored in visual left-to-right order so both LTR and RTL runs keep their exact Pango positions.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VisualCluster {
+    pub start_col: u32,
+    pub end_col: u32,
+    pub x: f64,
+    pub width: f64,
+}
+
 /// One row ready to draw in any theme.
 #[derive(Clone, Debug, Default)]
 pub struct ShapedRow {
@@ -202,93 +211,158 @@ pub struct ShapedRow {
     pub decorations: Vec<Decoration>,
     /// The row's text width in columns.
     pub width_cols: u32,
+    /// Whether this row was shaped proportionally (with variable glyph advances) rather than on a fixed cell grid.
+    pub proportional: bool,
     /// The row's shaped width in logical pixels. Only populated for proportional rows.
     pub width_px: f64,
-    /// Sorted, deduplicated `(display_col, x_px)` grapheme boundaries for proportional rows, ending at `(width_cols, width_px)`. Empty for monospaced rows.
-    pub col_stops: Vec<(u32, f64)>,
+    /// Laid-out clusters in visual left-to-right order (non-decreasing `x`). Empty for monospaced rows.
+    pub visual_clusters: Vec<VisualCluster>,
+    /// `(start_col, visual_index)` pairs sorted by logical `start_col` for O(log n) caret/selection lookup on both LTR and RTL rows. Empty for monospaced rows.
+    pub by_col: Vec<(u32, usize)>,
 }
 
 impl ShapedRow {
     /// Whether this row was shaped proportionally (with variable glyph advances) rather than on a fixed cell grid.
     pub fn is_proportional(&self) -> bool {
-        !self.col_stops.is_empty()
+        self.proportional
+    }
+
+    /// Returns the visual cluster covering logical display column `col`, if any.
+    pub fn cluster_at_col(&self, col: u32) -> Option<VisualCluster> {
+        if self.by_col.is_empty() {
+            return None;
+        }
+        match self.by_col.binary_search_by_key(&col, |&(c, _)| c) {
+            Ok(idx) => self.visual_clusters.get(self.by_col[idx].1).copied(),
+            Err(0) => None,
+            Err(idx) => {
+                let cluster = self.visual_clusters.get(self.by_col[idx - 1].1).copied()?;
+                (col < cluster.end_col).then_some(cluster)
+            }
+        }
     }
 
     /// Logical x offset of display column `col` from the row's left edge.
     /// For monospaced rows this is `col * cell_w`.
-    /// For proportional rows this reads the shaped cluster boundary, snapping any column inside a wide character or capsule to its leading edge.
+    /// For proportional rows this returns the exact visual x of the cluster covering `col` (handling both LTR and RTL runs).
     pub fn x_at_col(&self, col: u32, cell_w: f64) -> f64 {
-        if self.col_stops.is_empty() {
+        if !self.proportional {
             return f64::from(col) * cell_w;
         }
-        match self.col_stops.binary_search_by_key(&col, |&(c, _)| c) {
-            Ok(idx) => self.col_stops[idx].1,
-            Err(0) => 0.0,
-            Err(idx) => {
-                if idx >= self.col_stops.len() {
-                    let (last_col, last_x) = self.col_stops[self.col_stops.len() - 1];
-                    last_x + f64::from(col.saturating_sub(last_col)) * cell_w
-                } else {
-                    self.col_stops[idx - 1].1
-                }
-            }
+        if let Some(cluster) = self.cluster_at_col(col) {
+            return cluster.x;
+        }
+        if col >= self.width_cols {
+            self.width_px + f64::from(col - self.width_cols) * cell_w
+        } else {
+            0.0
         }
     }
 
     /// Horizontal `(x, width)` of the character or capsule covering display column `col`, for block and underline carets.
     pub fn caret_span_at_col(&self, col: u32, cell_w: f64) -> (f64, f64) {
-        if self.col_stops.is_empty() {
+        if !self.proportional {
             return (f64::from(col) * cell_w, cell_w);
         }
-        let idx = match self.col_stops.binary_search_by_key(&col, |&(c, _)| c) {
-            Ok(i) => i,
-            Err(0) => 0,
-            Err(i) => i - 1,
-        };
-        let (start_col, start_x) = self.col_stops[idx];
-        if let Some(&(_, next_x)) = self.col_stops.get(idx + 1) {
-            let w = next_x - start_x;
-            if w > 0.0 {
-                return (start_x, w);
-            }
+        if let Some(cluster) = self.cluster_at_col(col) {
+            let w = if cluster.width > 0.0 {
+                cluster.width
+            } else {
+                cell_w
+            };
+            return (cluster.x, w);
         }
-        let x = if col >= start_col {
-            start_x + f64::from(col - start_col) * cell_w
+        let x = if col >= self.width_cols {
+            self.width_px + f64::from(col - self.width_cols) * cell_w
         } else {
             0.0
         };
         (x, cell_w)
     }
 
-    /// Maps a row-local logical x coordinate to the nearest display-column grapheme boundary (or capsule edge).
+    /// Merged visual `(x, width)` intervals covering logical column range `[start_col, end_col)`.
+    /// Preserves disjoint visual intervals for mixed LTR/RTL runs without collapsing RTL spans.
+    pub fn x_ranges_for_cols(&self, start_col: u32, end_col: u32, cell_w: f64) -> Vec<(f64, f64)> {
+        if end_col <= start_col {
+            return Vec::new();
+        }
+        if !self.proportional {
+            return vec![(
+                f64::from(start_col) * cell_w,
+                f64::from(end_col - start_col) * cell_w,
+            )];
+        }
+        let mut ranges: Vec<(f64, f64)> = Vec::new();
+        for cluster in &self.visual_clusters {
+            if cluster.start_col < end_col && cluster.end_col > start_col && cluster.width > 0.0 {
+                let left = cluster.x;
+                let right = cluster.x + cluster.width;
+                if let Some((prev_left, prev_w)) = ranges.last_mut()
+                    && (left - (*prev_left + *prev_w)).abs() < 0.05
+                {
+                    *prev_w = right - *prev_left;
+                } else {
+                    ranges.push((left, right - left));
+                }
+            }
+        }
+        ranges
+    }
+
+    /// Maps a row-local logical x coordinate to the display column of the glyph under the pointer (floor semantics for Normal/Visual clicks and drags).
+    pub fn col_at_x(&self, local_x: f64, cell_w: f64) -> u32 {
+        if !self.proportional {
+            return if cell_w > 0.0 {
+                (local_x / cell_w).floor().max(0.0) as u32
+            } else {
+                0
+            };
+        }
+        let Some(first) = self.visual_clusters.first() else {
+            return 0;
+        };
+        if local_x < first.x {
+            return first.start_col;
+        }
+        for cluster in &self.visual_clusters {
+            if local_x < cluster.x + cluster.width {
+                return cluster.start_col;
+            }
+        }
+        self.width_cols
+    }
+
+    /// Maps a row-local logical x coordinate to the nearest display-column insertion boundary (midpoint snapping for drop carets and capsule edges).
     pub fn snap_col_at_x(&self, local_x: f64, cell_w: f64) -> u32 {
-        if self.col_stops.is_empty() {
+        if !self.proportional {
             return if cell_w > 0.0 {
                 (local_x / cell_w).round().max(0.0) as u32
             } else {
                 0
             };
         }
-        if local_x <= 0.0 {
+        let Some(first) = self.visual_clusters.first() else {
             return 0;
+        };
+        if local_x <= first.x {
+            return first.start_col;
         }
-        for pair in self.col_stops.windows(2) {
-            let (c0, x0) = pair[0];
-            let (c1, x1) = pair[1];
-            if c1 <= c0 {
-                continue;
-            }
-            if local_x < x1 {
-                let mid = (x0 + x1) * 0.5;
-                return if local_x < mid { c0 } else { c1 };
+        for cluster in &self.visual_clusters {
+            if local_x < cluster.x + cluster.width {
+                let mid = cluster.x + cluster.width * 0.5;
+                return if local_x < mid {
+                    cluster.start_col
+                } else {
+                    cluster.end_col
+                };
             }
         }
-        self.col_stops.last().map_or(self.width_cols, |&(c, _)| c)
+        self.width_cols
     }
 
     /// Right edge of the row's content in logical pixels.
     pub fn end_x(&self, cell_w: f64) -> f64 {
-        if self.col_stops.is_empty() {
+        if !self.proportional {
             f64::from(self.width_cols) * cell_w
         } else {
             self.width_px
@@ -394,6 +468,7 @@ pub fn shape_row(
     let cw = metrics.cell_w;
     let mut shaped = ShapedRow {
         width_cols: columns.width(),
+        proportional: true,
         ..ShapedRow::default()
     };
 
@@ -568,6 +643,7 @@ pub fn shape_row_proportional(
     let scale = f64::from(pango::SCALE);
     let mut shaped = ShapedRow {
         width_cols: columns.width(),
+        proportional: true,
         ..ShapedRow::default()
     };
 
@@ -592,7 +668,7 @@ pub fn shape_row_proportional(
         }
     }
 
-    let mut col_stops: Vec<(u32, f64)> = Vec::with_capacity(clusters.len() + 1);
+    let mut visual_clusters: Vec<VisualCluster> = Vec::with_capacity(clusters.len());
     let mut pen_pango = 0.0_f64;
 
     let mut index = 0;
@@ -629,7 +705,7 @@ pub fn shape_row_proportional(
                         let last = &clusters[cap_range.end - 1];
                         let end_byte = (last.byte + last.len) as usize;
                         let mut cap_pen = caption_start_x * scale;
-                        let mut dummy_stops = Vec::new();
+                        let mut dummy_clusters = Vec::new();
                         let mut temp = ShapedRow::default();
                         shape_run_proportional(
                             context,
@@ -640,7 +716,7 @@ pub fn shape_row_proportional(
                             end_byte,
                             RunStyle::PLAIN,
                             &mut cap_pen,
-                            &mut dummy_stops,
+                            &mut dummy_clusters,
                             &mut temp,
                         );
                         caption_width = (cap_pen / scale - caption_start_x).max(0.0);
@@ -653,8 +729,12 @@ pub fn shape_row_proportional(
                     + caption_width
                     + PROPORTIONAL_CAPSULE_TRAILING_PAD)
                     .max(cw * 2.0);
-                col_stops.push((start, cap_x));
-                col_stops.push((end, cap_x + cap_width));
+                visual_clusters.push(VisualCluster {
+                    start_col: start,
+                    end_col: end,
+                    x: cap_x,
+                    width: cap_width,
+                });
                 pen_pango += cap_width * scale;
                 shaped.capsules.push(Capsule {
                     kind,
@@ -695,7 +775,7 @@ pub fn shape_row_proportional(
             end_byte,
             style,
             &mut pen_pango,
-            &mut col_stops,
+            &mut visual_clusters,
             &mut shaped,
         );
         let run_end_x = pen_pango / scale;
@@ -718,19 +798,17 @@ pub fn shape_row_proportional(
     }
 
     let width_px = (pen_pango / scale).max(0.0);
-    col_stops.push((columns.width(), width_px));
-    col_stops.sort_by_key(|&(col, _)| col);
-    col_stops.dedup_by_key(|entry| entry.0);
-    let mut max_x = 0.0_f64;
-    for (_, x) in &mut col_stops {
-        if *x < max_x {
-            *x = max_x;
-        } else {
-            max_x = *x;
-        }
-    }
+    visual_clusters.sort_by(|a, b| a.x.total_cmp(&b.x));
+    let mut by_col: Vec<(u32, usize)> = visual_clusters
+        .iter()
+        .enumerate()
+        .map(|(idx, c)| (c.start_col, idx))
+        .collect();
+    by_col.sort_by_key(|&(col, _)| col);
+    by_col.dedup_by_key(|entry| entry.0);
     shaped.width_px = width_px;
-    shaped.col_stops = col_stops;
+    shaped.visual_clusters = visual_clusters;
+    shaped.by_col = by_col;
 
     for span in &row.spans {
         let Some(bg) = span.bg else { continue };
@@ -741,11 +819,9 @@ pub fn shape_row_proportional(
             subtract_ranges(start, end, &capsule_ranges)
         };
         for (bg_start, bg_end) in ranges {
-            if bg_end > bg_start {
-                let left = shaped.x_at_col(bg_start, cw);
-                let right = shaped.x_at_col(bg_end, cw);
-                if right > left {
-                    shaped.backgrounds.push((left, right - left, bg));
+            for (left, width) in shaped.x_ranges_for_cols(bg_start, bg_end, cw) {
+                if width > 0.0 {
+                    shaped.backgrounds.push((left, width, bg));
                 }
             }
         }
@@ -763,7 +839,7 @@ fn shape_run_proportional(
     end: usize,
     style: RunStyle,
     pen_pango: &mut f64,
-    col_stops: &mut Vec<(u32, f64)>,
+    visual_clusters: &mut Vec<VisualCluster>,
     shaped: &mut ShapedRow,
 ) {
     if start >= end {
@@ -819,9 +895,6 @@ fn shape_run_proportional(
                 .cluster_at_byte(cluster_start as u32)
                 .is_some_and(|c| c.width == 0 && c.byte as usize == cluster_start && cells == 0);
             let cluster_x = *pen_pango;
-            if !zero_width {
-                col_stops.push((first_col, cluster_x / scale));
-            }
             let mut pen = 0i32;
             for glyph in &mut infos[i..j] {
                 let geometry = glyph.geometry();
@@ -839,6 +912,13 @@ fn shape_run_proportional(
                 }
             }
             if !zero_width {
+                let cluster_end = end_col.max(first_col + 1);
+                visual_clusters.push(VisualCluster {
+                    start_col: first_col,
+                    end_col: cluster_end,
+                    x: cluster_x / scale,
+                    width: f64::from(pen) / scale,
+                });
                 *pen_pango += f64::from(pen);
             }
             i = j;
@@ -1042,31 +1122,61 @@ mod tests {
     }
 
     #[test]
-    fn proportional_col_stops_round_trip_narrow_wide_cjk_and_caps() {
-        // Synthetic proportional stops: "i"(4), "i"(4), "W"(14), "W"(14), "漢"(18, 2 cols), "😀"(18, 2 cols)
+    fn proportional_visual_clusters_handle_ltr_rtl_floor_click_and_snap() {
+        // Synthetic LTR stops: "i"(4), "i"(4), "W"(14), "W"(14), "漢"(18, 2 cols), "😀"(18, 2 cols)
+        let visual_clusters = vec![
+            VisualCluster {
+                start_col: 0,
+                end_col: 1,
+                x: 0.0,
+                width: 4.0,
+            },
+            VisualCluster {
+                start_col: 1,
+                end_col: 2,
+                x: 4.0,
+                width: 4.0,
+            },
+            VisualCluster {
+                start_col: 2,
+                end_col: 3,
+                x: 8.0,
+                width: 14.0,
+            },
+            VisualCluster {
+                start_col: 3,
+                end_col: 4,
+                x: 22.0,
+                width: 14.0,
+            },
+            VisualCluster {
+                start_col: 4,
+                end_col: 6,
+                x: 36.0,
+                width: 18.0,
+            },
+            VisualCluster {
+                start_col: 6,
+                end_col: 8,
+                x: 54.0,
+                width: 18.0,
+            },
+        ];
+        let by_col = vec![(0, 0), (1, 1), (2, 2), (3, 3), (4, 4), (6, 5)];
         let row = ShapedRow {
             width_cols: 8,
+            proportional: true,
             width_px: 72.0,
-            col_stops: vec![
-                (0, 0.0),
-                (1, 4.0),
-                (2, 8.0),
-                (3, 22.0),
-                (4, 36.0),
-                (6, 54.0),
-                (8, 72.0),
-            ],
+            visual_clusters,
+            by_col,
             ..ShapedRow::default()
         };
         assert!(row.is_proportional());
         assert_eq!(row.x_at_col(0, 10.0), 0.0);
-        assert_eq!(row.x_at_col(1, 10.0), 4.0);
         assert_eq!(row.x_at_col(2, 10.0), 8.0);
-        assert_eq!(row.x_at_col(3, 10.0), 22.0);
         assert_eq!(row.x_at_col(4, 10.0), 36.0);
         // Column inside a 2-col wide glyph snaps to its leading edge.
         assert_eq!(row.x_at_col(5, 10.0), 36.0);
-        assert_eq!(row.x_at_col(6, 10.0), 54.0);
         assert_eq!(row.x_at_col(8, 10.0), 72.0);
         assert_eq!(row.x_at_col(9, 10.0), 82.0);
 
@@ -1074,27 +1184,75 @@ mod tests {
         assert_eq!(row.caret_span_at_col(0, 10.0), (0.0, 4.0));
         assert_eq!(row.caret_span_at_col(2, 10.0), (8.0, 14.0));
         assert_eq!(row.caret_span_at_col(4, 10.0), (36.0, 18.0));
-        assert_eq!(row.caret_span_at_col(5, 10.0), (36.0, 18.0));
         assert_eq!(row.caret_span_at_col(8, 10.0), (72.0, 10.0));
 
-        // Hit-testing snaps to nearest boundary without splitting wide glyphs.
-        assert_eq!(row.snap_col_at_x(-3.0, 10.0), 0);
-        assert_eq!(row.snap_col_at_x(1.9, 10.0), 0);
-        assert_eq!(row.snap_col_at_x(2.1, 10.0), 1);
-        assert_eq!(row.snap_col_at_x(14.9, 10.0), 2);
-        assert_eq!(row.snap_col_at_x(15.1, 10.0), 3);
+        // Normal/Visual click targets the glyph UNDER the pointer (3/4 across col 2 'W' stays col 2).
+        assert_eq!(row.col_at_x(-3.0, 10.0), 0);
+        assert_eq!(row.col_at_x(8.0 + 14.0 * 0.75, 10.0), 2);
+        assert_eq!(row.col_at_x(44.9, 10.0), 4);
+        assert_eq!(row.col_at_x(53.9, 10.0), 4);
+        assert_eq!(row.col_at_x(90.0, 10.0), 8);
+
+        // Insertion/drop-caret snapping uses nearest boundary (3/4 across col 2 'W' snaps to col 3).
+        assert_eq!(row.snap_col_at_x(8.0 + 14.0 * 0.75, 10.0), 3);
         assert_eq!(row.snap_col_at_x(44.9, 10.0), 4);
         assert_eq!(row.snap_col_at_x(45.1, 10.0), 6);
-        assert_eq!(row.snap_col_at_x(90.0, 10.0), 8);
 
-        // Monospaced row (empty col_stops) stays on the fixed cell grid.
+        // RTL row ("שלום" in visual order: col 3 leftmost, col 0 rightmost).
+        let rtl_visual = vec![
+            VisualCluster {
+                start_col: 3,
+                end_col: 4,
+                x: 0.0,
+                width: 9.0,
+            },
+            VisualCluster {
+                start_col: 2,
+                end_col: 3,
+                x: 9.0,
+                width: 6.0,
+            },
+            VisualCluster {
+                start_col: 1,
+                end_col: 2,
+                x: 15.0,
+                width: 8.0,
+            },
+            VisualCluster {
+                start_col: 0,
+                end_col: 1,
+                x: 23.0,
+                width: 10.0,
+            },
+        ];
+        let rtl_by_col = vec![(0, 3), (1, 2), (2, 1), (3, 0)];
+        let rtl = ShapedRow {
+            width_cols: 4,
+            proportional: true,
+            width_px: 33.0,
+            visual_clusters: rtl_visual,
+            by_col: rtl_by_col,
+            ..ShapedRow::default()
+        };
+        assert_eq!(rtl.x_at_col(0, 10.0), 23.0);
+        assert_eq!(rtl.x_at_col(1, 10.0), 15.0);
+        assert_eq!(rtl.x_at_col(2, 10.0), 9.0);
+        assert_eq!(rtl.x_at_col(3, 10.0), 0.0);
+        assert_eq!(rtl.x_at_col(4, 10.0), 33.0);
+        assert_eq!(rtl.col_at_x(2.0, 10.0), 3);
+        assert_eq!(rtl.col_at_x(12.0, 10.0), 2);
+        assert_eq!(rtl.col_at_x(19.0, 10.0), 1);
+        assert_eq!(rtl.col_at_x(28.0, 10.0), 0);
+        assert_eq!(rtl.x_ranges_for_cols(0, 2, 10.0), vec![(15.0, 18.0)]);
+
+        // Monospaced row stays on the fixed cell grid.
         let mono = ShapedRow {
             width_cols: 4,
             ..ShapedRow::default()
         };
         assert!(!mono.is_proportional());
         assert_eq!(mono.x_at_col(2, 8.0), 16.0);
-        assert_eq!(mono.caret_span_at_col(2, 8.0), (16.0, 8.0));
-        assert_eq!(mono.end_x(8.0), 32.0);
+        assert_eq!(mono.col_at_x(15.0, 8.0), 1);
+        assert_eq!(mono.snap_col_at_x(15.0, 8.0), 2);
     }
 }

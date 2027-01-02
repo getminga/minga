@@ -1710,7 +1710,7 @@ impl EditorView {
                 .shaped_row(row)
                 .or_else(|| presented.row_maps.last().map(|(_, s)| s.as_ref()));
             let col = lookup_row.map_or(0, |shaped| {
-                shaped.snap_col_at_x(x - presented.text_x, metrics.cell_w)
+                shaped.col_at_x(x - presented.text_x, metrics.cell_w)
             });
             return PointerCell {
                 row,
@@ -1812,7 +1812,7 @@ impl EditorView {
                 // Block rows and the ends of a character selection stop at their columns; everything else runs to the pane's edges.
                 let block = selection.kind == SelectionKind::Block;
                 let char_end = |at: usize| selection.kind == SelectionKind::Char && row == at;
-                let (left, right) = if proportional
+                if proportional
                     && (block || char_end(selection.start_row) || char_end(selection.end_row))
                 {
                     let row_shaped = source.row_identity(row).map(|identity| {
@@ -1821,39 +1821,49 @@ impl EditorView {
                             Rc::new(shape_row_with_mode(&context, &font, &metrics, &r, true))
                         })
                     });
-                    let left = if block || char_end(selection.start_row) {
-                        let start_x = row_shaped
-                            .as_ref()
-                            .map_or(f64::from(selection.start_col) * cw, |s| {
-                                s.x_at_col(u32::from(selection.start_col), cw)
-                            });
-                        (origin_x + start_x).max(text_x)
-                    } else {
-                        text_x
-                    };
-                    let right = if block || char_end(selection.end_row) {
-                        let end_x = row_shaped
-                            .as_ref()
-                            .map_or(f64::from(selection.end_col) * cw, |s| {
-                                s.x_at_col(u32::from(selection.end_col), cw)
-                            });
-                        (origin_x + end_x).min(width)
-                    } else {
-                        width
-                    };
-                    (left, right)
+                    if let Some(shaped) = row_shaped {
+                        let start_col = if block || char_end(selection.start_row) {
+                            u32::from(selection.start_col)
+                        } else {
+                            0
+                        };
+                        let end_col = if block || char_end(selection.end_row) {
+                            u32::from(selection.end_col)
+                        } else {
+                            shaped.width_cols
+                        };
+                        for (sx, sw) in shaped.x_ranges_for_cols(start_col, end_col, cw) {
+                            let left = (origin_x + sx).max(text_x);
+                            let right = (origin_x + sx + sw).min(width);
+                            if right > left {
+                                snapshot.append_color(
+                                    &rgba(theme.selection),
+                                    &rect(left, row_y(row), right - left, pitch),
+                                );
+                            }
+                        }
+                        if !block
+                            && !char_end(selection.end_row)
+                            && origin_x + shaped.width_px < width
+                        {
+                            let left = (origin_x + shaped.width_px).max(text_x);
+                            snapshot.append_color(
+                                &rgba(theme.selection),
+                                &rect(left, row_y(row), width - left, pitch),
+                            );
+                        }
+                        continue;
+                    }
+                }
+                let left = if block || char_end(selection.start_row) {
+                    (origin_x + f64::from(selection.start_col) * cw).max(text_x)
                 } else {
-                    let left = if block || char_end(selection.start_row) {
-                        (origin_x + f64::from(selection.start_col) * cw).max(text_x)
-                    } else {
-                        text_x
-                    };
-                    let right = if block || char_end(selection.end_row) {
-                        (origin_x + f64::from(selection.end_col) * cw).min(width)
-                    } else {
-                        width
-                    };
-                    (left, right)
+                    text_x
+                };
+                let right = if block || char_end(selection.end_row) {
+                    (origin_x + f64::from(selection.end_col) * cw).min(width)
+                } else {
+                    width
                 };
                 if right > left {
                     snapshot.append_color(
@@ -2217,25 +2227,30 @@ impl EditorView {
                 let row_shaped = source
                     .row_identity(row)
                     .and_then(|i| state.shaped.peek(&row_key(epoch, i)));
-                let (x, w) = if proportional && let Some(shaped) = row_shaped {
-                    let start_x = shaped.x_at_col(u32::from(start), cw);
-                    let end_x = if row == diagnostic.end_row {
-                        shaped.x_at_col(u32::from(diagnostic.end_col), cw)
+                if proportional && let Some(shaped) = row_shaped {
+                    let end_col = if row == diagnostic.end_row {
+                        u32::from(diagnostic.end_col)
                     } else {
-                        shaped.end_x(cw)
+                        shaped.width_cols
                     };
-                    (origin_x + start_x, (end_x - start_x).max(0.0))
+                    for (dx, dw) in shaped.x_ranges_for_cols(u32::from(start), end_col, cw) {
+                        paint::wavy_line(
+                            snapshot,
+                            origin_x + dx,
+                            row_y(row) + metrics.underline_y + 1.0,
+                            dw,
+                            theme.diagnostic(diagnostic.severity),
+                        );
+                    }
+                    continue;
+                }
+                let end = if row == diagnostic.end_row {
+                    f64::from(diagnostic.end_col)
                 } else {
-                    let end = if row == diagnostic.end_row {
-                        f64::from(diagnostic.end_col)
-                    } else {
-                        row_shaped.map_or(0.0, |s| f64::from(s.width_cols))
-                    };
-                    (
-                        origin_x + f64::from(start) * cw,
-                        (end - f64::from(start)) * cw,
-                    )
+                    row_shaped.map_or(0.0, |s| f64::from(s.width_cols))
                 };
+                let x = origin_x + f64::from(start) * cw;
+                let w = (end - f64::from(start)) * cw;
                 paint::wavy_line(
                     snapshot,
                     x,
