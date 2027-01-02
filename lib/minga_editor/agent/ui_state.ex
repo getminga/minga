@@ -1078,6 +1078,22 @@ defmodule MingaEditor.Agent.UIState do
   def start_search(%__MODULE__{panel: panel} = ui, scroll),
     do: %{ui | panel: Panel.start_search(panel, scroll)}
 
+  @doc "Starts a transcript search, saving current scroll, pin, focus, and viewport anchor."
+  @spec start_transcript_search(t()) :: t()
+  def start_transcript_search(%__MODULE__{panel: panel} = ui) do
+    %{
+      ui
+      | panel:
+          Panel.start_search(
+            panel,
+            panel.scroll.offset,
+            panel.scroll.pinned,
+            panel.focused_transcript_item,
+            panel.viewport_anchor
+          )
+    }
+  end
+
   @spec searching?(t()) :: boolean()
   def searching?(%__MODULE__{panel: panel}), do: Panel.searching?(panel)
 
@@ -1100,9 +1116,31 @@ defmodule MingaEditor.Agent.UIState do
   def prev_search_match(%__MODULE__{panel: panel} = ui),
     do: %{ui | panel: Panel.prev_search_match(panel)}
 
+  @spec step_search_match(t(), :next | :prev) :: {t(), boolean()}
+  def step_search_match(%__MODULE__{panel: panel} = ui, direction) do
+    {updated_panel, wrapped?} = Panel.step_search_match(panel, direction)
+    {%{ui | panel: updated_panel}, wrapped?}
+  end
+
   @spec cancel_search(t()) :: t()
   def cancel_search(%__MODULE__{panel: panel} = ui),
     do: %{ui | panel: Panel.cancel_search(panel)}
+
+  @doc "Restores pre-search scroll, pin, and focus state and clears the search."
+  @spec restore_search_origin(t()) :: t()
+  def restore_search_origin(%__MODULE__{panel: panel} = ui) do
+    {restored_panel, re_pin_bottom?} = Panel.restore_search_origin(panel)
+    updated = %{ui | panel: Panel.cancel_search(restored_panel)}
+    if re_pin_bottom?, do: trigger_scroll_command(updated, :bottom), else: updated
+  end
+
+  @doc "Restores pre-search scroll, pin, and focus state while keeping the search prompt open."
+  @spec clear_active_search_input(t()) :: t()
+  def clear_active_search_input(%__MODULE__{panel: panel} = ui) do
+    {restored_panel, re_pin_bottom?} = Panel.restore_search_origin(panel)
+    updated = %{ui | panel: Panel.clear_active_search_input(restored_panel)}
+    if re_pin_bottom?, do: trigger_scroll_command(updated, :bottom), else: updated
+  end
 
   @spec confirm_search(t()) :: t()
   def confirm_search(%__MODULE__{panel: panel} = ui),

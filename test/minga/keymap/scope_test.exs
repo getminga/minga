@@ -109,8 +109,12 @@ defmodule Minga.Keymap.ScopeTest do
       assert :not_found = Scope.resolve_key(:agent, :normal, {?o, 0})
     end
 
-    test "] is a prefix in normal mode" do
-      assert {:prefix, _node} = Scope.resolve_key(:agent, :normal, {?], 0})
+    test "] is a prefix in normal mode and ]c / [c navigate code blocks" do
+      assert {:prefix, right_node} = Scope.resolve_key(:agent, :normal, {?], 0})
+      assert {:command, :agent_next_code_block} = Scope.resolve_key_in_node(right_node, {?c, 0})
+
+      assert {:prefix, left_node} = Scope.resolve_key(:agent, :normal, {?[, 0})
+      assert {:command, :agent_prev_code_block} = Scope.resolve_key_in_node(left_node, {?c, 0})
     end
 
     test "y resolves to agent_copy_code_block in normal mode" do
@@ -303,6 +307,107 @@ defmodule Minga.Keymap.ScopeTest do
           end
         end
       end
+    end
+
+    test "every key listed in Agent Help resolves to a working binding in Scope.Agent, Defaults, or Input" do
+      alias Minga.Keymap.Defaults
+
+      groups = Scope.help_groups(:agent, :chat)
+      entries = Enum.flat_map(groups, fn {cat, bindings} -> Enum.map(bindings, &{cat, &1}) end)
+
+      # Navigation / Fold / Jump / Copy / View / Agent normal-mode entries
+      normal_checks = [
+        {"gg / G",
+         fn ->
+           {:prefix, g} = Scope.resolve_key(:agent, :normal, {?g, 0})
+           Scope.resolve_key_in_node(g, {?g, 0})
+         end, :agent_nav_top},
+        {"za / Enter",
+         fn ->
+           {:prefix, z} = Scope.resolve_key(:agent, :normal, {?z, 0})
+           Scope.resolve_key_in_node(z, {?a, 0})
+         end, :agent_toggle_focused_rail},
+        {"zA",
+         fn ->
+           {:prefix, z} = Scope.resolve_key(:agent, :normal, {?z, 0})
+           Scope.resolve_key_in_node(z, {?A, 0})
+         end, :agent_toggle_all_collapse},
+        {"]c / [c (next)",
+         fn ->
+           {:prefix, r} = Scope.resolve_key(:agent, :normal, {?], 0})
+           Scope.resolve_key_in_node(r, {?c, 0})
+         end, :agent_next_code_block},
+        {"]c / [c (prev)",
+         fn ->
+           {:prefix, l} = Scope.resolve_key(:agent, :normal, {?[, 0})
+           Scope.resolve_key_in_node(l, {?c, 0})
+         end, :agent_prev_code_block},
+        {"gf",
+         fn ->
+           {:prefix, g} = Scope.resolve_key(:agent, :normal, {?g, 0})
+           Scope.resolve_key_in_node(g, {?f, 0})
+         end, :agent_open_transcript_source},
+        {"gb",
+         fn ->
+           {:prefix, g} = Scope.resolve_key(:agent, :normal, {?g, 0})
+           Scope.resolve_key_in_node(g, {?b, 0})
+         end, :agent_provenance_return},
+        {"y", fn -> Scope.resolve_key(:agent, :normal, {?y, 0}) end, :agent_copy_code_block},
+        {"Y", fn -> Scope.resolve_key(:agent, :normal, {?Y, 0}) end, :agent_copy_message},
+        {"i", fn -> Scope.resolve_key(:agent, :normal, {?i, 0}) end, :agent_focus_input},
+        {"a", fn -> Scope.resolve_key(:agent, :normal, {?a, 0}) end, :agent_focus_input},
+        {"s", fn -> Scope.resolve_key(:agent, :normal, {?s, 0}) end, :agent_session_switcher},
+        {"Tab", fn -> Scope.resolve_key(:agent, :normal, {9, 0}) end, :agent_switch_focus},
+        {"q", fn -> Scope.resolve_key(:agent, :normal, {?q, 0}) end, :agent_close},
+        {"Esc", fn -> Scope.resolve_key(:agent, :normal, {27, 0}) end, :agent_dismiss_or_noop},
+        {"?", fn -> Scope.resolve_key(:agent, :normal, {??, 0}) end, :agent_toggle_help}
+      ]
+
+      for {label, resolver, expected_cmd} <- normal_checks do
+        assert {:command, ^expected_cmd} = resolver.(),
+               "expected #{label} to resolve to #{expected_cmd}"
+      end
+
+      # Localleader (SPC m ...) entries listed in Help
+      localleader = Minga.Keymap.Scope.Agent.localleader_keymap([])
+
+      for {key_char, expected_cmd} <- [
+            {?m, :agent_pick_model},
+            {?t, :agent_pick_thinking},
+            {?r, :agent_session_rename},
+            {?a, :agent_session_archive},
+            {?p, :agent_move_to_project},
+            {?k, :agent_checklist},
+            {?q, :agent_queued_inputs},
+            {?h, :agent_retained_history},
+            {?l, :agent_start_session_picker},
+            {?x, :agent_stop_session}
+          ] do
+        assert {:command, ^expected_cmd} = Bindings.lookup(localleader, {key_char, 0})
+      end
+
+      # Leader (SPC ...) entries listed in Help
+      leader = Defaults.leader_trie()
+
+      for {seq, expected_cmd} <- [
+            {[{?a, 0}, {?a, 0}], :agent_session_history},
+            {[{?', 0}], :agent_session_history},
+            {[{?a, 0}, {?n, 0}], :agent_new_session},
+            {[{?a, 0}, {?s, 0}], :agent_abort},
+            {[{?f, 0}, {?o, 0}], :remote_find_file}
+          ] do
+        assert {:command, ^expected_cmd, _} = Bindings.lookup_sequence(leader, seq)
+      end
+
+      # Search entry accurately names transcript search, not buffer search
+      assert {"Navigation", nav_bindings} = List.keyfind(groups, "Navigation", 0)
+      assert {"/", "Search transcript"} in nav_bindings
+      assert {"n / N", "Next / prev search result"} in nav_bindings
+
+      # No stale Ctrl-c under Agent group (only under Composer where it works)
+      assert {"Agent", agent_bindings} = List.keyfind(groups, "Agent", 0)
+      refute Enum.any?(agent_bindings, fn {k, _} -> k == "Ctrl-c" end)
+      assert Enum.any?(entries, fn {cat, {k, _}} -> cat == "Jump" and k == "]c / [c" end)
     end
   end
 end

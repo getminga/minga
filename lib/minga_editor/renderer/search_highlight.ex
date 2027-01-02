@@ -228,12 +228,15 @@ defmodule MingaEditor.Renderer.SearchHighlight do
 
   @spec active_search_query(state()) :: {String.t(), Minga.Editing.Search.search_opts()} | nil
   defp active_search_query(%{
-         workspace: %{
-           editing: %{mode: :search, mode_state: %Minga.Mode.SearchState{input: input}}
-         }
+         workspace:
+           %{
+             editing: %{mode: :search, mode_state: %Minga.Mode.SearchState{input: input}}
+           } = workspace
        })
        when input != "" do
-    {input, []}
+    if transcript_searching?(workspace),
+      do: fallback_last_search(workspace),
+      else: {input, []}
   end
 
   defp active_search_query(%{
@@ -260,14 +263,24 @@ defmodule MingaEditor.Renderer.SearchHighlight do
     {pattern, []}
   end
 
-  defp active_search_query(%{
-         workspace: %{last_search_pattern: pattern, last_search_options: opts}
-       })
-       when is_binary(pattern) and pattern != "" do
-    {pattern, opts}
-  end
-
+  defp active_search_query(%{workspace: workspace}), do: fallback_last_search(workspace)
   defp active_search_query(_state), do: nil
+
+  @spec transcript_searching?(map()) :: boolean()
+  defp transcript_searching?(%{
+         keymap_scope: :agent,
+         agent_ui: %{panel: %{input_focused: false}}
+       }),
+       do: true
+
+  defp transcript_searching?(_workspace), do: false
+
+  @spec fallback_last_search(map()) :: {String.t(), Minga.Editing.Search.search_opts()} | nil
+  defp fallback_last_search(%{last_search_pattern: pattern, last_search_options: opts})
+       when is_binary(pattern) and pattern != "",
+       do: {pattern, opts}
+
+  defp fallback_last_search(_workspace), do: nil
 
   @doc "Returns the current match being confirmed, or nil."
   @spec current_confirm_match(state()) :: search_match() | nil

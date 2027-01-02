@@ -506,6 +506,7 @@ pub enum DisplayItem {
     },
     MilestoneGroup {
         first_id: u32,
+        entry_ids: Vec<u32>,
         labels: Vec<String>,
     },
     TimeDivider {
@@ -630,6 +631,7 @@ fn segment_transcript_layout<'a>(
     let mut rail_first_id: Option<u32> = None;
     let mut rail_occurred_at_ms: u64 = 0;
     let mut milestone_first_id: Option<u32> = None;
+    let mut milestone_entry_ids: Vec<u32> = Vec::new();
     let mut milestone_labels: Vec<String> = Vec::new();
     let mut last_message: Option<&Arc<TranscriptMessage>> = None;
 
@@ -664,6 +666,7 @@ fn segment_transcript_layout<'a>(
 
     let flush_milestones = |raw: &mut Vec<RawTurnItem>,
                             milestone_first_id: &mut Option<u32>,
+                            milestone_entry_ids: &mut Vec<u32>,
                             milestone_labels: &mut Vec<String>| {
         if let Some(first_id) = milestone_first_id.take()
             && !milestone_labels.is_empty()
@@ -675,10 +678,12 @@ fn segment_transcript_layout<'a>(
                 usage: None,
                 item: DisplayItem::MilestoneGroup {
                     first_id,
+                    entry_ids: std::mem::take(milestone_entry_ids),
                     labels: std::mem::take(milestone_labels),
                 },
             });
         } else {
+            milestone_entry_ids.clear();
             milestone_labels.clear();
             *milestone_first_id = None;
         }
@@ -727,7 +732,12 @@ fn segment_transcript_layout<'a>(
                 || extract_tool_parts(&msg.body).is_some());
 
         if is_rail_activity {
-            flush_milestones(&mut raw, &mut milestone_first_id, &mut milestone_labels);
+            flush_milestones(
+                &mut raw,
+                &mut milestone_first_id,
+                &mut milestone_entry_ids,
+                &mut milestone_labels,
+            );
             if rail_first_id.is_none() {
                 rail_first_id = Some(msg.id);
                 rail_occurred_at_ms = entry_occurred_at_ms;
@@ -754,9 +764,15 @@ fn segment_transcript_layout<'a>(
                         if milestone_first_id.is_none() {
                             milestone_first_id = Some(msg.id);
                         }
+                        milestone_entry_ids.push(msg.id);
                         milestone_labels.push(label);
                     } else {
-                        flush_milestones(&mut raw, &mut milestone_first_id, &mut milestone_labels);
+                        flush_milestones(
+                            &mut raw,
+                            &mut milestone_first_id,
+                            &mut milestone_entry_ids,
+                            &mut milestone_labels,
+                        );
                         raw.push(RawTurnItem {
                             speaker: Speaker::System,
                             anchor_id: msg.id,
@@ -770,7 +786,12 @@ fn segment_transcript_layout<'a>(
                     }
                 }
                 _ => {
-                    flush_milestones(&mut raw, &mut milestone_first_id, &mut milestone_labels);
+                    flush_milestones(
+                        &mut raw,
+                        &mut milestone_first_id,
+                        &mut milestone_entry_ids,
+                        &mut milestone_labels,
+                    );
                     let speaker = if matches!(msg.body, MessageBody::User { .. }) {
                         Speaker::You
                     } else {
@@ -800,7 +821,12 @@ fn segment_transcript_layout<'a>(
         false,
         show_working_tail,
     );
-    flush_milestones(&mut raw, &mut milestone_first_id, &mut milestone_labels);
+    flush_milestones(
+        &mut raw,
+        &mut milestone_first_id,
+        &mut milestone_entry_ids,
+        &mut milestone_labels,
+    );
 
     if show_working_tail && !has_trailing_rail && needs_immediate_working_placeholder(last_message)
     {
@@ -993,13 +1019,15 @@ impl ItemSnapshot {
             (
                 DisplayItem::MilestoneGroup {
                     first_id: ia,
+                    entry_ids: ea,
                     labels: la,
                 },
                 DisplayItem::MilestoneGroup {
                     first_id: ib,
+                    entry_ids: eb,
                     labels: lb,
                 },
-            ) => ia == ib && la == lb,
+            ) => ia == ib && ea == eb && la == lb,
             (
                 DisplayItem::TimeDivider {
                     anchor_id: ia,
@@ -1333,6 +1361,8 @@ pub struct TranscriptView {
     last_reported_anchor: Cell<Option<(u32, u32, i32)>>,
     focus_state: Cell<TranscriptFocusState>,
     last_scrolled_focus: Cell<TranscriptFocusState>,
+    input_focused: Cell<bool>,
+    pre_focus_scroll_y: Cell<Option<f64>>,
     asset_cache: RefCell<Option<(AssetCache, u64)>>,
     preview_popover: Rc<image_preview::ImagePreviewPopover>,
 }
@@ -1518,6 +1548,8 @@ impl TranscriptView {
             last_reported_anchor: Cell::new(None),
             focus_state: Cell::new(TranscriptFocusState::default()),
             last_scrolled_focus: Cell::new(TranscriptFocusState::default()),
+            input_focused: Cell::new(false),
+            pre_focus_scroll_y: Cell::new(None),
             asset_cache: RefCell::new(None),
             preview_popover,
         });
@@ -1578,6 +1610,14 @@ impl TranscriptView {
     /// disabling the 60-second live refresh timer while set.
     pub fn set_reference_now_unix_ms(&self, now_ms: Option<u64>) {
         self.reference_now_unix_ms.set(now_ms);
+    }
+
+    /// Updates whether the composer owns keyboard input, clearing any saved manual scroll restore point.
+    pub fn set_input_focused(&self, focused: bool) {
+        if focused {
+            self.pre_focus_scroll_y.set(None);
+        }
+        self.input_focused.set(focused);
     }
 
     /// Updates role colors for inline code spans across transcript messages and the sticky bar.
@@ -1792,6 +1832,9 @@ impl TranscriptView {
             if let Some(view) = weak.upgrade() {
                 if !view.follow.borrow().programmatic_scroll {
                     view.preview_popover.dismiss();
+                    if view.last_scrolled_focus.get().entry_id > 0 {
+                        view.pre_focus_scroll_y.set(None);
+                    }
                 }
                 view.on_scroll_geometry_changed();
             }
@@ -1879,6 +1922,7 @@ impl TranscriptView {
     }
 
     pub fn resume_follow(self: &Rc<Self>) {
+        self.pre_focus_scroll_y.set(None);
         self.follow.borrow_mut().last_geometry = None;
         self.set_following(true);
         self.schedule_scroll_to_bottom();
@@ -2249,6 +2293,7 @@ impl TranscriptView {
             self.last_reported_anchor.set(None);
             self.last_scrolled_focus
                 .set(TranscriptFocusState::default());
+            self.pre_focus_scroll_y.set(None);
             {
                 let mut state = self.follow.borrow_mut();
                 state.following = true;
@@ -2620,6 +2665,7 @@ impl TranscriptView {
         self.apply_focus_in_place(next_focus);
 
         if let Some(cmd) = pending_scroll {
+            self.pre_focus_scroll_y.set(None);
             match cmd {
                 ScrollCommand::PageDown => self.scroll_by_half_page(1.0),
                 ScrollCommand::PageUp => self.scroll_by_half_page(-1.0),
@@ -2635,10 +2681,25 @@ impl TranscriptView {
             }
             self.last_scrolled_focus.set(next_focus);
         } else if next_focus.entry_id == 0 {
+            let prev_scrolled = self.last_scrolled_focus.get();
             self.last_scrolled_focus
                 .set(TranscriptFocusState::default());
+            if prev_scrolled.entry_id > 0 && !self.input_focused.get() {
+                if let Some(saved_y) = self.pre_focus_scroll_y.take() {
+                    self.set_following(false);
+                    self.scroll_to_offset_now(saved_y);
+                    self.schedule_debounced_anchor_report();
+                }
+            } else {
+                self.pre_focus_scroll_y.set(None);
+            }
         } else if next_focus != self.last_scrolled_focus.get() {
-            if self.is_latest_focus_target(next_focus) {
+            let prev_scrolled = self.last_scrolled_focus.get();
+            if prev_scrolled.entry_id == 0 && !self.input_focused.get() && !self.is_following() {
+                self.pre_focus_scroll_y
+                    .set(Some(self.scroller.vadjustment().value()));
+            }
+            if next_focus.block_index < 0 && self.is_latest_focus_target(next_focus) {
                 if self.is_following() {
                     self.last_scrolled_focus.set(next_focus);
                 } else {
@@ -2652,6 +2713,7 @@ impl TranscriptView {
                 self.set_following(false);
                 if self.scroll_to_focused_item(next_focus) {
                     self.last_scrolled_focus.set(next_focus);
+                    self.schedule_post_layout_focus_scroll(next_focus);
                 }
             }
         }
@@ -2816,6 +2878,23 @@ impl TranscriptView {
                         | DisplayItem::WorkingPlaceholder => {}
                     }
                 }
+            } else if turn.speaker == Speaker::System {
+                for item in &turn.items {
+                    let system_focused = match &item.snapshot.item {
+                        DisplayItem::Single { msg, .. } => {
+                            focus.entry_id > 0
+                                && focus.block_index == -1
+                                && msg.id == focus.entry_id
+                        }
+                        DisplayItem::MilestoneGroup { entry_ids, .. } => {
+                            focus.entry_id > 0
+                                && focus.block_index == -1
+                                && entry_ids.contains(&focus.entry_id)
+                        }
+                        _ => false,
+                    };
+                    set_css_class(&item.widget, "minga-agent-reply-focused", system_focused);
+                }
             }
 
             if let Some(ref meta_lbl) = turn.focus_meta_label {
@@ -2833,22 +2912,55 @@ impl TranscriptView {
         let Some(widget) = self.find_focused_widget(focus) else {
             return false;
         };
-        let origin = graphene::Point::new(0.0, 0.0);
-        let Some(pt) = widget.compute_point(&self.list_box, &origin) else {
+        // Compute in the scrolled content coordinate space so CSS padding on `list_box` does not shift focused items downward by the top padding height, and use `compute_bounds` so card borders and padding are included in the centered box.
+        let scroll_content = self
+            .scroller
+            .child()
+            .and_then(|child| child.downcast::<gtk::Viewport>().ok())
+            .and_then(|vp| vp.child());
+        let target_widget = scroll_content
+            .as_ref()
+            .unwrap_or_else(|| self.list_box.upcast_ref());
+        let Some(bounds) = widget.compute_bounds(target_widget) else {
             return false;
         };
         let vadj = self.scroller.vadjustment();
         let page = vadj.page_size();
         let max_val = (vadj.upper() - page).max(0.0);
-        let h = f64::from(widget.height());
+        let h = f64::from(bounds.height());
         let center_pad = ((page - h) * 0.5).max(0.0);
-        let target = (f64::from(pt.y()) - center_pad).clamp(0.0, max_val);
+        let target = (f64::from(bounds.y()) - center_pad).clamp(0.0, max_val);
         let mut state = self.follow.borrow_mut();
         state.programmatic_scroll = true;
         drop(state);
         vadj.set_value(target);
         self.follow.borrow_mut().programmatic_scroll = false;
         true
+    }
+
+    fn schedule_post_layout_focus_scroll(self: &Rc<Self>, focus: TranscriptFocusState) {
+        let Some(clock) = self.scroller.frame_clock() else {
+            return;
+        };
+        let weak = Rc::downgrade(self);
+        let initial_y = self.scroller.vadjustment().value();
+        let handler: Rc<RefCell<Option<glib::SignalHandlerId>>> = Rc::new(RefCell::new(None));
+        let handler_ref = Rc::clone(&handler);
+        let id = clock.connect_after_paint(move |clock| {
+            if let Some(sig) = handler_ref.borrow_mut().take() {
+                clock.disconnect(sig);
+            }
+            if let Some(view) = weak.upgrade()
+                && view.focus_state.get() == focus
+                && view.last_scrolled_focus.get() == focus
+                && !view.is_following()
+                && (view.scroller.vadjustment().value() - initial_y).abs() <= 1.0
+            {
+                view.scroll_to_focused_item(focus);
+            }
+        });
+        *handler.borrow_mut() = Some(id);
+        clock.request_phase(gdk::FrameClockPhase::PAINT);
     }
 
     fn find_focused_widget(&self, focus: TranscriptFocusState) -> Option<gtk::Widget> {
@@ -2860,6 +2972,11 @@ impl TranscriptView {
             for item in &turn.items {
                 match &item.snapshot.item {
                     DisplayItem::ActivityRail { id, .. } if *id == focus.entry_id => {
+                        return Some(item.widget.clone());
+                    }
+                    DisplayItem::MilestoneGroup { entry_ids, .. }
+                        if entry_ids.contains(&focus.entry_id) =>
+                    {
                         return Some(item.widget.clone());
                     }
                     DisplayItem::Single { msg, .. } if msg.id == focus.entry_id => {
@@ -3329,6 +3446,7 @@ impl TranscriptView {
         self.focus_state.set(TranscriptFocusState::default());
         self.last_scrolled_focus
             .set(TranscriptFocusState::default());
+        self.pre_focus_scroll_y.set(None);
         *self.active_user.borrow_mut() = None;
         self.sticky_wrap.set_visible(false);
         let mut rendered = self.rendered_turns.borrow_mut();
@@ -4220,8 +4338,9 @@ mod tests {
         assert_eq!(seg.turns[2].speaker, Speaker::System);
         assert!(matches!(
             &seg.turns[2].items[0],
-            DisplayItem::MilestoneGroup { first_id: 6, labels }
-                if labels == &["Switched to claude-sonnet-4-6".to_string(), "Model changed cleanly".to_string()]
+            DisplayItem::MilestoneGroup { first_id: 6, entry_ids, labels }
+                if entry_ids == &[6, 7]
+                    && labels == &["Switched to claude-sonnet-4-6".to_string(), "Model changed cleanly".to_string()]
         ));
         assert_eq!(seg.turns[3].speaker, Speaker::You);
         assert_eq!(seg.turns[3].top_gap, metrics::spacing::SECTION as i32);

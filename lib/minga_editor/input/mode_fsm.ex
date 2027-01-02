@@ -12,6 +12,8 @@ defmodule MingaEditor.Input.ModeFSM do
   @type state :: MingaEditor.Input.Handler.handler_state()
 
   alias Minga.Mode.DescribeKey
+  alias MingaEditor.Agent.UIState
+  alias MingaEditor.Commands.AgentSubStates
   alias MingaEditor.Editing
   alias MingaEditor.FocusTree.Node, as: FocusNode
   alias MingaEditor.Input.ExtensionShortcuts
@@ -39,8 +41,31 @@ defmodule MingaEditor.Input.ModeFSM do
     end
   end
 
-  def handle_key(state, codepoint, modifiers),
-    do: {:handled, MingaEditor.do_handle_key(state, codepoint, modifiers)}
+  def handle_key(state, codepoint, modifiers) do
+    next_state = MingaEditor.do_handle_key(state, codepoint, modifiers)
+    {:handled, maybe_start_transcript_search(state, next_state)}
+  end
+
+  @spec maybe_start_transcript_search(state(), state()) :: state()
+  defp maybe_start_transcript_search(
+         %{workspace: %{editing: %{mode: prev_mode}}},
+         %{
+           workspace: %{
+             editing: %{mode: :search},
+             keymap_scope: :agent,
+             agent_ui: %{panel: %{input_focused: false}} = agent_ui
+           }
+         } = next_state
+       )
+       when prev_mode != :search do
+    if UIState.search_input_active?(agent_ui) do
+      next_state
+    else
+      AgentSubStates.start_search(next_state)
+    end
+  end
+
+  defp maybe_start_transcript_search(_prev_state, next_state), do: next_state
 
   @impl true
   @spec handle_paste(state(), String.t()) :: MingaEditor.Input.Handler.result()

@@ -2354,7 +2354,7 @@ defmodule MingaEditor.Commands.Agent do
         text = Message.text(msg)
 
         if line_type == :code do
-          blocks = Markdown.extract_code_blocks(text)
+          blocks = Markdown.extract_rendered_code_blocks(text)
           content = code_block_for_scroll(msg, offset, blocks)
           copy_to_clipboard(state, content, "code block")
         else
@@ -2409,7 +2409,7 @@ defmodule MingaEditor.Commands.Agent do
 
       {_id, msg, offset, :code} ->
         text = Message.text(msg)
-        blocks = Markdown.extract_code_blocks(text)
+        blocks = Markdown.extract_rendered_code_blocks(text)
         block = Enum.at(blocks, code_block_index_for_scroll(msg, offset, blocks))
 
         if block,
@@ -2481,7 +2481,7 @@ defmodule MingaEditor.Commands.Agent do
   defp focused_code_block(panel, entry_id, block_index) do
     case TranscriptNav.resolve_entry(panel.transcript, entry_id) do
       {^entry_id, {:assistant, text} = msg} when is_binary(text) ->
-        blocks = Markdown.extract_code_blocks(text)
+        blocks = Markdown.extract_rendered_code_blocks(text)
         idx = if block_index >= 0, do: block_index, else: 0
 
         case Enum.at(blocks, idx) do
@@ -2502,7 +2502,7 @@ defmodule MingaEditor.Commands.Agent do
 
       {_id, msg, offset, :code} ->
         text = Message.text(msg)
-        blocks = Markdown.extract_code_blocks(text)
+        blocks = Markdown.extract_rendered_code_blocks(text)
         block_index = code_block_index_for_scroll(msg, offset, blocks)
         block = Enum.at(blocks, block_index)
 
@@ -2706,6 +2706,85 @@ defmodule MingaEditor.Commands.Agent do
     case TranscriptProjection.start_line(ui.panel.transcript, entry_id) do
       line when is_integer(line) and line > 0 -> UIState.set_scroll(ui, line)
       _top -> UIState.scroll_to_top(ui)
+    end
+  end
+
+  @doc "Focuses the next fenced code block in the transcript, wrapping cleanly."
+  @spec scope_next_code_block(state()) :: state()
+  def scope_next_code_block(state), do: step_code_block(state, :next)
+
+  @doc "Focuses the previous fenced code block in the transcript, wrapping cleanly."
+  @spec scope_prev_code_block(state()) :: state()
+  def scope_prev_code_block(state), do: step_code_block(state, :prev)
+
+  @spec step_code_block(state(), :next | :prev) :: state()
+  defp step_code_block(state, direction) do
+    ui = state.workspace.agent_ui
+    items = TranscriptNav.items(ui.panel.transcript)
+
+    seed =
+      cond do
+        ui.panel.focused_transcript_item != nil ->
+          ui.panel.focused_transcript_item
+
+        ui.panel.scroll.pinned ->
+          nil
+
+        ui.panel.viewport_anchor != nil ->
+          TranscriptNav.resolve_anchor(items, ui.panel.transcript, ui.panel.viewport_anchor)
+
+        true ->
+          TranscriptNav.item_at_scroll(ui.panel.transcript, items, ui.panel.scroll)
+      end
+
+    case TranscriptNav.step_code_block(items, seed, direction) do
+      {nil, _wrapped?} ->
+        NoticeWorkflow.publish(state, "No code blocks in conversation")
+
+      {{entry_id, _block_idx} = target, wrapped?} ->
+        state
+        |> update_agent_ui(fn agent_ui ->
+          agent_ui
+          |> UIState.focus_transcript_item(target)
+          |> sync_scroll_to_transcript_entry(entry_id)
+        end)
+        |> unpin_agent_chat_window()
+        |> maybe_publish_code_block_wrap(direction, wrapped?)
+    end
+  end
+
+  @spec maybe_publish_code_block_wrap(state(), :next | :prev, boolean()) :: state()
+  defp maybe_publish_code_block_wrap(state, _direction, false), do: state
+
+  defp maybe_publish_code_block_wrap(state, :next, true),
+    do: NoticeWorkflow.publish(state, "Wrapped to first code block")
+
+  defp maybe_publish_code_block_wrap(state, :prev, true),
+    do: NoticeWorkflow.publish(state, "Wrapped to last code block")
+
+  @spec sync_scroll_to_transcript_entry(UIState.t(), pos_integer()) :: UIState.t()
+  defp sync_scroll_to_transcript_entry(ui, entry_id) do
+    case TranscriptProjection.start_line(ui.panel.transcript, entry_id) do
+      line when is_integer(line) -> UIState.set_scroll(ui, line)
+      nil -> ui
+    end
+  end
+
+  @spec unpin_agent_chat_window(state()) :: state()
+  defp unpin_agent_chat_window(state) do
+    case MingaEditor.State.Windows.active_struct(state.workspace.windows) do
+      %{id: win_id, content: {:agent_chat, _id}} ->
+        %{
+          state
+          | workspace:
+              MingaEditor.Session.State.set_windows(
+                state.workspace,
+                MingaEditor.State.Windows.set_pinned(state.workspace.windows, win_id, false)
+              )
+        }
+
+      _other ->
+        state
     end
   end
 
@@ -3111,7 +3190,20 @@ defmodule MingaEditor.Commands.Agent do
           non_neg_integer()
   defp code_block_index_for_scroll(_message, _offset, []), do: 0
 
-  defp code_block_index_for_scroll(message, offset, blocks) do
+  defp code_block_index_for_scroll({:assistant, text} = message, offset, blocks)
+       when is_binary(text) do
+    case Markdown.code_block_index_at_line(text, offset) do
+      idx when idx >= 0 -> min(idx, length(blocks) - 1)
+      -1 -> code_block_index_from_profile(message, offset, blocks)
+    end
+  end
+
+  defp code_block_index_for_scroll(message, offset, blocks),
+    do: code_block_index_from_profile(message, offset, blocks)
+
+  @spec code_block_index_from_profile(Message.t(), non_neg_integer(), [Markdown.code_block()]) ::
+          non_neg_integer()
+  defp code_block_index_from_profile(message, offset, blocks) do
     profile = Transcript.line_profile(message)
 
     {block, _in_code?} =
@@ -3187,6 +3279,8 @@ defmodule MingaEditor.Commands.Agent do
   # longer need internal guards.
   @scoped_agent_commands [
     {:agent_nav_top, "Focus first transcript item", :scope_focus_first_item},
+    {:agent_next_code_block, "Focus next code block", :scope_next_code_block},
+    {:agent_prev_code_block, "Focus previous code block", :scope_prev_code_block},
     {:agent_toggle_focused_rail, "Toggle focused activity rail", :scope_toggle_focused_rail},
     {:agent_activate_focused, "Activate focused item or focus input", :scope_activate_focused},
     {:agent_toggle_all_collapse, "Toggle all collapsible agent blocks",

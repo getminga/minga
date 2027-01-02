@@ -2659,6 +2659,33 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
                scroll_gen: 5
              }
 
+      # Emits focus while transcript search is active (`surface == :search` and `panel.search != nil`)
+      searching_panel = %{
+        base_panel
+        | search: %{
+            query: "foo",
+            matches: [{10, 0, 3}],
+            current: 0,
+            saved_scroll: 0,
+            saved_pinned: false,
+            saved_focus: nil,
+            saved_anchor: nil,
+            input_active: true
+          }
+      }
+
+      search_ctx = context(session, searching_panel)
+      search_ctx = put_in(search_ctx.intent.frame.focus_owner.surface, :search)
+
+      assert AgentChatBuilder.build(search_ctx).transcript_focus == %{
+               focused_entry_id: 10,
+               focused_block_index: 1,
+               rail_toggle_entry_id: 4,
+               rail_toggle_gen: 2,
+               scroll_cmd: :page_down,
+               scroll_gen: 5
+             }
+
       # Still emits transcript_focus when only scroll_gen is nonzero
       scroll_only_panel = %{
         base_panel

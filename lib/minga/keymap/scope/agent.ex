@@ -389,9 +389,11 @@ defmodule Minga.Keymap.Scope.Agent do
     |> Bindings.bind(~k(z a), :agent_toggle_focused_rail, "Toggle focused activity rail")
     |> Bindings.bind(~k(z A), :agent_toggle_all_collapse, "Toggle all collapsible blocks")
     # ]-prefix: semantic navigation (domain-specific)
+    |> Bindings.bind(~k(] c), :agent_next_code_block, "Next code block")
     |> Bindings.bind(~k(] f), :timeline_next_file, "Next changed file")
     |> Bindings.bind(~k(] F), :timeline_browse_files, "Browse all changed files")
     # [-prefix: semantic navigation (domain-specific)
+    |> Bindings.bind(~k([ c), :agent_prev_code_block, "Previous code block")
     |> Bindings.bind(~k([ f), :timeline_prev_file, "Previous changed file")
     # Copy (domain: structured copy, not raw yank)
     |> Bindings.bind(~k(y), :agent_copy_code_block, "Copy code block")
@@ -569,7 +571,7 @@ defmodule Minga.Keymap.Scope.Agent do
          {"j / k", "Scroll down / up"},
          {"Ctrl-d / Ctrl-u", "Half page down / up"},
          {"gg / G", "Scroll to top / bottom"},
-         {"/", "Search buffer (vim standard)"},
+         {"/", "Search transcript"},
          {"n / N", "Next / prev search result"}
        ]},
       {"Fold / Collapse",
@@ -591,7 +593,6 @@ defmodule Minga.Keymap.Scope.Agent do
        ]},
       {"Agent",
        [
-         {"Ctrl-c", "Normal mode (also stops Minga while it works)"},
          {"s", "Sessions"},
          {"SPC a a / SPC '", "Switch live or saved agent"},
          {"SPC a n", "New agent"},

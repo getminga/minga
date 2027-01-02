@@ -25,7 +25,7 @@ use gtk4 as gtk;
 use minga_gtk::editor::EditorTheme;
 use minga_gtk::shell::chrome::Chrome;
 use minga_gtk::shell::intents::IntentSink;
-use minga_gtk::style::{self, RoleColors, Stylesheet, bundled_themes};
+use minga_gtk::style::{self, BundledTheme, RoleColors, Stylesheet, bundled_themes};
 use minga_gtk::surface::agent::transcript::ScrollGeometry;
 use minga_gtk::surface::agent::{AgentSurface, SURFACE_ID_AGENT_CHAT_CONTENT};
 use minga_gtk::surface::{Presented, Surface, SurfaceKind};
@@ -2542,6 +2542,11 @@ fn child() {
     window.destroy();
 
     running_activity_rail_shows_cua_stop_hint_only_while_advertised(&frappe.roles);
+    transcript_search_focus_highlights_code_block_and_system_notice_and_scrolls_into_view(
+        &themes,
+        &sheet,
+        capture_dir.as_deref(),
+    );
 }
 
 fn running_activity_rail_shows_cua_stop_hint_only_while_advertised(frappe_roles: &RoleColors) {
@@ -2674,4 +2679,468 @@ fn running_activity_rail_shows_cua_stop_hint_only_while_advertised(frappe_roles:
     );
 
     window.destroy();
+}
+
+fn transcript_search_focus_highlights_code_block_and_system_notice_and_scrolls_into_view(
+    themes: &[BundledTheme],
+    sheet: &Stylesheet,
+    capture_dir: Option<&Path>,
+) {
+    let frappe = themes
+        .iter()
+        .find(|t| t.id == "catppuccin_frappe")
+        .expect("Catppuccin Frappe theme present");
+    let frappe_roles = &frappe.roles;
+    sheet.set_roles(frappe_roles);
+
+    let mut model = Model::new();
+    let mut chrome = Chrome::default();
+    let sink = IntentSink::new(|_| true);
+    let agent_surface = AgentSurface::new(SurfaceKind::AgentChat, sink);
+
+    let window = gtk::Window::new();
+    window.set_decorated(false);
+    window.set_default_size(640, 260);
+    window.set_child(Some(&agent_surface.widget()));
+    window.present();
+    settle(&window);
+
+    let filler = (0..25)
+        .map(|i| format!("Paragraph line {i} explaining context."))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let messages = vec![
+        TranscriptMessage {
+            id: 10,
+            body: MessageBody::User {
+                text: b"First prompt with needle".to_vec(),
+            },
+        },
+        TranscriptMessage {
+            id: 11,
+            body: MessageBody::Assistant {
+                text: filler.into_bytes(),
+            },
+        },
+        TranscriptMessage {
+            id: 12,
+            body: MessageBody::System {
+                level: minga_wire::hand::agent_conversation::SystemLevel::Info,
+                text: b"First notice".to_vec(),
+            },
+        },
+        TranscriptMessage {
+            id: 120,
+            body: MessageBody::System {
+                level: minga_wire::hand::agent_conversation::SystemLevel::Info,
+                text: b"Second notice: needle matched".to_vec(),
+            },
+        },
+        TranscriptMessage {
+            id: 13,
+            body: MessageBody::AssistantMarkdown {
+                blocks: vec![
+                    MarkdownBlock {
+                        block_id: 100,
+                        flags: 1,
+                        content: MarkdownContent::Paragraph {
+                            lines: vec![line(vec![run("Code match below:", 0, 0, None)])],
+                        },
+                    },
+                    MarkdownBlock {
+                        block_id: 101,
+                        flags: 1,
+                        content: MarkdownContent::CodeBlock {
+                            language: b"elixir".to_vec(),
+                            label: b"Elixir".to_vec(),
+                            target_path: Vec::new(),
+                            capability_flags: 0,
+                            lines: vec![line(vec![run("def needle, do: :ok", 0, 0, None)])],
+                        },
+                    },
+                ],
+            },
+        },
+        TranscriptMessage {
+            id: 14,
+            body: MessageBody::User {
+                text: b"Latest prompt at bottom".to_vec(),
+            },
+        },
+    ];
+
+    let chat_with_focus = |entry_id: u32, block_index: i32| {
+        Command::GuiAgentChat(GuiAgentChat {
+            sections: vec![
+                AgentChatSection::Header(GuiAgentChatHeader {
+                    visible: 1,
+                    status: 0,
+                }),
+                AgentChatSection::TranscriptFocus(GuiAgentChatTranscriptFocus {
+                    focused_entry_id: entry_id,
+                    focused_block_index: block_index as u32,
+                    rail_toggle_entry_id: 0,
+                    rail_toggle_gen: 0,
+                    scroll_cmd: 0,
+                    scroll_gen: 0,
+                }),
+            ],
+        })
+    };
+
+    publish_frame(
+        &mut model,
+        &mut chrome,
+        1,
+        frappe_roles,
+        vec![
+            chat_with_focus(0, -1),
+            Command::GuiAgentTranscript(Transcript {
+                epoch: 1,
+                truncated: false,
+                update: TranscriptUpdate::FullReplace,
+                messages,
+            }),
+        ],
+    );
+    agent_surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    settle(&window);
+
+    let tv = agent_surface
+        .as_chat()
+        .expect("AgentChat has chat surface")
+        .transcript_view();
+    let vadj = tv.scroll_adjustment();
+    assert!(
+        vadj.upper() > vadj.page_size() + 60.0,
+        "transcript must overflow to verify search scroll (upper={}, page={})",
+        vadj.upper(),
+        vadj.page_size()
+    );
+    vadj.set_value((vadj.upper() - vadj.page_size()).max(0.0));
+    settle(&window);
+    let bottom_offset = vadj.value();
+    assert!(bottom_offset > 30.0);
+
+    // 1. Focus first search match (user prompt 10): highlights and scrolls up from bottom.
+    publish_frame(
+        &mut model,
+        &mut chrome,
+        2,
+        frappe_roles,
+        vec![chat_with_focus(10, -1)],
+    );
+    agent_surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    settle(&window);
+
+    let you_turn: gtk::Box = find_descendant(&agent_surface.widget(), |b: &gtk::Box| {
+        b.css_classes().iter().any(|c| c == "minga-agent-turn-you")
+    })
+    .expect("you turn present");
+    assert!(you_turn.has_css_class("minga-agent-item-focused"));
+    assert!(
+        vadj.value() < bottom_offset,
+        "focusing earlier search match must scroll up from bottom ({} vs {bottom_offset})",
+        vadj.value()
+    );
+
+    // 2. Advance n to non-first milestone member 120 inside the merged MilestoneGroup:
+    // highlights that group widget and clears prior focus.
+    publish_frame(
+        &mut model,
+        &mut chrome,
+        3,
+        frappe_roles,
+        vec![chat_with_focus(120, -1)],
+    );
+    agent_surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    settle(&window);
+
+    assert!(!you_turn.has_css_class("minga-agent-item-focused"));
+    let focused_sys: gtk::Box = find_descendant(&agent_surface.widget(), |b: &gtk::Box| {
+        b.has_css_class("minga-agent-reply-focused")
+    })
+    .expect("milestone group gains focus highlight for non-first member");
+    assert!(focused_sys.has_css_class("minga-agent-reply-focused"));
+
+    // 3. Advance n to code block 0 inside assistant reply 13: focuses code card and capture 3 themes.
+    let mut seq = 4u32;
+    for slug in ["astrodark", "catppuccin_frappe", "catppuccin_latte"] {
+        let theme = themes
+            .iter()
+            .find(|t| t.id == slug)
+            .expect("bundled theme present");
+        sheet.set_roles(&theme.roles);
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            seq,
+            &theme.roles,
+            vec![chat_with_focus(13, 0)],
+        );
+        seq += 1;
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+
+        let png = render_png(&window, &agent_surface.widget(), 640, 260);
+        maybe_save(capture_dir, &format!("search_focus_code_{slug}.png"), &png);
+    }
+
+    assert!(!focused_sys.has_css_class("minga-agent-reply-focused"));
+    let code_card: gtk::Box = find_descendant(&agent_surface.widget(), |b: &gtk::Box| {
+        b.has_css_class("minga-agent-code-card")
+    })
+    .expect("code card present");
+    assert!(code_card.has_css_class("minga-agent-item-focused"));
+
+    // 4. Clear focus cleanly on Esc / composer focus.
+    // First test cancelling back to a manually scrolled anchor (0 -> 10 -> 0 with input_focused = false):
+    // scroll manually to a middle offset, focus item 10 (scrolls away), then clear focus (restores manual offset).
+    publish_frame(
+        &mut model,
+        &mut chrome,
+        seq,
+        frappe_roles,
+        vec![chat_with_focus(0, -1)],
+    );
+    seq += 1;
+    agent_surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    settle(&window);
+
+    let manual_offset = (bottom_offset * 0.65).round();
+    vadj.set_value(manual_offset);
+    settle(&window);
+    assert!((vadj.value() - manual_offset).abs() <= 2.0);
+
+    publish_frame(
+        &mut model,
+        &mut chrome,
+        seq,
+        frappe_roles,
+        vec![chat_with_focus(10, -1)],
+    );
+    seq += 1;
+    agent_surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    settle(&window);
+    assert!(
+        (vadj.value() - manual_offset).abs() > 10.0,
+        "search focus should move away from manual scroll ({} vs {manual_offset})",
+        vadj.value()
+    );
+
+    publish_frame(
+        &mut model,
+        &mut chrome,
+        seq,
+        frappe_roles,
+        vec![chat_with_focus(0, -1)],
+    );
+    seq += 1;
+    agent_surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    settle(&window);
+
+    assert!(!code_card.has_css_class("minga-agent-item-focused"));
+    assert!(
+        (vadj.value() - manual_offset).abs() <= 2.0,
+        "cancelling search without prior focus must restore manual scroll offset ({} vs {manual_offset})",
+        vadj.value()
+    );
+
+    // 5. Same manual scroll restore when the match lands on the latest item (entry 14, which temporarily jumps to bottom):
+    // clearing focus (14 -> 0) must still restore manual_offset instead of staying pinned at the bottom.
+    publish_frame(
+        &mut model,
+        &mut chrome,
+        seq,
+        frappe_roles,
+        vec![chat_with_focus(14, -1)],
+    );
+    seq += 1;
+    agent_surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    settle(&window);
+    assert!(
+        vadj.value() > manual_offset + 10.0,
+        "focusing latest item 14 should scroll down from manual_offset ({} vs {manual_offset})",
+        vadj.value()
+    );
+
+    publish_frame(
+        &mut model,
+        &mut chrome,
+        seq,
+        frappe_roles,
+        vec![chat_with_focus(0, -1)],
+    );
+    agent_surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    settle(&window);
+    assert!(
+        (vadj.value() - manual_offset).abs() <= 2.0,
+        "cancelling search after landing on latest item must restore manual scroll offset ({} vs {manual_offset})",
+        vadj.value()
+    );
+
+    window.destroy();
+
+    // 6. Focusing a code card inside the latest assistant reply must scroll the card into view
+    // even when several screens of explanation follow it.
+    let long_explanation = (0..60)
+        .map(|i| {
+            format!("Trailing explanation line {i} pushing the bottom far below the code card.")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let latest_code_window = gtk::Window::new();
+    latest_code_window.set_decorated(false);
+    latest_code_window.set_default_size(640, 180);
+    let latest_code_surface = AgentSurface::new(SurfaceKind::AgentChat, IntentSink::new(|_| true));
+    latest_code_window.set_child(Some(&latest_code_surface.widget()));
+    latest_code_window.present();
+    settle(&latest_code_window);
+
+    let mut lc_model = Model::new();
+    let mut lc_chrome = Chrome::default();
+    publish_frame(
+        &mut lc_model,
+        &mut lc_chrome,
+        1,
+        frappe_roles,
+        vec![
+            chat_with_focus(0, -1),
+            Command::GuiAgentTranscript(Transcript {
+                epoch: 1,
+                truncated: false,
+                update: TranscriptUpdate::FullReplace,
+                messages: vec![
+                    TranscriptMessage {
+                        id: 1,
+                        body: MessageBody::User {
+                            text: b"Show example".to_vec(),
+                        },
+                    },
+                    TranscriptMessage {
+                        id: 2,
+                        body: MessageBody::AssistantMarkdown {
+                            blocks: vec![
+                                MarkdownBlock {
+                                    block_id: 200,
+                                    flags: 1,
+                                    content: MarkdownContent::CodeBlock {
+                                        language: b"elixir".to_vec(),
+                                        label: b"Elixir".to_vec(),
+                                        target_path: Vec::new(),
+                                        capability_flags: 0,
+                                        lines: vec![line(vec![run(
+                                            "def latest_needle, do: :ok",
+                                            0,
+                                            0,
+                                            None,
+                                        )])],
+                                    },
+                                },
+                                MarkdownBlock {
+                                    block_id: 201,
+                                    flags: 1,
+                                    content: MarkdownContent::Paragraph {
+                                        lines: long_explanation
+                                            .lines()
+                                            .map(|l| line(vec![run(l, 0, 0, None)]))
+                                            .collect(),
+                                    },
+                                },
+                            ],
+                        },
+                    },
+                ],
+            }),
+        ],
+    );
+    latest_code_surface.present(Presented {
+        committed: lc_model.committed(),
+        chrome: &lc_chrome,
+    });
+    settle(&latest_code_window);
+
+    let lc_tv = latest_code_surface
+        .as_chat()
+        .expect("AgentChat has chat surface")
+        .transcript_view();
+    let lc_vadj = lc_tv.scroll_adjustment();
+    lc_vadj.set_value((lc_vadj.upper() - lc_vadj.page_size()).max(0.0));
+    settle(&latest_code_window);
+    let lc_bottom = lc_vadj.value();
+    assert!(
+        lc_bottom > lc_vadj.page_size() * 2.0,
+        "trailing explanation must push code card far above bottom ({lc_bottom} vs {})",
+        lc_vadj.page_size()
+    );
+
+    publish_frame(
+        &mut lc_model,
+        &mut lc_chrome,
+        2,
+        frappe_roles,
+        vec![chat_with_focus(2, 0)],
+    );
+    latest_code_surface.present(Presented {
+        committed: lc_model.committed(),
+        chrome: &lc_chrome,
+    });
+    settle(&latest_code_window);
+
+    let lc_card: gtk::Box = find_descendant(&latest_code_surface.widget(), |b: &gtk::Box| {
+        b.has_css_class("minga-agent-code-card")
+    })
+    .expect("latest reply code card present");
+    assert!(lc_card.has_css_class("minga-agent-item-focused"));
+
+    let lc_scroller: gtk::ScrolledWindow =
+        find_descendant(&latest_code_surface.widget(), |s: &gtk::ScrolledWindow| {
+            s.vadjustment() == lc_vadj
+        })
+        .expect("transcript scroller present");
+    let card_bounds = lc_card
+        .compute_bounds(&lc_scroller)
+        .expect("code card bounds in scroller");
+    assert!(
+        card_bounds.y() >= -1.0
+            && card_bounds.y() + card_bounds.height() <= lc_scroller.height() as f32 + 1.0,
+        "focused code card in latest reply must be visible inside scroller viewport (y={}, h={}, view_h={}, page={}, upper={}, scroll={}, bottom={lc_bottom})",
+        card_bounds.y(),
+        card_bounds.height(),
+        lc_scroller.height(),
+        lc_vadj.page_size(),
+        lc_vadj.upper(),
+        lc_vadj.value()
+    );
+
+    latest_code_window.destroy();
 }

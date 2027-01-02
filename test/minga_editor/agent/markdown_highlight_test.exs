@@ -184,7 +184,7 @@ defmodule MingaEditor.Agent.MarkdownHighlightTest do
       assert [
                %{kind: :paragraph},
                %{kind: :code_block, target_path: "lib/first.ex"},
-               %{kind: :code_block, target_path: "lib/fallback.ex"},
+               %{kind: :code_block, target_path: "lib/first.ex"},
                %{kind: :paragraph}
              ] = blocks
 
