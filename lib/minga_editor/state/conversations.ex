@@ -85,6 +85,8 @@ defmodule MingaEditor.State.Conversations do
       previous.project_root != updated.project_root or
         previous.remote_session != updated.remote_session or
           previous.read_only_peek != updated.read_only_peek ->
+        revoke_review_trials(previous.session)
+
         origin =
           case {previous.command_help_grant, previous.command_help_origin} do
             {nil, {%{project: same}, _} = origin}
@@ -99,12 +101,18 @@ defmodule MingaEditor.State.Conversations do
         Conversation.attach_command_help(updated, origin, nil)
 
       previous.session != updated.session ->
+        revoke_review_trials(previous.session)
         Conversation.attach_command_help(updated, previous.command_help_origin, nil)
 
       true ->
         updated
     end
   end
+
+  defp revoke_review_trials(session) when is_pid(session),
+    do: Minga.LiveDefinition.Admission.conversation_changed(session)
+
+  defp revoke_review_trials(_session), do: :ok
 
   @spec ended(EditorState.t(), Conversation.id(), :idle | :error) :: EditorState.t()
   def ended(%EditorState{} = state, id, status),

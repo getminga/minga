@@ -396,9 +396,14 @@ defmodule Minga.Extension.ArtifactAdmission do
   @spec valid_module_set?([term()], binary(), binary()) :: boolean()
   defp valid_module_set?(modules, fingerprint, source_fingerprint) do
     modules != [] and length(modules) <= @max_modules_per_source and
-      Enum.all?(modules, &is_atom/1) and byte_size(fingerprint) == 32 and
+      Enum.all?(modules, &ordinary_module?/1) and byte_size(fingerprint) == 32 and
       is_binary(source_fingerprint) and byte_size(source_fingerprint) == 32
   end
+
+  defp ordinary_module?(module) when is_atom(module),
+    do: not Minga.LiveDefinition.Syntax.reserved?(module)
+
+  defp ordinary_module?(_module), do: false
 
   @spec existing_claim(
           state(),

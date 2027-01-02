@@ -346,6 +346,71 @@ defmodule MingaEditor.CommandFindingsTest do
     assert {{"[no file]:1", ^label}} = state.interaction.quickfix.labels
   end
 
+  @tag :tmp_dir
+  test "stale trial input cannot replace the list from a previous buffer", %{
+    buffer: buffer,
+    tmp_dir: dir
+  } do
+    alias Minga.LiveDefinition.{Admission, Artifact}
+
+    {:ok, dir} = Minga.Project.Root.canonical_path(dir)
+    unit = "Elixir.Minga.LiveDefinition.Units.FindingsReceipt"
+    file = Path.join(dir, "trial.ex")
+    declaration = Path.join(dir, "trial.review.json")
+
+    File.write!(
+      file,
+      "defmodule Minga.LiveDefinition.Units.FindingsReceipt do\n  def check(_text), do: {:ok, \"Findings\", []}\nend\n"
+    )
+
+    File.write!(
+      declaration,
+      JSON.encode!(%{
+        kind: "buffer_check",
+        command: "trial_findings_receipt",
+        description: "Check trial findings receipts",
+        files: ["trial.ex"],
+        modules: [unit],
+        entry: [unit, "check", 1]
+      })
+    )
+
+    {:ok, owner} =
+      start_supervised(
+        {Admission,
+         name: nil,
+         journal: {fn -> %{} end, fn _ -> :ok end},
+         prepare: fn frozen ->
+           {:ok, %Artifact{entry: {__MODULE__, :check}, modules: [], revision: frozen.revision}}
+         end,
+         install: fn _ -> :ok end,
+         loaded?: fn _ -> true end,
+         invoke: fn _artifact, _text -> {:ok, "Findings", []} end}
+      )
+
+    scope = %{editor: self(), session: self(), workspace: dir, origin: "Test"}
+    assert {:ok, %{ref: ref}} = Admission.inspect_source(scope, declaration, owner)
+    assert :ok = Admission.authorize(ref, owner)
+    assert_receive {:live_definition_notice, "Active review check:" <> _}
+    assert [offer] = Admission.offers(dir, owner)
+    snapshot = Buffer.file_sync_revision(buffer)
+    invocation = make_ref()
+    assert {:ok, ticket} = Admission.reserve(offer, dir, invocation, owner)
+    assert {:ok, "Findings", []} = Admission.run(ticket, "old", owner)
+    assert :ok = Admission.commit_findings(ticket, invocation, 11, {buffer, snapshot}, owner)
+
+    invocation = make_ref()
+    assert {:ok, ticket} = Admission.reserve(offer, dir, invocation, owner)
+    assert {:ok, "Findings", []} = Admission.run(ticket, "old", owner)
+    assert :ok = Buffer.insert_text(buffer, "new edit")
+
+    assert {:error, :obsolete_trial} =
+             Admission.commit_findings(ticket, invocation, 12, {buffer, snapshot}, owner)
+
+    assert Admission.current_list?(11, dir, owner)
+    refute_receive {:live_definition_retired, 11}
+  end
+
   defp register_barrier do
     tester = self()
 

@@ -279,8 +279,12 @@ defmodule MingaEditor.Control.Inspect do
     cursor_source = if active?, do: :live, else: window.cursor
     snapshot = Buffer.inspection_snapshot(buffer, viewport.top, line_limit, cursor_source)
 
-    {inspect_buffer(scope_id, buffer, snapshot),
-     inspect_buffer_viewport(viewport, snapshot, line_limit)}
+    if MingaEditor.LiveDefinitionWorkflow.private_buffer?(buffer) do
+      {%{"kind" => "buffer", "available" => false}, empty_viewport(viewport)}
+    else
+      {inspect_buffer(scope_id, buffer, snapshot),
+       inspect_buffer_viewport(viewport, snapshot, line_limit)}
+    end
   catch
     :exit, _reason ->
       {%{"kind" => "buffer", "available" => false},
@@ -342,6 +346,9 @@ defmodule MingaEditor.Control.Inspect do
         ) :: map() | nil
   defp inspect_picker(state, scope_id, revision, offset, limit) do
     case Control.current_picker(state) do
+      {:ok, %Picker{source: MingaEditor.UI.Picker.ReviewCheckSource}} ->
+        nil
+
       {:ok, %Picker{activation_offer: offer, picker: picker}} ->
         surface = Control.picker_surface(state)
         choices = picker_choices(offer, surface)
@@ -381,15 +388,19 @@ defmodule MingaEditor.Control.Inspect do
 
   @spec picker_choices(ActivationOffer.t(), Control.picker_surface()) :: [map()]
   defp picker_choices(offer, :items) do
-    Enum.map(ActivationOffer.offered_items(offer), fn {activation_id, _index, item} ->
-      choice_map("item", activation_id, item)
-    end)
+    for {activation_id, _index, item} <- ActivationOffer.offered_items(offer),
+        not Item.native_only?(item),
+        do: choice_map("item", activation_id, item)
   end
 
   defp picker_choices(_offer, {:menu, _menu, model, item}) do
-    Enum.map(model.lead ++ model.rows, fn row ->
-      choice_map("action", row.id, item) |> Map.put("action", bounded_string(row.label))
-    end)
+    if Item.native_only?(item) do
+      []
+    else
+      Enum.map(model.lead ++ model.rows, fn row ->
+        choice_map("action", row.id, item) |> Map.put("action", bounded_string(row.label))
+      end)
+    end
   end
 
   @spec choice_map(String.t(), pos_integer(), Item.t()) :: map()

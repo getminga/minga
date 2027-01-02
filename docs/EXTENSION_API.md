@@ -4,6 +4,48 @@ This guide is for anyone who wants Minga to do something it does not do yet: a n
 
 If a few lines in `config.exs` would do the job, start there. [Configuration](CONFIGURATION.md) covers options, keybindings, custom commands and advice, and [Extending Minga](https://mingacode.dev/extending) explains when a package is worth writing. To install an extension someone else wrote, see [Optional extensions](CONFIGURATION.md#optional-extensions).
 
+## Try a review command on an unsaved buffer
+
+A live review check is a small Elixir definition that receives the captured text of the open buffer and returns Quickfix findings. Use this form when you want to try an agent-written check, edit it and restore a previous revision in the same running editor. A regular config command or extension uses its usual loading rules.
+
+For a new check, put a declaration and its source in the same workspace. Keep the full set of files, entry point and module names stable across revisions. For example, save this declaration as `notes.review.json`:
+
+```json
+{
+  "kind": "buffer_check",
+  "command": "review_notes",
+  "description": "Find review notes in this buffer",
+  "files": ["review_notes.ex"],
+  "modules": ["Elixir.Minga.LiveDefinition.Units.ReviewNotes"],
+  "entry": ["Elixir.Minga.LiveDefinition.Units.ReviewNotes", "check", 1]
+}
+```
+
+Save the implementation as `review_notes.ex`:
+
+```elixir
+defmodule Minga.LiveDefinition.Units.ReviewNotes do
+  def check(text) do
+    rows =
+      text
+      |> String.split("\n", [])
+      |> Enum.with_index()
+      |> Enum.filter(fn {line, _row} -> String.contains?(line, "REVIEW") end)
+      |> Enum.map(fn {_line, row} -> %{line: row, column: 0, message: "Review note"} end)
+
+    {:ok, "Review notes", rows}
+  end
+end
+```
+
+Open the saved `.review.json` file and select **Inspect saved review check** in **Execute command**. Read the source, origin, workspace and revision. Select **Try inspected review check** to confirm or decline the exact proposal. Approval allows compilation and execution with your OS user privileges in this editor session, so approve sources and authors you trust. Opening or saving the files does not grant that authority.
+
+Return to the buffer to check and select **Find review notes in this buffer** from the **Review checks** section of **Execute command**. The command name identifies the check in Help. The picker label is the invocation route. The check reads the captured buffer text, including edits that you have not saved. Each finding uses a zero-based line and byte column. The returned data is `{:ok, title, rows}` with maps shaped like the example. A failed check may return `{:error, :check_failed}` or `{:error, :unsupported_input}`.
+
+The source may use named, fixed-arity functions, inert values and patterns, `if` and `case`, and helpers in the declared modules. Supported text operations are `String.split/3` with a nonempty literal separator and literal options, and `String.contains?/2` with a literal needle. Supported traversals are `Enum.with_index/1`, `Enum.map/2`, `Enum.filter/2`, `Enum.find/2`, and `Enum.all?/2`. Traversals take a single inline function where required. Helpers cannot recurse. Live checks cannot load dependencies, use compiler hooks, start processes, perform I/O, or pass callbacks to the host.
+
+Once authorized, save a changed source file in Minga to try the next revision inside the same grant. For edits across several declared files, open **Manage review check trials**, choose **Begin grouped source save** after making the changes, save each changed file and select **Activate completed source group**. Save All records source writes for an open group. To activate an ungrouped revision, save the source individually or use Save All when it is the only modified buffer. Saving the files and activating their behavior are reported separately. Manage the same trial to restore its previous valid revision or remove it. Removal retires its findings and command offer. A trial expires with its session and is local to the issuing editor.
+
 ## Your first extension
 
 Extensions are Elixir packages that run inside the editor. They have full access to the BEAM VM, the same way Emacs Lisp packages have full access to the Emacs runtime. The smallest useful one is a single file that adds a command and a key for it.

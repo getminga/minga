@@ -19,7 +19,7 @@ defmodule MingaEditor.State.Interaction do
           required(:id) => reference(),
           required(:task) => Task.t(),
           required(:editor) => pid(),
-          required(:command) => atom(),
+          required(:command) => atom() | String.t(),
           required(:registration) => Minga.Command.Registry.registration_id(),
           required(:pane) => MingaEditor.Window.id() | nil,
           required(:buffer) => pid() | nil,
@@ -27,6 +27,8 @@ defmodule MingaEditor.State.Interaction do
           required(:display_name) => String.t(),
           required(:prior_list) => Quickfix.id(),
           required(:focus) => Ordered.focus_stamp(),
+          optional(:trial_ticket) => reference() | nil,
+          optional(:trial_workspace) => String.t() | nil,
           optional(:waiter) => {reference(), pid()} | {reference(), pid(), boolean()} | nil
         }
   @type t :: %__MODULE__{
@@ -62,6 +64,10 @@ defmodule MingaEditor.State.Interaction do
           onboarding_save: onboarding_save() | nil,
           quickfix: Quickfix.t(),
           command_findings: command_findings_request() | nil,
+          review_check_inspection:
+            {:reading, reference()}
+            | {:eligible, reference(), Minga.LiveDefinition.Admission.scope()}
+            | nil,
           pending_onboarding_finish: map() | nil
         }
 
@@ -92,6 +98,7 @@ defmodule MingaEditor.State.Interaction do
             onboarding_save: nil,
             quickfix: %Quickfix{},
             command_findings: nil,
+            review_check_inspection: nil,
             pending_onboarding_finish: nil
 
   @doc "Records the first key and focus witness of a pending extension shortcut sequence."
@@ -283,6 +290,15 @@ defmodule MingaEditor.State.Interaction do
     do: %{interaction | quickfix: list}
 
   @doc "Records the newest input command that can publish to Quickfix."
+  @type review_check_inspection ::
+          {:reading, reference()}
+          | {:eligible, reference(), Minga.LiveDefinition.Admission.scope()}
+          | nil
+
+  @spec put_review_check_inspection(t(), review_check_inspection()) :: t()
+  def put_review_check_inspection(%__MODULE__{} = interaction, inspection),
+    do: %{interaction | review_check_inspection: inspection}
+
   @spec put_command_findings(t(), command_findings_request() | nil) :: t()
   def put_command_findings(%__MODULE__{} = interaction, request),
     do: %{interaction | command_findings: request}

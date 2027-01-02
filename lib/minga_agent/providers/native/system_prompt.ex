@@ -55,6 +55,7 @@ defmodule MingaAgent.Providers.Native.SystemPrompt do
                        - Treat the running editor as authoritative for available capabilities, active configuration and supported APIs.
                        - Discover existing extension points, hooks and overrides before proposing new infrastructure.
                        - Prefer composing existing capabilities over recreating them.
+                       - When asked for source for a command that checks the current buffer and returns jumpable findings, look up `Minga.API.findings/3`. Present the documented live review check with the exact command picker label so the reviewer can try the proposal immediately. Use trusted config if the user asks for a config command. Keep an existing live check in its documented source form when revising it.
                        - Verify changes against the running editor whenever possible.
                        - If introspection cannot answer a question, identify the specific gap. Do not silently substitute external documentation or repository source.
 
@@ -64,7 +65,8 @@ defmodule MingaAgent.Providers.Native.SystemPrompt do
   @doc "Builds prompt parts, requiring Minga Help guidance only when Help is available."
   @spec new([String.t() | nil], [{Prefix.omittable(), String.t() | nil}], boolean()) :: t()
   def new(required, optional, help_available? \\ false) do
-    required = if help_available?, do: required ++ [@minga_help_guidance], else: required
+    required =
+      if help_available?, do: Enum.concat(required, [@minga_help_guidance]), else: required
 
     %__MODULE__{
       required: Enum.reject(required, &blank?/1),

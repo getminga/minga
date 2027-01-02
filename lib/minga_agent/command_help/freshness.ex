@@ -5,6 +5,7 @@ defmodule MingaAgent.CommandHelp.Freshness do
   alias Minga.Command.Registry
   alias Minga.Config.Loader
   alias Minga.Keymap.Active
+  alias Minga.LiveDefinition.Admission
 
   @enforce_keys [
     :pane_revision,
@@ -19,7 +20,7 @@ defmodule MingaAgent.CommandHelp.Freshness do
     :filetype
   ]
   @derive {Inspect, only: []}
-  defstruct @enforce_keys
+  defstruct [{:trial_view, nil} | @enforce_keys]
 
   @type t :: %__MODULE__{
           pane_revision: non_neg_integer(),
@@ -31,7 +32,8 @@ defmodule MingaAgent.CommandHelp.Freshness do
           subject: Registry.subject(),
           selection: :all | {:name, String.t()},
           registrations: [{String.t(), Registry.registration_id()}],
-          filetype: {pid(), {atom(), reference()}} | nil
+          filetype: {pid(), {atom(), reference()}} | nil,
+          trial_view: {pid(), String.t() | nil, [reference()]} | nil
         }
 
   @doc "Checks that each observed owner still has the same facts."
@@ -41,7 +43,8 @@ defmodule MingaAgent.CommandHelp.Freshness do
       Active.routing_revision(witness.keymap) == {:ok, witness.routing} and
       current_filetype?(witness.filetype) and Registry.available?(witness.registry) and
       Registry.visible_registrations(witness.registry, witness.subject, witness.selection) ==
-        witness.registrations and current_filetype?(witness.filetype) and
+        witness.registrations and current_trials?(witness.trial_view) and
+      current_filetype?(witness.filetype) and
       Active.routing_revision(witness.keymap) == {:ok, witness.routing} and
       Loader.command_generation(witness.loader) == {witness.config, :verified}
   rescue
@@ -51,6 +54,9 @@ defmodule MingaAgent.CommandHelp.Freshness do
   end
 
   def current?(%__MODULE__{}, _revision), do: false
+
+  defp current_trials?(nil), do: true
+  defp current_trials?(witness), do: Admission.current_view?(witness)
 
   @spec current_filetype?({pid(), {atom(), reference()}} | nil) :: boolean()
   defp current_filetype?(nil), do: true

@@ -148,6 +148,7 @@ defmodule MingaEditor.Control.Navigate do
       )
       when is_binary(scope_id) do
     with {:ok, picker_state} <- Control.current_picker(state),
+         :ok <- check_picker_source(picker_state),
          surface = Control.picker_surface(state),
          :ok <- exact_picker(scope_id, command, picker_state, surface) do
       case activate_choice(state, command, picker_state, surface) do
@@ -290,6 +291,11 @@ defmodule MingaEditor.Control.Navigate do
     end
   end
 
+  defp check_picker_source(%Picker{source: MingaEditor.UI.Picker.ReviewCheckSource}),
+    do: {:error, :choice_not_found}
+
+  defp check_picker_source(%Picker{}), do: :ok
+
   @spec exact_picker(String.t(), Command.t(), Picker.t(), Control.picker_surface()) ::
           :ok | {:error, :picker_replaced}
   defp exact_picker(scope_id, command, %Picker{activation_offer: offer}, surface) do
@@ -312,12 +318,16 @@ defmodule MingaEditor.Control.Navigate do
            command.picker_generation,
            command.activation_id
          ) do
-      {:ok, _index, %Item{}} ->
-        {:ok,
-         GuiActionHandler.dispatch(
-           state,
-           {:picker_item_activate, command.picker_generation, command.activation_id}
-         )}
+      {:ok, _index, %Item{} = item} ->
+        if Item.native_only?(item) do
+          {:error, :choice_not_found}
+        else
+          {:ok,
+           GuiActionHandler.dispatch(
+             state,
+             {:picker_item_activate, command.picker_generation, command.activation_id}
+           )}
+        end
 
       :error ->
         {:error, :choice_not_found}
@@ -328,10 +338,12 @@ defmodule MingaEditor.Control.Navigate do
          state,
          %Command{choice_kind: :action, activation_id: id},
          _picker,
-         {:menu, menu, %{id: offer}, _item}
+         {:menu, menu, %{id: offer}, item}
        ) do
-    case ActMenu.action(menu, offer, id) do
-      {:picker, _source_action} = action -> ActMenuWorkflow.choose_picker(state, menu, action)
+    with false <- Item.native_only?(item),
+         {:picker, _source_action} = action <- ActMenu.action(menu, offer, id) do
+      ActMenuWorkflow.choose_picker(state, menu, action)
+    else
       _unoffered -> {:error, :choice_not_found}
     end
   end

@@ -83,33 +83,53 @@ defmodule Minga.API do
 
   def content(input), do: CommandInput.content(input)
 
+  @extension_guide Path.expand("../../docs/EXTENSION_API.md", __DIR__)
+  @external_resource @extension_guide
+  @review_check_example @extension_guide
+                        |> File.read!()
+                        |> String.split("## Try a review command on an unsaved buffer\n",
+                          parts: 2
+                        )
+                        |> List.last()
+                        |> String.split("## Your first extension\n", parts: 2)
+                        |> List.first()
+
   @doc ~S"""
-  Returns findings from a custom config command for the exact buffer revision it read.
+       Returns findings from a custom config command for the exact buffer revision it read.
 
-  Read `Minga.API.content(input)` and return `Minga.API.findings(input, title, rows)` as the callback's final value. Minga publishes the named Quickfix list when the captured revision is still current. The input includes unsaved edits, and the check leaves the file on disk as it was.
+       For a newly authored review check that should run on the current unsaved buffer, use the live trial form below. It gives the reviewer an explicit way to inspect, authorize and run the exact proposal in the command picker. The config callback form further down is for commands the user has chosen to install in trusted configuration.
 
-  Each row has `line` (zero-based), `column` (a zero-based UTF-8 byte offset at a caret boundary) and `message` (single-line text). Quickfix displays one-based line numbers and preserves row order and duplicates. An empty list reports zero findings and clears the current results. Returning `{:error, reason}` or invalid rows leaves the prior list in place.
+       ## Live review check
+       """ <>
+         @review_check_example <>
+         ~S"""
 
-  Add this example to `config.exs`, reload your configuration, and run `:unfinished_comments` on an open buffer. Use Return or click a Quickfix row to visit it. `]q` and `[q` step through the same locations.
+         ## Trusted config command
 
-  ## Find unfinished comments
+         Read `Minga.API.content(input)` and return `Minga.API.findings(input, title, rows)` as the callback's final value. Minga publishes the named Quickfix list when the captured revision is still current. The input includes unsaved edits, and the check leaves the file on disk as it was.
 
-  ```elixir
-  use Minga.Config
+         Each row has `line` (zero-based), `column` (a zero-based UTF-8 byte offset at a caret boundary) and `message` (single-line text). Quickfix displays one-based line numbers and preserves row order and duplicates. An empty list reports zero findings and clears the current results. Returning `{:error, reason}` or invalid rows leaves the prior list in place.
 
-  command :unfinished_comments, "Find unfinished comments", fn input ->
-    with {:ok, text} <- Minga.API.content(input) do
-      rows =
-        for {line, index} <- Enum.with_index(String.split(text, "\n")),
-            [{column, _}] <- Regex.scan(~r/\bTODO\b/u, line, return: :index) do
-          %{line: index, column: column, message: "TODO"}
-        end
+         Add this config example to `config.exs` and reload your configuration. On an open buffer, choose **Find unfinished comments** in **Execute command**. Use Return or click a Quickfix row to visit it. `]q` and `[q` step through the same locations.
 
-      Minga.API.findings(input, "Unfinished comments", rows)
-    end
-  end
-  ```
-  """
+         ## Find unfinished comments
+
+         ```elixir
+         use Minga.Config
+
+         command :unfinished_comments, "Find unfinished comments", fn input ->
+           with {:ok, text} <- Minga.API.content(input) do
+             rows =
+               for {line, index} <- Enum.with_index(String.split(text, "\n")),
+                   [{column, _}] <- Regex.scan(~r/\bTODO\b/u, line, return: :index) do
+                 %{line: index, column: column, message: "TODO"}
+               end
+
+             Minga.API.findings(input, "Unfinished comments", rows)
+           end
+         end
+         ```
+         """
   @doc minga_help: :command,
        minga_examples: [unfinished_comments: "Find unfinished comments"],
        minga_search: [

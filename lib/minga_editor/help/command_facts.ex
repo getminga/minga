@@ -6,10 +6,12 @@ defmodule MingaEditor.Help.CommandFacts do
   alias Minga.Config.Loader
   alias Minga.Help.Lookup
   alias Minga.Keymap.Active
+  alias Minga.LiveDefinition.Admission
   alias MingaAgent.CommandHelp.Freshness
   alias MingaEditor.Commands
   alias MingaEditor.FocusOwner
   alias MingaEditor.KeyDispatch
+  alias MingaEditor.LiveDefinitionWorkflow
   alias MingaEditor.Session.State, as: Workspace
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.State
@@ -32,8 +34,10 @@ defmodule MingaEditor.Help.CommandFacts do
   @type selection :: :all | {:name, String.t()}
   @type keys :: [String.t()] | :unknown
   @type detail :: %{
+          optional(:trial) => boolean(),
+          optional(:trial_ready?) => boolean(),
           id: String.t(),
-          name: atom(),
+          name: atom() | String.t(),
           description: String.t(),
           origin: String.t(),
           registration: Registry.registration_id(),
@@ -103,14 +107,16 @@ defmodule MingaEditor.Help.CommandFacts do
   def available?(state, origin), do: match?({:ok, _}, subject(state, origin))
 
   @doc "Reads the permitted registry rows and their current routing facts."
-  @spec read(State.t(), origin() | nil, :native | :agent, selection()) ::
+  @spec read(State.t(), origin() | nil, :native | :agent | :external, selection()) ::
           {:ok, snapshot()} | {:error, reason()}
   def read(state, origin, reader, selection \\ :all) do
+    registry_reader = if reader == :external, do: :native, else: reader
+
     with {:ok, view} <- subject(state, origin),
          {:ok, generation} <- verified_generation(view.interaction.config_loader),
          {:ok, keymap} <- Active.routing_revision(view.interaction.keymap_server),
          {:ok, {filetype, filetype_identity}} <- filetype(view.workspace.buffers.active),
-         {:ok, rows} <- visible_rows(view, {reader, origin.project}, selection) do
+         {:ok, rows} <- visible_rows(view, {registry_reader, origin.project}, selection) do
       focus = routing_focus(state, origin, view)
 
       bindings =
@@ -118,7 +124,9 @@ defmodule MingaEditor.Help.CommandFacts do
           do: KeyDispatch.command_bindings(view, filetype),
           else: :unavailable
 
-      commands = Enum.map(rows, &detail(view, &1, bindings))
+      {trials, trial_view} = trials(view, origin.project, reader, selection)
+      trials = prefer_explicit_trial(rows, trials, selection)
+      commands = Enum.map(rows, &detail(view, &1, bindings)) ++ trials
 
       routing =
         {view.workspace.keymap_scope, view.interaction.editing_model, view.workspace.editing.mode,
@@ -131,10 +139,11 @@ defmodule MingaEditor.Help.CommandFacts do
         keymap: view.interaction.keymap_server,
         routing: keymap,
         registry: view.interaction.command_registry,
-        subject: {reader, origin.project},
+        subject: {registry_reader, origin.project},
         selection: selection,
         registrations: Enum.map(rows, &{&1.id, &1.registration}),
-        filetype: filetype_identity
+        filetype: filetype_identity,
+        trial_view: trial_view
       }
 
       if Freshness.current?(witness, 0) do
@@ -164,19 +173,101 @@ defmodule MingaEditor.Help.CommandFacts do
   def public_fact(command) do
     %{
       id: command.id,
-      name: Atom.to_string(command.name),
+      name: to_string(command.name),
       description: command.description,
       origin: command.origin,
       scope: scope_name(command),
       keys: command.keys,
-      dispatch: explain_eligibility(command.eligibility)
+      dispatch: dispatch(command)
     }
   end
 
   @doc "Labels the command's declared scope independently of its current eligibility."
   @spec scope_name(detail()) :: String.t()
+  def scope_name(%{trial: true}), do: "this editor and workspace"
   def scope_name(%{scope: nil}), do: "any"
   def scope_name(%{scope: scope}), do: Atom.to_string(scope)
+
+  @doc "Explains the exact invocation route for the visible editor context."
+  @spec dispatch(detail()) :: String.t()
+  def dispatch(%{trial: true, eligibility: :eligible} = entry),
+    do: "Open Execute command and select #{entry.description} under Review checks"
+
+  def dispatch(%{trial: true, trial_ready?: false}), do: "This trial has no callable revision"
+
+  def dispatch(%{trial: true, eligibility: {:unavailable, _reason}}),
+    do: "Open a local file buffer in this workspace to run this check"
+
+  def dispatch(%{eligibility: eligibility}), do: explain_eligibility(eligibility)
+
+  @spec trials(State.t(), String.t() | nil, atom(), selection()) :: {[detail()], term()}
+  defp trials(_view, _project, :external, _selection), do: {[], nil}
+
+  defp trials(view, project, _reader, selection) do
+    case Admission.view(project) do
+      {:ok, offers, witness} ->
+        rows =
+          offers
+          |> Enum.filter(&trial_selected?(&1, selection))
+          |> Enum.map(&trial_detail(view, project, &1))
+
+        {rows, witness}
+
+      {:error, _reason} ->
+        {[], nil}
+    end
+  end
+
+  defp prefer_explicit_trial([], trials, _selection), do: trials
+  defp prefer_explicit_trial(_rows, trials, :all), do: trials
+  defp prefer_explicit_trial(_rows, trials, {:name, "review-check/" <> _name}), do: trials
+  defp prefer_explicit_trial(_rows, _trials, {:name, _name}), do: []
+
+  defp trial_selected?(_offer, :all), do: true
+
+  defp trial_selected?(offer, {:name, name}),
+    do: name in [offer.name, "review-check/" <> offer.name]
+
+  defp trial_detail(view, project, offer) do
+    origin =
+      cond do
+        offer.epoch ->
+          "#{offer.origin}, active revision #{short_revision(offer.revision)}"
+
+        offer.revision ->
+          "#{offer.origin}, last verified revision #{short_revision(offer.revision)}"
+
+        true ->
+          offer.origin
+      end
+
+    %{
+      id: "command:review-check/" <> offer.name,
+      name: offer.name,
+      description: offer.description,
+      origin: origin,
+      registration: offer.epoch || offer.grant,
+      scope: nil,
+      keys: [],
+      eligibility: trial_eligibility(offer, view.workspace.buffers.active, project),
+      trial: true,
+      trial_ready?: offer.epoch != nil
+    }
+  end
+
+  defp short_revision(revision), do: revision |> Base.encode16(case: :lower) |> binary_part(0, 12)
+
+  defp trial_eligibility(%{epoch: nil}, _buffer, _project), do: {:unavailable, :wrong_scope}
+
+  defp trial_eligibility(_offer, buffer, project) when is_pid(buffer) do
+    case LiveDefinitionWorkflow.input_scope(buffer, Buffer.file_path(buffer), project) do
+      :ok -> :eligible
+      {:error, :outside_trial_workspace} -> {:unavailable, :wrong_scope}
+      {:error, :no_buffer} -> {:unavailable, :no_buffer}
+    end
+  end
+
+  defp trial_eligibility(_offer, _buffer, _project), do: {:unavailable, :no_buffer}
 
   @doc "Explains why live command facts could not be shown."
   @spec explain(reason()) :: String.t()

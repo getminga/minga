@@ -76,4 +76,9 @@ defmodule MingaEditor.UI.Picker.Item do
   @spec attachment_display(t()) :: t()
   def attachment_display(%__MODULE__{} = item),
     do: %{item | id: :display, meta: Map.take(item.meta, [:rows])}
+
+  @doc "Whether an item is visible only in the native editor."
+  @spec native_only?(t()) :: boolean()
+  def native_only?(%__MODULE__{meta: %{native_only?: true}}), do: true
+  def native_only?(%__MODULE__{}), do: false
 end

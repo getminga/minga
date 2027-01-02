@@ -37,6 +37,7 @@ defmodule MingaEditor.Commands.BufferManagement do
   alias MingaEditor.Handlers.BufferRegistry
   alias MingaEditor.KeyDispatch
   alias MingaEditor.MessageLog
+  alias MingaEditor.LiveDefinitionWorkflow
   alias MingaEditor.Input.Ordered
   alias MingaEditor.Shell.Traditional.OutputDrawerWorkflow
   alias MingaEditor.HighlightSync
@@ -66,9 +67,10 @@ defmodule MingaEditor.Commands.BufferManagement do
   @type state :: EditorState.t()
   @behaviour MingaEditor.Remote.Operation
   @typep save_result :: {:ok | :error | :pending, state()}
+  @typep reviewable_save :: :save | {:save_quit, save_quit_origin()}
   @type save_action ::
-          :save
-          | {:save_quit, save_quit_origin()}
+          reviewable_save()
+          | {:review_source_save, reviewable_save(), LiveDefinitionWorkflow.save_context()}
           | {:save_as, Buffer.save_intent()}
           | {:confirmed_save_as, Buffer.save_intent(), reference()}
           | {:quit_save, QuitPrompt.origin(), [{pid(), String.t()}], String.t()}
@@ -3121,6 +3123,7 @@ defmodule MingaEditor.Commands.BufferManagement do
   defp save_buffer(state, buf, action) do
     try do
       snapshot = Buffer.file_sync_revision(buf)
+      action = review_save_action(state, buf, snapshot, action)
       continuation = {:save_after_format, buf, snapshot, action}
 
       case maybe_format_on_save(state, buf, continuation) do
@@ -3155,9 +3158,28 @@ defmodule MingaEditor.Commands.BufferManagement do
         save_quit_buffers(state, :editor, [])
 
       true ->
-        save_all_buffers(state, dirty_quit_buffers(state))
+        save_all_inventory(state, dirty_quit_buffers(state))
     end
   end
+
+  defp save_all_inventory(state, [{buffer, _name}] = buffers) do
+    {path, _, _} = snapshot = Buffer.file_sync_revision(buffer)
+
+    case {Buffer.storage(buffer), LiveDefinitionWorkflow.capture_save(state, path)} do
+      {:local, {_workspace, _id, _grant, _group, _member} = context} ->
+        case save_review_source(state, buffer, snapshot, context, []) do
+          {updated, :ok} -> updated
+          {updated, error} -> elem(saved_reply(updated, buffer, error), 1)
+        end
+
+      _other ->
+        save_all_buffers(state, buffers)
+    end
+  catch
+    :exit, _reason -> save_all_buffers(state, buffers)
+  end
+
+  defp save_all_inventory(state, buffers), do: save_all_buffers(state, buffers)
 
   defp save_all_buffers(state, []) do
     if dirty_quit_buffers(state) == [],
@@ -3167,11 +3189,27 @@ defmodule MingaEditor.Commands.BufferManagement do
 
   defp save_all_buffers(state, [{buf, name} | rest]) do
     case Buffer.storage(buf) do
-      :local -> save_all_reply(state, name, rest, Buffer.save(buf))
-      {:remote, _, _} -> request_remote(state, buf, :save, {:save_all, name, rest})
+      :local ->
+        {state, reply} = save_local_inventory_member(state, buf)
+        save_all_reply(state, name, rest, reply)
+
+      {:remote, _, _} ->
+        request_remote(state, buf, :save, {:save_all, name, rest})
     end
   catch
     :exit, _ -> save_all_reply(state, name, rest, {:error, :buffer_closed})
+  end
+
+  defp save_local_inventory_member(state, buffer) do
+    {path, _, _} = snapshot = Buffer.file_sync_revision(buffer)
+
+    case LiveDefinitionWorkflow.capture_save(state, path) do
+      {_workspace, _id, _grant, group, _member} = context when is_reference(group) ->
+        save_review_source(state, buffer, snapshot, context, [])
+
+      _other ->
+        {state, Buffer.save(buffer)}
+    end
   end
 
   defp save_all_reply(state, _, rest, :ok), do: save_all_buffers(state, rest)
@@ -4038,6 +4076,16 @@ defmodule MingaEditor.Commands.BufferManagement do
     end
   end
 
+  defp review_save_action(state, buffer, {path, _version, _sequence}, action) do
+    with :local <- Buffer.storage(buffer),
+         {_workspace, _id, _grant, _group, _member} = context <-
+           LiveDefinitionWorkflow.capture_save(state, path) do
+      {:review_source_save, action, context}
+    else
+      _other -> action
+    end
+  end
+
   defp save_continued(state, buf, snapshot, action, opts) do
     case Buffer.storage(buf) do
       :local ->
@@ -4061,13 +4109,20 @@ defmodule MingaEditor.Commands.BufferManagement do
     end
   end
 
-  defp save_local(state, buf, snapshot, :save, opts),
-    do:
-      saved_reply(
-        state,
-        buf,
-        save_with_snapshot(buf, snapshot, opts, &Buffer.save_if_snapshot(buf, &1, &2))
-      )
+  defp save_local(state, buf, snapshot, {:review_source_save, action, context}, opts) do
+    case save_review_source(state, buf, snapshot, context, opts) do
+      {updated, :ok} -> {:ok, after_review_save(updated, action)}
+      {updated, error} -> saved_reply(updated, buf, error)
+    end
+  end
+
+  defp save_local(state, buf, snapshot, :save, opts) do
+    saved_reply(
+      state,
+      buf,
+      save_with_snapshot(buf, snapshot, opts, &Buffer.save_if_snapshot(buf, &1, &2))
+    )
+  end
 
   defp save_local(state, buf, snapshot, {:save_quit, origin}, opts) do
     case save_local(state, buf, snapshot, :save, opts) do
@@ -4097,6 +4152,27 @@ defmodule MingaEditor.Commands.BufferManagement do
 
     save_as_reply(state, buf, intent, reply)
   end
+
+  defp save_review_source(state, buf, snapshot, context, opts) do
+    case save_with_snapshot(
+           buf,
+           snapshot,
+           opts,
+           &Buffer.save_if_snapshot_with_receipt(buf, &1, &2)
+         ) do
+      {:ok, {path, digest}} ->
+        {:ok, written} = saved_reply(state, buf, :ok)
+        {LiveDefinitionWorkflow.saved(written, path, digest, context), :ok}
+
+      reply ->
+        {state, reply}
+    end
+  end
+
+  defp after_review_save(state, :save), do: state
+
+  defp after_review_save(state, {:save_quit, origin}),
+    do: close_saved_window_or_quit(state, origin)
 
   defp saved_reply(state, buf, reply) do
     case reply do

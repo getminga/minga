@@ -172,6 +172,10 @@ defmodule MingaEditor.State do
     do: %{state | interaction: Interaction.put_quickfix(state.interaction, list)}
 
   @doc "Records or clears the input command that can publish to Quickfix."
+  @spec put_review_check_inspection(t(), Interaction.review_check_inspection()) :: t()
+  def put_review_check_inspection(%__MODULE__{interaction: interaction} = state, inspection),
+    do: %{state | interaction: Interaction.put_review_check_inspection(interaction, inspection)}
+
   @spec put_command_findings(t(), Interaction.command_findings_request() | nil) :: t()
   def put_command_findings(%__MODULE__{} = state, request),
     do: %{state | interaction: Interaction.put_command_findings(state.interaction, request)}

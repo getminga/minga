@@ -263,6 +263,7 @@ graph TD
     INDEP --> TASKSUP["Eval.TaskSupervisor"]
     INDEP --> CLIP["Clipboard<br/><i>ordered local system clipboard I/O</i>"]
     INDEP --> CMDREG["Command.Registry"]
+    INDEP --> LIVE["LiveDefinition.Admission<br/><i>session grants and installed trial revisions</i>"]
     INDEP --> DIAG["Diagnostics"]
     INDEP --> MOVECOORD["Project.MoveCoordinator<br/><i>per-destination claims and adoption</i>"]
     INDEP --> RIXSUP["Session.ReviewIndex.Supervisor<br/><i>DynamicSupervisor</i>"]
@@ -316,6 +317,8 @@ graph TD
     style LSP1 fill:#2471a3,stroke:#1a5276,color:#fff
     style LSP2 fill:#2471a3,stroke:#1a5276,color:#fff
 ```
+
+`Minga.LiveDefinition.Admission` owns the scoped execution grant, preparation attempts, installed revision and callback admission for live review checks. Its journal survives an owner restart within the same VM, so the replacement owner can wait for unfinished installation and verify the loaded revision before accepting callbacks. Trials expire with their editor session.
 
 `LSP.Client.Metadata` starts before `LSP.Supervisor`. A client publishes its negotiated position encoding and trigger characters there when initialization succeeds. The registry removes that entry when the client exits, and input handlers can read it without waiting for a busy client. A client still initializing has no entry, so it does not receive cursor-based completion requests until it is ready.
 

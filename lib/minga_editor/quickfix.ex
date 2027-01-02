@@ -32,6 +32,7 @@ defmodule MingaEditor.Quickfix do
           {:task_review, String.t(), non_neg_integer(), ConnectionTarget.t()}
           | {:result_list, pid()}
           | {:command_findings, atom()}
+          | :review_check
           | :captured
           | :search
           | :diagnostics
