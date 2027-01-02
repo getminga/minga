@@ -146,8 +146,13 @@ defmodule Minga.Config.Loader do
 
   @typep snapshot_content :: binary() | :absent
   @typep config_snapshot :: {String.t(), snapshot_content()}
-  @typep withdrawal_overrides ::
-           {config_snapshot(), config_snapshot(), declaration_fingerprints()}
+  @typep withdrawal_overrides :: %{
+           config: config_snapshot(),
+           gui_settings: config_snapshot(),
+           declaration_fingerprints: declaration_fingerprints(),
+           modules_fingerprint: binary(),
+           blocking_restarts: [atom()]
+         }
 
   @typep load_report :: %{
            config_path: String.t(),
@@ -963,18 +968,30 @@ defmodule Minga.Config.Loader do
 
     with {:ok, verified_config} <-
            read_verified_config(inputs, expected_config_digest),
-         nil <- user_module_restart_required(report),
-         nil <- global_declaration_restart_required(report, verified_bytes(verified_config)),
+         :ok <- check_reload_restart_guards(report, verified_config),
          {:ok, project} <- admit_project(trusted_project(root, inputs), root, startup) do
       # The new root becomes the loader's project only now that the reload is admitted.
       admitted = %{state | inputs: %{inputs | project_root: root}}
       reload_current_extension_generation(server, admitted, project, verified_config)
     else
-      message when is_binary(message) ->
+      {:restart_required, message} ->
         maybe_withdraw_project_despite_restart(server, state, root, message)
 
       {:error, message} ->
         reject_reload(server, message)
+
+      message when is_binary(message) ->
+        reject_reload(server, message)
+    end
+  end
+
+  @spec check_reload_restart_guards(load_report(), {String.t(), binary()} | nil) ::
+          :ok | {:restart_required, String.t()}
+  defp check_reload_restart_guards(report, verified_config) do
+    case user_module_restart_required(report) ||
+           global_declaration_restart_required(report, verified_bytes(verified_config)) do
+      nil -> :ok
+      message -> {:restart_required, message}
     end
   end
 
@@ -988,37 +1005,45 @@ defmodule Minga.Config.Loader do
          server,
          %{report: report, inputs: inputs} = state,
          root,
-         "Extension declarations changed; restart Minga before config reload" = message
+         message
        ) do
     project = trusted_project(root, inputs)
 
     if withdrawing_loaded_project?(report, project) do
-      overrides = {
-        {report.config_path, report.admitted_config_bytes},
-        {report.gui_settings_path, report.admitted_gui_settings_bytes},
-        report.extension_declarations_fingerprints
-      }
-
+      overrides = build_withdrawal_overrides(report, [])
       admitted = %{state | inputs: %{inputs | project_root: root}}
 
-      case reload_current_extension_generation(server, admitted, project, nil, overrides) do
-        {:evaluated, :ok, eval_failure, project_line} ->
-          {:evaluated, {:error, message}, eval_failure, project_line}
-
-        {:evaluated, {:error, reload_error}, eval_failure, project_line} ->
-          {:evaluated, {:error, merge_error_messages([message, reload_error])}, eval_failure,
-           project_line}
-
-        other ->
-          other
-      end
+      reload_current_extension_generation(server, admitted, project, nil, overrides)
+      |> merge_pending_restart_outcome(message)
     else
       reject_reload(server, message)
     end
   end
 
-  defp maybe_withdraw_project_despite_restart(server, _state, _root, message),
-    do: reject_reload(server, message)
+  @spec build_withdrawal_overrides(load_report(), [atom()]) :: withdrawal_overrides()
+  defp build_withdrawal_overrides(report, blocking_restarts) do
+    %{
+      config: {report.config_path, report.admitted_config_bytes},
+      gui_settings: {report.gui_settings_path, report.admitted_gui_settings_bytes},
+      declaration_fingerprints: report.extension_declarations_fingerprints,
+      modules_fingerprint: report.modules_fingerprint,
+      blocking_restarts: blocking_restarts
+    }
+  end
+
+  @spec merge_pending_restart_outcome(reload_outcome(), String.t()) :: reload_outcome()
+  defp merge_pending_restart_outcome({:evaluated, :ok, eval_failure, project_line}, message),
+    do: {:evaluated, {:error, message}, eval_failure, project_line}
+
+  defp merge_pending_restart_outcome(
+         {:evaluated, {:error, reload_error}, eval_failure, project_line},
+         message
+       ),
+       do:
+         {:evaluated, {:error, merge_error_messages([message, reload_error])}, eval_failure,
+          project_line}
+
+  defp merge_pending_restart_outcome(other, _message), do: other
 
   @spec withdrawing_loaded_project?(load_report(), trusted_project()) :: boolean()
   defp withdrawing_loaded_project?(
@@ -1143,10 +1168,37 @@ defmodule Minga.Config.Loader do
         )
 
       names ->
-        formatted = Enum.map_join(names, ", ", &Atom.to_string/1)
-        reject_reload(server, "Extension restart required before config reload: #{formatted}")
+        handle_blocking_restarts(server, state, project, names, withdrawal_overrides)
     end
   end
+
+  @spec handle_blocking_restarts(
+          GenServer.server(),
+          state(),
+          trusted_project(),
+          [atom()],
+          withdrawal_overrides() | nil
+        ) :: reload_outcome()
+  defp handle_blocking_restarts(server, state, project, names, withdrawal_overrides) do
+    formatted = Enum.map_join(names, ", ", &Atom.to_string/1)
+    message = "Extension restart required before config reload: #{formatted}"
+
+    if withdrawing_loaded_project?(state.report, project) do
+      overrides = put_blocking_restarts(withdrawal_overrides, state.report, names)
+
+      reload_with_verified_config(server, state, project, nil, overrides)
+      |> merge_pending_restart_outcome(message)
+    else
+      reject_reload(server, message)
+    end
+  end
+
+  @spec put_blocking_restarts(withdrawal_overrides() | nil, load_report(), [atom()]) ::
+          withdrawal_overrides()
+  defp put_blocking_restarts(nil, report, names), do: build_withdrawal_overrides(report, names)
+
+  defp put_blocking_restarts(existing, _report, names),
+    do: %{existing | blocking_restarts: Enum.uniq(existing.blocking_restarts ++ names)}
 
   @spec withdrawn_project_extension?(atom(), trusted_project()) :: boolean()
   defp withdrawn_project_extension?(name, {:untrusted, canonical, _reason}),
@@ -1572,7 +1624,7 @@ defmodule Minga.Config.Loader do
 
         # 1. Compile user modules only at OS-process startup. Reload reuses residents.
         {loaded_modules, modules_errors} = resolve_user_modules(config_dir, user_module_mode)
-        modules_fingerprint = user_modules_fingerprint(config_dir)
+        modules_fingerprint = effective_modules_fingerprint(config_dir, withdrawal_overrides)
         StartupTimer.mark(:config_user_modules)
 
         # 2. Load user themes (before config eval so `set :theme, :my_custom` works)
@@ -1642,10 +1694,11 @@ defmodule Minga.Config.Loader do
         restore_busy_declarations(busy)
         {revoked_busy, restorable_busy} = split_revoked_project_busy(busy, project)
         pending_installs = pending_installs_now(inputs)
+        skipped_starts = effective_pending_starts(pending_installs, withdrawal_overrides)
 
         start_all_error =
           unless user_module_mode == :compile and inputs.extension_start == :deferred do
-            maybe_start_all_extensions(inputs, restorable_busy, pending_installs, revoked_busy)
+            maybe_start_all_extensions(inputs, restorable_busy, skipped_starts, revoked_busy)
           end
 
         StartupTimer.mark(:config_extensions_started)
@@ -2986,7 +3039,7 @@ defmodule Minga.Config.Loader do
           {String.t(), binary()} | nil,
           withdrawal_overrides() | nil
         ) :: {config_snapshot() | nil, snapshot_content()}
-  defp resolve_global_config_source(_config_path, _verified, {cfg_snapshot, _gui, _fps}),
+  defp resolve_global_config_source(_config_path, _verified, %{config: cfg_snapshot}),
     do: {cfg_snapshot, elem(cfg_snapshot, 1)}
 
   defp resolve_global_config_source(config_path, {config_path, bytes}, nil)
@@ -3002,9 +3055,9 @@ defmodule Minga.Config.Loader do
 
   @spec eval_gui_settings(String.t(), withdrawal_overrides() | nil) ::
           {String.t() | nil, snapshot_content()}
-  defp eval_gui_settings(path, {_cfg, {path, :absent}, _fps}), do: {nil, :absent}
+  defp eval_gui_settings(path, %{gui_settings: {path, :absent}}), do: {nil, :absent}
 
-  defp eval_gui_settings(path, {_cfg, {path, bytes}, _fps}) when is_binary(bytes) do
+  defp eval_gui_settings(path, %{gui_settings: {path, bytes}}) when is_binary(bytes) do
     {LoadFailure.message(eval_config_bytes_or_file(path, bytes)), bytes}
   end
 
@@ -3023,10 +3076,23 @@ defmodule Minga.Config.Loader do
           String.t(),
           withdrawal_overrides() | nil
         ) :: declaration_fingerprints()
-  defp effective_declaration_fingerprints(_config_path, _gui_path, {_cfg, _gui, fps}), do: fps
+  defp effective_declaration_fingerprints(_config_path, _gui_path, %{
+         declaration_fingerprints: fps
+       }),
+       do: fps
 
   defp effective_declaration_fingerprints(config_path, gui_path, nil),
     do: extension_declarations_fingerprints(config_path, gui_path)
+
+  @spec effective_modules_fingerprint(String.t(), withdrawal_overrides() | nil) :: binary()
+  defp effective_modules_fingerprint(_config_dir, %{modules_fingerprint: fp}), do: fp
+  defp effective_modules_fingerprint(config_dir, nil), do: user_modules_fingerprint(config_dir)
+
+  @spec effective_pending_starts([atom()], withdrawal_overrides() | nil) :: [atom()]
+  defp effective_pending_starts(pending_installs, %{blocking_restarts: blocking}),
+    do: Enum.uniq(pending_installs ++ blocking)
+
+  defp effective_pending_starts(pending_installs, nil), do: pending_installs
 
   @spec snapshot_file_bytes(String.t()) :: snapshot_content()
   defp snapshot_file_bytes(path) do

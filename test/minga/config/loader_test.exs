@@ -4833,6 +4833,67 @@ defmodule Minga.Config.LoaderTest do
       refute_received :revoked_hook_ran
       assert :error = ExtRegistry.get(:pending_global_ext)
     end
+
+    test "revoking trust withdraws project settings and hooks even when a user module changed" do
+      {minga_dir, config_home, cleanup} =
+        make_config_dir("""
+        use Minga.Config
+        set :tab_width, 2
+        """)
+
+      on_exit(cleanup)
+
+      modules_dir = Path.join(minga_dir, "modules")
+      File.mkdir_p!(modules_dir)
+      module_path = Path.join(modules_dir, "helper.ex")
+      mod = :"Minga.UserModuleWithdrawTest#{System.unique_integer([:positive])}"
+      File.write!(module_path, "defmodule #{inspect(mod)}, do: def(version, do: 1)\n")
+
+      root =
+        Path.join(
+          System.tmp_dir!(),
+          "minga_withdraw_user_mod_#{System.unique_integer([:positive])}"
+        )
+
+      File.mkdir_p!(root)
+      on_exit(fn -> File.rm_rf!(root) end)
+
+      File.write!(
+        Path.join(root, ".minga.exs"),
+        """
+        use Minga.Config
+        set :tab_width, 8
+        on :after_save, fn pid -> send(pid, :revoked_mod_hook_ran) end
+        """
+      )
+
+      store = test_consent_store(config_home)
+      {:ok, canonical} = Minga.Project.Root.canonical_path(root)
+      {:ok, ^canonical, _digest} = Consent.trust!(root, store_path: store, broadcast?: false)
+
+      pid = start_loader(config_home, root, consent_store: store, trust?: false)
+      assert {:loaded, ^canonical, [_], []} = Loader.project_config(pid)
+      assert Options.get(test_options_server(), :tab_width) == 8
+      Minga.Config.Hooks.run(:after_save, [self()])
+      assert_receive :revoked_mod_hook_ran
+
+      # Edit the user module on disk (and global config sentinel) so reload requires restart.
+      File.write!(module_path, "defmodule #{inspect(mod)}, do: def(version, do: 2)\n")
+      File.write!(Path.join(minga_dir, "config.exs"), "use Minga.Config\nset :tab_width, 6\n")
+
+      :ok = Consent.untrust!(root, store_path: store, broadcast?: false)
+
+      assert {:error, error} = Loader.reload(pid)
+      assert error =~ "User module restart required before config reload"
+      assert {:untrusted, ^canonical, :never_trusted} = Loader.project_config(pid)
+      assert Options.get(test_options_server(), :tab_width) == 2
+      Minga.Config.Hooks.run(:after_save, [self()])
+      :sys.get_state(Minga.Config.Hooks)
+      refute_received :revoked_mod_hook_ran
+
+      # A subsequent ordinary reload must still report the pending user module restart.
+      assert {:error, "User module restart required before config reload"} = Loader.reload(pid)
+    end
   end
 
   # ── Helpers ─────────────────────────────────────────────────────────────────
