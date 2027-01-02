@@ -102,6 +102,16 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerTest do
     end)
   end
 
+  test "focused Extensions drawer consumes unbound v without entering Visual mode" do
+    RecoveryDriver.with_driver([], fn driver ->
+      _initial = open_native_extensions(driver, 20)
+      after_v = native_key(driver, ?v, 1)
+
+      assert Minga.Editing.mode(after_v) == :normal
+      assert ExtensionsDrawerWorkflow.shown(after_v) != nil
+    end)
+  end
+
   test "a native Extensions key parked behind Ordered keeps its admitted command across unbind" do
     RecoveryDriver.with_driver([], fn driver ->
       initial = open_native_extensions(driver, 20)

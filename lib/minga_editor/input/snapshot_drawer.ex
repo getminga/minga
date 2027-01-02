@@ -42,26 +42,13 @@ defmodule MingaEditor.Input.SnapshotDrawer do
 
   @spec native_key(State.t(), non_neg_integer(), non_neg_integer(), KeyBinding.displayed()) ::
           Handler.result()
-  # Without a verified display witness, Space cannot start a new leader sequence or type into a document.
-  # Sequences already in progress return early above in handle_native_key/4.
-  defp native_key(state, ?\s, 0, :unknown) do
+  # Unverified restarts refuse unsequenced keys; active sequences pass through above.
+  defp native_key(state, _cp, _mods, :unknown) do
     {:handled,
      NoticeWorkflow.publish(
        state,
        "Key not accepted yet; waiting for display focus after restart"
      )}
-  end
-
-  defp native_key(state, cp, mods, :unknown) do
-    if KeyBinding.ambiguous?(cp, mods, Editing.binding_state(state)) do
-      {:handled,
-       NoticeWorkflow.publish(
-         state,
-         "Key not accepted yet; waiting for display focus after restart"
-       )}
-    else
-      {:passthrough, state}
-    end
   end
 
   defp native_key(state, _cp, _mods, :unowned), do: {:passthrough, state}
@@ -155,13 +142,16 @@ defmodule MingaEditor.Input.SnapshotDrawer do
 
   @spec missing_drawer_key(State.t(), KeyBinding.t(), non_neg_integer(), non_neg_integer()) ::
           Handler.result()
-  defp missing_drawer_key(state, witness, cp, mods) do
-    if KeyBinding.owns_key?(witness, cp, mods) or
-         KeyBinding.ambiguous?(cp, mods, Editing.binding_state(state)) do
-      {:handled, NoticeWorkflow.publish(state, "Key not accepted; its drawer is no longer open")}
-    else
+  defp missing_drawer_key(state, witness, ?\s, 0) do
+    if not KeyBinding.owns_key?(witness, ?\s, 0) and Editing.binding_state(state) == :normal do
       {:passthrough, state}
+    else
+      {:handled, NoticeWorkflow.publish(state, "Key not accepted; its drawer is no longer open")}
     end
+  end
+
+  defp missing_drawer_key(state, _witness, _cp, _mods) do
+    {:handled, NoticeWorkflow.publish(state, "Key not accepted; its drawer is no longer open")}
   end
 
   @doc "Routes a native paste against its archived projection after overlay owners pass."

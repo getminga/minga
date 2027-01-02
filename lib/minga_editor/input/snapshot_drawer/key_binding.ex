@@ -60,15 +60,6 @@ defmodule MingaEditor.Input.SnapshotDrawer.KeyBinding do
     end
   end
 
-  @doc "Keys that can act in or be swallowed by an unknown surviving snapshot drawer, outside established modal input."
-  @spec ambiguous?(non_neg_integer(), non_neg_integer(), atom()) :: boolean()
-  def ambiguous?(cp, mods, mode \\ :normal), do: not known_passthrough?(cp, mods, mode)
-
-  @spec known_passthrough?(non_neg_integer(), non_neg_integer(), atom()) :: boolean()
-  defp known_passthrough?(?\s, 0, :normal), do: true
-  defp known_passthrough?(?:, 0, :normal), do: true
-  defp known_passthrough?(_cp, _mods, _mode), do: false
-
   @doc "Passive navigation advances the ordered selection without acting on a row."
   @spec navigation?(non_neg_integer(), non_neg_integer()) :: boolean()
   def navigation?(cp, 0), do: cp in [?j, ?k, 57_352, 57_353, 0xF700, 0xF701]
@@ -90,17 +81,15 @@ defmodule MingaEditor.Input.SnapshotDrawer.KeyBinding do
   @spec owns_key?(t(), non_neg_integer(), non_neg_integer()) :: boolean()
   def owns_key?(binding, cp, mods) do
     binding.scoped_key not in [nil, :not_found] or active_filter?(binding.controls) or
-      drawer_key?(cp, mods)
+      drawer_key?(cp, mods, binding.mode)
   end
 
-  @spec drawer_key?(non_neg_integer(), non_neg_integer()) :: boolean()
-  defp drawer_key?(cp, 0)
-       when cp in [9, 13, 27, 57_352, 57_353, 0xF700, 0xF701] or cp in ?1..?4 or
-              cp in ~c"/aAcdefgijkmopqrRsuxU.",
-       do: true
-
-  defp drawer_key?(cp, 0x02) when cp in [?j, ?k, ?n, ?p], do: true
-  defp drawer_key?(_cp, _mods), do: false
+  @spec drawer_key?(non_neg_integer(), non_neg_integer(), atom()) :: boolean()
+  defp drawer_key?(?:, 0, :normal), do: false
+  defp drawer_key?(_cp, _mods, mode) when mode not in [:normal, :cua], do: true
+  defp drawer_key?(cp, 0, _mode) when cp != ?\s, do: true
+  defp drawer_key?(cp, 0x02, _mode) when cp in [?j, ?k, ?n, ?p], do: true
+  defp drawer_key?(_cp, _mods, _mode), do: false
 
   @doc "Allows ordered filter completion only with the archived field's own offer."
   @spec filter_key(t(), non_neg_integer(), non_neg_integer()) :: executable_intent()

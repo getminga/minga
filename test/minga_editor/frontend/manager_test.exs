@@ -3519,7 +3519,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
       assert Minga.Buffer.content(buffer2) == "  fresh"
     end
 
-    test "surviving Manager refuses raw Space from Vim Insert before replacement frame ACK" do
+    test "surviving Manager refuses raw Space and colon from Vim Insert before replacement frame ACK" do
       manager_name = unique_name()
       {manager, port} = start_connected(manager_name)
       mark_ready(manager, manager, port)
@@ -3577,15 +3577,20 @@ defmodule MingaEditor.Frontend.ManagerTest do
       assert {:ok, editor2} = GenerationSupervisor.editor_owner(gen2)
       ctx2 = %{editor: editor2}
 
-      # Raw Space sent before replacement frame ACK cannot start a Normal leader sequence.
+      # Raw Space and literal colon sent before replacement frame ACK cannot start leader or Ex.
       send_port_data(manager, port, <<0x01, ?\s::32, 0::8, 2::32>>)
       state2 = await_card_key(ctx2, 2)
       assert NoticeWorkflow.message(state2) =~ "waiting for display focus after restart"
       refute Minga.Editing.key_sequence_pending?(state2)
+
+      send_port_data(manager, port, <<0x01, ?:::32, 0::8, 3::32>>)
+      state2 = await_card_key(ctx2, 3)
+      assert NoticeWorkflow.message(state2) =~ "waiting for display focus after restart"
+      assert Minga.Editing.mode(state2) == :normal
       assert Minga.Buffer.content(buffer1) == "base"
       assert Minga.Buffer.content(buffer2) == "fresh"
 
-      # After the replacement frame ACK, Space starts the Normal-mode leader normally.
+      # After replacement ACK, colon opens Ex and an open command line accepts input even under :unknown.
       assert :accepted =
                Manager.send_render_commands(manager, frame_commands(31, 0, 2), nil, :unowned)
 
@@ -3593,8 +3598,21 @@ defmodule MingaEditor.Frontend.ManagerTest do
       _ = Call.state(manager)
       assert Call.state(manager).input_drawer == :unowned
 
-      send_port_data(manager, port, <<0x01, ?\s::32, 0::8, 3::32>>)
-      state2 = await_card_key(ctx2, 3)
+      send_port_data(manager, port, <<0x01, ?:::32, 0::8, 4::32>>)
+      cmd_state = await_card_key(ctx2, 4)
+      assert Minga.Editing.mode(cmd_state) == :command
+
+      typed = MingaEditor.Input.Router.dispatch(cmd_state, ?q, 0, :unknown)
+      assert Minga.Editing.mode(typed) == :command
+      assert typed.workspace.editing.mode_state.input == "q"
+
+      # Reset back to Normal and verify Space starts the leader normally after ACK.
+      esc = MingaEditor.Input.Router.dispatch(typed, 27, 0, :unowned)
+      assert Minga.Editing.mode(esc) == :normal
+      Call.replace_state(editor2, fn _ -> esc end)
+
+      send_port_data(manager, port, <<0x01, ?\s::32, 0::8, 5::32>>)
+      state2 = await_card_key(ctx2, 5)
       assert Minga.Editing.key_sequence_pending?(state2)
     end
 

@@ -208,8 +208,17 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerTest do
     assert {:passthrough, ^pending} =
              MingaEditor.Input.SnapshotDrawer.handle_native_key(pending, ?\s, 0, :unknown)
 
-    assert {:passthrough, ^state} =
+    assert {:handled, rejected_colon} =
              MingaEditor.Input.SnapshotDrawer.handle_native_key(state, ?:, 0, :unknown)
+
+    assert NoticeWorkflow.message(rejected_colon) =~ "not accepted"
+    assert Minga.Editing.mode(rejected_colon) == :normal
+
+    command_open = Router.dispatch(state, ?:, 0, :unowned)
+    assert Minga.Editing.mode(command_open) == :command
+
+    assert {:passthrough, ^command_open} =
+             MingaEditor.Input.SnapshotDrawer.handle_native_key(command_open, ?q, 0, :unknown)
 
     binding = displayed_keys(state)
     assert :miss = KeyBinding.intent(binding, ?u, 0)
