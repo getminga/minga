@@ -1186,14 +1186,14 @@ defmodule MingaAgent.Providers.NativeTest do
 
       assert :ok = Native.abort(pid, request_id)
 
-      assert_received {:agent_aborted_usage, ^request_id,
-                       %TurnUsage{
-                         input: 5,
-                         output: 2,
-                         cost: 0.001,
-                         tokens_provenance: :reported,
-                         cost_provenance: :reported
-                       }}
+      assert_receive {:agent_aborted_usage, ^request_id,
+                      %TurnUsage{
+                        input: 5,
+                        output: 2,
+                        cost: 0.001,
+                        tokens_provenance: :reported,
+                        cost_provenance: :reported
+                      }}
 
       assert :ok = Native.abort(pid, request_id)
       refute_receive {:agent_aborted_usage, ^request_id, _}, 50
