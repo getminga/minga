@@ -205,7 +205,8 @@ version = "2.0.0"
 # Reserved for #6459: gui_overlay_collection (BEAM-to-frontend 0xC6, len32).
 # Register it with the next protocol version at activation, after the sidebar allocation at v158 (#6743).
 # protocol_version 159 (#3449) reserves optional gui_agent_chat (0x78) section 0x1E (stopping) carrying pending(u8) for in-flight turn stop requests.
-protocol_version = 159
+# protocol_version 160 (#6812) adds Capabilities v4 (chrome_flags bit 0x01 = has_header_bar), gui_header_bar (0xC7, len32, leaving 0xC6 reserved for #6459), singleton surface_id 200 (header_bar), structured_list_surface 9 (remote_nodes_popover) with structured_list_placement 4 (popover), popover_card_surface 132 (mcp_status) with popover_placement 5 (anchored_chrome), and closed chrome_anchor (0 = none, 1 = modeline_mcp, 2 = header_nodes, 3 = modeline_nodes) on gui_structured_list (0xBB) and gui_popover_card (0xBC).
+protocol_version = 160
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -1427,6 +1428,18 @@ consumers = ["swift", "rust"]
 skip = { go = "The Go TUI was removed in #5639; sidebar fit belongs to the native frontends" }
 framing = "len16"
 
+# Reserved for #6459: gui_overlay_collection (0xC6, len32). Do not claim 0xC6 here.
+
+# Window-scoped header bar state for native GUI desktops advertising has_header_bar in Capabilities v4 (#6812, #6804).
+[[opcodes]]
+category = "gui_semantic"
+name = "gui_header_bar"
+value = 0xC7
+direction = "beam_to_frontend"
+consumers = ["swift", "rust"]
+skip = { go = "The Go TUI was removed in #5639; gui_header_bar is a native GUI chrome surface" }
+framing = "len32"
+
 # Sub-opcodes inside gui_action (0x07).
 [[gui_actions]]
 name = "toggle_panel"
@@ -1838,6 +1851,9 @@ value = 0x88
 # The BEAM validates surface_id and offer against the displayed surface and drops stale or unknown actions. On snapshot_drawer (8), "finish_filter" and "clear_filter" use row_id 0 and must echo the exact filter_offer metadata value as u64. Drawer controls use row_id 0 and row actions use the offered positive row ID. Install Output (3) alone may honor a stale "close" with row_id 0. Hosts on surface 3 may honor a displayed Cancel or Disconnect receipt only with its original offer and row ID for the same visible grant. Other actions require the current row offer.
 # The blame column uses dedicated surface 197 with its actual published offer, never the constant 1 convention. "detail" and "activate" echo the positive group_id; "close" requires row_id == 0. All three require the exact current offer.
 # Native extension focus uses the host-only singleton extension_card_focus (199). The "enter" and "leave" observations name the exact nonzero committed extension_panel (131) offer; "rail_enter" and "rail_leave" name the exact nonzero committed extension-provider sidebar (7) offer, not Sessions. All require row_id == 0. No payload action is defined on 199.
+# Remote nodes popover uses structured_list_surface 9 (remote_nodes_popover): per-row "open_file", "new_agent", "retry_host", and "connect_host" require row_id > 0; footer "manage_all_hosts" and "dismiss" require row_id == 0.
+# MCP status popover uses popover_card_surface 132 (mcp_status): "mcp_setup", "mcp_stop", and "dismiss" require row_id == 0.
+# Window-scoped header bar uses singleton surface_id 200 (header_bar) echoing gui_header_bar.offer: "open_agents" passes the clicked item's displayed item_id in row_id (0 falls back to SPC a l only for a combined single chip; unknown item_id values are ignored by the BEAM); "toggle_which_key", "open_project_switcher", "toggle_nodes_popover", "toggle_left_sidebar", "toggle_bottom_drawer", and "toggle_right_sidebar" require row_id == 0.
 [[gui_actions]]
 name = "surface_action"
 value = 0x89
@@ -2774,6 +2790,7 @@ values = [
   # 6 retired: git_status (protocol_version 138).
   { name = "extension_sidebar", value = 7 },
   { name = "snapshot_drawer", value = 8 },
+  { name = "remote_nodes_popover", value = 9 },
 ]
 
 # Where a structured list surface is placed in the window layout.
@@ -2786,6 +2803,19 @@ values = [
   { name = "sidebar", value = 1 },
   { name = "strip", value = 2 },
   { name = "sidebar_right", value = 3 },
+  { name = "popover", value = 4 },
+]
+
+# Semantic chrome anchor for anchored popovers carried on gui_structured_list (0xBB) and gui_popover_card (0xBC).
+[[enums]]
+name = "chrome_anchor"
+repr = "u8"
+default = "none"
+values = [
+  { name = "none", value = 0 },
+  { name = "modeline_mcp", value = 1 },
+  { name = "header_nodes", value = 2 },
+  { name = "modeline_nodes", value = 3 },
 ]
 
 # High-level lifecycle status displayed in a structured list surface header.
@@ -2958,6 +2988,7 @@ values = [
   { name = "signature_help", value = 129 },
   { name = "float_popup", value = 130 },
   { name = "extension_panel", value = 131 },
+  { name = "mcp_status", value = 132 },
 ]
 
 # Where a popover card surface is placed relative to the anchor or window.
@@ -2971,6 +3002,7 @@ values = [
   { name = "floating", value = 2 },
   { name = "dock_bottom", value = 3 },
   { name = "dock_right", value = 4 },
+  { name = "anchored_chrome", value = 5 },
 ]
 
 # Preferred sizing tier for a popover card.
@@ -5083,6 +5115,7 @@ fields = [
   { name = "replace_rows", type = "u8" },
   { name = "first_retained_id", type = "u64" },
   { name = "rows", type = "counted_array", count_type = "u32", element = "structured_list_row" },
+  { name = "chrome_anchor", type = "enum", enum = "chrome_anchor" },
 ]
 
 # Offer 0 hides only the card matching the exact (surface_id, card_id) key. Singleton surfaces (hover, signature_help, float_popup) use card_id == 0; extension_panel uses a non-zero card_id per panel so hiding one panel never hides another panel with a different card_id. A hidden command carries zero and empty presentation values and never declares a payload action.
@@ -5108,6 +5141,7 @@ fields = [
   { name = "badge", type = "string16" },
   { name = "actions", type = "counted_array", count_type = "u8", element = "popover_action" },
   { name = "blocks", type = "counted_array", count_type = "u32", element = "popover_block" },
+  { name = "chrome_anchor", type = "enum", enum = "chrome_anchor" },
 ]
 conditional_tail = { guard = "flags >= 128", fields = [
   { name = "payload_actions", type = "counted_array", count_type = "u8", element = "popover_payload_action" },
@@ -5414,6 +5448,72 @@ opcode = "gui_sidebar_layout_context"
 fields = [
   { name = "window_token", type = "u64" },
   { name = "layout_epoch", type = "u64" },
+]
+
+# Project slot kind shown in the centered header bar segmented control (#6812, #6804).
+[[enums]]
+name = "header_bar_project_kind"
+repr = "u8"
+default = "none"
+values = [
+  { name = "none", value = 0 },
+  { name = "project", value = 1 },
+  { name = "folder", value = 2 },
+]
+
+# Agent summary state byte inside gui_header_bar.agent_items (#6812, #6804).
+[[enums]]
+name = "header_bar_agent_state"
+repr = "u8"
+default = "needs_you"
+values = [
+  { name = "needs_you", value = 0 },
+  { name = "working", value = 1 },
+  { name = "failed", value = 2 },
+  { name = "waiting", value = 3 },
+  { name = "to_review", value = 4 },
+]
+
+# Remote-node summary severity dot shown on the header bar Connected Nodes indicator (#6812, #6804).
+[[enums]]
+name = "header_bar_nodes_severity"
+repr = "u8"
+default = "healthy"
+values = [
+  { name = "healthy", value = 0 },
+  { name = "warning", value = 1 },
+  { name = "failure", value = 2 },
+]
+
+# One session-wide Agents summary chip rendered in the header bar segmented control (#6812, #6804).
+# item_id is echoed in surface_action (0x89) row_id on surface_id = 200 action_id = "open_agents".
+[[structures]]
+name = "header_bar_agent_item"
+fields = [
+  { name = "item_id", type = "u64" },
+  { name = "state", type = "enum", enum = "header_bar_agent_state" },
+  { name = "label", type = "string16" },
+  { name = "compact_label", type = "string16" },
+  { name = "count", type = "u32" },
+  { name = "command", type = "string16" },
+]
+
+# Window-scoped header bar state for native GUI desktops advertising has_header_bar in Capabilities v4 (#6812, #6804).
+# pane_toggle_flags bits: bit 0 (0x01) left_sidebar, bit 1 (0x02) bottom_drawer, bit 2 (0x04) agent_split.
+# hide_interactive_controls is non-zero during Onboarding so only the bare non-interactive wordmark renders.
+# Outbound intents reuse surface_action (0x89) on singleton surface_id = 200 (header_bar), echoing offer.
+[[command_fields]]
+opcode = "gui_header_bar"
+fields = [
+  { name = "offer", type = "u64" },
+  { name = "hide_interactive_controls", type = "u8" },
+  { name = "project_kind", type = "enum", enum = "header_bar_project_kind" },
+  { name = "project_label", type = "string16" },
+  { name = "agent_items", type = "counted_array", count_type = "u8", element = "header_bar_agent_item" },
+  { name = "connected_count", type = "u16" },
+  { name = "degraded_severity", type = "enum", enum = "header_bar_nodes_severity" },
+  { name = "has_configured_hosts", type = "u8" },
+  { name = "pane_toggle_flags", type = "u8" },
 ]
 
 [[command_fields]]

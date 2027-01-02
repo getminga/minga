@@ -107,9 +107,39 @@ defmodule MingaEditor.Frontend.CapabilitiesTest do
       assert %{"platform" => "macos", "supports_presented_wait" => true} =
                Capabilities.to_map(caps)
     end
+
+    test "decodes format-4 chrome_flags has_header_bar bit while keeping v2/v3 defaults false" do
+      base = <<1, 2, 1, 0, 1, 1, 1, 1, 64_000::32, 4_000::32, 800::32, 1, 2, 1>>
+
+      v3 = Capabilities.from_binary(base, 3)
+      refute v3.has_header_bar
+      refute Capabilities.has_header_bar?(v3)
+
+      v4_on = Capabilities.from_binary(base <> <<0x01>>, 4)
+      assert v4_on.has_header_bar
+      assert Capabilities.has_header_bar?(v4_on)
+      assert %{"has_header_bar" => true} = Capabilities.to_map(v4_on)
+
+      v4_off = Capabilities.from_binary(base <> <<0xFE>>, 4)
+      refute v4_off.has_header_bar
+      refute Capabilities.has_header_bar?(v4_off)
+
+      v4_inferred = Capabilities.from_binary(base <> <<0x03>>)
+      assert v4_inferred.has_header_bar
+    end
   end
 
   describe "backend enrichment" do
+    test "with_backend/2 preserves advertised has_header_bar flag" do
+      base = <<1, 2, 1, 0, 1, 1, 1, 1, 64_000::32, 4_000::32, 800::32, 2, 0, 0, 0x01>>
+      caps = Capabilities.from_binary(base, 4)
+
+      assert Capabilities.with_backend(caps, :gui).has_header_bar
+      assert Capabilities.with_backend(caps, :gtk).has_header_bar
+      assert Capabilities.with_backend(caps, :headless).has_header_bar
+      assert Capabilities.with_backend(caps, :tui).has_header_bar
+    end
+
     test "for_backend/1 and with_backend/2 distinguish macOS, GTK4, TUI, and headless" do
       macos = Capabilities.for_backend(:gui)
       assert macos.platform == :macos

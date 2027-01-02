@@ -87,5 +87,21 @@ defmodule Minga.Frontend.Adapter.GUI.PopoverCardEncoderTest do
       assert Protocol.decode_event(encode.(130, 0, "close", 0)) == {:error, :malformed}
       assert Protocol.decode_event(encode.(127, 5, "close", 0)) == {:error, :malformed}
     end
+
+    test "encodes mcp_status with anchored_chrome placement and modeline_mcp anchor" do
+      card = %PopoverCard{
+        surface_id: :mcp_status,
+        card_id: 0,
+        offer: 88,
+        placement: :anchored_chrome,
+        chrome_anchor: :modeline_mcp,
+        title: "MCP Server"
+      }
+
+      {cmds, _caches} = PopoverCardEncoder.encode([card], Caches.new())
+      assert [<<@op_gui_popover_card, len::32, payload::binary-size(len)>>] = cmds
+      assert <<132::8, 0::64, 88::64, 5::8, _rest::binary>> = payload
+      assert :binary.last(payload) == 1
+    end
   end
 end

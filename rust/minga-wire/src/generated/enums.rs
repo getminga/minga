@@ -869,6 +869,7 @@ pub enum StructuredListSurface {
     EditTimeline,
     ExtensionSidebar,
     SnapshotDrawer,
+    RemoteNodesPopover,
 }
 
 impl StructuredListSurface {
@@ -883,6 +884,7 @@ impl StructuredListSurface {
             5 => Some(StructuredListSurface::EditTimeline),
             7 => Some(StructuredListSurface::ExtensionSidebar),
             8 => Some(StructuredListSurface::SnapshotDrawer),
+            9 => Some(StructuredListSurface::RemoteNodesPopover),
             _ => None,
         }
     }
@@ -898,6 +900,7 @@ impl StructuredListSurface {
             StructuredListSurface::EditTimeline => 5,
             StructuredListSurface::ExtensionSidebar => 7,
             StructuredListSurface::SnapshotDrawer => 8,
+            StructuredListSurface::RemoteNodesPopover => 9,
         }
     }
 }
@@ -910,6 +913,7 @@ pub enum StructuredListPlacement {
     Sidebar,
     Strip,
     SidebarRight,
+    Popover,
 }
 
 impl StructuredListPlacement {
@@ -920,6 +924,7 @@ impl StructuredListPlacement {
             1 => Some(StructuredListPlacement::Sidebar),
             2 => Some(StructuredListPlacement::Strip),
             3 => Some(StructuredListPlacement::SidebarRight),
+            4 => Some(StructuredListPlacement::Popover),
             _ => None,
         }
     }
@@ -931,6 +936,40 @@ impl StructuredListPlacement {
             StructuredListPlacement::Sidebar => 1,
             StructuredListPlacement::Strip => 2,
             StructuredListPlacement::SidebarRight => 3,
+            StructuredListPlacement::Popover => 4,
+        }
+    }
+}
+
+/// The `chrome_anchor` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ChromeAnchor {
+    #[default]
+    None,
+    ModelineMcp,
+    HeaderNodes,
+    ModelineNodes,
+}
+
+impl ChromeAnchor {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<ChromeAnchor> {
+        match raw {
+            0 => Some(ChromeAnchor::None),
+            1 => Some(ChromeAnchor::ModelineMcp),
+            2 => Some(ChromeAnchor::HeaderNodes),
+            3 => Some(ChromeAnchor::ModelineNodes),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            ChromeAnchor::None => 0,
+            ChromeAnchor::ModelineMcp => 1,
+            ChromeAnchor::HeaderNodes => 2,
+            ChromeAnchor::ModelineNodes => 3,
         }
     }
 }
@@ -1222,6 +1261,7 @@ pub enum PopoverCardSurface {
     SignatureHelp,
     FloatPopup,
     ExtensionPanel,
+    McpStatus,
 }
 
 impl PopoverCardSurface {
@@ -1232,6 +1272,7 @@ impl PopoverCardSurface {
             129 => Some(PopoverCardSurface::SignatureHelp),
             130 => Some(PopoverCardSurface::FloatPopup),
             131 => Some(PopoverCardSurface::ExtensionPanel),
+            132 => Some(PopoverCardSurface::McpStatus),
             _ => None,
         }
     }
@@ -1243,6 +1284,7 @@ impl PopoverCardSurface {
             PopoverCardSurface::SignatureHelp => 129,
             PopoverCardSurface::FloatPopup => 130,
             PopoverCardSurface::ExtensionPanel => 131,
+            PopoverCardSurface::McpStatus => 132,
         }
     }
 }
@@ -1256,6 +1298,7 @@ pub enum PopoverPlacement {
     Floating,
     DockBottom,
     DockRight,
+    AnchoredChrome,
 }
 
 impl PopoverPlacement {
@@ -1267,6 +1310,7 @@ impl PopoverPlacement {
             2 => Some(PopoverPlacement::Floating),
             3 => Some(PopoverPlacement::DockBottom),
             4 => Some(PopoverPlacement::DockRight),
+            5 => Some(PopoverPlacement::AnchoredChrome),
             _ => None,
         }
     }
@@ -1279,6 +1323,7 @@ impl PopoverPlacement {
             PopoverPlacement::Floating => 2,
             PopoverPlacement::DockBottom => 3,
             PopoverPlacement::DockRight => 4,
+            PopoverPlacement::AnchoredChrome => 5,
         }
     }
 }
@@ -2380,6 +2425,102 @@ impl BriefTableAlignment {
             BriefTableAlignment::Left => 1,
             BriefTableAlignment::Center => 2,
             BriefTableAlignment::Right => 3,
+        }
+    }
+}
+
+/// The `header_bar_project_kind` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HeaderBarProjectKind {
+    #[default]
+    None,
+    Project,
+    Folder,
+}
+
+impl HeaderBarProjectKind {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<HeaderBarProjectKind> {
+        match raw {
+            0 => Some(HeaderBarProjectKind::None),
+            1 => Some(HeaderBarProjectKind::Project),
+            2 => Some(HeaderBarProjectKind::Folder),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            HeaderBarProjectKind::None => 0,
+            HeaderBarProjectKind::Project => 1,
+            HeaderBarProjectKind::Folder => 2,
+        }
+    }
+}
+
+/// The `header_bar_agent_state` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HeaderBarAgentState {
+    #[default]
+    NeedsYou,
+    Working,
+    Failed,
+    Waiting,
+    ToReview,
+}
+
+impl HeaderBarAgentState {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<HeaderBarAgentState> {
+        match raw {
+            0 => Some(HeaderBarAgentState::NeedsYou),
+            1 => Some(HeaderBarAgentState::Working),
+            2 => Some(HeaderBarAgentState::Failed),
+            3 => Some(HeaderBarAgentState::Waiting),
+            4 => Some(HeaderBarAgentState::ToReview),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            HeaderBarAgentState::NeedsYou => 0,
+            HeaderBarAgentState::Working => 1,
+            HeaderBarAgentState::Failed => 2,
+            HeaderBarAgentState::Waiting => 3,
+            HeaderBarAgentState::ToReview => 4,
+        }
+    }
+}
+
+/// The `header_bar_nodes_severity` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HeaderBarNodesSeverity {
+    #[default]
+    Healthy,
+    Warning,
+    Failure,
+}
+
+impl HeaderBarNodesSeverity {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<HeaderBarNodesSeverity> {
+        match raw {
+            0 => Some(HeaderBarNodesSeverity::Healthy),
+            1 => Some(HeaderBarNodesSeverity::Warning),
+            2 => Some(HeaderBarNodesSeverity::Failure),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            HeaderBarNodesSeverity::Healthy => 0,
+            HeaderBarNodesSeverity::Warning => 1,
+            HeaderBarNodesSeverity::Failure => 2,
         }
     }
 }

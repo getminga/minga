@@ -922,6 +922,22 @@ fn write_array_u8_extension_overlay_entry(out: &mut Vec<u8>, items: &[ExtensionO
     Ok(())
 }
 
+fn write_array_u8_header_bar_agent_item(out: &mut Vec<u8>, items: &[HeaderBarAgentItem]) -> Result<(), TooLarge> {
+    match write_count_u8(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_header_bar_agent_item(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
 fn write_array_u8_hit_region(out: &mut Vec<u8>, items: &[HitRegion]) -> Result<(), TooLarge> {
     match write_count_u8(out, items.len()) {
         Ok(()) => {}
@@ -3686,6 +3702,26 @@ pub fn encode_brief_markdown_block(value: &BriefMarkdownBlock, out: &mut Vec<u8>
     Ok(())
 }
 
+/// Encodes one `HeaderBarAgentItem`.
+pub fn encode_header_bar_agent_item(value: &HeaderBarAgentItem, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    write_u64(out, value.item_id);
+    out.push(value.state.to_wire());
+    match write_string16(out, &value.label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.compact_label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    write_u32(out, value.count);
+    match write_string16(out, &value.command) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
 /// Encodes one `GuiWindowContentHeader`.
 pub fn encode_gui_window_content_header(value: &GuiWindowContentHeader, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     write_u16(out, value.window_id);
@@ -4858,6 +4894,7 @@ pub fn encode_gui_structured_list(value: &GuiStructuredList, out: &mut Vec<u8>) 
         Ok(()) => {}
         Err(e) => return Err(e),
     }
+    out.push(value.chrome_anchor.to_wire());
     Ok(())
 }
 
@@ -4895,6 +4932,7 @@ pub fn encode_gui_popover_card(value: &GuiPopoverCard, out: &mut Vec<u8>) -> Res
         Ok(()) => {}
         Err(e) => return Err(e),
     }
+    out.push(value.chrome_anchor.to_wire());
     if value.flags >= 128 {
         match write_array_u8_popover_payload_action(out, &value.payload_actions) {
             Ok(()) => {}
@@ -5198,6 +5236,26 @@ pub fn encode_gui_message_images(value: &GuiMessageImages, out: &mut Vec<u8>) ->
 pub fn encode_gui_sidebar_layout_context(value: &GuiSidebarLayoutContext, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     write_u64(out, value.window_token);
     write_u64(out, value.layout_epoch);
+    Ok(())
+}
+
+/// Encodes one `GuiHeaderBar`.
+pub fn encode_gui_header_bar(value: &GuiHeaderBar, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    write_u64(out, value.offer);
+    out.push(value.hide_interactive_controls);
+    out.push(value.project_kind.to_wire());
+    match write_string16(out, &value.project_label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_array_u8_header_bar_agent_item(out, &value.agent_items) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    write_u16(out, value.connected_count);
+    out.push(value.degraded_severity.to_wire());
+    out.push(value.has_configured_hosts);
+    out.push(value.pane_toggle_flags);
     Ok(())
 }
 

@@ -157,6 +157,8 @@ pub enum Command {
     GuiSubagentPeekDetails(messages::GuiSubagentPeekDetails),
     /// `gui_sidebar_layout_context` (0xC5).
     GuiSidebarLayoutContext(messages::GuiSidebarLayoutContext),
+    /// `gui_header_bar` (0xC7).
+    GuiHeaderBar(messages::GuiHeaderBar),
 }
 
 impl Command {
@@ -236,6 +238,7 @@ impl Command {
             Command::GuiMessageImages(_) => opcodes::GUI_MESSAGE_IMAGES,
             Command::GuiSubagentPeekDetails(_) => opcodes::GUI_SUBAGENT_PEEK_DETAILS,
             Command::GuiSidebarLayoutContext(_) => opcodes::GUI_SIDEBAR_LAYOUT_CONTEXT,
+            Command::GuiHeaderBar(_) => opcodes::GUI_HEADER_BAR,
         }
     }
 
@@ -315,6 +318,7 @@ impl Command {
             Command::GuiMessageImages(_) => "gui_message_images",
             Command::GuiSubagentPeekDetails(_) => "gui_subagent_peek_details",
             Command::GuiSidebarLayoutContext(_) => "gui_sidebar_layout_context",
+            Command::GuiHeaderBar(_) => "gui_header_bar",
         }
     }
 }
@@ -347,6 +351,7 @@ macro_rules! schema_text_bytes {
             $crate::Command::GuiInlineObjectAssets(value) => value.entries.iter().map(|entry| entry.sha256.len().saturating_add(entry.media_type.len()).saturating_add(entry.filename.len())).fold(0usize, usize::saturating_add),
             $crate::Command::GuiMessageImages(value) => value.entries.iter().map(|entry| entry.images.iter().map(|entry| entry.label.len().saturating_add(entry.filename.len()).saturating_add(entry.media_type.len()).saturating_add(entry.sha256.len())).fold(0usize, usize::saturating_add)).fold(0usize, usize::saturating_add),
             $crate::Command::GuiSubagentPeekDetails(value) => value.token.len().saturating_add(value.assignment.len()).saturating_add(value.model.len()).saturating_add(value.thinking_level.len()).saturating_add(value.brief_blocks.iter().map(|entry| entry.language.len().saturating_add(entry.code.len()).saturating_add(entry.runs.iter().map(|entry| entry.text.len().saturating_add(entry.url.len())).fold(0usize, usize::saturating_add)).saturating_add(entry.lines.iter().map(|entry| entry.runs.iter().map(|entry| entry.text.len().saturating_add(entry.url.len())).fold(0usize, usize::saturating_add)).fold(0usize, usize::saturating_add)).saturating_add(entry.header_cells.iter().map(|entry| entry.runs.iter().map(|entry| entry.text.len().saturating_add(entry.url.len())).fold(0usize, usize::saturating_add)).fold(0usize, usize::saturating_add)).saturating_add(entry.rows.iter().map(|entry| entry.cells.iter().map(|entry| entry.runs.iter().map(|entry| entry.text.len().saturating_add(entry.url.len())).fold(0usize, usize::saturating_add)).fold(0usize, usize::saturating_add)).fold(0usize, usize::saturating_add))).fold(0usize, usize::saturating_add)),
+            $crate::Command::GuiHeaderBar(value) => value.project_label.len().saturating_add(value.agent_items.iter().map(|entry| entry.label.len().saturating_add(entry.compact_label.len()).saturating_add(entry.command.len())).fold(0usize, usize::saturating_add)),
             _ => 0,
         }
     };
@@ -458,6 +463,7 @@ pub fn decode_command(packet: &[u8], offset: usize) -> Result<(Command, usize), 
         opcodes::GUI_MESSAGE_IMAGES => decode_gui_message_images_command(packet, offset, opcode),
         opcodes::GUI_SUBAGENT_PEEK_DETAILS => decode_gui_subagent_peek_details_command(packet, offset, opcode),
         opcodes::GUI_SIDEBAR_LAYOUT_CONTEXT => decode_gui_sidebar_layout_context_command(packet, offset, opcode),
+        opcodes::GUI_HEADER_BAR => decode_gui_header_bar_command(packet, offset, opcode),
         _ => Err(fail(opcode, offset, ErrorKind::UnknownOpcode)),
     }
 }
@@ -1590,6 +1596,22 @@ fn decode_gui_sidebar_layout_context_command(packet: &[u8], offset: usize, opcod
     }
 }
 
+/// Decodes the `gui_header_bar` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_header_bar_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 5,
+    };
+    match decode::decode_gui_header_bar(&mut body) {
+        Ok(message) => finish(Command::GuiHeaderBar(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
 /// The offset where the command that starts at `offset` in `packet` ends. A custom-framed opcode is sized by its decoder or, until that lands, by its hand-written `size`.
 pub fn command_end(packet: &[u8], offset: usize) -> Result<usize, DecodeError> {
     let mut head = Cursor {
@@ -2009,6 +2031,17 @@ pub fn encode_command(command: &Command, out: &mut Vec<u8>) -> Result<(), Encode
                 return Err(too_large(opcode, out.len()));
             }
             if crate::codec::patch_len16(out, start + 1).is_err() {
+                return Err(too_large(opcode, out.len()));
+            }
+            Ok(())
+        }
+        Command::GuiHeaderBar(message) => {
+            out.push(opcode);
+            out.extend_from_slice(&[0, 0, 0, 0]);
+            if encode::encode_gui_header_bar(message, out).is_err() {
+                return Err(too_large(opcode, out.len()));
+            }
+            if crate::codec::patch_len32(out, start + 1).is_err() {
                 return Err(too_large(opcode, out.len()));
             }
             Ok(())

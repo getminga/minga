@@ -81,7 +81,7 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoderTest do
 
     assert <<0, 0::64, 0, 0::64, 0, 0, 0, 0::16, 0, 0::64, 0::64, 0::64, 0::64, 0::32, 0::32,
              0::16, 0::16, 0::16, 0, 0, 0::64, 0, 0::16, 0, 0::16, 0, 0::16, 0::16, 0, 0, 1,
-             0::64, 0::32>> =
+             0::64, 0::32, 0::8>> =
              decode_envelope(hide_cmd)
   end
 
@@ -193,7 +193,8 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoderTest do
       assert Protocol.decode_event(encode.(8, 9, action, 2)) == {:error, :malformed}
     end
 
-    for {surface, offer, action} <- [{8, 0, "close"}, {8, 9, ""}, {9, 9, "close"}] do
+    # Unallocated structured_list_surface id 10 is rejected on both intents (9 is remote_nodes_popover).
+    for {surface, offer, action} <- [{8, 0, "close"}, {8, 9, ""}, {10, 9, "close"}] do
       assert Protocol.decode_event(encode.(surface, offer, action, 0)) == {:error, :malformed}
     end
 
@@ -472,7 +473,7 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoderTest do
 
     assert <<5, 0::64, 2, 12::64, 0, 0, 0, 0::16, 0, 0::64, 2::64, 0::64, 0::64, 0::32, 0::32,
              13::16, "Edit Timeline", 0::16, 0::16, 0, 0, 0::64, 0, 0::16, 0, 0::16, 0, 0::16,
-             0::16, 0, 0, 0, 0::64, 0::32>> = decode_envelope(meta_cmd)
+             0::16, 0, 0, 0, 0::64, 0::32, 0::8>> = decode_envelope(meta_cmd)
   end
 
   test "materializes resident tuple sources only when replace_rows is set" do
@@ -512,7 +513,7 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoderTest do
 
     assert <<0, 0::64, 0, 4::64, 1, 0x01, 0, 0::16, 0, 2::64, 0::64, 0::64, 0::64, 0::32, 0::32,
              0::16, 0::16, 0::16, 0, 0, 0::64, 0, 0::16, 0, 0::16, 0, 0::16, 0::16, 0, 0, 0,
-             0::64, 0::32>> =
+             0::64, 0::32, 0::8>> =
              decode_envelope(meta_cmd)
 
     qf = %StructuredList{
@@ -700,6 +701,7 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoderTest do
        ),
        do: replace_rows
 
+  defp decode_rows(<<0::8>>), do: []
   defp decode_rows(<<>>), do: []
 
   defp decode_rows(

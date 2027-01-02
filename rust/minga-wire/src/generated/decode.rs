@@ -93,6 +93,20 @@ fn read_brief_table_alignment(cursor: &mut Cursor<'_>) -> Result<BriefTableAlign
     }
 }
 
+fn read_chrome_anchor(cursor: &mut Cursor<'_>) -> Result<ChromeAnchor, ErrorKind> {
+    let raw = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match ChromeAnchor::from_wire(raw) {
+        Some(v) => Ok(v),
+        None => {
+            cursor.pos -= 1;
+            Err(ErrorKind::UnknownEnumValue)
+        }
+    }
+}
+
 fn read_completion_kind(cursor: &mut Cursor<'_>) -> Result<CompletionKind, ErrorKind> {
     let raw = match cursor.read_u8() {
         Ok(v) => v,
@@ -169,6 +183,48 @@ fn read_gutter_blame_role(cursor: &mut Cursor<'_>) -> Result<GutterBlameRole, Er
         Err(e) => return Err(e),
     };
     match GutterBlameRole::from_wire(raw) {
+        Some(v) => Ok(v),
+        None => {
+            cursor.pos -= 1;
+            Err(ErrorKind::UnknownEnumValue)
+        }
+    }
+}
+
+fn read_header_bar_agent_state(cursor: &mut Cursor<'_>) -> Result<HeaderBarAgentState, ErrorKind> {
+    let raw = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match HeaderBarAgentState::from_wire(raw) {
+        Some(v) => Ok(v),
+        None => {
+            cursor.pos -= 1;
+            Err(ErrorKind::UnknownEnumValue)
+        }
+    }
+}
+
+fn read_header_bar_nodes_severity(cursor: &mut Cursor<'_>) -> Result<HeaderBarNodesSeverity, ErrorKind> {
+    let raw = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match HeaderBarNodesSeverity::from_wire(raw) {
+        Some(v) => Ok(v),
+        None => {
+            cursor.pos -= 1;
+            Err(ErrorKind::UnknownEnumValue)
+        }
+    }
+}
+
+fn read_header_bar_project_kind(cursor: &mut Cursor<'_>) -> Result<HeaderBarProjectKind, ErrorKind> {
+    let raw = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match HeaderBarProjectKind::from_wire(raw) {
         Some(v) => Ok(v),
         None => {
             cursor.pos -= 1;
@@ -1799,6 +1855,26 @@ fn read_array_u8_extension_overlay_entry(cursor: &mut Cursor<'_>) -> Result<Vec<
     let mut index = 0;
     while index < count {
         match decode_extension_overlay_entry(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
+fn read_array_u8_header_bar_agent_item(cursor: &mut Cursor<'_>) -> Result<Vec<HeaderBarAgentItem>, ErrorKind> {
+    let count = match cursor.read_u8() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 19 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_header_bar_agent_item(cursor) {
             Ok(v) => items.push(v),
             Err(e) => return Err(e),
         }
@@ -5942,6 +6018,42 @@ pub fn decode_brief_markdown_block(cursor: &mut Cursor<'_>) -> Result<BriefMarkd
     })
 }
 
+/// Decodes one `HeaderBarAgentItem`.
+pub fn decode_header_bar_agent_item(cursor: &mut Cursor<'_>) -> Result<HeaderBarAgentItem, ErrorKind> {
+    let f_item_id = match cursor.read_u64() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_state = match read_header_bar_agent_state(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_compact_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_count = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_command = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(HeaderBarAgentItem {
+        item_id: f_item_id,
+        state: f_state,
+        label: f_label,
+        compact_label: f_compact_label,
+        count: f_count,
+        command: f_command,
+    })
+}
+
 /// Decodes one `GuiWindowContentHeader`.
 pub fn decode_gui_window_content_header(cursor: &mut Cursor<'_>) -> Result<GuiWindowContentHeader, ErrorKind> {
     let f_window_id = match cursor.read_u16() {
@@ -8165,6 +8277,10 @@ pub fn decode_gui_structured_list(cursor: &mut Cursor<'_>) -> Result<GuiStructur
         Ok(v) => v,
         Err(e) => return Err(e),
     };
+    let f_chrome_anchor = match read_chrome_anchor(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
     Ok(GuiStructuredList {
         surface_id: f_surface_id,
         instance_id: f_instance_id,
@@ -8191,6 +8307,7 @@ pub fn decode_gui_structured_list(cursor: &mut Cursor<'_>) -> Result<GuiStructur
         replace_rows: f_replace_rows,
         first_retained_id: f_first_retained_id,
         rows: f_rows,
+        chrome_anchor: f_chrome_anchor,
     })
 }
 
@@ -8264,6 +8381,10 @@ pub fn decode_gui_popover_card(cursor: &mut Cursor<'_>) -> Result<GuiPopoverCard
         Ok(v) => v,
         Err(e) => return Err(e),
     };
+    let f_chrome_anchor = match read_chrome_anchor(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
     let mut f_payload_actions: Vec<PopoverPayloadAction> = Vec::new();
     if f_flags >= 128 {
         f_payload_actions = match read_array_u8_popover_payload_action(cursor) {
@@ -8289,6 +8410,7 @@ pub fn decode_gui_popover_card(cursor: &mut Cursor<'_>) -> Result<GuiPopoverCard
         badge: f_badge,
         actions: f_actions,
         blocks: f_blocks,
+        chrome_anchor: f_chrome_anchor,
         payload_actions: f_payload_actions,
     })
 }
@@ -8820,6 +8942,57 @@ pub fn decode_gui_sidebar_layout_context(cursor: &mut Cursor<'_>) -> Result<GuiS
     Ok(GuiSidebarLayoutContext {
         window_token: f_window_token,
         layout_epoch: f_layout_epoch,
+    })
+}
+
+/// Decodes one `GuiHeaderBar`.
+pub fn decode_gui_header_bar(cursor: &mut Cursor<'_>) -> Result<GuiHeaderBar, ErrorKind> {
+    let f_offer = match cursor.read_u64() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_hide_interactive_controls = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_project_kind = match read_header_bar_project_kind(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_project_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_agent_items = match read_array_u8_header_bar_agent_item(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_connected_count = match cursor.read_u16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_degraded_severity = match read_header_bar_nodes_severity(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_has_configured_hosts = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_pane_toggle_flags = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(GuiHeaderBar {
+        offer: f_offer,
+        hide_interactive_controls: f_hide_interactive_controls,
+        project_kind: f_project_kind,
+        project_label: f_project_label,
+        agent_items: f_agent_items,
+        connected_count: f_connected_count,
+        degraded_severity: f_degraded_severity,
+        has_configured_hosts: f_has_configured_hosts,
+        pane_toggle_flags: f_pane_toggle_flags,
     })
 }
 

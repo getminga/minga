@@ -40,6 +40,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.PopoverPayload do
         control("", "")
       ],
       blocks: [],
+      chrome_anchor: 0,
       payload_actions: [
         %{action_index: 1, row_id: @row, aux_id: @aux, payload: @payload},
         %{action_index: 2, row_id: 0, aux_id: 0, payload: ""}
@@ -98,6 +99,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.PopoverPayload do
         placement: :dock_right,
         size_hint: :medium,
         extent_kind: :auto,
+        chrome_anchor: :none,
         actions: Enum.map(card.actions, &%{&1 | tone: :accent})
     }
   end

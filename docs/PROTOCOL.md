@@ -83,11 +83,12 @@ The cell-paradigm render opcodes (`draw_text`, `set_cursor`, `clear`, and the re
 | `0xB2` | gui_file_location_action | variable | Run a validated Finder or Terminal action on macOS; see [GUI protocol](GUI_PROTOCOL.md#0xb2-gui_file_location_action) |
 | `0xB6` | gui_task_review | variable | Commit a mounted Review pane's semantic document and exact decision offer; see [GUI protocol](GUI_PROTOCOL.md#0xb6-gui_task_review) |
 | `0xB7` | gui_drop_result | variable | Answer one `drop_files` or `drop_image_data` action with its outcome and screen-reader announcement; see [GUI protocol](GUI_PROTOCOL.md#0xb7-gui_drop_result) |
-| `0xBB` | gui_structured_list | variable | Commit a shared resident structured list surface (Diagnostics, Quickfix, Output, Install Output, Observatory, Edit Timeline, Git Status, Extension Sidebars) with controls, banner, hints, optional empty state, retention/append deltas and hierarchical rows; see [GUI protocol](GUI_PROTOCOL.md#0xbb-gui_structured_list) |
-| `0xBC` | gui_popover_card | variable | Commit a shared popover card surface (hover, signature help, float popup, extension panel) with placement, actions and rich content blocks; see [GUI protocol](GUI_PROTOCOL.md#0xbc-gui_popover_card) |
+| `0xBB` | gui_structured_list | variable | Commit a shared resident structured list surface (Diagnostics, Quickfix, Output, Install Output, Observatory, Edit Timeline, Git Status, Extension Sidebars, Remote Nodes Popover) with controls, banner, hints, optional empty state, retention/append deltas, hierarchical rows, and semantic `chrome_anchor`; see [GUI protocol](GUI_PROTOCOL.md#0xbb-gui_structured_list) |
+| `0xBC` | gui_popover_card | variable | Commit a shared popover card surface (hover, signature help, float popup, extension panel, MCP status) with placement, actions, rich content blocks, and semantic `chrome_anchor`; see [GUI protocol](GUI_PROTOCOL.md#0xbc-gui_popover_card) |
 | `0xBD` | gui_new_project_modal | variable | Commit the window-level New project modal (`ModalOverlay`) with path preview, existing-git notice, submitting state, inline error guardrail, and creation steps; see [GUI protocol](GUI_PROTOCOL.md#0xbd-gui_new_project_modal) |
 | `0xBE` | gui_onboarding | variable | Commit the `Servus.` onboarding wizard with ordered step list, draft options, live workflow preview, Step 3 AI and models state, shared Finish result, Step 4 Integrations state, Step 5 Extras and `ON FINISH` checklist rows, `ConfigPreviewLine`, macOS-only `font_zoom_hint`, and inline `save_error`; see [GUI protocol](GUI_PROTOCOL.md#0xbe-gui_onboarding) |
 | `0xC4` | gui_subagent_peek_details | variable | Commit the selected child's assignment, effective model and thinking level with explicit sources, and structured assignment-first `brief_blocks`; see [GUI protocol](GUI_PROTOCOL.md#0xc4-gui_subagent_peek_details) |
+| `0xC7` | gui_header_bar | variable | Commit the window-scoped native GUI header bar state (project, session-wide Agents summary items, Connected Nodes summary, pane-toggle active bitmask, and Onboarding control hiding); see [GUI protocol](GUI_PROTOCOL.md#0xc7-gui_header_bar) |
 
 ### BEAM → Frontend (Config Commands)
 
@@ -441,8 +442,8 @@ The `width` and `height` fields use the same grid as `resize`. Before any chrome
 opcode:           u8  = 0x03
 width:            u16           initial content columns available at current presentation metrics
 height:           u16           initial content rows available at current presentation metrics
-caps_version:     u8            capability format version (2 or 3)
-caps_len:         u8            length of capability data (20 for format 2, 23 for format 3)
+caps_version:     u8            capability format version (2, 3, or 4)
+caps_len:         u8            length of capability data (20 for format 2, 23 for format 3, 24 for format 4)
 caps_data:        [caps_len]u8  capability fields (see "Capability Negotiation" section)
 protocol_version: u16           exact wire-contract version the frontend was generated against
 text_inset:       u8            optional: the initial text inset, as in `resize`
@@ -1176,6 +1177,8 @@ Total size: 4 + msg_len bytes.
 
 The schema (`docs/protocol_schema.toml`) carries a `protocol_version` integer. `mix protocol.gen` emits it as a constant on every side: `Minga.Protocol.Opcodes.protocol_version()` (Elixir), `PROTOCOL_VERSION` (Swift), `opcodes::PROTOCOL_VERSION` (`rust/minga-wire/src/generated/opcodes.rs`). Bump it whenever the wire contract changes incompatibly.
 
+Version 160 (#6812) adds `Capabilities` v4 (`caps_version = 4`, `caps_len = 24`, appending `chrome_flags: u8` where bit `0x01` is `has_header_bar`), schema-described `gui_header_bar` (`0xC7`, `len32`, leaving `0xC6` reserved for `#6459`), singleton `surface_id = 200` (`header_bar`) on `surface_action` (`0x89`), `structured_list_surface = 9` (`remote_nodes_popover`) with `structured_list_placement = 4` (`popover`), `popover_card_surface = 132` (`mcp_status`) with `popover_placement = 5` (`anchored_chrome`), and the closed `chrome_anchor` enum (`0 = none`, `1 = modeline_mcp`, `2 = header_nodes`, `3 = modeline_nodes`) on `gui_structured_list` (`0xBB`) and `gui_popover_card` (`0xBC`).
+
 Version 159 (#3449) reserves optional section `0x1E` (`stopping`) on `gui_agent_chat` (`0x78`), carrying `pending(u8)` (`0` or `1`; values above `1` are rejected). Omitting section `0x1E` clears the stopping state; sending `pending = 1` indicates that a `{:stop, target}` request is awaiting settlement so frontends show `"Stopping..."` and prevent duplicate Stop clicks.
 
 Version 157 (#6515) reserves optional section `0x1D` (`send_error_recovery`) on `gui_agent_chat` (`0x78`), carrying `message_id(u32)`, `offer(u64)`, `kind(u8, agent_send_error_recovery_kind)`, `action_label(string16)`, and `pending(u8)`, and reserves singleton `surface_id = 198` (`SURFACE_AGENT_ERROR_RECOVERY`) on `surface_action` (`0x89`). Omitting section `0x1D` clears any active recovery offer. When present, `message_id != 0` matches the `gui_agent_transcript` error row (`0x05`, `level = 1`), `offer != 0` is an opaque token (never constant `1`), `kind` is in `1..=4` (`0` is rejected), `action_label` is non-empty valid UTF-8 BEAM-authored copy (`"Retry"`, `"Retrying…"`, `"Sign in"`, `"Choose model"`, or `"Open Messages"`), and `pending` is in `0..=1` (values above `1` are rejected). Clicking the action sends `surface_action` (`0x89`) with `surface_id = 198`, `offer = section_0x1D.offer`, `action_id` in `{"retry", "sign_in", "choose_model", "open_messages"}`, and `row_id = u64(message_id)`. Zero new `gui_action` opcodes are added.
@@ -1294,8 +1297,8 @@ The `ready` event supports an extended format with capability fields. This lets 
 0x03 ready (extended):
   width:          u16
   height:         u16
-  caps_version:   u8    (currently 2)
-  caps_len:       u8    (length of remaining fields)
+  caps_version:   u8    (2, 3, or 4)
+  caps_len:       u8    (20 for v2, 23 for v3, 24 for v4)
   frontend_type:  u8    (0=tui, 1=native_gui, 2=web)
   color_depth:    u8    (0=mono, 1=256color, 2=rgb)
   unicode_width:  u8    (0=wcwidth, 1=unicode_15)
@@ -1307,9 +1310,13 @@ The `ready` event supports an extended format with capability fields. This lets 
   max_frame_bytes:        u32
   max_frame_commands:     u32
   max_window_rows:        u32
+  platform:               u8  (v3+; 0=tui, 1=macos, 2=gtk4, 3=web, 4=headless)
+  presentation_boundary:  u8  (v3+; 0=none, 1=beam_applied, 2=metal_drawable_completed)
+  focus_evidence:         u8  (v3+; 0=none, 1=native_app_focus, 2=terminal_focus_reporting)
+  chrome_flags:           u8  (v4+; bit 0 = 0x01 has_header_bar)
 ```
 
-Capability format 2 carries 20 capability bytes and the complete ready event is 29 bytes including the protocol-version tail. Format 1's original fields remain in the same positions.
+Capability format 2 carries 20 capability bytes (29 bytes for the complete versioned ready event), format 3 carries 23 bytes, and format 4 carries 24 bytes appending `chrome_flags: u8` where bit `0x01` is `has_header_bar`. Format 1, 2, and 3 fields remain in the same positions and decode with `has_header_bar: false` for backwards compatibility.
 
 Short 5-byte `ready` packets are unversioned and rejected during Manager admission; they are not a capability fallback path.
 
@@ -1319,8 +1326,8 @@ Sent after the initial `ready` event when the frontend detects additional capabi
 
 ```
 opcode:         u8  = 0x05
-caps_version:   u8    (currently 2)
-caps_len:       u8    (length of remaining fields)
+caps_version:   u8    (2, 3, or 4)
+caps_len:       u8    (20 for v2, 23 for v3, 24 for v4)
 frontend_type:  u8
 color_depth:    u8
 unicode_width:  u8
@@ -1332,9 +1339,13 @@ resource_policy_version: u8
 max_frame_bytes:        u32
 max_frame_commands:     u32
 max_window_rows:        u32
+platform:               u8  (v3+)
+presentation_boundary:  u8  (v3+)
+focus_evidence:         u8  (v3+)
+chrome_flags:           u8  (v4+; bit 0 = 0x01 has_header_bar)
 ```
 
-Capability format 2 has 20 payload bytes (23 bytes including opcode/version/length).
+Capability format 2 has 20 payload bytes (23 bytes including opcode/version/length), format 3 has 23 payload bytes, and format 4 has 24 payload bytes.
 
 **Behavior:** The BEAM updates its stored capabilities for this frontend. No re-render is triggered; the updated caps take effect on the next frame.
 
