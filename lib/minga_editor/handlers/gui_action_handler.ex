@@ -1699,10 +1699,50 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   defp drop_image_data(state, drop_id, {:home, offer}, image_data),
     do: Commands.Launchpad.drop_composer_image_data(state, offer, drop_id, image_data)
 
+  defp drop_image_data(state, drop_id, :transcript, %{source_label: "clipboard"} = image_data) do
+    if MingaEditor.FocusOwner.buffer_edit_target(state) == :composer do
+      MingaEditor.Agent.ImageAttach.drop_data(state, drop_id, image_data, :cursor)
+    else
+      :ok = MingaEditor.Frontend.send_drop_result(state.frontend, drop_id, :refused, "")
+      state
+    end
+  end
+
   defp drop_image_data(state, drop_id, :transcript, image_data),
     do: MingaEditor.Agent.ImageAttach.drop_data(state, drop_id, image_data, :cursor)
 
-  defp drop_image_data(state, drop_id, {:text, %{window_id: 65_534} = position}, image_data) do
+  defp drop_image_data(
+         state,
+         drop_id,
+         {:text, %{window_id: 65_534}} = target,
+         %{source_label: "clipboard"} = image_data
+       ) do
+    if MingaEditor.FocusOwner.buffer_edit_target(state) == :composer do
+      drop_composer_image_data(state, drop_id, target, image_data)
+    else
+      :ok = MingaEditor.Frontend.send_drop_result(state.frontend, drop_id, :refused, "")
+      state
+    end
+  end
+
+  defp drop_image_data(state, drop_id, {:text, %{window_id: 65_534}} = target, image_data),
+    do: drop_composer_image_data(state, drop_id, target, image_data)
+
+  defp drop_image_data(state, drop_id, {:text, _position}, image_data) do
+    why = "dropped image data can only be attached to an agent conversation"
+    display_name = log_raw_image_refusal(image_data, why)
+    announcement = "Not attached: #{display_name}, because #{why}"
+    :ok = MingaEditor.Frontend.send_drop_result(state.frontend, drop_id, :refused, announcement)
+    MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, announcement)
+  end
+
+  @spec drop_composer_image_data(
+          state(),
+          non_neg_integer(),
+          ProtocolGUI.drop_target(),
+          MingaAgent.ImageInput.drop_or_paste_payload()
+        ) :: state()
+  defp drop_composer_image_data(state, drop_id, {:text, position}, image_data) do
     case MingaEditor.Agent.PromptInput.composer_drop_position(state, position) do
       {:ok, _buffer, at} ->
         MingaEditor.Agent.ImageAttach.drop_data(state, drop_id, image_data, at)
@@ -1716,14 +1756,6 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
         MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, announcement)
     end
-  end
-
-  defp drop_image_data(state, drop_id, {:text, _position}, image_data) do
-    why = "dropped image data can only be attached to an agent conversation"
-    display_name = log_raw_image_refusal(image_data, why)
-    announcement = "Not attached: #{display_name}, because #{why}"
-    :ok = MingaEditor.Frontend.send_drop_result(state.frontend, drop_id, :refused, announcement)
-    MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, announcement)
   end
 
   @spec log_raw_image_refusal(MingaAgent.ImageInput.drop_or_paste_payload(), String.t()) ::

@@ -375,6 +375,13 @@ struct RawImageDropTests {
         #expect(spy.actions.count == actionsBefore + 1)
         #expect(guiState.conversationDropState.refusalFlashes == 1)
         #expect(spy.logCalls.last?.message == "Not attached: image is 25.0 MB, the limit is 25 MB")
+
+        // 5. Agent Help open over a focused composer blocks clipboard image paste and delegates to pasteSystemClipboard.
+        guiState.agentHelpState.update(visible: true, groups: [])
+        #expect(!editor.isComposerPasteTargetActive)
+        #expect(editor.performSystemPaste(from: pbImage))
+        #expect(spy.actions.last == .pasteSystemClipboard)
+        guiState.agentHelpState.hide()
     }
 
     @Test("preflightTIFFProperties rejects malformed huge bit depths and dimensions without integer overflow")

@@ -285,7 +285,7 @@ extension EditorNSView {
         }
     }
 
-    /// True when the agent composer is the active keyboard paste target (never source code buffers, modals, act menus, or prompts).
+    /// True when the agent composer is the active keyboard paste target (never source code buffers, modals, act menus, prompts, or Agent Help).
     package var isComposerPasteTargetActive: Bool {
         let owner = focusPolicy.focusOwnerState.decodedOwner
         let chat = dispatcher.guiState.agentChatState
@@ -293,6 +293,7 @@ extension EditorNSView {
             && owner?.ownsActMenu != true
             && owner?.ownsPrompt != true
             && !dispatcher.guiState.newProjectModalState.visible
+            && !dispatcher.guiState.agentHelpState.visible
             && chat.visible
             && chat.promptFocused
     }

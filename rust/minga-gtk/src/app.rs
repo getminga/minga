@@ -163,6 +163,7 @@ pub(crate) struct Shell {
     extension_panels: Option<Rc<panels::Panel>>,
     extension_focus: RefCell<ExtensionFocusStream>,
     presenting: Cell<bool>,
+    last_focused_composer_is_cua: Cell<bool>,
     new_project_modal: Rc<new_project_modal::NewProjectModal>,
     onboarding: Rc<onboarding::OnboardingSurface>,
     drawers_box: gtk::Box,
@@ -381,6 +382,7 @@ impl Shell {
             extension_panels,
             extension_focus: RefCell::default(),
             presenting: Cell::new(false),
+            last_focused_composer_is_cua: Cell::new(false),
             new_project_modal,
             onboarding,
             drawers_box,
@@ -925,6 +927,15 @@ impl Shell {
     /// Presents the published model to every surface.
     fn present(&self) {
         self.presenting.set(true);
+        {
+            let model = self.model.borrow();
+            let chat = model.committed().conversation().chat();
+            self.last_focused_composer_is_cua
+                .set(agent::drop::composer_is_cua_from_hints(
+                    chat,
+                    self.last_focused_composer_is_cua.get(),
+                ));
+        }
         self.apply_theme();
         self.apply_font();
         if let Some(chat) = &self.agent_chat {
@@ -1607,7 +1618,14 @@ impl Shell {
                     codepoint,
                     modifiers,
                 } => {
-                    if extension_focused {
+                    if !extension_focused
+                        && codepoint == 'v'
+                        && modifiers == keys::mods::CTRL
+                        && shell.composer_focused()
+                        && shell.last_focused_composer_is_cua.get()
+                    {
+                        shell.paste_from_clipboard();
+                    } else if extension_focused {
                         shell.extension_focus.borrow_mut().send_key(
                             &shell.sink,
                             codepoint,
@@ -1621,103 +1639,7 @@ impl Shell {
                     shell.sink.action(GuiAction::CmdCopy);
                 }
                 KeyRoute::Paste => {
-                    let weak_shell = Rc::downgrade(&shell);
-                    let initiated_paste = shell.capture_composer_paste_target();
-                    let clipboard = shell.window.widget().clipboard();
-                    let clipboard_for_img = clipboard.clone();
-                    clipboard.read_text_async(None::<&gio::Cancellable>, move |text| {
-                        let Some(shell) = weak_shell.upgrade() else {
-                            return;
-                        };
-                        if let Ok(Some(text)) = text
-                            && !text.is_empty()
-                        {
-                            shell.sink.paste(&text);
-                            return;
-                        }
-                        let Some((release_ctx, expected_pos)) = initiated_paste else {
-                            return;
-                        };
-                        if !shell.composer_paste_target_matches(&release_ctx, expected_pos.as_ref())
-                        {
-                            return;
-                        }
-                        let formats = clipboard_for_img.formats();
-                        if let Some(mime) = agent::drop::preferred_raw_image_mime(&formats) {
-                            let weak_for_img = Rc::downgrade(&shell);
-                            clipboard_for_img.read_async(
-                                &[mime],
-                                glib::Priority::DEFAULT,
-                                None::<&gio::Cancellable>,
-                                move |res| {
-                                    if let Ok((stream, resolved_mime)) = res {
-                                        let media_type = resolved_mime.to_string();
-                                        agent::drop::read_stream_capped(stream, move |bytes_res| {
-                                            let Some(shell) = weak_for_img.upgrade() else {
-                                                return;
-                                            };
-                                            if !shell.composer_paste_target_matches(
-                                                &release_ctx,
-                                                expected_pos.as_ref(),
-                                            ) {
-                                                return;
-                                            }
-                                            if let Ok(bytes) = bytes_res
-                                                && let Some(chat) = shell
-                                                    .agent_chat
-                                                    .as_ref()
-                                                    .and_then(|s| s.as_chat())
-                                            {
-                                                chat.commit_pasted_raw_image(
-                                                    &release_ctx,
-                                                    expected_pos,
-                                                    &media_type,
-                                                    &bytes,
-                                                );
-                                            }
-                                        });
-                                    }
-                                },
-                            );
-                        } else if agent::drop::offers_texture(&formats) {
-                            let weak_for_tex = Rc::downgrade(&shell);
-                            clipboard_for_img.read_texture_async(
-                                None::<&gio::Cancellable>,
-                                move |res| {
-                                    let Some(shell) = weak_for_tex.upgrade() else {
-                                        return;
-                                    };
-                                    if !shell.composer_paste_target_matches(
-                                        &release_ctx,
-                                        expected_pos.as_ref(),
-                                    ) {
-                                        return;
-                                    }
-                                    let Some(chat) =
-                                        shell.agent_chat.as_ref().and_then(|s| s.as_chat())
-                                    else {
-                                        return;
-                                    };
-                                    if let Ok(Some(texture)) = res {
-                                        if let Err(msg) = agent::drop::validate_texture_dimensions(
-                                            texture.width(),
-                                            texture.height(),
-                                        ) {
-                                            chat.report_pasted_image_refusal(&msg);
-                                            return;
-                                        }
-                                        let bytes = texture.save_to_png_bytes();
-                                        chat.commit_pasted_raw_image(
-                                            &release_ctx,
-                                            expected_pos,
-                                            "image/png",
-                                            bytes.as_ref(),
-                                        );
-                                    }
-                                },
-                            );
-                        }
-                    });
+                    shell.paste_from_clipboard();
                 }
                 KeyRoute::Ignore => {
                     if matches!(shell.commit_owner(), CommitOwner::Document { .. }) {
@@ -1801,18 +1723,59 @@ impl Shell {
         }
     }
 
+    fn paste_from_clipboard(self: &Rc<Self>) {
+        let initiated_paste = Rc::new(self.capture_composer_paste_target());
+        let clipboard = self.window.widget().clipboard();
+        let weak_text = Rc::downgrade(self);
+        let weak_check = Rc::downgrade(self);
+        let weak_img = Rc::downgrade(self);
+        let weak_refuse = Rc::downgrade(self);
+        let initiated_check = Rc::clone(&initiated_paste);
+        let initiated_img = Rc::clone(&initiated_paste);
+        agent::drop::acquire_clipboard_paste(
+            &clipboard,
+            move |text| {
+                if let Some(shell) = weak_text.upgrade() {
+                    shell.sink.paste(text);
+                }
+            },
+            move || {
+                let Some(shell) = weak_check.upgrade() else {
+                    return false;
+                };
+                let Some((release_ctx, expected_pos)) = initiated_check.as_ref() else {
+                    return false;
+                };
+                shell.composer_paste_target_matches(release_ctx, expected_pos.as_ref())
+            },
+            move |media_type, bytes| {
+                if let Some(shell) = weak_img.upgrade()
+                    && let Some((release_ctx, expected_pos)) = initiated_img.as_ref()
+                    && let Some(chat) = shell.agent_chat.as_ref().and_then(|s| s.as_chat())
+                {
+                    chat.commit_pasted_raw_image(
+                        release_ctx,
+                        expected_pos.clone(),
+                        media_type,
+                        bytes,
+                    );
+                }
+            },
+            move |msg| {
+                if let Some(shell) = weak_refuse.upgrade()
+                    && let Some(chat) = shell.agent_chat.as_ref().and_then(|s| s.as_chat())
+                {
+                    chat.report_pasted_image_refusal(msg);
+                }
+            },
+        );
+    }
+
     fn composer_focused(&self) -> bool {
         let chrome = self.chrome.borrow();
-        let peek_focused = chrome
-            .subagent_peek()
-            .is_some_and(|p| p.panes.first().is_some_and(|pane| pane.flags & 0x01 != 0));
-        if peek_focused {
-            return false;
-        }
-        let focus_is_agent = chrome.focus().is_some_and(|f| f.surface == 2);
         let model = self.model.borrow();
         let chat = model.committed().conversation().chat();
-        focus_is_agent && chat.visible && chat.input_focused
+        agent::drop::is_composer_paste_target(&chrome, chat)
     }
 
     fn capture_composer_paste_target(

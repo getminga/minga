@@ -966,6 +966,35 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       assert prompt(ctx) == "ab,c"
     end
 
+    test "refuses clipboard-sourced drop_image_data when Agent Help is open over the focused composer",
+         %{editor_ctx: ctx} do
+      send_keys_sync(ctx, "keep draft")
+      before = focus(ctx)
+      assert before.input_focused
+      model = install_composer_reader(ctx, 48)
+      cursor_target = composer_position(model, "keep draft", 10)
+
+      Call.replace_state(ctx.editor, fn state ->
+        Workflow.install_agent_ui(state, UIState.toggle_help(state.workspace.agent_ui))
+      end)
+
+      assert MingaEditor.Input.AgentHelp.active?(editor_state(ctx))
+      assert editor_state(ctx).workspace.agent_ui.panel.input_focused
+      assert MingaEditor.FocusOwner.buffer_edit_target(editor_state(ctx)) == :none
+
+      drop_data(ctx, 48, cursor_target, %{
+        media_type: "image/png",
+        suggested_name: "",
+        source_label: "clipboard",
+        data: @png
+      })
+
+      wait_until(ctx, fn _state -> {48, :refused, ""} in drop_results(ctx) end)
+      assert MingaEditor.Input.AgentHelp.active?(editor_state(ctx))
+      assert prompt(ctx) == "keep draft"
+      assert DraftImages.empty?(draft_images(ctx))
+    end
+
     test "refuses file and raw image drops carrying the previous conversation's composer presentation when the editor switches before the frontend receives the new frame",
          %{editor_ctx: ctx, dir: dir} do
       send_keys_sync(ctx, "hello<Esc>")
