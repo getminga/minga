@@ -681,6 +681,51 @@ defmodule MingaEditor.Agent.TasksTest do
       assert Entry.outcome(entry(settled, pid)) == :interrupted
       assert Entry.words(entry(settled, pid), 3) == "Interrupted"
     end
+
+    test "check_failed? clears on Entry.restart/3 and on conversation switch", %{
+      pid: pid,
+      tasks: tasks
+    } do
+      {:ok, range} = MingaAgent.Tool.Output.Range.new(:full, :bytes, 0, 4, 4)
+      {:ok, output} = MingaAgent.Tool.Output.new("boom", :complete, range)
+
+      failed_end = %ToolEnd{
+        tool_call_id: "sh-2",
+        name: "shell",
+        outcome: :complete,
+        result: "boom",
+        output: MingaAgent.Tool.Output.with_job_verdict(output, {:failed, 1})
+      }
+
+      failed =
+        tasks
+        |> Tasks.observe(pid, {:status_changed, :tool_executing}, 1)
+        |> Tasks.observe(pid, {:tool_ended, failed_end}, 2)
+        |> Tasks.observe(pid, {:status_changed, :idle}, 3)
+
+      assert entry(failed, pid).check_failed?
+
+      restarted = Entry.restart(entry(failed, pid), session(), 4)
+      refute restarted.check_failed?
+
+      new_target = %MingaAgent.Session.ConnectionTarget{
+        session: pid,
+        session_id: "new-task-id",
+        epoch: make_ref()
+      }
+
+      new_snapshot = %MingaAgent.Session.ConnectionSnapshot{
+        target: new_target,
+        credential_readiness: :ready,
+        model_selection: nil,
+        provider_phase: :ready,
+        operation: :idle,
+        problem: nil
+      }
+
+      switched = Entry.observe(entry(failed, pid), {:connection_changed, new_snapshot}, 5)
+      refute switched.check_failed?
+    end
   end
 
   defp title(%Entry{} = entry), do: Entry.title(entry)

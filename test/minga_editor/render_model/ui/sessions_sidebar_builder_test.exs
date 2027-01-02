@@ -701,5 +701,106 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilderTest do
       assert by_title["Interrupted session"].tone == :warning
       assert by_title["Interrupted session"].subtitle == "Interrupted"
     end
+
+    test "active scope and query filter preserve parent sessions for matching job rows and keep saved blocked rows consistent" do
+      now = 1_700_000_000_000
+      dt = DateTime.from_unix!(div(now, 1_000))
+      ts = DateTime.to_iso8601(DateTime.from_unix!(div(now - 60_000, 1_000)))
+      p_done = spawn_dummy_session()
+
+      running_job =
+        MingaAgent.Session.JobLedger.Record.admit(
+          "job-9",
+          1,
+          %{command: "mix phoenix.server", cwd: ".", background?: true, timeout_secs: 60},
+          dt
+        )
+
+      entries = %{
+        p_done => %Entry{
+          pid: p_done,
+          seq: 1,
+          task_id: "done-with-job",
+          title: "Unrelated parent title",
+          started_at: now - 60_000,
+          changed_at: now - 1_000,
+          status: :idle,
+          turns: 1,
+          jobs: [running_job]
+        }
+      }
+
+      saved_blocked = [
+        %{
+          id: "saved-blocked",
+          timestamp: ts,
+          last_message_at: ts,
+          title: "Saved blocked session",
+          custom_title: nil,
+          model_name: "claude-sonnet-4-6",
+          provider_name: "anthropic",
+          preview: "Saved blocked",
+          recent_messages: "",
+          message_count: 2,
+          turn_count: 1,
+          cost: 0.0,
+          archived?: false,
+          project_path: nil,
+          continuation_kind: :lossless,
+          saved_outcome: :blocked
+        }
+      ]
+
+      state = editor_with_tasks(entries)
+
+      active_idx =
+        SessionsSidebarBuilder.index(
+          state,
+          %SessionsSidebar{visible?: true, scope: :active},
+          now,
+          saved_blocked,
+          []
+        )
+
+      assert active_idx.active_count == 0
+
+      assert Enum.map(active_idx.entries, & &1.title) == [
+               "Today",
+               "Unrelated parent title",
+               "mix phoenix.server"
+             ]
+
+      query_idx =
+        SessionsSidebarBuilder.index(
+          state,
+          %SessionsSidebar{
+            visible?: true,
+            query: "phoenix",
+            collapsed_jobs: MapSet.new(["session:done-with-job"])
+          },
+          now,
+          saved_blocked,
+          []
+        )
+
+      assert Enum.map(query_idx.entries, & &1.title) == [
+               "Today",
+               "Unrelated parent title",
+               "mix phoenix.server"
+             ]
+
+      all_idx =
+        SessionsSidebarBuilder.index(
+          state,
+          %SessionsSidebar{visible?: true, scope: :all},
+          now,
+          saved_blocked,
+          []
+        )
+
+      saved_row = Enum.find(all_idx.entries, &(&1.session_id == "saved-blocked"))
+      assert saved_row.state == :blocked
+      assert saved_row.bucket == :today
+    end
   end
 end

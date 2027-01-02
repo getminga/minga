@@ -1800,6 +1800,8 @@ defmodule MingaAgent.SessionStoreTest do
 
       assert running_job.status == :running
 
+      write_meta.("hist-empty", %{"messages" => []})
+
       write_meta.("hist-unknown", %{})
 
       write_meta.("hist-blocked", %{
@@ -1818,10 +1820,23 @@ defmodule MingaAgent.SessionStoreTest do
       })
 
       write_meta.("hist-interrupted", %{
-        "job_ledger" => MingaAgent.Session.JobLedger.encode(running_ledger)
+        "job_ledger" => MingaAgent.Session.JobLedger.encode(running_ledger),
+        "checklist" => %{
+          "version" => 1,
+          "revision" => 1,
+          "items" => [
+            %{
+              "id" => "b2",
+              "description" => "Also blocked",
+              "status" => "blocked",
+              "note" => "env"
+            }
+          ]
+        }
       })
 
       by_id = Map.new(SessionStore.list(dir), &{&1.id, &1})
+      assert by_id["hist-empty"].saved_outcome == nil
       assert by_id["hist-unknown"].saved_outcome == :unknown
       assert by_id["hist-blocked"].saved_outcome == :blocked
       assert by_id["hist-interrupted"].saved_outcome == :interrupted

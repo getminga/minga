@@ -178,4 +178,124 @@ defmodule MingaAgent.Session.RetainedOutputTest do
     assert :ok = SessionStore.delete_artifacts(record, artifact_runtime: runtime)
     assert %{namespaces: 0, artifacts: 0} = MingaAgent.ArtifactQuota.usage(runtime.quota)
   end
+
+  test "reads retained bytes for a job record and a checklist item and enforces identity" do
+    dir = Minga.Test.TempDir.create!()
+    suffix = System.unique_integer([:positive])
+
+    opts = [
+      name: Module.concat(__MODULE__, "JobChecklistSup#{suffix}"),
+      root: Path.join(dir, "artifacts"),
+      quota: Module.concat(__MODULE__, "JobChecklistQuota#{suffix}"),
+      registry: Module.concat(__MODULE__, "JobChecklistReg#{suffix}"),
+      store_supervisor: Module.concat(__MODULE__, "JobChecklistStores#{suffix}")
+    ]
+
+    start_supervised!({ArtifactSupervisor, opts})
+    {:ok, runtime} = ArtifactSupervisor.runtime(opts)
+    record = "job-checklist-retained"
+    {:ok, store} = ArtifactStores.ensure_record(record, runtime)
+    bytes = "retained job and checklist bytes\n"
+
+    {:ok, spec} =
+      CaptureSpec.new(
+        media_type: "text/plain",
+        mode: :bytes,
+        owner_pid: self(),
+        delivery_key: {:delivery, "job-checklist", "j1"}
+      )
+
+    {:ok, capture} = ArtifactStore.begin(store, spec)
+    {:ok, _progress} = ArtifactStore.append(store, capture, bytes)
+    {:ok, %{reference: reference}} = ArtifactStore.finish(store, capture, :complete)
+
+    now = DateTime.utc_now()
+
+    {:ok, job, ledger} =
+      MingaAgent.Session.JobLedger.admit(
+        MingaAgent.Session.JobLedger.new(),
+        %{command: "mix test", cwd: ".", background?: true, timeout_secs: 60},
+        2,
+        now
+      )
+
+    ledger =
+      MingaAgent.Session.JobLedger.settle(
+        ledger,
+        job.id,
+        job.epoch,
+        :failed,
+        1,
+        %{reference: reference, preview: "failed"},
+        now
+      )
+
+    {:ok, checklist} =
+      MingaAgent.Checklist.replace(MingaAgent.Checklist.new(), 0, [
+        %{
+          "id" => "item-1",
+          "description" => "Verify tests",
+          "status" => "done",
+          "result_ref" => reference
+        }
+      ])
+
+    :ok =
+      SessionStore.save(
+        %{
+          id: record,
+          timestamp: DateTime.to_iso8601(now),
+          model_name: "test-model",
+          messages: [{:user, "run checks"}],
+          continuation: Continuation.new(),
+          usage: TurnUsage.new(),
+          checklist: checklist,
+          job_ledger: ledger
+        },
+        dir,
+        artifact_runtime: runtime
+      )
+
+    session =
+      start_test_session(
+        provider: Minga.Test.SessionMockProvider,
+        provider_opts: [],
+        session_store_dir: dir,
+        artifact_runtime: runtime
+      )
+
+    assert :ok = Session.load_session(session, record)
+    %{connection: %{target: target}} = Session.editor_snapshot(session)
+    {:ok, range} = Range.new(:requested, :bytes, 0, byte_size(bytes), byte_size(bytes))
+
+    assert {:ok, %{bytes: ^bytes, capture: :complete, selection: ^range}} =
+             Session.read_job_output(session, record, job.id, job.epoch, reference, range)
+
+    assert {:error, :stale_target} =
+             Session.read_job_output(session, "other", job.id, job.epoch, reference, range)
+
+    assert {:error, :output_changed} =
+             Session.read_job_output(
+               session,
+               record,
+               job.id,
+               job.epoch,
+               %{reference | bytes: 1},
+               range
+             )
+
+    assert {:ok, %{bytes: ^bytes, capture: :complete, selection: ^range}} =
+             Session.read_checklist_output(target, "item-1", reference, range)
+
+    assert {:error, :stale_target} =
+             Session.read_checklist_output(
+               %{target | session_id: "other"},
+               "item-1",
+               reference,
+               range
+             )
+
+    assert {:error, :output_changed} =
+             Session.read_checklist_output(target, "item-1", %{reference | bytes: 1}, range)
+  end
 end

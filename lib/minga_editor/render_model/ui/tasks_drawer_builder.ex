@@ -526,6 +526,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   end
 
   @spec job_state(JobRecord.t()) :: Entry.state()
+  defp job_state(%JobRecord{status: :running, readiness: :timed_out}), do: :waiting
   defp job_state(%JobRecord{status: :running}), do: :working
   defp job_state(%JobRecord{status: {:terminal, :completed, _code}}), do: :done
   defp job_state(%JobRecord{status: {:terminal, :cancelled, _code}}), do: :stopped

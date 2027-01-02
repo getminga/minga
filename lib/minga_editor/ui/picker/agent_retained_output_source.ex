@@ -409,6 +409,10 @@ defmodule MingaEditor.UI.Picker.AgentRetainedOutputSource do
     {:ok, &Session.read_checklist_output(target, item_id, reference, &1)}
   end
 
+  defp reader(%{checklist_item_id: _item_id}) do
+    {:error, :unauthorized}
+  end
+
   defp reader(%{
          origin: {_id, %ConnectionTarget{session: session} = target},
          message_id: message_id,
@@ -498,7 +502,7 @@ defmodule MingaEditor.UI.Picker.AgentRetainedOutputSource do
     case MingaEditor.Agent.Tasks.fetch(state.agent_connection.tasks, session_pid) do
       {:ok, %{task_id: ^conversation_id}} -> true
       {:ok, _different_conversation} -> false
-      :error -> Process.alive?(session_pid)
+      :error -> node(session_pid) == node() and Process.alive?(session_pid)
     end
   end
 

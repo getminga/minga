@@ -8357,6 +8357,161 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
                "mix test",
                "mix dialyzer"
              ]
+
+      # Preview fallback reuses the existing *job-output:<id>* buffer without switching away from the conversation.
+      preview_job =
+        MingaAgent.Session.JobLedger.Record.admit(
+          "job-preview",
+          3,
+          %{command: "echo hi", cwd: ".", background?: true, timeout_secs: 60},
+          dt
+        )
+        |> MingaAgent.Session.JobLedger.Record.settle(
+          :completed,
+          0,
+          %{reference: nil, preview: "hello preview"},
+          dt
+        )
+
+      remote_node = ~c"other@example.invalid"
+      remote_bin = List.to_string(remote_node)
+
+      remote_pid =
+        <<131, 88, 100, byte_size(remote_bin)::16, remote_bin::binary, 1::32, 0::32, 1::32>>
+        |> :erlang.binary_to_term()
+
+      remote_job =
+        MingaAgent.Session.JobLedger.Record.admit(
+          "job-remote",
+          2,
+          %{command: "sleep 60", cwd: ".", background?: true, timeout_secs: 60},
+          dt
+        )
+
+      child_pid = spawn(fn -> Process.sleep(:infinity) end)
+      on_exit(fn -> if Process.alive?(child_pid), do: Process.exit(child_pid, :kill) end)
+
+      combo_tasks = %{
+        state.agent_connection.tasks
+        | entries:
+            state.agent_connection.tasks.entries
+            |> Map.put(fake_session, %{
+              entry
+              | jobs: [running_job, preview_job]
+            })
+            |> Map.put(child_pid, %Entry{
+              pid: child_pid,
+              parent: fake_session,
+              seq: 2,
+              task_id: "sub-combo",
+              title: "Combo subagent",
+              started_at: now - 5_000,
+              changed_at: now - 1_000,
+              status: :thinking
+            })
+            |> Map.put(remote_pid, %Entry{
+              pid: remote_pid,
+              seq: 3,
+              task_id: "remote-sess",
+              title: "Remote job owner",
+              started_at: now - 5_000,
+              changed_at: now - 1_000,
+              status: :thinking,
+              jobs: [remote_job]
+            })
+      }
+
+      combo_state =
+        %{state | agent_connection: %{state.agent_connection | tasks: combo_tasks}}
+        |> SessionsSidebarWorkflow.open(now: now, saved_sessions: [])
+
+      combo_list =
+        SessionsSidebarBuilder.build_for_editor(combo_state, true, now: now, saved_sessions: [])
+
+      preview_row = Enum.find(combo_list.rows, &(&1.subtitle =~ "job-preview"))
+      remote_row = Enum.find(combo_list.rows, &(&1.subtitle =~ "job-remote"))
+      combo_offer = SessionsSidebarWorkflow.state(combo_state).offer
+
+      first_preview =
+        SessionsSidebarWorkflow.handle_surface_action(
+          combo_state,
+          combo_offer,
+          "open_job_output",
+          preview_row.id,
+          now: now,
+          saved_sessions: []
+        )
+
+      second_preview =
+        SessionsSidebarWorkflow.handle_surface_action(
+          first_preview,
+          combo_offer,
+          "open_job_output",
+          preview_row.id,
+          now: now,
+          saved_sessions: []
+        )
+
+      preview_buffers =
+        Enum.filter(second_preview.workspace.buffers.list, fn buf ->
+          Minga.Buffer.buffer_name(buf) == "*job-output:job-preview*"
+        end)
+
+      assert length(preview_buffers) == 1
+
+      assert second_preview.shell_runtime.state.notice.message ==
+               "Showing preview for job-preview."
+
+      remote_stopped =
+        SessionsSidebarWorkflow.handle_surface_action(
+          combo_state,
+          combo_offer,
+          "stop_job",
+          remote_row.id,
+          now: now,
+          saved_sessions: []
+        )
+
+      assert remote_stopped.shell_runtime.state.notice.message ==
+               "Stop a remote job from its own session."
+
+      # TAB collapses both jobs and subagents together, then re-expands both together.
+      combo_selected =
+        SessionsSidebarWorkflow.open(
+          %{state | agent_connection: %{state.agent_connection | tasks: combo_tasks}},
+          selected_key: "session:job-sess",
+          now: now,
+          saved_sessions: []
+        )
+
+      combo_collapsed =
+        SessionsSidebarWorkflow.run(combo_selected, :sessions_toggle_expand,
+          now: now,
+          saved_sessions: []
+        )
+
+      combo_collapsed_list =
+        SessionsSidebarBuilder.build_for_editor(combo_collapsed, true,
+          now: now,
+          saved_sessions: []
+        )
+
+      refute Enum.any?(combo_collapsed_list.rows, &(&1.title in ["Combo subagent", "echo hi"]))
+
+      combo_reexpanded =
+        SessionsSidebarWorkflow.run(combo_collapsed, :sessions_toggle_expand,
+          now: now,
+          saved_sessions: []
+        )
+
+      combo_reexpanded_list =
+        SessionsSidebarBuilder.build_for_editor(combo_reexpanded, true,
+          now: now,
+          saved_sessions: []
+        )
+
+      assert Enum.any?(combo_reexpanded_list.rows, &(&1.title == "Combo subagent"))
+      assert Enum.any?(combo_reexpanded_list.rows, &(&1.title == "echo hi"))
     end
   end
 

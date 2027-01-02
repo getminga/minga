@@ -1899,11 +1899,15 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
   @spec expand_subagents([row_entry()], %{String.t() => [row_entry()]}, SessionsSidebar.t()) ::
           [row_entry()]
   defp expand_subagents(rows, children_by_parent, sidebar) do
+    filtering? = String.trim(sidebar.query) != ""
+
     Enum.flat_map(rows, fn row ->
       children = Map.get(children_by_parent, row.key, [])
       {jobs, subagents} = Enum.split_with(children, &(&1.kind == :job))
-      subagents_expanded? = MapSet.member?(sidebar.expanded_subagents, row.key)
-      jobs_visible? = jobs != [] and not MapSet.member?(sidebar.collapsed_jobs, row.key)
+      subagents_expanded? = filtering? or MapSet.member?(sidebar.expanded_subagents, row.key)
+
+      jobs_visible? =
+        jobs != [] and (filtering? or not MapSet.member?(sidebar.collapsed_jobs, row.key))
 
       shown_children =
         if(subagents_expanded?, do: subagents, else: []) ++
@@ -1946,10 +1950,10 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
   end
 
   defp filter_scope(entries, :active) do
-    needs_you_parents = needs_you_parent_keys(entries)
+    active_parents = active_parent_keys(entries)
 
     Enum.filter(entries, fn entry ->
-      active_entry?(entry) or MapSet.member?(needs_you_parents, entry.key)
+      active_entry?(entry) or MapSet.member?(active_parents, entry.key)
     end)
   end
 
@@ -1964,6 +1968,15 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
         do: entry.parent_key
   end
 
+  @spec active_parent_keys([row_entry()]) :: MapSet.t(String.t())
+  defp active_parent_keys(entries) do
+    for entry <- entries,
+        active_entry?(entry),
+        is_binary(entry.parent_key),
+        into: MapSet.new(),
+        do: entry.parent_key
+  end
+
   @spec filter_query([row_entry()], String.t()) :: [row_entry()]
   defp filter_query(entries, ""), do: entries
 
@@ -1973,7 +1986,26 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
       |> String.downcase()
       |> String.split(~r/\s+/, trim: true)
 
-    if terms == [], do: entries, else: Enum.filter(entries, &entry_matches_terms?(&1, terms))
+    if terms == [] do
+      entries
+    else
+      matched_keys =
+        for entry <- entries,
+            entry_matches_terms?(entry, terms),
+            into: MapSet.new(),
+            do: entry.key
+
+      matched_parents =
+        for entry <- entries,
+            MapSet.member?(matched_keys, entry.key),
+            is_binary(entry.parent_key),
+            into: MapSet.new(),
+            do: entry.parent_key
+
+      Enum.filter(entries, fn entry ->
+        MapSet.member?(matched_keys, entry.key) or MapSet.member?(matched_parents, entry.key)
+      end)
+    end
   end
 
   @spec entry_matches_terms?(row_entry(), [String.t()]) :: boolean()
@@ -2009,8 +2041,8 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
   defp active_entry?(entry) do
     list_state(entry) == :needs_you or
       (not archived_visibility?(entry) and
-         (list_state(entry) in [:working, :failed, :verification_failed, :waiting, :blocked] or
-            (entry.pid != nil and list_state(entry) == :interrupted)))
+         (list_state(entry) in [:working, :failed, :verification_failed, :waiting] or
+            (entry.pid != nil and list_state(entry) in [:blocked, :interrupted])))
   end
 
   @spec urgency_rank(state_kind()) :: non_neg_integer()

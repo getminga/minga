@@ -3918,16 +3918,16 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
   defp open_job_output(editor, %{kind: :job, job_id: job_id, job_preview: preview})
        when is_binary(preview) and preview != "" do
-    case Minga.Buffer.start_link(
-           content: preview,
-           buffer_name: "*job-output:#{job_id}*",
-           read_only: true
-         ) do
-      {:ok, buf_pid} ->
-        MingaEditor.Handlers.BufferRegistry.add_buffer(editor, buf_pid)
+    buffer_name = "*job-output:#{job_id}*"
 
-      {:error, _reason} ->
-        NoticeWorkflow.publish(editor, "Could not open output for #{job_id}.")
+    case find_job_output_buffer(editor, buffer_name) do
+      buf_pid when is_pid(buf_pid) ->
+        editor
+        |> MingaEditor.Handlers.BufferRegistry.add_buffer(buf_pid, stay_in_conversation: true)
+        |> NoticeWorkflow.publish("Showing preview for #{job_id}.")
+
+      nil ->
+        open_new_job_preview_buffer(editor, job_id, buffer_name, preview)
     end
   end
 
@@ -3936,6 +3936,39 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   end
 
   defp open_job_output(editor, _entry), do: editor
+
+  @spec find_job_output_buffer(EditorState.t(), String.t()) :: pid() | nil
+  defp find_job_output_buffer(editor, buffer_name) do
+    Enum.find(editor.workspace.buffers.list, fn buf_pid ->
+      Process.alive?(buf_pid) and
+        safe_buffer_name(buf_pid) == buffer_name
+    end)
+  end
+
+  @spec safe_buffer_name(pid()) :: String.t() | nil
+  defp safe_buffer_name(buf_pid) do
+    Minga.Buffer.buffer_name(buf_pid)
+  catch
+    :exit, _reason -> nil
+  end
+
+  @spec open_new_job_preview_buffer(EditorState.t(), String.t(), String.t(), String.t()) ::
+          EditorState.t()
+  defp open_new_job_preview_buffer(editor, job_id, buffer_name, preview) do
+    case Minga.Buffer.start_link(
+           content: preview,
+           buffer_name: buffer_name,
+           read_only: true
+         ) do
+      {:ok, buf_pid} ->
+        editor
+        |> MingaEditor.Handlers.BufferRegistry.add_buffer(buf_pid, stay_in_conversation: true)
+        |> NoticeWorkflow.publish("Opened preview for #{job_id}.")
+
+      {:error, _reason} ->
+        NoticeWorkflow.publish(editor, "Could not open output for #{job_id}.")
+    end
+  end
 
   defp live_row_signature(%Tasks{entries: entries, starting: starting}) do
     rows =
