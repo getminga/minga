@@ -3414,9 +3414,10 @@ defmodule MingaEditor.Frontend.ManagerTest do
       assert Call.state(manager).input_drawer == drawer_binding2
 
       send_port_data(manager, port, set_query_packet.(filter_offer2, "bas"))
+      send_port_data(manager, port, set_query_packet.(filter_offer2, "base"))
       send_port_data(manager, port, <<Minga.Protocol.Opcodes.input_barrier(), 3::32>>)
       state2 = await_card_key(ctx2, 3)
-      assert HostsDrawerWorkflow.shown(state2).query == "bas"
+      assert HostsDrawerWorkflow.shown(state2).query == "base"
     end
 
     test "surviving Manager fences native CUA Space gesture and raw Space packets until replacement keyframe ACK" do

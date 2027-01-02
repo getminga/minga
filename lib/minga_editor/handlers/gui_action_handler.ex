@@ -145,6 +145,18 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     end
   end
 
+  defp dispatch_witnessed_action(
+         state,
+         {:witnessed, %KeyBinding{},
+          {:surface_action_payload, 8, filter_offer, "set_query", 0, 0, _text} = action}
+       ) do
+    if InputSnapshotDrawer.focused_filter_offer?(state, filter_offer) do
+      dispatch_action(state, action)
+    else
+      NoticeWorkflow.publish(state, "Key not accepted; its drawer is no longer open")
+    end
+  end
+
   defp dispatch_witnessed_action(state, {:witnessed, %KeyBinding{offer: offer}, action}) do
     if InputSnapshotDrawer.focused_offer?(state, offer) do
       dispatch_action(state, action)
