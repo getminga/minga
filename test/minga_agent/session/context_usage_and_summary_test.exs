@@ -164,7 +164,7 @@ defmodule MingaAgent.Session.ContextUsageAndSummaryTest do
     session = start_session(context, provider_opts: [llm_client: client])
 
     assert :ok = Session.send_prompt(session, "Write then stop")
-    assert_receive :round_two_started, 5_000
+    assert_receive :round_two_started
 
     provider = Session.get_provider(session)
 
@@ -217,7 +217,7 @@ defmodule MingaAgent.Session.ContextUsageAndSummaryTest do
     }
 
     assert :ok = Session.send_prompt(session, "Legacy SDK event")
-    assert_receive :provider_called, 5_000
+    assert_receive :provider_called
 
     provider = Session.get_provider(session)
 

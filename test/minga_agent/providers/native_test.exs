@@ -1144,7 +1144,7 @@ defmodule MingaAgent.Providers.NativeTest do
         )
 
       assert :ok = send_prompt(pid, "Run tool then abort")
-      assert_receive :round_two_started, 5_000
+      assert_receive :round_two_started
 
       request_id =
         :sys.get_state(pid).execution
