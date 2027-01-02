@@ -367,6 +367,111 @@ defmodule Minga.LiveDefinition.AdmissionTest do
   end
 
   @tag :tmp_dir
+  test "recovery restores the verified predecessor if the owner dies during candidate validation",
+       %{tmp_dir: dir} do
+    parent = self()
+    {scope, path} = project(dir)
+    probes = start_supervised!({Agent, fn -> 0 end}, id: :probe_count)
+
+    {owner, loaded, opts} =
+      restartable_owner(
+        invoke: fn _, _ ->
+          if Agent.get_and_update(probes, fn n -> {n, n + 1} end) == 1 do
+            send(parent, {:validating, self()})
+
+            receive do
+              :release -> :ok
+            end
+          end
+
+          {:ok, "Migration findings", []}
+        end
+      )
+
+    first = authorize(owner, scope, path)
+    file = write_source(dir, "TRUNCATE")
+    assert :ok = Admission.saved(file, Source.digest(File.read!(file)), owner)
+    assert_receive {:validating, probe}
+    assert Admission.offers(scope.workspace, owner) == []
+    refute Agent.get(loaded, & &1.revision) == first.revision
+
+    probe_monitor = Process.monitor(probe)
+    restarted = restart_owner(owner, opts)
+    assert_receive {:DOWN, ^probe_monitor, :process, ^probe, :killed}
+    assert_receive {:live_definition_notice, "Active review check:" <> _}
+    assert [restored] = Admission.offers(scope.workspace, restarted)
+    assert restored.revision == first.revision
+    refute restored.epoch == first.epoch
+    assert Agent.get(loaded, & &1.revision) == first.revision
+  end
+
+  @tag :tmp_dir
+  test "recovery verifies an accepted revision when the owner dies before announcing it", %{
+    tmp_dir: dir
+  } do
+    parent = self()
+    {scope, path} = project(dir)
+
+    {owner, loaded, opts} =
+      restartable_owner(
+        after_journal: fn previous, current ->
+          prior = get_in(previous, [path, :active])
+          next = get_in(current, [path, :active])
+
+          if prior != nil and next != nil and prior.revision != next.revision do
+            send(parent, {:accepted_before_announcement, next.revision})
+
+            receive do
+              :release -> :ok
+            end
+          end
+        end
+      )
+
+    first = authorize(owner, scope, path)
+    file = write_source(dir, "TRUNCATE")
+    assert :ok = Admission.saved(file, Source.digest(File.read!(file)), owner)
+    assert_receive {:accepted_before_announcement, accepted}
+    refute_received {:live_definition_notice, "Active review check:" <> _}
+    assert Agent.get(loaded, & &1.revision) == accepted
+
+    restarted = restart_owner(owner, opts)
+    assert_receive {:live_definition_notice, "Active review check:" <> _}
+    assert [%{revision: ^accepted, epoch: epoch}] = Admission.offers(scope.workspace, restarted)
+    refute epoch == first.epoch
+  end
+
+  defp restartable_owner(opts) do
+    loaded = start_supervised!({Agent, fn -> nil end}, id: :restart_loaded)
+    journal = start_supervised!({Agent, fn -> %{} end}, id: :restart_journal)
+    {after_journal, opts} = Keyword.pop(opts, :after_journal, fn _, _ -> :ok end)
+
+    defaults = [
+      name: nil,
+      journal:
+        {fn -> Agent.get(journal, & &1) end,
+         fn units ->
+           previous = Agent.get_and_update(journal, fn prior -> {prior, units} end)
+           after_journal.(previous, units)
+         end},
+      prepare: &prepare/1,
+      install: fn artifact -> Agent.update(loaded, fn _ -> artifact end) end,
+      loaded?: fn artifact -> Agent.get(loaded, &(&1 == artifact)) end,
+      invoke: fn _artifact, _text -> {:ok, "Migration findings", []} end
+    ]
+
+    opts = Keyword.merge(defaults, opts)
+    {start_supervised!({Admission, opts}, restart: :temporary), loaded, opts}
+  end
+
+  defp restart_owner(owner, opts) do
+    monitor = Process.monitor(owner)
+    Process.exit(owner, :kill)
+    assert_receive {:DOWN, ^monitor, :process, ^owner, :killed}
+    start_supervised!({Admission, opts}, id: :restarted)
+  end
+
+  @tag :tmp_dir
   test "the exact reader does not traverse a substituted directory link", %{tmp_dir: dir} do
     actual = Path.join(dir, "real")
     File.mkdir_p!(actual)
