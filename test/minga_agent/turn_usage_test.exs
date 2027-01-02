@@ -124,9 +124,8 @@ defmodule MingaAgent.TurnUsageTest do
     test "format_cost/1 preserves positive microdollar costs and never turns unknown into $0.00" do
       assert TurnUsage.format_cost(TurnUsage.new()) == "Unknown"
 
-      assert TurnUsage.format_cost(
-               TurnUsage.new(1, 1, 0, 0, 0.0, cost_provenance: :reported)
-             ) == "$0.00"
+      assert TurnUsage.format_cost(TurnUsage.new(1, 1, 0, 0, 0.0, cost_provenance: :reported)) ==
+               "$0.00"
 
       assert TurnUsage.format_cost(
                TurnUsage.new(1, 1, 0, 0, 0.000022, cost_provenance: :estimated)
@@ -136,13 +135,11 @@ defmodule MingaAgent.TurnUsageTest do
                TurnUsage.new(1, 1, 0, 0, 0.0000004, cost_provenance: :reported)
              ) == "<$0.000001"
 
-      assert TurnUsage.format_cost(
-               TurnUsage.new(1, 1, 0, 0, 0.0042, cost_provenance: :reported)
-             ) == "$0.0042"
+      assert TurnUsage.format_cost(TurnUsage.new(1, 1, 0, 0, 0.0042, cost_provenance: :reported)) ==
+               "$0.0042"
 
-      assert TurnUsage.format_cost(
-               TurnUsage.new(1, 1, 0, 0, 1.25, cost_provenance: :reported)
-             ) == "$1.25"
+      assert TurnUsage.format_cost(TurnUsage.new(1, 1, 0, 0, 1.25, cost_provenance: :reported)) ==
+               "$1.25"
     end
   end
 end

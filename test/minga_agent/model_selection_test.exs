@@ -7,7 +7,12 @@ defmodule MingaAgent.ModelSelectionTest do
 
   test "route_label/1 strips URL userinfo and query secrets" do
     base = ModelSelectionFixture.selection()
-    exec = %{base.route.execution | base_url: "https://user:pass@api.example.com/v1?api_key=sk-secret"}
+
+    exec = %{
+      base.route.execution
+      | base_url: "https://user:pass@api.example.com/v1?api_key=sk-secret"
+    }
+
     selection = %{base | route: %{base.route | execution: exec}}
 
     label = ModelSelection.route_label(selection)

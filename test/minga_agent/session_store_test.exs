@@ -3433,7 +3433,12 @@ defmodule MingaAgent.SessionStoreTest do
         })
 
       sessions_dir = SessionStore.sessions_dir(dir)
-      File.write!(Path.join(sessions_dir, "prov-legacy-tokens.json"), JSON.encode!(legacy_reported))
+
+      File.write!(
+        Path.join(sessions_dir, "prov-legacy-tokens.json"),
+        JSON.encode!(legacy_reported)
+      )
+
       assert {:ok, loaded_legacy} = SessionStore.load("prov-legacy-tokens", dir)
       assert loaded_legacy.usage.tokens_provenance == :reported
       assert loaded_legacy.usage.cost_provenance == :unknown
