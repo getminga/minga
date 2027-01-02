@@ -767,16 +767,14 @@ fn try_update_markdown_block_widget(
                 lines: new_lines,
                 ..
             },
-        ) if l1 == l2 && lb1 == lb2 && p1 == p2 && old_block.flags == new_block.flags => {
-            try_update_code_card(
-                widget,
-                l2,
-                lb2,
-                new_block.flags & BLOCK_FLAG_COMPLETE != 0,
-                old_lines,
-                new_lines,
-            )
-        }
+        ) if l1 == l2 && lb1 == lb2 && p1 == p2 => try_update_code_card(
+            widget,
+            l2,
+            lb2,
+            new_block.flags & BLOCK_FLAG_COMPLETE != 0,
+            old_lines,
+            new_lines,
+        ),
         _ => false,
     };
     if updated {
@@ -803,7 +801,14 @@ fn try_update_code_card(
     else {
         return false;
     };
-    let Some(code_lines) = scroller.child().and_then(|c| c.downcast::<gtk::Box>().ok()) else {
+    let Some(code_lines) = scroller.child().and_then(|c| {
+        if let Some(vp) = c.downcast_ref::<gtk::Viewport>() {
+            vp.child()
+                .and_then(|inner| inner.downcast::<gtk::Box>().ok())
+        } else {
+            c.downcast::<gtk::Box>().ok()
+        }
+    }) else {
         return false;
     };
     reconcile_styled_lines_box(
@@ -816,6 +821,15 @@ fn try_update_code_card(
         false,
         None,
     );
+    if let Some(header) = children.first().and_then(|c| c.downcast_ref::<gtk::Box>()) {
+        for child in collect_box_children(header) {
+            if let Some(lbl) = child.downcast_ref::<gtk::Label>()
+                && lbl.has_css_class("minga-agent-code-streaming")
+            {
+                lbl.set_visible(!is_complete);
+            }
+        }
+    }
     let label_str = checked_text(label);
     let lang_str = checked_text(language);
     let title_str = if !label_str.is_empty() {
@@ -1160,14 +1174,13 @@ fn render_code_card(
         header.append(&path_lbl);
     }
 
-    if !is_complete {
-        let streaming_lbl = gtk::Label::builder()
-            .label("streaming")
-            .xalign(0.0)
-            .css_classes(["minga-agent-code-meta"])
-            .build();
-        header.append(&streaming_lbl);
-    }
+    let streaming_lbl = gtk::Label::builder()
+        .label("streaming")
+        .xalign(0.0)
+        .visible(!is_complete)
+        .css_classes(["minga-agent-code-meta", "minga-agent-code-streaming"])
+        .build();
+    header.append(&streaming_lbl);
 
     card.append(&header);
 

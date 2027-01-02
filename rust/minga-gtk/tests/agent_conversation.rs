@@ -3045,6 +3045,242 @@ fn child() {
             vadj.upper(),
             vadj.page_size()
         );
+
+        // 10d. Selecting code inside a streaming fenced CodeBlock preserves selection and label identity while streaming lines and closing the fence (flags 0 -> 0x01).
+        let make_code_line = |text: &str| StyledLine {
+            runs: vec![StyledRun {
+                text: text.as_bytes().to_vec(),
+                fg: 0,
+                bg: 0,
+                flags: 0,
+                url: None,
+            }],
+        };
+        let make_code_block = |flags: u8, lines: Vec<&str>| MarkdownBlock {
+            block_id: 99,
+            flags,
+            content: MarkdownContent::CodeBlock {
+                language: b"elixir".to_vec(),
+                label: Vec::new(),
+                target_path: Vec::new(),
+                capability_flags: 0,
+                lines: lines.into_iter().map(make_code_line).collect(),
+            },
+        };
+
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            31,
+            &frappe.roles,
+            vec![Command::GuiAgentTranscript(Transcript {
+                epoch: 9,
+                truncated: false,
+                update: TranscriptUpdate::FullReplace,
+                messages: vec![TranscriptMessage {
+                    id: 801,
+                    body: MessageBody::AssistantMarkdown {
+                        blocks: vec![make_code_block(
+                            0,
+                            vec!["defmodule Demo do", "  def ok, do: :ok"],
+                        )],
+                    },
+                }],
+            })],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+
+        let code_line_before: gtk::Label =
+            find_descendant(&widget, |l: &gtk::Label| l.text() == "defmodule Demo do")
+                .expect("streaming code block line 0 exists");
+        code_line_before.select_region(0, 9);
+        assert_eq!(code_line_before.selection_bounds(), Some((0, 9)));
+        let streaming_badge: gtk::Label = find_descendant(&widget, |l: &gtk::Label| {
+            l.has_css_class("minga-agent-code-streaming")
+        })
+        .expect("streaming code badge exists");
+        assert!(streaming_badge.is_visible());
+
+        // Append a line while the fence is still open (flags = 0).
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            32,
+            &frappe.roles,
+            vec![Command::GuiAgentTranscript(Transcript {
+                epoch: 9,
+                truncated: false,
+                update: TranscriptUpdate::FullReplace,
+                messages: vec![TranscriptMessage {
+                    id: 801,
+                    body: MessageBody::AssistantMarkdown {
+                        blocks: vec![make_code_block(
+                            0,
+                            vec!["defmodule Demo do", "  def ok, do: :ok", "end"],
+                        )],
+                    },
+                }],
+            })],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+
+        let code_line_mid: gtk::Label =
+            find_descendant(&widget, |l: &gtk::Label| l.text() == "defmodule Demo do")
+                .expect("streaming code line 0 still exists");
+        assert_eq!(code_line_before, code_line_mid);
+        assert_eq!(code_line_mid.selection_bounds(), Some((0, 9)));
+        assert!(streaming_badge.is_visible());
+
+        // Close the fence (flags = 0x01); selection, widget identity, and hidden streaming badge must update in place.
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            33,
+            &frappe.roles,
+            vec![Command::GuiAgentTranscript(Transcript {
+                epoch: 9,
+                truncated: false,
+                update: TranscriptUpdate::FullReplace,
+                messages: vec![TranscriptMessage {
+                    id: 801,
+                    body: MessageBody::AssistantMarkdown {
+                        blocks: vec![make_code_block(
+                            0x01,
+                            vec!["defmodule Demo do", "  def ok, do: :ok", "end"],
+                        )],
+                    },
+                }],
+            })],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+
+        let code_line_after: gtk::Label =
+            find_descendant(&widget, |l: &gtk::Label| l.text() == "defmodule Demo do")
+                .expect("completed code line 0 exists");
+        assert_eq!(code_line_before, code_line_after);
+        assert_eq!(code_line_after.selection_bounds(), Some((0, 9)));
+        assert!(!streaming_badge.is_visible());
+
+        // 10e. Splitting a multi-item Minga turn with trim_front > 0 keeps reading position pinned on a surviving visible item inside that same turn.
+        let multi_item_msgs: Vec<TranscriptMessage> = (901u32..=906u32)
+            .map(|id| TranscriptMessage {
+                id,
+                body: MessageBody::Assistant {
+                    text: format!("Assistant item #{id}\nline 2\nline 3\nline 4\nline 5\nline 6")
+                        .into_bytes(),
+                },
+            })
+            .collect();
+
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            34,
+            &frappe.roles,
+            vec![Command::GuiAgentTranscript(Transcript {
+                epoch: 10,
+                truncated: false,
+                update: TranscriptUpdate::FullReplace,
+                messages: multi_item_msgs,
+            })],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+
+        vadj.set_value((vadj.upper() - vadj.page_size()).max(0.0));
+        settle(&window);
+        assert!(tv.is_following());
+
+        let item_904_lbl: gtk::Label = find_descendant(&widget, |l: &gtk::Label| {
+            l.has_css_class("minga-agent-prose") && l.text().starts_with("Assistant item #904")
+        })
+        .expect("multi-item anchor #904 exists");
+
+        let mut split_list_box_opt = item_904_lbl.parent();
+        while let Some(ref p) = split_list_box_opt {
+            if p.parent().is_some_and(|gp| gp.is::<gtk::Viewport>()) {
+                break;
+            }
+            split_list_box_opt = p.parent();
+        }
+        let split_list_box = split_list_box_opt.expect("list_box ancestor exists for 10e");
+
+        let item_904_initial_y = f64::from(
+            item_904_lbl
+                .compute_bounds(&split_list_box)
+                .expect("904 initial bounds")
+                .y(),
+        );
+        let split_max_scroll = (vadj.upper() - vadj.page_size()).max(0.0);
+        let split_scroll_target =
+            (item_904_initial_y - 30.0).clamp(30.0, (split_max_scroll - 70.0).max(30.0));
+        assert!(split_max_scroll - split_scroll_target > 50.0);
+        vadj.set_value(split_scroll_target);
+        settle(&window);
+        assert!(!tv.is_following());
+
+        let split_scroll_before = vadj.value();
+        let item_904_screen_before = f64::from(
+            item_904_lbl
+                .compute_bounds(&split_list_box)
+                .expect("904 bounds before split trim")
+                .y(),
+        ) - split_scroll_before;
+
+        // Evict leading items 901..=902 inside the single Minga turn while appending 907.
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            35,
+            &frappe.roles,
+            vec![Command::GuiAgentTranscript(Transcript {
+                epoch: 10,
+                truncated: true,
+                update: TranscriptUpdate::Append {
+                    trim_front: 2,
+                    base_count: 4,
+                },
+                messages: vec![TranscriptMessage {
+                    id: 907,
+                    body: MessageBody::Assistant {
+                        text: b"Assistant item #907\nline 2\nline 3".to_vec(),
+                    },
+                }],
+            })],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+
+        assert!(!tv.is_following());
+        assert!(vadj.value() < split_scroll_before - 40.0);
+        let item_904_screen_after = f64::from(
+            item_904_lbl
+                .compute_bounds(&split_list_box)
+                .expect("904 bounds after split trim")
+                .y(),
+        ) - vadj.value();
+        assert!(
+            (item_904_screen_after - item_904_screen_before).abs() <= 1.5,
+            "surviving item #904 inside split multi-item turn must stay pinned on screen: before={item_904_screen_before} after={item_904_screen_after}"
+        );
     }
 
     window.destroy();

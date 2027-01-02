@@ -189,9 +189,18 @@ defmodule MingaEditor.Agent.SessionEventWorkflow do
         |> MingaEditor.Agent.ConnectionSetup.retire_prompt()
         |> MingaEditor.Agent.SubagentPeekWorkflow.resume_in_workspace()
         |> leave_disconnected_composer()
+        |> AgentHistorySource.settle_disconnect(
+          id,
+          "The original Agent session disconnected. Reconnect and try again."
+        )
 
       {:ok, %Conversation{ui: ui}} ->
-        Conversations.put_ui(state, id, UIState.restore_chat(ui, lifecycle))
+        state
+        |> Conversations.put_ui(id, UIState.restore_chat(ui, lifecycle))
+        |> AgentHistorySource.settle_disconnect(
+          id,
+          "The original Agent session disconnected. Reconnect and try again."
+        )
 
       :error ->
         state

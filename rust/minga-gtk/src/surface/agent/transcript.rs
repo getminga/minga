@@ -2185,10 +2185,11 @@ impl TranscriptView {
             .rendered_turns
             .borrow()
             .iter()
-            .filter_map(|t| {
-                t.wrapper.compute_bounds(&self.list_box).map(|b| {
+            .flat_map(|t| t.items.iter())
+            .filter_map(|item| {
+                item.widget.compute_bounds(&self.list_box).map(|b| {
                     (
-                        t.wrapper.as_ptr() as usize,
+                        item.widget.as_ptr() as usize,
                         (f64::from(b.y()), f64::from(b.height())),
                     )
                 })
@@ -2738,8 +2739,7 @@ impl TranscriptView {
                             ]);
                         }
                     }
-                    self.reconcile_turn_items(&mut turn, new_turn.items);
-                    surviving_wrappers.push(turn.wrapper.clone());
+                    surviving_wrappers.extend(self.reconcile_turn_items(&mut turn, new_turn.items));
                     next_rendered.push(turn);
                 }
                 search_from = idx + 1;
@@ -3218,10 +3218,11 @@ impl TranscriptView {
         self: &Rc<Self>,
         turn: &mut RenderedTurn,
         new_items: Vec<ItemSnapshot>,
-    ) {
+    ) -> Vec<gtk::Widget> {
         let mut old_items: Vec<Option<RenderedItem>> = turn.items.drain(..).map(Some).collect();
         let mut search_from = 0usize;
         let mut next_items: Vec<RenderedItem> = Vec::with_capacity(new_items.len());
+        let mut surviving_widgets: Vec<gtk::Widget> = Vec::with_capacity(new_items.len());
 
         for snap in new_items {
             let new_key = snap.key();
@@ -3245,6 +3246,7 @@ impl TranscriptView {
                             &snap,
                         ) {
                             rendered_item.snapshot = snap;
+                            surviving_widgets.push(rendered_item.widget.clone());
                         } else {
                             let restore_rail_focus =
                                 matches!(snap.item, DisplayItem::ActivityRail { .. })
@@ -3263,6 +3265,8 @@ impl TranscriptView {
                                 widget: new_widget,
                             };
                         }
+                    } else {
+                        surviving_widgets.push(rendered_item.widget.clone());
                     }
                     next_items.push(rendered_item);
                 }
@@ -3289,6 +3293,7 @@ impl TranscriptView {
             }
         }
         turn.items = next_items;
+        surviving_widgets
     }
 
     fn update_item_widget_in_place(

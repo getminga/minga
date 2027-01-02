@@ -10,7 +10,7 @@ defmodule MingaEditor.UI.Picker.AgentHistorySourceTest do
   alias MingaEditor.Effect.{Outcome, Request}
   alias MingaEditor.EffectScheduler
   alias MingaEditor.Frontend.Emit.Context, as: EmitContext
-  alias MingaEditor.Handlers.GuiActionHandler
+  alias MingaEditor.Handlers.{EventDispatcher, GuiActionHandler}
   alias MingaEditor.PickerUI
   alias MingaEditor.RenderModel.UI.PickerBuilder
   alias MingaEditor.State, as: EditorState
@@ -278,5 +278,118 @@ defmodule MingaEditor.UI.Picker.AgentHistorySourceTest do
     assert {:picker, %{picker_ui: %{picker: %{selected: 1}}}} = selected.shell_runtime.state.modal
     closed = PickerUI.handle_key(selected, 13, 0)
     assert closed.shell_runtime.state.modal == :none
+  end
+
+  test "stopping or detaching the session during an older-page read settles as failed while rejecting stale successes" do
+    Minga.Events.subscribe(:agent_session_stopped)
+    {:ok, id, session} = SessionManager.start_session(persist?: false)
+    on_exit(fn -> AgentSession.stop_session_pid(session) end)
+    %{connection: connection} = Session.editor_snapshot(session)
+    state = state_with_connection(connection)
+    origin = {id, connection.target}
+
+    {:ok, loading_state, rev1} =
+      PickerUI.open_loading(state, AgentHistorySource, %{
+        origin: origin,
+        source: connection.target,
+        anchor: :tail
+      })
+
+    older_item = %Item{
+      id: {:older, 30},
+      label: "Earlier retained messages",
+      meta: %{origin: origin, intent: {:older, connection.target, 30}}
+    }
+
+    msg_item = %Item{
+      id: {:message, 30},
+      label: "Assistant #30",
+      description: "Committed history page",
+      meta: %{origin: origin, intent: {:copy, "Committed history page"}}
+    }
+
+    committed_items = [older_item, msg_item]
+
+    {:ok, ready} =
+      PickerUI.apply_fetch_result(
+        loading_state,
+        AgentHistorySource,
+        rev1,
+        {:ok, committed_items, Candidate.from_items(committed_items), %{}}
+      )
+
+    model = ready |> EmitContext.from_editor_state() |> PickerBuilder.build()
+    [older_model | _] = model.items
+
+    reloading =
+      GuiActionHandler.dispatch(
+        ready,
+        {:picker_item_activate, model.activation_generation, older_model.activation_id}
+      )
+
+    assert {:picker,
+            %{
+              picker_ui: %{
+                source: AgentHistorySource,
+                load_status: :loading,
+                fetch_revision: rev2,
+                picker: %Picker{filtered: ^committed_items}
+              }
+            }} = reloading.shell_runtime.state.modal
+
+    # Even if Conversations.ended detaches the session before an explicit error arrives, apply_fetch_result settles the error while still rejecting stale :ok results.
+    detached = Conversations.ended(reloading, id, :idle)
+
+    assert :stale =
+             PickerUI.apply_fetch_result(
+               detached,
+               AgentHistorySource,
+               rev2,
+               {:ok, [msg_item], Candidate.from_items([msg_item]), %{}}
+             )
+
+    assert {:ok, error_settled} =
+             PickerUI.apply_fetch_result(
+               detached,
+               AgentHistorySource,
+               rev2,
+               {:error, "The original Agent session disconnected. Reconnect and try again."}
+             )
+
+    assert {:picker,
+            %{
+              picker_ui: %{
+                source: AgentHistorySource,
+                load_status:
+                  {:error, "The original Agent session disconnected. Reconnect and try again."},
+                picker: %Picker{filtered: ^committed_items}
+              }
+            }} = error_settled.shell_runtime.state.modal
+
+    # Stopping the session while loading settles the picker cleanly without staying stuck in :loading.
+    AgentSession.stop_session_pid(session)
+
+    assert_receive {:minga_event, :agent_session_stopped,
+                    %SessionManager.SessionStoppedEvent{session_id: ^id, pid: ^session} = event} =
+                     message
+
+    stopped = EventDispatcher.dispatch(reloading, :agent_session_stopped, event, message)
+
+    assert {:picker,
+            %{
+              picker_ui: %{
+                source: AgentHistorySource,
+                load_status: {:error, "The original Agent session is unavailable."},
+                picker: %Picker{filtered: ^committed_items}
+              }
+            }} = stopped.shell_runtime.state.modal
+
+    assert :stale =
+             PickerUI.apply_fetch_result(
+               stopped,
+               AgentHistorySource,
+               rev2,
+               {:ok, [msg_item], Candidate.from_items([msg_item]), %{}}
+             )
   end
 end

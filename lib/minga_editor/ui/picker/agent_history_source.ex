@@ -11,6 +11,7 @@ defmodule MingaEditor.UI.Picker.AgentHistorySource do
   alias MingaEditor.Remote.SessionClient
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
+  alias MingaEditor.State.{Conversation, Conversations}
   alias MingaEditor.UI.Picker.{Context, Item}
 
   @typep origin :: {String.t(), ConnectionTarget.t()}
@@ -121,10 +122,51 @@ defmodule MingaEditor.UI.Picker.AgentHistorySource do
     :exit, _reason -> {:error, "The original Agent session is unavailable."}
   end
 
-  @doc "Checks whether a pending history read still belongs to the displayed conversation."
+  @doc "Checks whether a pending history read still belongs to the displayed live connection."
   @spec current_fetch?(EditorState.t(), term()) :: boolean()
   def current_fetch?(state, %{origin: origin}), do: current?(state, origin)
   def current_fetch?(_state, _context), do: false
+
+  @doc "Checks whether a failed history fetch still belongs to the displayed conversation (even after disconnect)."
+  @spec current_error_fetch?(EditorState.t(), term()) :: boolean()
+  def current_error_fetch?(state, %{origin: {id, _target}}) when is_binary(id) do
+    active_id = Conversations.focused_id(state) || state.last_conversation
+    active_id == id and match?({:ok, %Conversation{}}, Conversations.fetch(state, id))
+  end
+
+  def current_error_fetch?(_state, _context), do: false
+
+  @doc "Settles an in-flight older-page fetch as failed when its owning session disconnects or stops."
+  @spec settle_disconnect(EditorState.t(), String.t(), String.t()) :: EditorState.t()
+  def settle_disconnect(
+        %EditorState{
+          shell_runtime: %{
+            state: %{
+              modal:
+                {:picker,
+                 %{
+                   picker_ui: %{
+                     source: __MODULE__,
+                     load_status: :loading,
+                     fetch_revision: rev,
+                     fetch_identity: identity,
+                     context: %{origin: {id, _target}}
+                   }
+                 }}
+            }
+          }
+        } = state,
+        id,
+        reason
+      )
+      when is_reference(rev) and is_binary(reason) do
+    case PickerUI.apply_fetch_result(state, __MODULE__, rev, identity, {:error, reason}) do
+      {:ok, next} -> next
+      :stale -> state
+    end
+  end
+
+  def settle_disconnect(%EditorState{} = state, _id, _reason), do: state
 
   @spec read_page(ConnectionTarget.t(), source(), pos_integer() | :tail) ::
           MingaAgent.Session.Transcript.history_result() | {:error, term()}

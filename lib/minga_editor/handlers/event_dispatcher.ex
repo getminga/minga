@@ -44,6 +44,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
   alias MingaEditor.State.Launchpad
   alias MingaEditor.State.Remote
   alias MingaEditor.State.Conversation.RemoteSession
+  alias MingaEditor.UI.Picker.AgentHistorySource
   alias MingaEditor.UI.Picker.AgentModelSource
   alias MingaEditor.UI.Face
   alias MingaEditor.UI.Theme.Loader, as: ThemeLoader
@@ -863,15 +864,22 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     state = EditorState.clear_unattached_restart_pids(state, id)
     state = MingaEditor.Agent.ProjectMove.session_stopped(state, id)
 
-    if state.last_conversation == id do
-      state
-      |> Workflow.install_agent_spinner_stop()
-      |> Workflow.install_agent_cache_reset()
-      |> Workflow.install_agent_ui(ui)
-      |> MingaEditor.Agent.ConnectionSetup.retire_prompt()
-    else
-      Conversations.put_ui(state, id, ui)
-    end
+    state =
+      if state.last_conversation == id do
+        state
+        |> Workflow.install_agent_spinner_stop()
+        |> Workflow.install_agent_cache_reset()
+        |> Workflow.install_agent_ui(ui)
+        |> MingaEditor.Agent.ConnectionSetup.retire_prompt()
+      else
+        Conversations.put_ui(state, id, ui)
+      end
+
+    AgentHistorySource.settle_disconnect(
+      state,
+      id,
+      "The original Agent session is unavailable."
+    )
   end
 
   @spec handle_agent_session_restarted(
