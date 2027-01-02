@@ -1181,17 +1181,6 @@ impl Panel {
         }
     }
 
-    /// Capacity before either rail is allocated, using the same reserve as `SidebarBody`.
-    pub fn sidebar_slots(&self, width: i32) -> Option<u8> {
-        let PanelInner::Sidebar(view) = &self.inner else {
-            return None;
-        };
-        Some(sidebar_body::sidebar_slots(
-            width,
-            view.vertical_dividers.get(),
-        ))
-    }
-
     /// Returns the leading-slot sidebar resize divider widget when this panel is the sidebar.
     pub fn sidebar_divider(&self) -> Option<gtk::Widget> {
         match &self.inner {
@@ -1319,6 +1308,15 @@ impl Panel {
             && widget_has_focus(&root)
             && !drawer.query_entry_focused())
         .then_some((list.drawer.offer, root))
+    }
+
+    /// Mounts the editor beneath the overlays, leaving room for a committed right dock.
+    pub fn mount_editor_grid(&self, overlay: &gtk::Overlay, editor: &gtk::Widget) {
+        if let PanelInner::ExtensionCards(view) = &self.inner {
+            view.mount_editor_grid(overlay, editor);
+        } else {
+            overlay.set_child(Some(editor));
+        }
     }
 
     /// Mounts each panel overlay child separately so empty editor space remains click-through.

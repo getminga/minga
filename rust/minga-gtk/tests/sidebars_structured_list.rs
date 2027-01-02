@@ -21,6 +21,7 @@ use minga_gtk::shell::focus::{self, ExtensionFocusStream, LocalExtensionFocus, P
 use minga_gtk::shell::intents::ExtensionFocusClass;
 use minga_gtk::shell::keys::{self, KeyRoute, PhysicalSpaceEvent};
 use minga_gtk::style::{Stylesheet, bundled_themes};
+use minga_gtk::surface::editor::EditorSurface;
 use minga_gtk::surface::file_tree::FileTree;
 use minga_gtk::surface::new_project_modal::NewProjectModal;
 use minga_gtk::surface::onboarding::OnboardingSurface;
@@ -35,14 +36,15 @@ use minga_reference::build::theme;
 use minga_reference::frame::Frame as ReferenceFrame;
 use minga_wire::Command;
 use minga_wire::generated::enums::{
-    StructuredListControlKind, StructuredListPlacement, StructuredListStatus,
-    StructuredListSurface, StructuredListTone,
+    PopoverCardSurface, PopoverExtentKind, PopoverPlacement, StructuredListControlKind,
+    StructuredListPlacement, StructuredListStatus, StructuredListSurface, StructuredListTone,
 };
 use minga_wire::generated::messages::{
-    GuiFocusOwner, GuiPicker, GuiPickerHeader, GuiPickerQuery, GuiStructuredList,
-    StructuredListControl, StructuredListHint, StructuredListRow,
+    GuiFocusOwner, GuiPicker, GuiPickerHeader, GuiPickerQuery, GuiPopoverCard, GuiStructuredList,
+    PopoverAction, StructuredListControl, StructuredListHint, StructuredListRow,
 };
 use minga_wire::hand::gui_file_tree::{GuiFileTree, TreeState};
+use minga_wire::hand::gui_split_separators::{GuiSplitSeparators, VerticalSeparator};
 use minga_wire::outbound::{GuiAction, Outbound, SpaceLeaderGesture};
 
 const CHILD: &str = "MINGA_SIDEBARS_STRUCTURED_LIST_TEST_CHILD";
@@ -61,6 +63,7 @@ fn main() {
         exercise_surfaces();
         exercise_committed_rail_focus();
         exercise_extension_rail_space();
+        exercise_right_dock_fit();
         return;
     }
     let server = xserver::XServer::start();
@@ -344,6 +347,146 @@ impl Session {
     }
 }
 
+fn exercise_right_dock_fit() {
+    let (sink, _, _) = recording_sink();
+    let sidebar = Rc::new(Panel::new(SurfaceKind::Sidebar, sink.clone()));
+    let editor_surface = EditorSurface::new(sink.clone());
+    let extension = Rc::new(Panel::new(SurfaceKind::Extension, sink));
+    let editor = editor_surface.widget();
+    let panes = gtk::Overlay::new();
+    extension.mount_editor_grid(&panes, &editor);
+    extension.mount_on_overlay(&panes);
+    let tree = gtk::Box::builder().visible(false).build();
+    let body = panels::SidebarBody::new(
+        Rc::clone(&sidebar),
+        tree.upcast(),
+        panes.clone().upcast(),
+        Some(Rc::clone(&extension)),
+    );
+    let window = gtk::Window::builder()
+        .decorated(false)
+        .default_width(1002)
+        .default_height(600)
+        .child(&body)
+        .build();
+
+    let mut session = Session::new();
+    let mut present = |commands| {
+        session.commit(commands, 0);
+        let presented = Presented {
+            committed: session.model.committed(),
+            chrome: &session.chrome,
+        };
+        sidebar.present(presented);
+        extension.present(presented);
+    };
+    let left = GuiStructuredList {
+        surface_id: StructuredListSurface::ExtensionSidebar,
+        instance_id: 91,
+        placement: StructuredListPlacement::Sidebar,
+        offer: 501,
+        title: b"Left".to_vec(),
+        status: StructuredListStatus::Ready,
+        replace_rows: 1,
+        ..Default::default()
+    };
+    let right = GuiStructuredList {
+        instance_id: 92,
+        placement: StructuredListPlacement::SidebarRight,
+        offer: 502,
+        title: b"Right".to_vec(),
+        focused: 1,
+        ..left.clone()
+    };
+    present(vec![
+        Command::GuiSplitSeparators(GuiSplitSeparators {
+            verticals: vec![VerticalSeparator {
+                col: 35,
+                start_row: 0,
+                end_row: 20,
+            }],
+            ..Default::default()
+        }),
+        Command::GuiStructuredList(left.clone()),
+        Command::GuiStructuredList(right),
+    ]);
+    window.present();
+    settle(&window);
+    let outer_width = body.width();
+    extension.set_available_size(outer_width, body.height());
+    assert_eq!(body.slots(), Some(2));
+    assert!(sidebar.widget().is_child_visible());
+
+    let dock = GuiPopoverCard {
+        surface_id: PopoverCardSurface::ExtensionPanel,
+        card_id: 42,
+        offer: 24,
+        placement: PopoverPlacement::DockRight,
+        extent_kind: PopoverExtentKind::Percent,
+        extent_value: 16,
+        title: b"Docked tasks".to_vec(),
+        actions: vec![PopoverAction {
+            action_id: b"review".to_vec(),
+            label: b"Review queued build artifacts".to_vec(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    present(vec![Command::GuiPopoverCard(dock.clone())]);
+    settle(&window);
+
+    let dock_widget = extension.widget();
+    let dock_width = dock_widget.width();
+    let right_widget = sidebar.trailing_widget().expect("right rail");
+    assert!(dock_widget.is_mapped());
+    assert!(dock_width > outer_width * 16 / 100);
+    assert_eq!(body.width(), outer_width);
+    assert_eq!(body.slots(), Some(1));
+    assert!(!sidebar.widget().is_child_visible());
+    assert!(right_widget.is_child_visible());
+    assert_eq!(
+        editor.width(),
+        561,
+        "two editor panes and one split divider"
+    );
+    assert_eq!(
+        editor.width() + dock_width + right_widget.width(),
+        outer_width
+    );
+    let dock_bounds = dock_widget.compute_bounds(&panes).expect("dock bounds");
+    assert_eq!(dock_bounds.x(), editor.width() as f32);
+
+    // Releasing both rails leaves the dock at its original, pre-sidebar extent.
+    present(vec![
+        Command::GuiStructuredList(GuiStructuredList {
+            offer: 0,
+            ..left.clone()
+        }),
+        Command::GuiStructuredList(GuiStructuredList {
+            instance_id: 92,
+            placement: StructuredListPlacement::SidebarRight,
+            offer: 0,
+            ..left
+        }),
+    ]);
+    settle(&window);
+    assert_eq!(body.slots(), Some(1));
+    assert_eq!(dock_widget.width(), dock_width);
+    assert_eq!(editor.width() + dock_width, outer_width);
+    let docked_cols = editor_surface.grid().expect("docked editor grid").cols;
+
+    present(vec![Command::GuiPopoverCard(GuiPopoverCard {
+        offer: 0,
+        ..dock
+    })]);
+    settle(&window);
+    assert_eq!(body.width(), outer_width);
+    assert_eq!(body.slots(), Some(2));
+    assert_eq!(editor.width(), outer_width);
+    assert!(editor_surface.grid().expect("undocked editor grid").cols > docked_cols);
+    window.close();
+}
+
 fn exercise_committed_rail_focus() {
     let (sink, sent, _) = recording_sink();
     let sidebar = Rc::new(Panel::new(SurfaceKind::Sidebar, sink.clone()));
@@ -356,6 +499,7 @@ fn exercise_committed_rail_focus() {
         Rc::clone(&sidebar),
         file_tree.upcast(),
         editor.clone().upcast(),
+        None,
     );
     let overlay = gtk::Overlay::builder().child(&body).build();
     overlay.add_overlay(&picker.widget());
@@ -809,6 +953,7 @@ fn exercise_surfaces() {
         Rc::clone(&sidebar),
         file_tree.widget(),
         editor.clone().upcast(),
+        None,
     );
 
     let split_box = gtk::Box::builder()

@@ -320,7 +320,7 @@ fn verify_popover_cards() {
         .build();
     let overlay = gtk::Overlay::builder().hexpand(true).vexpand(true).build();
     let editor = gtk::Box::builder().hexpand(true).vexpand(true).build();
-    overlay.set_child(Some(&editor));
+    ext.mount_editor_grid(&overlay, editor.upcast_ref());
     let hover_w = hover.widget();
     hover_w.set_halign(gtk::Align::Start);
     hover_w.set_valign(gtk::Align::Start);
@@ -854,7 +854,7 @@ fn verify_extension_panel_payload_actions() {
         .vexpand(true)
         .build();
     let overlay = gtk::Overlay::new();
-    overlay.set_child(Some(&editor));
+    ext.mount_editor_grid(&overlay, editor.upcast_ref());
     ext.mount_on_overlay(&overlay);
     let scratch_move = gtk::Button::with_label("Move to Project");
     let working_folder = gtk::MenuButton::builder().label("Working folder").build();

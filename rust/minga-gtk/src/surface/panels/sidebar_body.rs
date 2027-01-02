@@ -41,7 +41,7 @@ fn room(width: i32, vertical_dividers: usize) -> i32 {
     width.saturating_sub(protected).max(0)
 }
 
-pub(super) fn sidebar_slots(width: i32, vertical_dividers: usize) -> u8 {
+fn sidebar_slots(width: i32, vertical_dividers: usize) -> u8 {
     (room(width, vertical_dividers) / COLUMN).min(2) as u8
 }
 
@@ -74,6 +74,17 @@ struct Children {
     panel: Rc<Panel>,
     tree: gtk::Widget,
     panes: gtk::Widget,
+    extension: Option<Rc<Panel>>,
+}
+
+impl Children {
+    fn width_after_dock(&self, width: i32) -> i32 {
+        let dock = match self.extension.as_deref().map(|panel| &panel.inner) {
+            Some(PanelInner::ExtensionCards(view)) => view.right_dock_width(),
+            _ => 0,
+        };
+        width.saturating_sub(dock)
+    }
 }
 
 fn preferred(view: &SidebarStructuredListView) -> i32 {
@@ -148,7 +159,10 @@ mod imp {
                 preferred(left)
             };
             let (a, b) = allocate(
-                room(width, left.vertical_dividers.get()),
+                room(
+                    children.width_after_dock(width),
+                    left.vertical_dividers.get(),
+                ),
                 ideal,
                 preferred(right),
                 right.focused.get(),
@@ -170,7 +184,12 @@ glib::wrapper! {
 }
 
 impl SidebarBody {
-    pub fn new(panel: Rc<Panel>, tree: gtk::Widget, panes: gtk::Widget) -> Self {
+    pub fn new(
+        panel: Rc<Panel>,
+        tree: gtk::Widget,
+        panes: gtk::Widget,
+        extension: Option<Rc<Panel>>,
+    ) -> Self {
         let body: Self = glib::Object::new();
         body.set_hexpand(true);
         body.set_vexpand(true);
@@ -183,8 +202,28 @@ impl SidebarBody {
                 right.root.set_parent(&body);
             }
         }
-        let _ = body.imp().children.set(Children { panel, tree, panes });
+        let _ = body.imp().children.set(Children {
+            panel,
+            tree,
+            panes,
+            extension,
+        });
         body
+    }
+
+    /// Capacity at the outer allocation, before either sidebar consumes room.
+    pub fn slots(&self) -> Option<u8> {
+        let width = self.width();
+        let children = self.imp().children.get()?;
+        let PanelInner::Sidebar(left) = &children.panel.inner else {
+            return None;
+        };
+        (width > 0).then(|| {
+            sidebar_slots(
+                children.width_after_dock(width),
+                left.vertical_dividers.get(),
+            )
+        })
     }
 }
 

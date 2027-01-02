@@ -147,7 +147,7 @@ pub(crate) struct Shell {
     model: RefCell<Model>,
     chrome: RefCell<Chrome>,
     sidebar_sample: Cell<Option<SidebarSample>>,
-    outer_width: Cell<i32>,
+    sidebar_body: Option<panels::SidebarBody>,
     sink: IntentSink,
     editor: Rc<EditorSurface>,
     assets: AssetCache,
@@ -223,10 +223,8 @@ struct SidebarSample {
 }
 
 impl Shell {
-    // Read only the outer allocation. Grid resize already excludes the two rails.
     fn measure_sidebars(&self) {
-        let width = self.outer_width.get();
-        if width <= 0 || self.halted.get() || self.presenting.get() {
+        if self.halted.get() || self.presenting.get() {
             return;
         }
         let chrome = self.chrome.borrow();
@@ -235,9 +233,9 @@ impl Shell {
             return;
         };
         let Some(slots) = self
-            .sidebar_panel
+            .sidebar_body
             .as_ref()
-            .and_then(|panel| panel.sidebar_slots(width))
+            .and_then(panels::SidebarBody::slots)
         else {
             return;
         };
@@ -390,7 +388,7 @@ impl Shell {
         let notice = Notice::new();
         let new_project_modal = Rc::new(new_project_modal::NewProjectModal::new(sink.clone()));
         let onboarding = Rc::new(onboarding::OnboardingSurface::new(sink.clone()));
-        let (content, drawers_box, split_sizer) = layout(
+        let (content, drawers_box, split_sizer, sidebar_body) = layout(
             &surfaces,
             &list_drawers,
             &popover_popups,
@@ -412,7 +410,7 @@ impl Shell {
             model: RefCell::new(Model::new()),
             chrome: RefCell::new(Chrome::default()),
             sidebar_sample: Cell::new(None),
-            outer_width: Cell::new(0),
+            sidebar_body,
             sink,
             editor,
             assets,
@@ -454,9 +452,8 @@ impl Shell {
             wake_pending: Arc::new(AtomicBool::new(false)),
         });
         let weak = Rc::downgrade(&shell);
-        split_sizer.connect_resize(move |_, width, _| {
+        split_sizer.connect_resize(move |_, _, _| {
             if let Some(shell) = weak.upgrade() {
-                shell.outer_width.set(width);
                 shell.measure_sidebars();
             }
         });
@@ -2141,7 +2138,12 @@ fn layout(
     resync: &ResyncOverlay,
     error: &ErrorOverlay,
     notice: &Notice,
-) -> (gtk::Widget, gtk::Box, gtk::DrawingArea) {
+) -> (
+    gtk::Widget,
+    gtk::Box,
+    gtk::DrawingArea,
+    Option<panels::SidebarBody>,
+) {
     let column = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .hexpand(true)
@@ -2169,7 +2171,13 @@ fn layout(
         }
         let widget = surface.widget();
         match kind.placement() {
-            Placement::Editor => panes.set_child(Some(&widget)),
+            Placement::Editor => {
+                if let Some(panels) = extension_panels {
+                    panels.mount_editor_grid(&panes, &widget);
+                } else {
+                    panes.set_child(Some(&widget));
+                }
+            }
             Placement::Sidebar if kind == K::FileTree => tree = Some(widget),
             Placement::Sidebar => {}
             Placement::Strip => strips.push(widget),
@@ -2198,12 +2206,19 @@ fn layout(
             Placement::Window => window_overlays.push(widget),
         }
     }
-    if let (Some(panel), Some(tree)) = (sidebar_panel, tree) {
-        let body = panels::SidebarBody::new(Rc::clone(panel), tree, panes.clone().upcast());
+    let sidebar_body = if let (Some(panel), Some(tree)) = (sidebar_panel, tree) {
+        let body = panels::SidebarBody::new(
+            Rc::clone(panel),
+            tree,
+            panes.upcast(),
+            extension_panels.cloned(),
+        );
         split_box.append(&body);
+        Some(body)
     } else {
         split_box.append(&panes);
-    }
+        None
+    };
     for widget in strips {
         split_box.append(&widget);
     }
@@ -2262,7 +2277,7 @@ fn layout(
     root.add_overlay(&resync.widget());
     root.add_overlay(&notice.widget());
     root.add_overlay(&error.widget());
-    (root.upcast(), drawers_box, split_sizer)
+    (root.upcast(), drawers_box, split_sizer, sidebar_body)
 }
 
 #[cfg(test)]

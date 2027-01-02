@@ -407,6 +407,7 @@ pub struct ExtensionPanelCardsView {
 struct MountedExtensionCard {
     card: GuiPopoverCard,
     widget: gtk::Box,
+    body_scroller: Option<gtk::ScrolledWindow>,
 }
 
 impl MountedExtensionCard {
@@ -483,10 +484,32 @@ impl ExtensionPanelCardsView {
         }
     }
 
-    /// Mounts separate overlay children so empty space stays click-through to the editor.
+    /// Mounts the grid first in the editor column so it can be sized beside the
+    /// right dock without narrowing the coordinate space of the other overlays.
+    pub(super) fn mount_editor_grid(&self, overlay: &gtk::Overlay, editor: &gtk::Widget) {
+        overlay.add_overlay(editor);
+        overlay.set_measure_overlay(editor, true);
+        let editor = editor.downgrade();
+        let right = self.dock_right.downgrade();
+        overlay.connect_get_child_position(move |overlay, child| {
+            if *child != editor.upgrade()? {
+                return None;
+            }
+            let right = right.upgrade()?;
+            Some(gtk::gdk::Rectangle::new(
+                0,
+                0,
+                (overlay.width() - right_dock_width(&right)).max(0),
+                overlay.height(),
+            ))
+        });
+    }
+
+    /// Mounts the cards without changing how the rest of the editor column is measured.
     pub fn mount_on_overlay(&self, overlay: &gtk::Overlay) {
         overlay.add_overlay(&self.dock_bottom);
         overlay.add_overlay(&self.dock_right);
+        overlay.set_clip_overlay(&self.dock_right, true);
         overlay.add_overlay(&self.floating);
         overlay.add_overlay(&self.fallback.widget());
 
@@ -494,26 +517,28 @@ impl ExtensionPanelCardsView {
         let right = self.dock_right.downgrade();
         overlay.connect_get_child_position(move |overlay, child| {
             let right = right.upgrade()?;
-            let bottom = bottom.upgrade()?;
-            if child != right.upcast_ref::<gtk::Widget>() || !bottom.is_visible() {
+            if child != right.upcast_ref::<gtk::Widget>() {
                 return None;
             }
 
-            // The bottom dock spans the pane. End the right dock above it so the
-            // wider footer stays visible and its controls remain pointer targets.
+            // The bottom dock spans the column. End the right dock above it so
+            // the wider footer remains visible and its controls are still clickable.
             let width = overlay.width();
-            let height = overlay.height();
-            let (_, bottom_height, _, _) = bottom.measure(gtk::Orientation::Vertical, width);
-            let right_height = (height - bottom_height).max(0);
-            let (_, right_width, _, _) = right.measure(gtk::Orientation::Horizontal, right_height);
-            let right_width = right_width.min(width);
+            let bottom_height = bottom.upgrade().map_or(0, |bottom| {
+                bottom.measure(gtk::Orientation::Vertical, width).1
+            });
+            let right_width = right_dock_width(&right);
             Some(gtk::gdk::Rectangle::new(
-                width - right_width,
+                (width - right_width).max(0),
                 0,
                 right_width,
-                right_height,
+                (overlay.height() - bottom_height).max(0),
             ))
         });
+    }
+
+    pub(super) fn right_dock_width(&self) -> i32 {
+        right_dock_width(&self.dock_right)
     }
 
     /// Returns the separate overlay widgets managed by this surface.
@@ -531,8 +556,19 @@ impl ExtensionPanelCardsView {
     }
 
     pub fn set_available_size(&self, width: i32, height: i32) {
-        self.available_width.set(width.max(0));
+        let width = width.max(0);
         self.available_height.set(height.max(0));
+        if self.available_width.replace(width) != width {
+            for mounted in self.current_cards.borrow().iter() {
+                if mounted.card.placement == PopoverPlacement::DockRight {
+                    let request = resolved_right_width(&mounted.card, width);
+                    mounted.widget.set_width_request(request);
+                    if let Some(scroller) = &mounted.body_scroller {
+                        scroller.set_max_content_width(request);
+                    }
+                }
+            }
+        }
     }
 
     pub fn focus_stops(&self) -> Vec<(gtk::Widget, gtk::Widget)> {
@@ -596,7 +632,7 @@ impl ExtensionPanelCardsView {
             {
                 previous.remove(index)
             } else {
-                let (widget, _, _) = build_card_parts(
+                let (widget, body_scroller, _) = build_card_parts(
                     &card,
                     &self.sink,
                     &roles,
@@ -604,7 +640,11 @@ impl ExtensionPanelCardsView {
                     self.available_height.get(),
                 );
                 dock.append(&widget);
-                MountedExtensionCard { card, widget }
+                MountedExtensionCard {
+                    card,
+                    widget,
+                    body_scroller,
+                }
             };
             dock.reorder_child_after(&mounted.widget, tail.as_ref());
             *tail = Some(mounted.widget.clone());
@@ -707,23 +747,20 @@ fn build_card_parts(
         PopoverSize::Medium => "minga-popover-medium",
         PopoverSize::Large => "minga-popover-large",
     });
-    match card.placement {
+    let right_width = match card.placement {
         PopoverPlacement::DockBottom => {
             container.set_hexpand(true);
             container.set_halign(gtk::Align::Fill);
+            None
         }
         PopoverPlacement::DockRight => {
             container.set_vexpand(true);
-            let width = resolved_right_width(
-                card.extent_kind,
-                card.extent_value,
-                available_width,
-                size_max_width(card.size_hint),
-            );
+            let width = resolved_right_width(card, available_width);
             container.set_width_request(width);
+            Some(width)
         }
-        _ => {}
-    }
+        _ => None,
+    };
     if card.flags & FLAG_NO_SHADOW != 0 {
         container.add_css_class("minga-popover-no-shadow");
     }
@@ -819,16 +856,13 @@ fn build_card_parts(
             body.append(&widget);
         }
 
-        let max_w = match card.placement {
-            PopoverPlacement::DockRight => resolved_right_width(
-                card.extent_kind,
-                card.extent_value,
-                available_width,
-                size_max_width(card.size_hint),
-            ),
-            PopoverPlacement::DockBottom if available_width > 0 => available_width,
-            _ => size_max_width(card.size_hint),
-        };
+        let max_w = right_width.unwrap_or_else(|| {
+            if card.placement == PopoverPlacement::DockBottom && available_width > 0 {
+                available_width
+            } else {
+                size_max_width(card.size_hint)
+            }
+        });
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vscrollbar_policy(gtk::PolicyType::Automatic)
@@ -932,18 +966,24 @@ fn block_y_offset(body: &gtk::Box, idx: u16) -> f64 {
         .unwrap_or_else(|| f64::from(idx) * 20.0)
 }
 
-fn resolved_right_width(
-    kind: PopoverExtentKind,
-    value: u16,
-    available_width: i32,
-    fallback_width: i32,
-) -> i32 {
-    match kind {
-        PopoverExtentKind::Percent if value > 0 && available_width > 0 => {
-            ((available_width as i64 * i64::from(value)) / 100)
-                .clamp(160, i64::from(available_width)) as i32
+// The native requisition can exceed a card's nominal extent (e.g. a wide footer).
+// Never read the dock's last allocation: that could already be constrained by the rails.
+fn right_dock_width(dock: &gtk::Box) -> i32 {
+    if dock.is_visible() {
+        dock.measure(gtk::Orientation::Horizontal, -1).1
+    } else {
+        0
+    }
+}
+
+fn resolved_right_width(card: &GuiPopoverCard, available_width: i32) -> i32 {
+    match card.extent_kind {
+        PopoverExtentKind::Percent if card.extent_value > 0 && available_width > 0 => {
+            ((i64::from(available_width) * i64::from(card.extent_value)) / 100)
+                .max(160)
+                .min(i64::from(available_width)) as i32
         }
-        _ => fallback_width,
+        _ => size_max_width(card.size_hint),
     }
 }
 

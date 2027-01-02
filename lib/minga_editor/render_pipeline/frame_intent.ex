@@ -21,6 +21,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.ActMenu
   alias MingaEditor.Shell.Traditional.Drawers
+  alias MingaEditor.Shell.Traditional.SessionsSidebarWorkflow
   alias MingaEditor.Shell.Traditional.State, as: ShellState
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.BufferLifecycle
@@ -433,7 +434,11 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       sessions_sidebar_slice:
         if(match?(%{id: "sessions"}, active_sidebar),
           do:
-            sessions_sidebar_slice(state, focus_owner.surface == :sessions_sidebar, minute_bucket)
+            sessions_sidebar_slice(
+              state,
+              focus_owner.surface == :sessions_sidebar and SessionsSidebarWorkflow.focused?(state),
+              minute_bucket
+            )
         ),
       quit_prompt: state.session.pending_quit,
       chat_enter_sends: Options.get(state.interaction.options_server, :chat_enter_sends) != false,
