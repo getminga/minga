@@ -2,12 +2,11 @@
 
 use gtk::prelude::*;
 use gtk4 as gtk;
-use minga_wire::generated::enums::PopoverCardSurface;
+use minga_wire::generated::enums::{PopoverCardSurface, StructuredListSurface};
 use minga_wire::outbound::SpaceLeaderGesture;
 
 use crate::shell::chrome::Chrome;
 use crate::shell::intents::{ExtensionFocusClass, IntentSink};
-use crate::surface::panels::active_extension_rail;
 
 #[derive(PartialEq, Eq)]
 pub struct LocalExtensionFocus {
@@ -239,8 +238,11 @@ impl ExtensionFocusStream {
                 .any(|card| {
                     card.visible() && card.card.offer == focus.offer && card.card.focused == 0
                 }),
-            ExtensionFocusClass::Rail => active_extension_rail(chrome)
-                .is_some_and(|rail| rail.drawer.offer == focus.offer && rail.drawer.focused == 0),
+            ExtensionFocusClass::Rail => chrome
+                .structured_lists_for(StructuredListSurface::ExtensionSidebar)
+                .any(|rail| {
+                    rail.visible() && rail.drawer.offer == focus.offer && rail.drawer.focused == 0
+                }),
         };
         if released {
             self.escape = None;

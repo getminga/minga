@@ -386,6 +386,20 @@ defmodule MingaEditor.Extension.Sidebar do
   @doc "Returns the Editor-selected sidebar, or its first visible rail by priority."
   @spec active_in_editor(State.t()) :: entry() | nil
   def active_in_editor(%State{} = state) do
+    case NativeFocus.occurrence(state) do
+      {:rail, offer, _} ->
+        case __MODULE__.View.by_offer(state.extension_surfaces.sidebar_view, offer) do
+          %{entry: %Entry{} = entry} -> Entry.set_focused(entry, true)
+          nil -> active_left(state)
+        end
+
+      _other ->
+        legacy_active(state)
+    end
+  end
+
+  @spec legacy_active(State.t()) :: entry() | nil
+  defp legacy_active(state) do
     case __MODULE__.View.edge(state, :right) do
       %{offer: nil} -> active_left(state)
       %{entry: %Entry{focused?: true} = right} -> right
@@ -395,20 +409,24 @@ defmodule MingaEditor.Extension.Sidebar do
 
   @spec left_candidate(State.t(), entry() | nil) :: entry() | nil
   def left_candidate(state, candidate) do
-    active =
-      case SidebarWorkflow.active_id(state) do
-        id when id in @reserved -> BuiltinSurfaces.get(state, id)
-        _other -> nil
+    selected = state.extension_surfaces.sidebar_view.left_selected
+    builtins = BuiltinSurfaces.all(state)
+    active_id = SidebarWorkflow.active_id(state)
+
+    focus =
+      Enum.find(builtins, &(&1.id == active_id and &1.visible? and &1.focused?))
+
+    retained =
+      case candidate do
+        %Entry{id: ^selected, visible?: true} -> candidate
+        _other -> Enum.find(builtins, &(&1.id == selected and &1.visible?))
       end
 
-    case active do
-      %Entry{visible?: true, focused?: true} = entry ->
-        entry
-
-      _other ->
-        builtin = Enum.reduce(BuiltinSurfaces.all(state), nil, &prefer_active_sidebar/2)
-
-        prefer_active_sidebar(candidate, builtin)
+    cond do
+      focus != nil -> focus
+      match?(%Entry{focused?: true}, candidate) -> candidate
+      retained != nil -> retained
+      true -> Enum.reduce(builtins, candidate, &prefer_active_sidebar/2)
     end
   end
 

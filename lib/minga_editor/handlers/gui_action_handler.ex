@@ -1112,7 +1112,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
   defp dispatch_action(state, {:execute_command, "tree_close:" <> target}) do
     with {generation, ""} <- Integer.parse(target),
-         "file_tree" <- SidebarWorkflow.active_id(state),
+         %{id: "file_tree"} <- Sidebar.active_left(state),
          ^generation <- FileTreeState.presentation_generation(state.workspace.file_tree) do
       Commands.FileTree.dismiss(state)
     else
@@ -1125,7 +1125,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
     with [generation_text, action] <- String.split(target, ":", parts: 2),
          {generation, ""} <- Integer.parse(generation_text),
-         "file_tree" <- SidebarWorkflow.active_id(state),
+         %{id: "file_tree"} <- Sidebar.active_left(state),
          ^generation <- FileTreeState.presentation_generation(file_tree),
          :empty <- FileTreeState.status(file_tree),
          {:ok, command} <- EmptyFolder.fetch_command(action) do

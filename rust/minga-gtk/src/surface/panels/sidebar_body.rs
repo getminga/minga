@@ -6,6 +6,7 @@ use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{Allocation, Orientation, glib};
 use gtk4 as gtk;
+use minga_wire::hand::gui_split_separators::VerticalSeparator;
 use std::cell::OnceCell;
 use std::rc::Rc;
 
@@ -13,14 +14,35 @@ const CONTENT: i32 = 280;
 const COLUMN: i32 = 140;
 const SPLIT_DIVIDER: i32 = 1;
 
-fn room(width: i32, splits: usize) -> i32 {
-    let siblings = i32::try_from(splits).unwrap_or(i32::MAX);
+// Each end row is inclusive. At an equal event row, remove dividers whose
+// last row has passed before counting the dividers starting there.
+pub(super) fn simultaneous_vertical_dividers(verticals: &[VerticalSeparator]) -> usize {
+    if let [divider] = verticals {
+        return usize::from(divider.start_row <= divider.end_row);
+    }
+    let mut edges = Vec::with_capacity(2 * verticals.len());
+    for divider in verticals.iter().filter(|d| d.start_row <= d.end_row) {
+        edges.push((u32::from(divider.start_row), 1));
+        edges.push((u32::from(divider.end_row) + 1, -1));
+    }
+    edges.sort_unstable();
+    let mut active = 0;
+    let mut peak = 0;
+    for (_, change) in edges {
+        active += change;
+        peak = peak.max(active);
+    }
+    peak as usize
+}
+
+fn room(width: i32, vertical_dividers: usize) -> i32 {
+    let siblings = i32::try_from(vertical_dividers).unwrap_or(i32::MAX);
     let protected = CONTENT.saturating_add(siblings.saturating_mul(CONTENT + SPLIT_DIVIDER));
     width.saturating_sub(protected).max(0)
 }
 
-pub fn sidebar_slots(width: i32, splits: usize) -> u8 {
-    (room(width, splits) / COLUMN).min(2) as u8
+pub(super) fn sidebar_slots(width: i32, vertical_dividers: usize) -> u8 {
+    (room(width, vertical_dividers) / COLUMN).min(2) as u8
 }
 
 // Each width includes the inside divider. Allocate minima before distributing surplus.
@@ -126,7 +148,7 @@ mod imp {
                 preferred(left)
             };
             let (a, b) = allocate(
-                room(width, left.splits.get()),
+                room(width, left.vertical_dividers.get()),
                 ideal,
                 preferred(right),
                 right.focused.get(),
@@ -179,5 +201,27 @@ mod tests {
         assert_eq!(allocate(room(561, 0), 288, 288, true), (140, 141));
         assert_eq!(sidebar_slots(840, 1), 1);
         assert_eq!(sidebar_slots(841, 1), 2);
+    }
+
+    #[test]
+    fn sidebar_fit_protects_the_widest_row_of_nested_splits() {
+        let divider = |col, start_row, end_row| VerticalSeparator {
+            col,
+            start_row,
+            end_row,
+        };
+        let top = divider(35, 0, 19);
+        let bottom = divider(42, 20, 39);
+        let two_columns = simultaneous_vertical_dividers(&[bottom, top]);
+        assert_eq!(sidebar_slots(800, two_columns), 1);
+        assert_eq!(allocate(room(800, two_columns), 288, 288, true), (0, 239));
+        assert_eq!(sidebar_slots(680, two_columns), 0);
+        assert_eq!(allocate(room(680, two_columns), 288, 288, true), (0, 0));
+
+        // Sharing even one row requires room for both dividers there.
+        let across_boundary = divider(70, 0, 20);
+        let three_columns = simultaneous_vertical_dividers(&[bottom, across_boundary, top]);
+        assert_eq!(sidebar_slots(980, three_columns), 0);
+        assert_eq!(sidebar_slots(982, three_columns), 1);
     }
 }

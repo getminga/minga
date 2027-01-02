@@ -267,6 +267,17 @@ impl Session {
         sidebar: &Panel,
         timeline: &Panel,
     ) {
+        self.apply_cmd_with_echo(command, file_tree, sidebar, timeline, 0);
+    }
+
+    fn apply_cmd_with_echo(
+        &mut self,
+        command: Command,
+        file_tree: Option<&FileTree>,
+        sidebar: &Panel,
+        timeline: &Panel,
+        input_seq: u32,
+    ) {
         let mut commands = Vec::new();
         if self.frame_seq == 0 {
             commands.push(theme(1));
@@ -276,11 +287,15 @@ impl Session {
         let minga_reference::FrameEnd::Commit(end) = frame.end() else {
             unreachable!("committed test frame")
         };
+        let end = minga_wire::hand::commit_frame::CommitFrame {
+            input_seq,
+            ..end.clone()
+        };
         let (status, staged) = self.model.apply_staged(
             &Frame {
                 begin: frame.begin(),
                 commands: frame.commands(),
-                end: FrameEnd::Commit(end),
+                end: FrameEnd::Commit(&end),
             },
             |next, frame| self.chrome.stage(next, frame),
         );
@@ -756,7 +771,7 @@ fn exercise_surfaces() {
         title: b"Bookmarks".to_vec(),
         ..ext_list.clone()
     };
-    session.apply(ext_list, &sidebar, &timeline);
+    session.apply(ext_list.clone(), &sidebar, &timeline);
     session.apply(right.clone(), &sidebar, &timeline);
     let trailing = sidebar.trailing_widget().expect("right column");
     assert_eq!(body_box.measure(gtk::Orientation::Horizontal, -1).0, 0);
@@ -782,9 +797,63 @@ fn exercise_surfaces() {
             assert_eq!(edge.width(), right_width as f32);
         }
     }
+    let keys = IntentSink::new(|_| true);
+    session.apply(
+        GuiStructuredList {
+            focused: 0,
+            ..ext_list.clone()
+        },
+        &sidebar,
+        &timeline,
+    );
+    right.focused = 1;
+    session.apply(right.clone(), &sidebar, &timeline);
+    let right_button = buttons_under(&trailing)
+        .into_iter()
+        .find(|button| button_has_text(button, "Pin"))
+        .expect("trailing rail row action");
+    assert!(right_button.grab_focus());
+    let (offer, root) = sidebar
+        .extension_rail_keyboard_focus(&session.chrome)
+        .expect("trailing rail receives native keyboard input");
+    assert_eq!(offer, right.offer);
+    let mut focus = ExtensionFocusStream::default();
+    focus.observe(
+        Some(LocalExtensionFocus {
+            class: ExtensionFocusClass::Rail,
+            offer,
+            root,
+        }),
+        &keys,
+    );
+    focus.send_key(&keys, '\x1b', 0);
+    let echo = keys.last_key_seq();
+    assert!(!focus.settle_escape(&session.chrome));
+
+    session.apply_cmd_with_echo(
+        Command::GuiStructuredList(right.clone()),
+        None,
+        &sidebar,
+        &timeline,
+        echo,
+    );
+    assert!(!focus.settle_escape(&session.chrome));
+
+    right.focused = 0;
+    session.apply_cmd_with_echo(
+        Command::GuiStructuredList(right.clone()),
+        None,
+        &sidebar,
+        &timeline,
+        echo,
+    );
+    assert!(focus.settle_escape(&session.chrome));
+    assert!(editor.grab_focus());
+
     right.offer = 0;
     right.rows.clear();
     session.apply(right, &sidebar, &timeline);
+    session.apply(ext_list, &sidebar, &timeline);
     window.set_default_size(900, 600);
     session.apply(timeline_initial.clone(), &sidebar, &timeline);
     settle(&window);

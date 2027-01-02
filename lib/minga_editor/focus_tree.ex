@@ -271,7 +271,7 @@ defmodule MingaEditor.FocusTree do
   end
 
   @spec active_left_sidebar(map() | nil) :: Sidebar.entry() | nil
-  defp active_left_sidebar(%MingaEditor.State{} = state), do: Sidebar.active_in_editor(state)
+  defp active_left_sidebar(%MingaEditor.State{} = state), do: Sidebar.active_left(state)
   defp active_left_sidebar(%RenderInput{} = input), do: Sidebar.active_in_frame(input)
   defp active_left_sidebar(_state), do: nil
 

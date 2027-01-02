@@ -25,7 +25,7 @@ use super::{IntentSink, Presented, Surface, SurfaceKind};
 use crate::editor::columns::checked_text;
 
 mod sidebar_body;
-pub use sidebar_body::{SidebarBody, sidebar_slots};
+pub use sidebar_body::SidebarBody;
 
 /// The surfaces this module owns.
 pub const KINDS: [SurfaceKind; 4] = [
@@ -298,32 +298,6 @@ pub fn route_panel_key_press_with_extras(
 /// Sessions shares surface 7 but has a reserved, deterministic instance ID.
 pub(super) const SESSIONS_INSTANCE: u64 = 726_079_627_764_575_566;
 
-pub fn active_extension_rail(
-    chrome: &crate::shell::chrome::Chrome,
-) -> Option<&StructuredListChrome> {
-    if let Some(right) = chrome
-        .structured_lists_for(StructuredListSurface::ExtensionSidebar)
-        .find(|list| {
-            list.visible()
-                && list.drawer.placement == StructuredListPlacement::SidebarRight
-                && list.drawer.focused != 0
-        })
-    {
-        return Some(right);
-    }
-    let Some(super::LeadingSidebarSlot::ExtensionSidebar(id)) =
-        super::active_leading_sidebar(chrome)
-    else {
-        return None;
-    };
-    if id == SESSIONS_INSTANCE {
-        return None;
-    }
-    chrome
-        .structured_lists_for(StructuredListSurface::ExtensionSidebar)
-        .find(|list| list.visible() && list.drawer.instance_id == id && list.drawer.offer != 0)
-}
-
 struct SidebarStructuredListView {
     placement: StructuredListPlacement,
     trailing: Option<Box<SidebarStructuredListView>>,
@@ -334,7 +308,7 @@ struct SidebarStructuredListView {
     user_width: Rc<Cell<Option<i32>>>,
     default_width: Cell<i32>,
     focused: Cell<bool>,
-    splits: Cell<usize>,
+    vertical_dividers: Cell<usize>,
     observatory: Rc<StructuredListDrawer>,
     extensions: RefCell<HashMap<u64, Rc<StructuredListDrawer>>>,
 }
@@ -453,7 +427,7 @@ impl SidebarStructuredListView {
             user_width,
             default_width,
             focused: Cell::new(false),
-            splits: Cell::new(0),
+            vertical_dividers: Cell::new(0),
             observatory,
             extensions: RefCell::new(HashMap::new()),
         }
@@ -647,13 +621,15 @@ impl SidebarStructuredListView {
             EXTENSION_SIDEBAR_WIDTH_PX
         };
         let focused = visible_exts.iter().any(|list| list.drawer.focused != 0);
-        let splits = model
-            .chrome
-            .split_separators()
-            .map_or(0, |s| s.verticals.len());
+        // Only the leading view owns the reserve shared by both rails.
+        let topology_changed = self.trailing.is_some() && {
+            let dividers = model.chrome.split_separators().map_or(0, |s| {
+                sidebar_body::simultaneous_vertical_dividers(&s.verticals)
+            });
+            self.vertical_dividers.replace(dividers) != dividers
+        };
         let changed = self.default_width.replace(default_width) != default_width;
         let focus_changed = self.focused.replace(focused) != focused;
-        let topology_changed = self.splits.replace(splits) != splits;
         if changed || focus_changed || topology_changed {
             self.root.queue_resize();
             if let Some(parent) = self.root.parent() {
@@ -1120,6 +1096,17 @@ impl Panel {
                 right.clear_pending_focus();
             }
         }
+    }
+
+    /// Capacity before either rail is allocated, using the same reserve as `SidebarBody`.
+    pub fn sidebar_slots(&self, width: i32) -> Option<u8> {
+        let PanelInner::Sidebar(view) = &self.inner else {
+            return None;
+        };
+        Some(sidebar_body::sidebar_slots(
+            width,
+            view.vertical_dividers.get(),
+        ))
     }
 
     /// Returns the leading-slot sidebar resize divider widget when this panel is the sidebar.

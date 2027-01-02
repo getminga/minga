@@ -5,8 +5,10 @@ defmodule MingaEditor.Extension.NativeFocus do
   alias Minga.Keymap.ExtensionShortcuts
   alias MingaEditor.Extension.PanelOffers
   alias MingaEditor.Extension.Sidebar.Offers, as: SidebarOffers
+  alias MingaEditor.Extension.Sidebar.View
   alias MingaEditor.FocusOwner
   alias MingaEditor.Input.CUA.SpaceLeader
+  alias MingaEditor.Shell.Traditional.{SessionsSidebarWorkflow, SidebarWorkflow}
   alias MingaEditor.State
 
   @type surface :: :card | :rail
@@ -84,12 +86,16 @@ defmodule MingaEditor.Extension.NativeFocus do
     epoch = state.extension_surfaces.panel_publication.epoch
     pending = if match?({_, ^epoch, _}, pending), do: pending
 
-    if surface == :card or pending != nil or SidebarOffers.extension_offer?(state, offer) do
+    if admitted_enter?(state, surface, offer, pending) do
       focus = {surface, offer, make_ref()}
 
-      if FocusOwner.exclusive_modal(state) == :none,
-        do: transition(state, {focus, pending}),
-        else: outside(state, :document, focus)
+      if FocusOwner.exclusive_modal(state) == :none do
+        state
+        |> transition({focus, pending})
+        |> select_native_rail(surface, offer)
+      else
+        outside(state, :document, focus)
+      end
     else
       state
     end
@@ -114,6 +120,30 @@ defmodule MingaEditor.Extension.NativeFocus do
       do: outside(state, owner, nil)
 
   def observe(state, _surface, :leave, _offer, _pending), do: state
+
+  @spec admitted_enter?(State.t(), surface(), pos_integer(), in_flight() | nil) :: boolean()
+  defp admitted_enter?(_state, :card, _offer, _pending), do: true
+
+  defp admitted_enter?(state, :rail, offer, pending) do
+    View.by_offer(state.extension_surfaces.sidebar_view, offer) != nil and
+      (pending != nil or SidebarOffers.extension_offer?(state, offer))
+  end
+
+  @spec select_native_rail(State.t(), surface(), pos_integer()) :: State.t()
+  defp select_native_rail(state, :rail, offer) do
+    case View.by_offer(state.extension_surfaces.sidebar_view, offer) do
+      %{entry: %{id: id}} ->
+        state
+        |> SidebarWorkflow.apply_selection(id)
+        |> SessionsSidebarWorkflow.sidebar_focused(id)
+        |> View.capture()
+
+      nil ->
+        state
+    end
+  end
+
+  defp select_native_rail(state, :card, _offer), do: state
 
   @doc "Retires native focus and any held Space from the previous connection."
   @spec reset(State.t()) :: State.t()

@@ -19,6 +19,7 @@ defmodule MingaEditor.Extension.Sidebar.View do
     :offered,
     :peer,
     :layout,
+    :left_selected,
     left_fitted?: true
   ]
 
@@ -33,6 +34,7 @@ defmodule MingaEditor.Extension.Sidebar.View do
           offered: Offers.extension_target() | nil,
           peer: t() | nil,
           layout: SidebarCapacity.t() | nil,
+          left_selected: String.t() | nil,
           left_fitted?: boolean()
         }
 
@@ -58,37 +60,52 @@ defmodule MingaEditor.Extension.Sidebar.View do
     prior = state.extension_surfaces.sidebar_view
 
     with {:ok, host} <- Publication.host(Sidebar.table_for(state)),
-         {_, request, _} = head <- Publication.sidebar_head(host) do
-      requested =
-        if prior.head == nil or elem(prior.head, 1) != request,
-          do: Sidebar.requested_slot(host, request)
-
-      id = if requested, do: requested.value.id, else: SidebarWorkflow.active_id(state)
-      slots = candidates(state, host, prior, head)
-      selected = selection(state, slots, id, requested)
-      left = prepare(state, slots, selected, :left, head, host)
-      right = prepare(state, slots, selected, :right, head, host)
-
-      if Publication.sidebar_head(host) == head do
-        state
-        |> install_selection(requested, selected, id)
-        |> install_layout(prior, left, right)
-      else
-        state
-      end
+         {_, _, _} = head <- Publication.sidebar_head(host) do
+      capture_host(state, prior, host, head, SidebarWorkflow.active_id(state))
     else
       _unavailable -> state
+    end
+  end
+
+  @spec capture_host(
+          State.t(),
+          t(),
+          Publication.t(),
+          Publication.sidebar_head(),
+          String.t() | nil
+        ) ::
+          State.t()
+  defp capture_host(state, %{head: nil, layout: nil}, _host, {_, nil, nil}, nil), do: state
+
+  defp capture_host(state, prior, host, {_, request, _} = head, active_id) do
+    requested =
+      if prior.head == nil or elem(prior.head, 1) != request,
+        do: Sidebar.requested_slot(host, request)
+
+    id = if requested, do: requested.value.id, else: active_id
+    slots = candidates(state, host, prior, head)
+    selected = selection(state, slots, id, requested)
+    left = prepare(state, slots, selected, :left, head, host)
+    right = prepare(state, slots, selected, :right, head, host)
+
+    if Publication.sidebar_head(host) == head do
+      state
+      |> install_selection(requested, selected, id)
+      |> install_layout(prior, left, right)
+    else
+      state
     end
   end
 
   @spec install_layout(State.t(), t(), t(), t()) :: State.t()
   defp install_layout(state, prior, left, right) do
     candidate = Sidebar.left_candidate(state, left.entry)
+    left_selected = retain_left_selection(candidate, prior.left_selected)
 
     {left_fit, right_fit} =
       SidebarCapacity.fit(prior.layout, candidate != nil, right.selected != nil)
 
-    left = if left_fit, do: present_left(state, left), else: defer(left)
+    left = if left_fit, do: present_left(left, candidate), else: defer(left)
     right = if right_fit, do: right, else: defer(right)
 
     state =
@@ -99,9 +116,29 @@ defmodule MingaEditor.Extension.Sidebar.View do
         state
       end
 
+    state =
+      case candidate do
+        %Entry{id: "file_tree"} when prior.left_fitted? and not left_fit ->
+          MingaEditor.Commands.FileTree.defer(state)
+
+        _other ->
+          state
+      end
+
     view = if right.selected, do: %{right | peer: left}, else: %{left | peer: right}
-    State.install_sidebar_view(state, %{view | layout: prior.layout, left_fitted?: left_fit})
+
+    State.install_sidebar_view(state, %{
+      view
+      | layout: prior.layout,
+        left_selected: left_selected,
+        left_fitted?: left_fit
+    })
   end
+
+  @spec retain_left_selection(Entry.t() | nil, String.t() | nil) :: String.t() | nil
+  defp retain_left_selection(%Entry{id: id, focused?: true}, _prior), do: id
+  defp retain_left_selection(%Entry{id: id}, id), do: id
+  defp retain_left_selection(_candidate, _prior), do: nil
 
   defp candidates(state, _host, %{head: head}, head) do
     [edge(state, :left).slot, edge(state, :right).slot] |> Enum.reject(&is_nil/1)
@@ -176,16 +213,8 @@ defmodule MingaEditor.Extension.Sidebar.View do
     %{view | entry: entry, offer: nil, offered: nil, focus_lineage: nil}
   end
 
-  defp present_left(state, view) do
-    case Sidebar.left_candidate(state, view.entry) do
-      %Entry{id: id, source: source}
-      when id not in ["git_status", "file_tree", "sessions", "observatory"] and source != :builtin ->
-        view
-
-      _other ->
-        %{view | offer: nil, offered: nil}
-    end
-  end
+  defp present_left(view, %Entry{source: source}) when source != :builtin, do: view
+  defp present_left(view, _candidate), do: %{view | offer: nil, offered: nil}
 
   @doc "Retires shortcut focus across exclusive cover without dropping the selected rail."
   @spec interrupt_focus(State.t()) :: State.t()

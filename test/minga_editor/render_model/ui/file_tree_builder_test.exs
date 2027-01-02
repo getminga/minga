@@ -20,7 +20,7 @@ defmodule MingaEditor.RenderModel.UI.FileTreeBuilderTest do
     end
 
     test "returns hidden file tree with project root" do
-      ctx = build_minimal_context(file_tree: %{project_root: "/tmp/my-project"})
+      ctx = build_minimal_context(file_tree: %FileTreeState{project_root: "/tmp/my-project"})
       model = FileTreeBuilder.build(ctx)
 
       assert model.status == :hidden
@@ -346,11 +346,12 @@ defmodule MingaEditor.RenderModel.UI.FileTreeBuilderTest do
     file_tree = Keyword.get(opts, :file_tree, nil)
     theme = Keyword.get(opts, :theme, :catppuccin_frappe)
 
-    ctx =
-      TestHelpers.base_state(port_manager: nil)
-      |> Context.from_editor_state()
+    state = TestHelpers.base_state(port_manager: nil)
 
-    workspace = %{ctx.workspace | file_tree: file_tree || %FileTreeState{}}
+    workspace =
+      MingaEditor.Session.State.set_file_tree(state.workspace, file_tree || %FileTreeState{})
+
+    ctx = Context.from_editor_state(%{state | workspace: workspace})
 
     frame = %{
       ctx.intent.frame
@@ -359,6 +360,6 @@ defmodule MingaEditor.RenderModel.UI.FileTreeBuilderTest do
         keymap_server: Keyword.get(opts, :keymap_server, ctx.intent.frame.keymap_server)
     }
 
-    %{ctx | workspace: workspace, intent: %{ctx.intent | frame: frame, workspace: workspace}}
+    %{ctx | intent: %{ctx.intent | frame: frame}}
   end
 end

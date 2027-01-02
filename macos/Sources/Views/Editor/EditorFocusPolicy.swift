@@ -40,6 +40,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
     private var modalKeyHandlerID: UUID?
     private var modalKeyHandler: (@MainActor (NSEvent) -> Bool)?
     private weak var sidebarPanel: (any NativePanelFocusResponder)?
+    private weak var trailingSidebarPanel: (any NativePanelFocusResponder)?
     private weak var editTimelinePanel: (any NativePanelFocusResponder)?
     private var extensionPanels: [UInt64: WeakPanelResponder] = [:]
     private weak var agentChatPanel: (any NativePanelFocusResponder)?
@@ -198,6 +199,9 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         case .sidebar:
             sidebarPanel = responder
             if attachedWindow?.firstResponder === responder { syncExtensionCardFocus() }
+        case .trailingSidebar:
+            trailingSidebarPanel = responder
+            if attachedWindow?.firstResponder === responder { syncExtensionCardFocus() }
         case .editTimeline: editTimelinePanel = responder
         case .extensionPanel(let cardID):
             extensionPanels[cardID] = WeakPanelResponder(responder: responder)
@@ -214,6 +218,9 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         case .sidebar:
             guard sidebarPanel === responder else { return }
             sidebarPanel = nil
+        case .trailingSidebar:
+            guard trailingSidebarPanel === responder else { return }
+            trailingSidebarPanel = nil
         case .editTimeline:
             guard editTimelinePanel === responder else { return }
             editTimelinePanel = nil
@@ -241,15 +248,15 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         syncExtensionCardFocus()
     }
 
-    private var focusedExtensionCard: (any NativePanelFocusResponder)? {
-        guard let window = attachedWindow, let firstResponder = window.firstResponder else { return nil }
-        return extensionPanels.values.lazy.compactMap(\.responder).first { $0 === firstResponder }
-    }
-
     private var focusedExtensionPanel: (any NativePanelFocusResponder)? {
-        if let sidebarPanel, attachedWindow?.firstResponder === sidebarPanel,
-           sidebarPanel.extensionRailFocusOffer != nil { return sidebarPanel }
-        return focusedExtensionCard
+        guard let firstResponder = attachedWindow?.firstResponder else { return nil }
+        if let sidebarPanel, firstResponder === sidebarPanel, sidebarPanel.extensionRailFocusOffer != nil {
+            return sidebarPanel
+        }
+        if let trailingSidebarPanel, firstResponder === trailingSidebarPanel, trailingSidebarPanel.extensionRailFocusOffer != nil {
+            return trailingSidebarPanel
+        }
+        return extensionPanels.values.lazy.compactMap(\.responder).first { $0 === firstResponder }
     }
 
     /// Sample the current responder, never the responder that triggered a teardown.
@@ -314,8 +321,9 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         case .card(let offer):
             guard state.extensionPanelsState.cards.contains(where: { $0.offer == offer && !$0.focused }) else { return }
         case .rail(let offer):
-            guard case .structuredList(let rail) = state.shellInput.activeSidebarSlot,
-                  rail.list.surface == .extensionSidebar, rail.list.offer == offer, !rail.list.focused else { return }
+            guard state.extensionSidebarsState.orderedStates.contains(where: {
+                $0.list.offer == offer && !$0.list.focused
+            }) else { return }
         }
         pendingExtensionEscape = nil
         returnFocusFromNativePanel()
@@ -337,6 +345,9 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         var stops: [NativePanelFocusKind?] = [nil]
         if let sidebar = sidebarPanel, (sidebar as? NSView)?.window === window, sidebar.hasFocusableControls {
             stops.append(.sidebar)
+        }
+        if let sidebar = trailingSidebarPanel, (sidebar as? NSView)?.window === window, sidebar.hasFocusableControls {
+            stops.append(.trailingSidebar)
         }
         if let timeline = editTimelinePanel, (timeline as? NSView)?.window === window, timeline.hasFocusableControls {
             stops.append(.editTimeline)
@@ -360,15 +371,19 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         }
         guard stops.count > 1 else { return false }
 
-        let currentIndex = stops.firstIndex(where: { $0 == activeNativePanel }) ?? 0
+        let currentIndex = stops.firstIndex { kind in
+            guard let kind, let responder = panelResponder(for: kind) else { return false }
+            return hasFocus(responder, in: window)
+        } ?? 0
         let nextIndex = reverse
             ? (currentIndex + stops.count - 1) % stops.count
             : (currentIndex + 1) % stops.count
         let targetKind = stops[nextIndex]
 
-        if let previous = activeNativePanel {
-            panelResponder(for: previous)?.exitPanelFocus()
+        if let current = stops[currentIndex], current != activeNativePanel {
+            panelResponder(for: current)?.exitPanelFocus()
         }
+        clearActiveNativePanel()
 
         if let targetKind, let responder = panelResponder(for: targetKind) {
             activeNativePanel = targetKind
@@ -413,6 +428,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
     private func panelResponder(for kind: NativePanelFocusKind) -> (any NativePanelFocusResponder)? {
         switch kind {
         case .sidebar: return sidebarPanel
+        case .trailingSidebar: return trailingSidebarPanel
         case .editTimeline: return editTimelinePanel
         case .extensionPanel(let cardID): return extensionPanels[cardID]?.responder
         case .agentChat: return agentChatPanel

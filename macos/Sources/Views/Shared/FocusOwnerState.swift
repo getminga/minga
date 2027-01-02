@@ -26,7 +26,9 @@ public final class FocusOwnerState {
 
 /// Native panel slots reachable via `F6` / `Shift+F6` keyboard cycling from the editor.
 public enum NativePanelFocusKind: Equatable, Sendable {
+    /// The leading sidebar.
     case sidebar
+    case trailingSidebar
     case editTimeline
     case extensionPanel(cardID: UInt64)
     case agentChat

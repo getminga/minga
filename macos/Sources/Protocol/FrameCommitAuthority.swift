@@ -2,6 +2,7 @@ import Foundation
 import MingaProtocol
 import MingaRustCore
 import MingaUI
+import Observation
 
 /// Decides whether each frame commits and answers the BEAM for it. `CommandDispatcher` hands it each packet's deliveries and settles them one at a time, then publishes what the authority committed only on `.applied`; it never decides a frame, checks its content or sends a status itself.
 @MainActor
@@ -44,10 +45,23 @@ package final class EditorCoreSession: FrameCommitAuthority {
 
     private func publishSidebarContext() {
         guard let sidebarGeometry else { return }
-        let context = session.chromeSnapshot().sidebarContext
-        guard sidebarGeometry.token != context?.token || sidebarGeometry.epoch != context?.epoch else { return }
-        let splits = session.editorSnapshot().editorChrome.splitSeparators?.verticals.count ?? 0
-        sidebarGeometry.commit(context, splits: splits, write: writeStatus)
+        guard let context = session.chromeSnapshot().sidebarContext else {
+            sidebarGeometry.commit(nil, write: writeStatus)
+            return
+        }
+        // A layout epoch identifies the reservation topology. No need to
+        // project editor-wide chrome from every sidebar-only or cursor frame.
+        guard sidebarGeometry.context?.token != context.token || sidebarGeometry.context?.epoch != context.epoch else {
+            return
+        }
+        let verticals = session.editorSnapshot().editorChrome.splitSeparators?.verticals ?? []
+        let dividerCount = SidebarGeometry.simultaneousVerticalDividers(
+            verticals.lazy.map { (startRow: $0.startRow, endRow: $0.endRow) }
+        )
+        sidebarGeometry.commit(
+            SidebarLayoutContext(token: context.token, epoch: context.epoch, verticalDividerCount: dividerCount),
+            write: writeStatus
+        )
     }
 
     package init(writeStatus: @escaping (Data) -> Void = { _ in }) {
@@ -89,7 +103,7 @@ package final class EditorCoreSession: FrameCommitAuthority {
 
     package func replaceConnection() {
         session.replaceConnection()
-        sidebarGeometry?.commit(nil, splits: 0, write: writeStatus)
+        sidebarGeometry?.commit(nil, write: writeStatus)
     }
 
     package func fork() -> MingaCoreFork? {
@@ -138,36 +152,56 @@ package final class RecordedPacketFramer {
 /// Window geometry, independent of the post-chrome editor grid. Both delivery paths
 /// install a new context only after writing the corresponding frame status.
 @MainActor
+@Observable
 package final class SidebarGeometry {
-    fileprivate private(set) var token: UInt64?
-    fileprivate private(set) var epoch: UInt64?
+    package private(set) var context: SidebarLayoutContext?
+    package var cellWidth: CGFloat = 8
     private var sequence: UInt64 = 0
     private var previous: UInt8?
-    private var reservation: CGFloat = 0
     private var write: ((Data) -> Void)?
-    package var width: CGFloat = 0 { didSet { measure() } }
 
     package init() {}
 
-    fileprivate func commit(_ context: (token: UInt64, epoch: UInt64)?, splits: Int, write: @escaping (Data) -> Void) {
-        token = context?.token
-        epoch = context?.epoch
+    package func commit(_ next: SidebarLayoutContext?, write: @escaping (Data) -> Void) {
+        guard context != next else { return }
         sequence = 0
         previous = nil
-        reservation = CGFloat(splits) * (SidebarSizing.contentMinWidth + 1)
-        self.write = write
-        measure()
+        self.write = next == nil ? nil : write
+        context = next
     }
 
-    private func measure() {
-        guard let token, let epoch, let write, width > 0, width.isFinite else { return }
-        let room = max(0, width - reservation - SidebarSizing.contentMinWidth)
-        let slots = UInt8(min(2, floor(room / SidebarSizing.narrowMinWidth)))
-        guard previous != slots else { return }
+    package func observe(_ sample: SidebarCapacitySample) {
+        guard sample.context == context, let write, previous != sample.slots else { return }
         sequence += 1
-        let observation = MingaOutboundMessage(opcode: OP_SIDEBAR_CAPACITY, u8s: [slots], u64s: [token, epoch, sequence])
+        let observation = MingaOutboundMessage(
+            opcode: OP_SIDEBAR_CAPACITY,
+            u8s: [sample.slots],
+            u64s: [sample.context.token, sample.context.epoch, sequence]
+        )
         guard let packet = MingaOutboundEncoder.encode(observation) else { return }
-        previous = slots
+        previous = sample.slots
         write(packet)
+    }
+
+    /// Only simultaneous vertical dividers cost horizontal space. End rows are
+    /// inclusive, so remove each divider just before counting the following row.
+    package static func simultaneousVerticalDividers(
+        _ spans: some Collection<(startRow: UInt16, endRow: UInt16)>
+    ) -> Int {
+        var edges: [(row: Int, change: Int)] = []
+        if let first = spans.first, spans.dropFirst().isEmpty { return first.startRow <= first.endRow ? 1 : 0 }
+        edges.reserveCapacity(2 * spans.count)
+        for span in spans where span.startRow <= span.endRow {
+            edges.append((Int(span.startRow), 1))
+            edges.append((Int(span.endRow) + 1, -1))
+        }
+        edges.sort { ($0.row, $0.change) < ($1.row, $1.change) }
+        var active = 0
+        var peak = 0
+        for edge in edges {
+            active += edge.change
+            peak = max(peak, active)
+        }
+        return peak
     }
 }

@@ -234,8 +234,13 @@ impl Shell {
             self.sidebar_sample.set(None);
             return;
         };
-        let splits = chrome.split_separators().map_or(0, |s| s.verticals.len());
-        let slots = panels::sidebar_slots(width, splits);
+        let Some(slots) = self
+            .sidebar_panel
+            .as_ref()
+            .and_then(|panel| panel.sidebar_slots(width))
+        else {
+            return;
+        };
         let previous = self.sidebar_sample.get().filter(|s| s.context == context);
         if previous.is_some_and(|s| s.slots == slots) {
             return;

@@ -69,9 +69,11 @@ struct MingaApp: App {
                     }
                 }
             )
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
-                    appDelegate.sidebarGeometry.width = width
-                }
+                .environment(\.sidebarLayoutObservation, SidebarLayoutObservation(
+                    context: appDelegate.sidebarGeometry.context,
+                    cellWidth: appDelegate.sidebarGeometry.cellWidth,
+                    report: appDelegate.sidebarGeometry.observe
+                ))
                 .environment(\.editorFocusPolicy, appDelegate.appState.editorNSView?.focusPolicy)
                 .environment(\.agentPromptSurface, appDelegate.appState.editorNSView.map { AgentPromptSurface(editor: $0) })
                 .environment(\.anatomyPartRecorder, appDelegate.anatomyPartRecorder)
@@ -857,6 +859,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Font manager owns the primary and all registered font faces.
         let fm = FontManager(name: defaultFontName, size: defaultFontSize, scale: scale)
         self.fontManager = fm
+        sidebarGeometry.cellWidth = fm.cellWidth
         recordStartupPhase("fonts_ready")
 
         // Initial grid dimensions via the shared formula (GridFit). No gutter
@@ -1613,6 +1616,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Rebuild renderer resources before the view requests drawing with new metrics.
         nsView.coreTextRenderer.setupRenderers(fontManager: fontManager)
         nsView.fontConfigurationChanged(metricsChanged: update.metricsChanged)
+        if sidebarGeometry.cellWidth != update.current.cellWidth {
+            sidebarGeometry.cellWidth = update.current.cellWidth
+        }
     }
 
     // MARK: - Font registration

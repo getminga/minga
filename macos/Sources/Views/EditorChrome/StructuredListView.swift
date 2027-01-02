@@ -45,9 +45,8 @@ public struct StructuredListView: View {
     public var body: some View {
         let list = state.list
         Group {
-            if list.placement == Wire.StructuredListPlacement.sidebar.rawValue ||
-                list.placement == Wire.StructuredListPlacement.sidebarRight.rawValue {
-                sidebarBody(list)
+            if let focusKind = Self.sidebarFocusKind(for: list.placement) {
+                sidebarBody(list, focusKind: focusKind)
                     .allowsHitTesting(!list.flags.contains(.requiresFocusForHitTesting) || list.focused)
             } else if list.placement == Wire.StructuredListPlacement.strip.rawValue {
                 stripBody(list)
@@ -144,7 +143,7 @@ public struct StructuredListView: View {
 
     // MARK: - Sidebar placement (`observatory`, `extension_sidebar`)
 
-    private func sidebarBody(_ list: Wire.StructuredList) -> some View {
+    private func sidebarBody(_ list: Wire.StructuredList, focusKind: NativePanelFocusKind) -> some View {
         let queryControl = list.controls.first { $0.kind == .filter && $0.actionID == "set_query" }
         let filters = list.controls.filter { $0.kind == .filter && $0.actionID != "set_query" }
         let toolbar = list.controls.filter { $0.kind == .toolbar }
@@ -421,7 +420,7 @@ public struct StructuredListView: View {
         .background(
             StructuredListKeyboardHost(
                 state: state,
-                kind: .sidebar,
+                kind: focusKind,
                 focusPolicy: focusPolicy,
                 sendAction: sendAction
             )
@@ -3208,6 +3207,14 @@ package struct ExtensionApprovalActionsLayout: Layout {
 }
 
 extension StructuredListView {
+    private static func sidebarFocusKind(for placement: UInt8) -> NativePanelFocusKind? {
+        switch Wire.StructuredListPlacement(rawValue: placement) {
+        case .sidebar: .sidebar
+        case .sidebarRight: .trailingSidebar
+        default: nil
+        }
+    }
+
     /// Stable cross-refresh identity for a row control.
     package static func rowStableID(
         surface: Wire.StructuredListSurface,
@@ -3230,10 +3237,11 @@ extension StructuredListView {
         rows: StructuredListState.Rows
     ) -> [StructuredListKeyboardTarget] {
         var targets: [StructuredListKeyboardTarget] = []
+        let isSidebar = sidebarFocusKind(for: list.placement) != nil
         let toolbarActionIDs = list.surface == .extensionSidebar
             ? Set(list.controls.filter { $0.kind == .toolbar }.map(\.actionID))
             : []
-        if list.placement == Wire.StructuredListPlacement.sidebar.rawValue {
+        if isSidebar {
             for hint in list.hints where !hint.actionID.isEmpty && !toolbarActionIDs.contains(hint.actionID) {
                 targets.append(StructuredListKeyboardTarget(
                     stableID: "hint:\(hint.actionID)",
@@ -3243,7 +3251,7 @@ extension StructuredListView {
                 ))
             }
         }
-        if list.placement == Wire.StructuredListPlacement.sidebar.rawValue {
+        if isSidebar {
             for control in list.controls where control.kind == .filter && !control.flags.contains(.disabled) {
                 if control.actionID == "set_query" && !(control.flags.contains(.active) || !control.value.isEmpty) {
                     continue
@@ -3308,7 +3316,7 @@ extension StructuredListView {
                 ))
             }
         }
-        if list.placement == Wire.StructuredListPlacement.sidebar.rawValue {
+        if isSidebar {
             for control in list.controls where control.kind == .footer && !control.flags.contains(.disabled) {
                 targets.append(StructuredListKeyboardTarget(
                     stableID: "footer:\(control.actionID)",
