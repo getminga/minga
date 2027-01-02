@@ -34,24 +34,35 @@ defmodule MingaEditor.UI.Picker.AgentRetainedOutputListSource do
   def open_for_focus(state, message_id) when is_integer(message_id) and message_id > 0 do
     case resident_outputs(state) do
       {:ok, projection, rows} ->
-        case TranscriptNav.rail_entry_ids(projection, message_id) do
-          [] ->
-            open_rows(state, projection, rows)
-
-          rail_ids ->
-            rail_set = MapSet.new(rail_ids)
-
-            rail_rows =
-              Enum.filter(rows, fn {%RetainedOutputTarget{message_id: id}, _step} ->
-                MapSet.member?(rail_set, id)
-              end)
-
-            open_rail_rows(state, projection, rail_rows)
-        end
+        open_for_rail_ids(
+          state,
+          projection,
+          rows,
+          TranscriptNav.rail_entry_ids(projection, message_id)
+        )
 
       :unavailable ->
         NoticeWorkflow.publish(state, "No retained output available in this conversation.")
     end
+  end
+
+  @spec open_for_rail_ids(
+          State.t(),
+          TranscriptProjection.t(),
+          [output_row()],
+          [pos_integer()]
+        ) :: State.t()
+  defp open_for_rail_ids(state, projection, rows, []), do: open_rows(state, projection, rows)
+
+  defp open_for_rail_ids(state, projection, rows, rail_ids) do
+    rail_set = MapSet.new(rail_ids)
+
+    rail_rows =
+      Enum.filter(rows, fn {%RetainedOutputTarget{message_id: id}, _step} ->
+        MapSet.member?(rail_set, id)
+      end)
+
+    open_rail_rows(state, projection, rail_rows)
   end
 
   @spec open_rows(State.t(), TranscriptProjection.t(), [output_row()]) :: State.t()
