@@ -4443,6 +4443,71 @@ defmodule Minga.Config.LoaderTest do
       assert {:loaded, ^canonical, [], []} = Loader.project_config(pid)
     end
 
+    test "revoking trust after editing a running local extension still withdraws settings and extension contributions" do
+      ensure_extension_runtime()
+      suffix = System.unique_integer([:positive])
+      ext_name = :"edited_revoke_ext_#{suffix}"
+      ext_module = Module.concat(["EditedRevokeExt#{suffix}"])
+      {_dir, config_home, cleanup} = make_config_dir("use Minga.Config\nset :tab_width, 2\n")
+      on_exit(cleanup)
+
+      root = Path.join(System.tmp_dir!(), "minga_edited_revoke_#{suffix}")
+      ext_dir = Path.join(root, "ext")
+      ext_file = Path.join(ext_dir, "extension.ex")
+      File.mkdir_p!(ext_dir)
+      on_exit(fn -> File.rm_rf!(root) end)
+
+      ext_source = """
+      defmodule #{inspect(ext_module)} do
+        use Minga.Extension
+        @impl true
+        def name, do: #{inspect(ext_name)}
+        @impl true
+        def description, do: "Edited revoked local extension"
+        @impl true
+        def version, do: "1.0.0"
+        @impl true
+        def init(_config), do: {:ok, %{}}
+      end
+      """
+
+      File.write!(ext_file, ext_source)
+
+      File.write!(
+        Path.join(root, ".minga.exs"),
+        """
+        use Minga.Config
+        set :tab_width, 8
+        extension #{inspect(ext_name)}, path: "ext"
+        """
+      )
+
+      {:ok, canonical} = Minga.Project.Root.canonical_path(root)
+      store = test_consent_store(config_home)
+      {:ok, ^canonical, _digest} = Consent.trust!(root, store_path: store, broadcast?: false)
+
+      pid =
+        start_supervised_loader(
+          name: nil,
+          config_home: config_home,
+          project_root: root,
+          consent_store: store,
+          load_extensions: true
+        )
+
+      assert Options.get(test_options_server(), :tab_width) == 8
+      assert {:ok, %{status: :running}} = ExtRegistry.get(ext_name)
+
+      # Edit the running local extension source before revoking trust and reloading.
+      File.write!(ext_file, ext_source <> "# harmless edit\n")
+      :ok = Consent.untrust!(root, store_path: store, broadcast?: false)
+
+      assert :ok = Loader.reload(pid)
+      assert Options.get(test_options_server(), :tab_width) == 2
+      assert ExtRegistry.get(ext_name) == :error
+      assert Loader.project_config(pid) == {:untrusted, canonical, :never_trusted}
+    end
+
     test "revoking trust withdraws commands and inference routes from an in-use project extension while its lease drains" do
       ensure_extension_runtime()
       suffix = System.unique_integer([:positive])

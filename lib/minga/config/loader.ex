@@ -1055,14 +1055,37 @@ defmodule Minga.Config.Loader do
         ) ::
           reload_outcome()
   defp reload_current_extension_generation(server, state, project, verified_config) do
-    case ExtSupervisor.pending_artifact_restarts(Minga.Extension.Registry) do
+    changed = ExtSupervisor.pending_artifact_restarts(Minga.Extension.Registry)
+    blocking = Enum.reject(changed, &withdrawn_project_extension?(&1, project))
+
+    case blocking do
       [] ->
         reload_with_verified_config(server, state, project, verified_config)
 
-      changed ->
-        names = Enum.map_join(changed, ", ", &Atom.to_string/1)
-        reject_reload(server, "Extension restart required before config reload: #{names}")
+      names ->
+        formatted = Enum.map_join(names, ", ", &Atom.to_string/1)
+        reject_reload(server, "Extension restart required before config reload: #{formatted}")
     end
+  end
+
+  @spec withdrawn_project_extension?(atom(), trusted_project()) :: boolean()
+  defp withdrawn_project_extension?(name, {:untrusted, canonical, _reason}),
+    do: project_extension?(name, canonical)
+
+  defp withdrawn_project_extension?(
+         name,
+         {:ok, %Sources{root: canonical, config: :absent, plugins: :absent}}
+       ),
+       do: project_extension?(name, canonical)
+
+  defp withdrawn_project_extension?(_name, _project), do: false
+
+  @spec project_extension?(atom(), String.t()) :: boolean()
+  defp project_extension?(name, canonical) do
+    match?(
+      {:ok, %{command_visibility: {:project, ^canonical}}},
+      ExtRegistry.get(Minga.Extension.Registry, name)
+    )
   end
 
   @spec user_module_restart_required(load_report()) :: String.t() | nil
