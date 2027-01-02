@@ -33,16 +33,20 @@ local elab_rules : command
   | `(overlay_theorems { $commands:command* }) => do
     let env ← Lean.getEnv
     let ns := `minga_wire.hand.gui_overlay_collection
+    let opcode := `minga_wire.generated.opcodes.GUI_OVERLAY_COLLECTION
     let variant := `minga_wire.generated.command.Command.GuiOverlayCollection
     let wrapper := `minga_wire.generated.command.decode_gui_overlay_collection_command
+    let c6 ← `(term| 198#u8)
     let (absent, len32) ← Lean.Elab.Command.liftTermElabM do
-      let actual ← Lean.Elab.Term.elabTerm (← `(term| generated.opcodes.framing_of 198#u8)) none
+      let actual ← Lean.Elab.Term.elabTerm (← `(term| generated.opcodes.framing_of $c6)) none
       let ty ← Lean.Meta.inferType actual
       let none_ ← Lean.Elab.Term.elabTerm (← `(term| ok none)) (some ty)
       let len32 ← Lean.Elab.Term.elabTerm (← `(term| ok (some framing.Framing.Len32))) (some ty)
       Lean.Elab.Term.synthesizeSyntheticMVarsNoPostponing
       return (← Lean.Meta.isDefEq actual none_, ← Lean.Meta.isDefEq actual len32)
     if absent then
+      if env.contains opcode then
+        throwError "generated GUI_OVERLAY_COLLECTION constant exists without opcode 0xC6"
       if env.contains variant || env.contains wrapper then
         throwError "overlay collection command declarations exist without opcode 0xC6"
       env.constants.forM fun decl _ => do
@@ -51,6 +55,17 @@ local elab_rules : command
     else
       unless len32 && env.contains variant && env.contains wrapper do
         throwError "opcode 0xC6 requires the len32 overlay collection and its command decoder"
+      let some (.defnInfo decl) := env.find? opcode |
+        throwError "opcode 0xC6 requires a generated GUI_OVERLAY_COLLECTION definition"
+      let exactOpcode ← Lean.Elab.Command.liftTermElabM do
+        let expected ← Lean.Elab.Term.elabTerm c6 none
+        Lean.Elab.Term.synthesizeSyntheticMVarsNoPostponing
+        -- The generated constant is irreducible; check its declared type and body directly.
+        if !(← Lean.Meta.isDefEq decl.type (← Lean.Meta.inferType expected)) then
+          return false
+        Lean.Meta.isDefEq decl.value expected
+      unless exactOpcode do
+        throwError "generated GUI_OVERLAY_COLLECTION must be the u8 value 0xC6"
       let functions ← Lean.Elab.Command.liftTermElabM (translatedFunctions ns none)
       let required := #[
         `GuiOverlayCollection.is_empty, `GuiOverlayCollection.source, `GuiOverlayCollection.pane_count,
