@@ -149,6 +149,7 @@ defmodule Minga.Config.Loader do
   @typep withdrawal_overrides :: %{
            config: config_snapshot(),
            gui_settings: config_snapshot(),
+           after_config: config_snapshot(),
            declaration_fingerprints: declaration_fingerprints(),
            modules_fingerprint: binary(),
            blocking_restarts: [atom()]
@@ -166,6 +167,7 @@ defmodule Minga.Config.Loader do
            extension_declarations_fingerprints: declaration_fingerprints(),
            admitted_config_bytes: snapshot_content(),
            admitted_gui_settings_bytes: snapshot_content(),
+           admitted_after_bytes: snapshot_content(),
            project_config_path: String.t() | nil,
            project_config_error: String.t() | nil,
            project_config: project_config(),
@@ -1025,6 +1027,8 @@ defmodule Minga.Config.Loader do
     %{
       config: {report.config_path, report.admitted_config_bytes},
       gui_settings: {report.gui_settings_path, report.admitted_gui_settings_bytes},
+      after_config:
+        {Path.join(Path.dirname(report.config_path), "after.exs"), report.admitted_after_bytes},
       declaration_fingerprints: report.extension_declarations_fingerprints,
       modules_fingerprint: report.modules_fingerprint,
       blocking_restarts: blocking_restarts
@@ -1454,10 +1458,13 @@ defmodule Minga.Config.Loader do
     {generation, :reloading} = command_generation(server)
     publish_generation(server, generation, {:rebuilding, self()})
 
-    # Stop the running extensions first, except busy ones, which keep running and keep their code in use.
+    # Stop the running extensions first, except busy ones and global extensions with pending restarts during
+    # project withdrawal, which keep running and keep their admitted code and contributions in use.
     # If one fails to stop, do not tear down registries or start a new load, because the old extension tree is still
     # partially live and a reset would orphan it. Start again the extensions that did stop, so none is left stopped.
-    case stop_extensions_for_reload(inputs.cleanup_callbacks) do
+    keep_running = effective_pending_starts([], withdrawal_overrides)
+
+    case stop_extensions_for_reload(inputs.cleanup_callbacks, keep_running) do
       {:ok, busy} ->
         previous_bindings = get_in(report, [:semantic_ui, :commands]) || %{}
 
@@ -1668,15 +1675,15 @@ defmodule Minga.Config.Loader do
 
         {gui_settings_error, admitted_gui_settings_bytes} =
           with_config_source(:gui_settings, fn ->
-            eval_gui_settings(gui_settings_path, withdrawal_overrides)
+            eval_overlay(gui_settings_path, withdrawal_overrides, :gui_settings)
           end)
 
         # 6. Eval after.exs
         after_path = Path.join(config_dir, "after.exs")
 
-        after_error =
+        {after_error, admitted_after_bytes} =
           with_config_source(:after, fn ->
-            LoadFailure.message(eval_if_exists(after_path))
+            eval_overlay(after_path, withdrawal_overrides, :after_config)
           end)
 
         # 7. Apply log level from config
@@ -1748,6 +1755,7 @@ defmodule Minga.Config.Loader do
             ),
           admitted_config_bytes: admitted_config_bytes,
           admitted_gui_settings_bytes: admitted_gui_settings_bytes,
+          admitted_after_bytes: admitted_after_bytes,
           project_config_path: project_part_path(project_file),
           project_config_error: project_config_error,
           project_config:
@@ -1795,6 +1803,7 @@ defmodule Minga.Config.Loader do
         extension_declarations_fingerprints(config_path, gui_settings_path),
       admitted_config_bytes: snapshot_file_bytes(config_path),
       admitted_gui_settings_bytes: snapshot_file_bytes(gui_settings_path),
+      admitted_after_bytes: snapshot_file_bytes(Path.join(config_dir, "after.exs")),
       project_config_path: nil,
       project_config_error: nil,
       project_config: :none,
@@ -1936,7 +1945,7 @@ defmodule Minga.Config.Loader do
   # registry entry it runs with.
   @typep busy_extension :: %{
            extension: atom(),
-           leases: [Minga.Extension.CodeLease.summary()],
+           leases: [Minga.Extension.CodeLease.summary()] | :retained,
            entry: ExtRegistry.entry()
          }
 
@@ -2240,28 +2249,53 @@ defmodule Minga.Config.Loader do
     )
   end
 
-  # Busy extensions are left running, and failures to stop any other extension reject the reload.
-  @spec stop_extensions_for_reload(%{atom() => ContributionCleanup.cleanup_fun()} | nil) ::
+  # Busy extensions and retained pending-restart global extensions are left running, and failures to stop any
+  # other extension reject the reload.
+  @spec stop_extensions_for_reload(
+          %{atom() => ContributionCleanup.cleanup_fun()} | nil,
+          [atom()]
+        ) ::
           {:ok, [busy_extension()]} | {:error, String.t()}
-  defp stop_extensions_for_reload(cleanup_callbacks) do
+  defp stop_extensions_for_reload(cleanup_callbacks, keep_running) do
+    opts =
+      cleanup_callbacks
+      |> cleanup_opts()
+      |> Keyword.put(:keep_running, keep_running)
+
     case ExtSupervisor.stop_all_unless_busy(
            Minga.Extension.Supervisor,
            Minga.Extension.Registry,
-           cleanup_opts(cleanup_callbacks)
+           opts
          ) do
       :ok ->
         {:ok, []}
 
       {:error, failures} ->
-        {busy, failed} = Enum.split_with(failures, &match?(%{reason: {:extension_busy, _}}, &1))
+        {retained, failed} = Enum.split_with(failures, &retained_extension_failure?/1)
 
-        # The declaration each busy extension runs with is taken now, before the reload resets the registry.
-        busy =
-          for %{extension: name, reason: {:extension_busy, leases}} <- busy,
-              {:ok, entry} <- [ExtRegistry.get(Minga.Extension.Registry, name)],
-              do: %{extension: name, leases: leases, entry: entry}
+        # The declaration each retained extension runs with is taken now, before the reload resets the registry.
+        busy = collect_retained_extensions(retained)
 
         stop_failure_result(busy, failed)
+    end
+  end
+
+  @spec retained_extension_failure?(ExtSupervisor.stop_failure()) :: boolean()
+  defp retained_extension_failure?(%{reason: {:extension_busy, _leases}}), do: true
+  defp retained_extension_failure?(%{reason: {:extension_retained, _name}}), do: true
+  defp retained_extension_failure?(_failure), do: false
+
+  @spec collect_retained_extensions([ExtSupervisor.stop_failure()]) :: [busy_extension()]
+  defp collect_retained_extensions(failures) do
+    for %{extension: name, reason: reason} <- failures,
+        {:ok, entry} <- [ExtRegistry.get(Minga.Extension.Registry, name)] do
+      leases =
+        case reason do
+          {:extension_busy, list} -> list
+          {:extension_retained, _name} -> :retained
+        end
+
+      %{extension: name, leases: leases, entry: entry}
     end
   end
 
@@ -2297,17 +2331,23 @@ defmodule Minga.Config.Loader do
 
   # Says which extensions were not reloaded, why in plain words, and how to finish reloading them.
   @spec busy_extensions_message([busy_extension()]) :: String.t() | nil
-  defp busy_extensions_message([]), do: nil
-
   defp busy_extensions_message(busy) do
+    case Enum.reject(busy, &(&1.leases == :retained)) do
+      [] -> nil
+      actual_busy -> format_busy_extensions_message(actual_busy)
+    end
+  end
+
+  @spec format_busy_extensions_message([busy_extension()]) :: String.t()
+  defp format_busy_extensions_message(actual_busy) do
     reasons =
-      Enum.map_join(busy, " ", fn %{extension: name, leases: leases} ->
+      Enum.map_join(actual_busy, " ", fn %{extension: name, leases: leases} ->
         "Extension #{inspect(name)} was not reloaded because it is in use (#{lease_activity(leases)}), " <>
           "so it keeps its previous settings."
       end)
 
     "#{reasons} The rest of the config was reloaded. " <>
-      "To reload #{busy_pronoun(busy)}, wait for that to finish or stop it, then reload config again."
+      "To reload #{busy_pronoun(actual_busy)}, wait for that to finish or stop it, then reload config again."
   end
 
   @spec busy_pronoun([busy_extension()]) :: String.t()
@@ -3053,15 +3093,19 @@ defmodule Minga.Config.Loader do
     end
   end
 
-  @spec eval_gui_settings(String.t(), withdrawal_overrides() | nil) ::
+  @spec eval_overlay(String.t(), withdrawal_overrides() | nil, :gui_settings | :after_config) ::
           {String.t() | nil, snapshot_content()}
-  defp eval_gui_settings(path, %{gui_settings: {path, :absent}}), do: {nil, :absent}
+  defp eval_overlay(path, %{} = overrides, key) do
+    case Map.fetch!(overrides, key) do
+      {^path, :absent} ->
+        {nil, :absent}
 
-  defp eval_gui_settings(path, %{gui_settings: {path, bytes}}) when is_binary(bytes) do
-    {LoadFailure.message(eval_config_bytes_or_file(path, bytes)), bytes}
+      {^path, bytes} when is_binary(bytes) ->
+        {LoadFailure.message(eval_config_bytes_or_file(path, bytes)), bytes}
+    end
   end
 
-  defp eval_gui_settings(path, _overrides) do
+  defp eval_overlay(path, nil, _key) do
     case snapshot_file_bytes(path) do
       bytes when is_binary(bytes) ->
         {LoadFailure.message(eval_config_bytes_or_file(path, bytes)), bytes}
@@ -3099,15 +3143,6 @@ defmodule Minga.Config.Loader do
     case File.read(path) do
       {:ok, bytes} -> bytes
       {:error, _reason} -> :absent
-    end
-  end
-
-  @spec eval_if_exists(String.t()) :: LoadFailure.t() | nil
-  defp eval_if_exists(path) do
-    if File.exists?(path) do
-      eval_config_file(path)
-    else
-      nil
     end
   end
 

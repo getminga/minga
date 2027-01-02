@@ -222,13 +222,23 @@ defmodule Minga.Extension.Supervisor do
 
   A busy extension is reported as a failure whose reason is `{:extension_busy, leases}`, so the caller can tell an extension it chose not to stop from one that failed to stop.
   """
-  @spec stop_all_unless_busy(GenServer.server(), GenServer.server(), start_opts()) ::
+  @spec stop_all_unless_busy(
+          GenServer.server(),
+          GenServer.server(),
+          start_opts() | [{:keep_running, [atom()]}]
+        ) ::
           :ok | {:error, [stop_failure()]}
   def stop_all_unless_busy(supervisor, registry, opts) do
+    keep_running = Keyword.get(opts, :keep_running, [])
+
     stop_each(registry, fn name, entry ->
-      supervisor
-      |> call_existing_instance(name, opts, &Instance.stop_unless_busy(&1, opts))
-      |> stop_existing_instance(supervisor, registry, name, entry, opts)
+      if name in keep_running do
+        {:error, {:extension_retained, name}}
+      else
+        supervisor
+        |> call_existing_instance(name, opts, &Instance.stop_unless_busy(&1, opts))
+        |> stop_existing_instance(supervisor, registry, name, entry, opts)
+      end
     end)
   end
 

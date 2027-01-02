@@ -4894,6 +4894,149 @@ defmodule Minga.Config.LoaderTest do
       # A subsequent ordinary reload must still report the pending user module restart.
       assert {:error, "User module restart required before config reload"} = Loader.reload(pid)
     end
+
+    test "revoking trust does not evaluate pending after.exs edits" do
+      {minga_dir, config_home, cleanup} =
+        make_config_dir("""
+        use Minga.Config
+        set :tab_width, 2
+        """)
+
+      on_exit(cleanup)
+
+      after_path = Path.join(minga_dir, "after.exs")
+      File.write!(after_path, "use Minga.Config\nset :tab_width, 4\n")
+
+      root =
+        Path.join(
+          System.tmp_dir!(),
+          "minga_withdraw_after_#{System.unique_integer([:positive])}"
+        )
+
+      File.mkdir_p!(root)
+      on_exit(fn -> File.rm_rf!(root) end)
+      File.write!(Path.join(root, ".minga.exs"), "use Minga.Config\nset :tab_width, 8\n")
+
+      store = test_consent_store(config_home)
+      {:ok, canonical} = Minga.Project.Root.canonical_path(root)
+      {:ok, ^canonical, _digest} = Consent.trust!(root, store_path: store, broadcast?: false)
+
+      pid = start_loader(config_home, root, consent_store: store, trust?: false)
+      assert {:loaded, ^canonical, [_], []} = Loader.project_config(pid)
+      assert Options.get(test_options_server(), :tab_width) == 4
+
+      # Edit after.exs AND global config.exs so reload hits the restart guard.
+      File.write!(after_path, "use Minga.Config\nset :tab_width, 12\n")
+
+      File.write!(
+        Path.join(minga_dir, "config.exs"),
+        """
+        use Minga.Config
+        set :tab_width, 2
+        extension :pending_after_ext, path: "/nonexistent/pending_after_ext"
+        """
+      )
+
+      :ok = Consent.untrust!(root, store_path: store, broadcast?: false)
+
+      assert {:error, error} = Loader.reload(pid)
+      assert error =~ "Extension declarations changed; restart Minga before config reload"
+      assert {:untrusted, ^canonical, :never_trusted} = Loader.project_config(pid)
+      # Replayed the admitted after.exs (4), not the pending edit (12).
+      assert Options.get(test_options_server(), :tab_width) == 4
+    end
+
+    @tag :heavy
+    test "revoking trust keeps an unrelated global extension with a pending restart running" do
+      ensure_extension_runtime()
+      suffix = System.unique_integer([:positive])
+      extension_name = String.to_atom("retained_global_ext_#{suffix}")
+      extension_module = Module.concat(["RetainedGlobalExt#{suffix}"])
+      cmd_name = String.to_atom("retained_global_cmd_#{suffix}")
+      extension_dir = Minga.Test.TempDir.create!()
+      source_path = Path.join(extension_dir, "extension.ex")
+
+      source = """
+      defmodule #{inspect(extension_module)} do
+        use Minga.Extension.Editor
+        command(#{inspect(cmd_name)}, "Retained global command", execute: {#{inspect(extension_module)}, :noop})
+
+        def noop(state), do: state
+
+        @impl true
+        def name, do: #{inspect(extension_name)}
+        @impl true
+        def description, do: "Retained global extension fixture"
+        @impl true
+        def version, do: "1.0.0"
+        @impl true
+        def init(_config), do: {:ok, %{}}
+      end
+      """
+
+      File.write!(source_path, source)
+      assert ^extension_module = admit_reload_source!(extension_name, extension_dir)
+
+      declaration = "extension #{inspect(extension_name)}, path: #{inspect(extension_dir)}"
+
+      {_minga_dir, config_home, cleanup_config} =
+        make_config_dir("use Minga.Config\nset :tab_width, 2\n#{declaration}\n")
+
+      root =
+        Path.join(
+          System.tmp_dir!(),
+          "minga_withdraw_retained_global_#{suffix}"
+        )
+
+      File.mkdir_p!(root)
+      File.write!(Path.join(root, ".minga.exs"), "use Minga.Config\nset :tab_width, 8\n")
+
+      on_exit(fn ->
+        ExtSupervisor.stop_all()
+        ExtRegistry.reset()
+        File.rm_rf!(root)
+        cleanup_config.()
+      end)
+
+      store = test_consent_store(config_home)
+      {:ok, canonical} = Minga.Project.Root.canonical_path(root)
+      {:ok, ^canonical, _digest} = Consent.trust!(root, store_path: store, broadcast?: false)
+
+      pid = start_loader(config_home, root, consent_store: store, trust?: false)
+      assert {:loaded, ^canonical, [_], []} = Loader.project_config(pid)
+      assert Options.get(test_options_server(), :tab_width) == 8
+      assert {:ok, declared} = ExtRegistry.get(extension_name)
+
+      assert {:ok, runtime_pid} =
+               ExtSupervisor.start_extension(
+                 Minga.Extension.Supervisor,
+                 ExtRegistry,
+                 extension_name,
+                 declared
+               )
+
+      assert Process.alive?(runtime_pid)
+      assert {:ok, _cmd} = Minga.Command.Registry.lookup(Minga.Command.Registry, cmd_name)
+
+      # Stage an updated artifact on disk so the global extension has a pending restart.
+      File.write!(source_path, String.replace(source, "\"1.0.0\"", "\"2.0.0\""))
+      assert extension_name in ExtSupervisor.pending_artifact_restarts(ExtRegistry)
+
+      :ok = Consent.untrust!(root, store_path: store, broadcast?: false)
+
+      assert {:error, error} = Loader.reload(pid)
+      assert error =~ "Extension restart required before config reload: #{extension_name}"
+      assert {:untrusted, ^canonical, :never_trusted} = Loader.project_config(pid)
+      assert Options.get(test_options_server(), :tab_width) == 2
+
+      # Running global extension copy and its command remain active until Minga restarts.
+      assert Process.alive?(runtime_pid)
+
+      assert {:ok, %{pid: ^runtime_pid, manifest: %{version: "1.0.0"}}} =
+               ExtRegistry.get(extension_name)
+
+      assert {:ok, _cmd} = Minga.Command.Registry.lookup(Minga.Command.Registry, cmd_name)
+    end
   end
 
   # ── Helpers ─────────────────────────────────────────────────────────────────
