@@ -1004,6 +1004,11 @@ defmodule MingaEditor.Frontend.Manager do
   end
 
   @spec log_renderer_message(String.t(), Minga.Log.subsystem(), String.t()) :: :ok
+  # Attachment size refusals from native frontends must always reach *Messages*
+  # even when :log_level_port or :log_level_gui filters ordinary port warnings.
+  defp log_renderer_message("WARN", _subsystem, "Not attached:" <> _ = text),
+    do: Minga.Log.message(:warning, :agent, text)
+
   defp log_renderer_message("ERR", subsystem, text), do: Minga.Log.error(subsystem, text)
   defp log_renderer_message("WARN", subsystem, text), do: Minga.Log.warning(subsystem, text)
   defp log_renderer_message("DEBUG", subsystem, text), do: Minga.Log.debug(subsystem, text)

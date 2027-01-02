@@ -437,6 +437,32 @@ defmodule MingaEditor.Frontend.ManagerTest do
       refute Map.has_key?(bad_payload, :data)
     end
 
+    test "native attachment refusal warnings publish as lifecycle messages bypassing port log filtering" do
+      Minga.Events.subscribe(:log_message)
+      on_exit(fn -> Minga.Events.unsubscribe(:log_message) end)
+
+      name = unique_name()
+      pid = start_manager(name)
+      :ok = Manager.subscribe(name)
+
+      msg = "Not attached: huge.png is 26.0 MB, the limit is 25 MB"
+
+      packet =
+        <<Minga.Protocol.Opcodes.log_message(), 1::8, byte_size(msg)::16, msg::binary>>
+
+      send_port_data(pid, nil, packet)
+
+      expected_text = "[agent/warning] " <> msg
+
+      assert_receive {:minga_event, :log_message,
+                      %Minga.Events.LogMessageEvent{
+                        level: :warning,
+                        subsystem: :agent,
+                        text: ^expected_text,
+                        lifecycle?: true
+                      }}
+    end
+
     test "reserved sidebar capacity is not delivered to input subscribers" do
       name = unique_name()
       pid = start_manager(name)

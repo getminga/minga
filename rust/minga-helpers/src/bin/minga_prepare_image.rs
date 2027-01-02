@@ -185,12 +185,13 @@ fn prepare_image(
         None => return PrepareOutcome::Unsupported,
     };
 
-    let (orig_width, orig_height, orientation, animated) = match inspect_header(bytes, format) {
+    let header = match inspect_header(bytes, format) {
         Ok(info) => info,
         Err(outcome) => return outcome,
     };
 
-    let (visual_width, visual_height) = oriented_dimensions(orig_width, orig_height, orientation);
+    let (visual_width, visual_height) =
+        oriented_dimensions(header.width, header.height, header.orientation);
     let long_edge = visual_width.max(visual_height);
 
     if bytes.len() <= max_output_bytes && long_edge <= max_long_edge {
@@ -204,20 +205,20 @@ fn prepare_image(
     if format == ImageFormat::Gif {
         return prepare_gif(
             bytes,
-            orig_width,
-            orig_height,
+            header.width,
+            header.height,
             max_output_bytes,
             max_long_edge,
         );
     }
 
-    if format == ImageFormat::WebP && animated {
+    if format == ImageFormat::WebP && header.animated {
         return PrepareOutcome::Error(
             "animated WebP exceeds the size or dimension limit and cannot be re-encoded without losing animation".to_string(),
         );
     }
 
-    prepare_static(bytes, format, max_output_bytes, max_long_edge)
+    prepare_static(bytes, format, &header, max_output_bytes, max_long_edge)
 }
 
 fn sniff_supported_format(bytes: &[u8]) -> Option<ImageFormat> {
@@ -460,52 +461,158 @@ fn validate_static_decode_budget(
     Ok(working_bytes)
 }
 
-fn inspect_header(
-    bytes: &[u8],
-    format: ImageFormat,
-) -> Result<(u32, u32, Orientation, bool), PrepareOutcome> {
+#[derive(Debug, Clone, Copy)]
+struct HeaderInfo {
+    width: u32,
+    height: u32,
+    orientation: Orientation,
+    animated: bool,
+    total_bytes: u64,
+}
+
+fn inspect_header(bytes: &[u8], format: ImageFormat) -> Result<HeaderInfo, PrepareOutcome> {
     let cursor = Cursor::new(bytes);
     match format {
         ImageFormat::Png => {
             let mut decoder =
                 PngDecoder::with_limits(cursor, strict_limits()).map_err(map_image_error)?;
-            let (w, h) = decoder.dimensions();
-            validate_static_decode_budget(bytes, format, w, h, decoder.total_bytes())?;
+            let (width, height) = decoder.dimensions();
+            let total_bytes = decoder.total_bytes();
+            validate_static_decode_budget(bytes, format, width, height, total_bytes)?;
             let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-            Ok((w, h, orientation, false))
+            Ok(HeaderInfo {
+                width,
+                height,
+                orientation,
+                animated: false,
+                total_bytes,
+            })
         }
         ImageFormat::Jpeg => {
             let mut decoder = JpegDecoder::new(cursor).map_err(map_image_error)?;
             decoder
                 .set_limits(strict_limits())
                 .map_err(map_image_error)?;
-            let (w, h) = decoder.dimensions();
-            validate_static_decode_budget(bytes, format, w, h, decoder.total_bytes())?;
+            let (width, height) = decoder.dimensions();
+            let total_bytes = decoder.total_bytes();
+            validate_static_decode_budget(bytes, format, width, height, total_bytes)?;
             let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-            Ok((w, h, orientation, false))
+            Ok(HeaderInfo {
+                width,
+                height,
+                orientation,
+                animated: false,
+                total_bytes,
+            })
         }
         ImageFormat::Gif => {
             let mut decoder = GifDecoder::new(cursor).map_err(map_image_error)?;
             decoder
                 .set_limits(strict_limits())
                 .map_err(map_image_error)?;
-            let (w, h) = decoder.dimensions();
-            validate_dimensions(w, h, decoder.total_bytes())?;
-            Ok((w, h, Orientation::NoTransforms, false))
+            let (width, height) = decoder.dimensions();
+            let total_bytes = decoder.total_bytes();
+            validate_dimensions(width, height, total_bytes)?;
+            Ok(HeaderInfo {
+                width,
+                height,
+                orientation: Orientation::NoTransforms,
+                animated: false,
+                total_bytes,
+            })
         }
         ImageFormat::WebP => {
             let mut decoder = WebPDecoder::new(cursor).map_err(map_image_error)?;
             decoder
                 .set_limits(strict_limits())
                 .map_err(map_image_error)?;
-            let (w, h) = decoder.dimensions();
-            validate_static_decode_budget(bytes, format, w, h, decoder.total_bytes())?;
+            let (width, height) = decoder.dimensions();
+            let total_bytes = decoder.total_bytes();
+            validate_static_decode_budget(bytes, format, width, height, total_bytes)?;
             let animated = decoder.has_animation();
             let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-            Ok((w, h, orientation, animated))
+            Ok(HeaderInfo {
+                width,
+                height,
+                orientation,
+                animated,
+                total_bytes,
+            })
         }
         _ => Err(PrepareOutcome::Unsupported),
     }
+}
+
+const fn orientation_requires_copy(orientation: Orientation) -> bool {
+    matches!(
+        orientation,
+        Orientation::Rotate90
+            | Orientation::Rotate270
+            | Orientation::Rotate90FlipH
+            | Orientation::Rotate270FlipH
+    )
+}
+
+fn estimate_resize_working_bytes(
+    src_width: u32,
+    src_height: u32,
+    dst_width: u32,
+    dst_height: u32,
+    dst_bytes_per_pixel: u64,
+) -> u64 {
+    if (src_width, src_height) == (dst_width, dst_height) {
+        return 0;
+    }
+    // imageops::resize runs vertical_sample into an Rgba32FImage (16 bytes/pixel)
+    // and then horizontal_sample into the destination buffer while both stay live.
+    let intermediate_f32 = u64::from(src_width)
+        .saturating_mul(u64::from(dst_height))
+        .saturating_mul(16);
+    let output_buf = u64::from(dst_width)
+        .saturating_mul(u64::from(dst_height))
+        .saturating_mul(dst_bytes_per_pixel.max(1));
+    intermediate_f32.saturating_add(output_buf)
+}
+
+fn validate_transform_budget(
+    input_len: u64,
+    src_width: u32,
+    src_height: u32,
+    source_bytes: u64,
+    orientation: Orientation,
+    max_long_edge: u32,
+    bytes_per_pixel: u64,
+) -> Result<(), PrepareOutcome> {
+    if orientation_requires_copy(orientation) {
+        let orient_peak = source_bytes.saturating_mul(2).saturating_add(input_len);
+        if orient_peak > MAX_DECODE_ALLOC_BYTES {
+            return Err(PrepareOutcome::Bomb(format!(
+                "image orientation transform exceeds safe memory limits ({src_width}x{src_height})"
+            )));
+        }
+    }
+
+    let (visual_width, visual_height) = oriented_dimensions(src_width, src_height, orientation);
+    let (prep_width, prep_height) = target_dimensions(visual_width, visual_height, max_long_edge);
+    let resize_working = estimate_resize_working_bytes(
+        visual_width,
+        visual_height,
+        prep_width,
+        prep_height,
+        bytes_per_pixel,
+    );
+    if resize_working > 0 {
+        let resize_peak = source_bytes
+            .saturating_add(resize_working)
+            .saturating_add(input_len);
+        if resize_peak > MAX_DECODE_ALLOC_BYTES {
+            return Err(PrepareOutcome::Bomb(format!(
+                "image resize exceeds safe memory limits ({visual_width}x{visual_height} to {prep_width}x{prep_height})"
+            )));
+        }
+    }
+
+    Ok(())
 }
 
 fn oriented_dimensions(width: u32, height: u32, orientation: Orientation) -> (u32, u32) {
@@ -532,13 +639,40 @@ fn target_dimensions(width: u32, height: u32, max_long_edge: u32) -> (u32, u32) 
 fn prepare_static(
     bytes: &[u8],
     format: ImageFormat,
+    header: &HeaderInfo,
     max_output_bytes: usize,
     max_long_edge: u32,
 ) -> PrepareOutcome {
+    let header_pixels = u64::from(header.width).saturating_mul(u64::from(header.height));
+    let header_bpp = header.total_bytes.checked_div(header_pixels).unwrap_or(4);
+    if let Err(outcome) = validate_transform_budget(
+        bytes.len() as u64,
+        header.width,
+        header.height,
+        header.total_bytes,
+        header.orientation,
+        max_long_edge,
+        header_bpp,
+    ) {
+        return outcome;
+    }
+
     let (mut img, orientation) = match decode_static(bytes, format) {
         Ok(decoded) => decoded,
         Err(outcome) => return outcome,
     };
+
+    if let Err(outcome) = validate_transform_budget(
+        bytes.len() as u64,
+        img.width(),
+        img.height(),
+        img.as_bytes().len() as u64,
+        orientation,
+        max_long_edge,
+        u64::from(img.color().bytes_per_pixel()),
+    ) {
+        return outcome;
+    }
 
     img.apply_orientation(orientation);
     let orig_width = img.width();
@@ -956,7 +1090,8 @@ fn prepare_gif(
     }
 
     if gif_info.frame_count <= 1 {
-        // Single-frame GIF: avoid multi-frame compositor allocation when there is only 1 frame.
+        // Single-frame GIF: avoid multi-frame compositor allocation when there is only 1 frame,
+        // and reject before decoding if resizing would exceed the 300 MiB working-memory budget.
         let single_peak = canvas_bytes
             .saturating_mul(2)
             .saturating_add(bytes.len() as u64);
@@ -964,6 +1099,17 @@ fn prepare_gif(
             return PrepareOutcome::Bomb(format!(
                 "image decoder working memory exceeds safe limits ({orig_width}x{orig_height})"
             ));
+        }
+        if let Err(outcome) = validate_transform_budget(
+            bytes.len() as u64,
+            orig_width,
+            orig_height,
+            canvas_bytes,
+            Orientation::NoTransforms,
+            max_long_edge,
+            4,
+        ) {
+            return outcome;
         }
         let img = match DynamicImage::from_decoder(decoder) {
             Ok(img) => img,
@@ -1034,6 +1180,17 @@ fn prepare_gif(
     if frames.len() == 1 {
         let single = frames.pop().expect("checked non-empty");
         let img = DynamicImage::ImageRgba8(single.into_buffer());
+        if let Err(outcome) = validate_transform_budget(
+            bytes.len() as u64,
+            img.width(),
+            img.height(),
+            img.as_bytes().len() as u64,
+            Orientation::NoTransforms,
+            max_long_edge,
+            4,
+        ) {
+            return outcome;
+        }
         let (prep_width, prep_height) = target_dimensions(orig_width, orig_height, max_long_edge);
         let resized = if (prep_width, prep_height) != (orig_width, orig_height) {
             img.resize_exact(prep_width, prep_height, FilterType::Lanczos3)
@@ -1062,6 +1219,22 @@ fn prepare_gif(
         for frame in frames {
             let delay = frame.delay();
             let buf = frame.into_buffer();
+            let resize_working = estimate_resize_working_bytes(
+                buf.width(),
+                buf.height(),
+                prep_width,
+                prep_height,
+                4,
+            );
+            let resize_peak = retained_bytes
+                .saturating_add(resize_working)
+                .saturating_add(max_output_bytes as u64)
+                .saturating_add(bytes.len() as u64);
+            if resize_working > 0 && resize_peak > MAX_DECODE_ALLOC_BYTES {
+                return PrepareOutcome::Bomb(
+                    "animated GIF resize exceeds safe memory budget".to_string(),
+                );
+            }
             let resized_buf = if (prep_width, prep_height) != (buf.width(), buf.height()) {
                 imageops::resize(&buf, prep_width, prep_height, FilterType::Lanczos3)
             } else {
@@ -1531,6 +1704,74 @@ mod tests {
             prepare_image(&anim, DEFAULT_RAW_CAP, DEFAULT_OUT_CAP, DEFAULT_LONG_EDGE),
             PrepareOutcome::Bomb(_)
         ));
+    }
+
+    #[test]
+    fn resize_and_orientation_budgets_enforced_before_decode_and_transform() {
+        // A valid under-25 MiB 8192x8192 RGBA PNG passes decode-only admission (~256 MiB)
+        // but Lanczos3 allocates a 196 MiB Rgba32FImage intermediate (peak > 450 MiB).
+        let huge =
+            DynamicImage::ImageRgba8(RgbaImage::from_pixel(8192, 8192, Rgba([1, 2, 3, 255])));
+        let mut huge_png = Vec::new();
+        PngEncoder::new_with_quality(
+            &mut huge_png,
+            CompressionType::Best,
+            image::codecs::png::FilterType::Sub,
+        )
+        .write_image(huge.as_bytes(), 8192, 8192, ExtendedColorType::Rgba8)
+        .expect("encode 8192x8192 rgba png");
+        assert!(huge_png.len() < DEFAULT_RAW_CAP);
+        assert!(matches!(
+            prepare_image(
+                &huge_png,
+                DEFAULT_RAW_CAP,
+                DEFAULT_OUT_CAP,
+                DEFAULT_LONG_EDGE
+            ),
+            PrepareOutcome::Bomb(_)
+        ));
+
+        // Rotating a 7000x7000 RGBA image keeps source and rotated buffers live (~392 MB > 300 MiB).
+        assert!(matches!(
+            validate_transform_budget(
+                1_000_000,
+                7000,
+                7000,
+                7000 * 7000 * 4,
+                Orientation::Rotate90,
+                DEFAULT_LONG_EDGE,
+                4,
+            ),
+            Err(PrepareOutcome::Bomb(_))
+        ));
+
+        // Single-frame 8192x8192 GIF uses the same resizer and is rejected before decode.
+        let mut single_gif = make_animated_gif_with_repeat(16, 16, 1, None);
+        single_gif[6..8].copy_from_slice(&8192u16.to_le_bytes());
+        single_gif[8..10].copy_from_slice(&8192u16.to_le_bytes());
+        assert!(matches!(
+            prepare_image(
+                &single_gif,
+                DEFAULT_RAW_CAP,
+                DEFAULT_OUT_CAP,
+                DEFAULT_LONG_EDGE
+            ),
+            PrepareOutcome::Bomb(_)
+        ));
+
+        // A 5120x2880 Retina RGBA screenshot stays well inside the 300 MiB transform budget.
+        assert!(
+            validate_transform_budget(
+                10 * 1024 * 1024,
+                5120,
+                2880,
+                5120 * 2880 * 4,
+                Orientation::NoTransforms,
+                DEFAULT_LONG_EDGE,
+                4,
+            )
+            .is_ok()
+        );
     }
 
     fn crc32(data: &[u8]) -> u32 {

@@ -74,17 +74,58 @@ defmodule Minga.Clipboard.System do
       }
     }
     const tiff = pb.dataForType("public.tiff");
-    if (ObjC.unwrap(tiff) != null && tiff.length > 0) {
-      if (tiff.length > 64 * 1024 * 1024) {
-        out.writeData($("TOO_LARGE:" + tiff.length + "\\n").dataUsingEncoding($.NSUTF8StringEncoding));
+    const tiffLen = ObjC.unwrap(tiff) != null ? Number(tiff.length) : 0;
+    if (tiffLen > 0) {
+      if (tiffLen > 64 * 1024 * 1024) {
+        out.writeData($("TOO_LARGE:" + tiffLen + "\\n").dataUsingEncoding($.NSUTF8StringEncoding));
+        return;
+      }
+      ObjC.import("ImageIO");
+      const maxDim = 16384;
+      const maxPixels = 67108864;
+      const maxAllocBytes = 300 * 1024 * 1024;
+      const maxLongEdge = 1568;
+      const src = $.CGImageSourceCreateWithData(tiff, $({}));
+      if (ObjC.unwrap(src) == null || $.CGImageSourceGetCount(src) < 1) {
+        return;
+      }
+      const rawProps = $.CGImageSourceCopyPropertiesAtIndex(src, 0, $({}));
+      if (rawProps == null || ObjC.unwrap(rawProps) == null) {
+        return;
+      }
+      const props = ObjC.castRefToObject(rawProps);
+      if (!props || typeof props.objectForKey !== "function") {
+        return;
+      }
+      const w = Number(ObjC.unwrap(props.objectForKey("PixelWidth")) || 0);
+      const h = Number(ObjC.unwrap(props.objectForKey("PixelHeight")) || 0);
+      const depth = Number(ObjC.unwrap(props.objectForKey("Depth")) || 8);
+      if (!(w > 0 && h > 0)) {
+        return;
+      }
+      const bytesPerSample = Math.max(1, Math.ceil(depth / 8));
+      const pixels = w * h;
+      const decodedBytes = pixels * 4 * bytesPerSample;
+      let peakBytes = decodedBytes + tiffLen;
+      const longEdge = Math.max(w, h);
+      if (longEdge > maxLongEdge) {
+        const scale = maxLongEdge / longEdge;
+        const tw = Math.min(maxLongEdge, Math.max(1, Math.round(w * scale)));
+        const th = Math.min(maxLongEdge, Math.max(1, Math.round(h * scale)));
+        peakBytes = decodedBytes + (w * th * 16) + (tw * th * 4) + tiffLen;
+      }
+      if (w > maxDim || h > maxDim || pixels > maxPixels || decodedBytes > maxAllocBytes || peakBytes > maxAllocBytes) {
+        const reported = Math.max(tiffLen, decodedBytes);
+        out.writeData($("TOO_LARGE:" + reported + "\\n").dataUsingEncoding($.NSUTF8StringEncoding));
         return;
       }
       const rep = $.NSBitmapImageRep.imageRepWithData(tiff);
       if (ObjC.unwrap(rep) != null) {
         const png = rep.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $({}));
-        if (ObjC.unwrap(png) != null && png.length > 0) {
-          if (png.length > maxBytes) {
-            out.writeData($("TOO_LARGE:" + png.length + "\\n").dataUsingEncoding($.NSUTF8StringEncoding));
+        const pngLen = ObjC.unwrap(png) != null ? Number(png.length) : 0;
+        if (pngLen > 0) {
+          if (pngLen > maxBytes) {
+            out.writeData($("TOO_LARGE:" + pngLen + "\\n").dataUsingEncoding($.NSUTF8StringEncoding));
             return;
           }
           const rawName = ObjC.unwrap(pb.stringForType("public.url-name")) || "image.png";
