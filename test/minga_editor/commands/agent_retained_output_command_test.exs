@@ -114,7 +114,7 @@ defmodule MingaEditor.Commands.AgentRetainedOutputCommandTest do
                1
              )
 
-    # 1. Focused on Rail 3 anchor (thinking entry before a single retained output) opens AgentRetainedOutputSource directly.
+    # 1. Focusing Rail 3's thinking anchor before one retained output opens it directly.
     rail3_state = focus_item(state, {7, -1})
     opened_direct = AgentCommands.scope_open_retained_output(rail3_state)
 
