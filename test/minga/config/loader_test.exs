@@ -4491,7 +4491,10 @@ defmodule Minga.Config.LoaderTest do
                )
 
       assert {:ok, lease} = CodeLease.lease({:extension, ext_name}, ext_module, :inference_route)
-      on_exit(fn -> CodeLease.release(lease) end)
+
+      on_exit(fn ->
+        _ = CodeLease.release(lease)
+      end)
 
       :ok = Consent.untrust!(root, store_path: store, broadcast?: false)
       assert {:error, message} = Loader.reload(pid)
@@ -4507,6 +4510,12 @@ defmodule Minga.Config.LoaderTest do
 
       assert Process.alive?(ext_pid)
       assert Loader.project_config(pid) == {:untrusted, canonical, :never_trusted}
+
+      # Release the lease and reload while the publication context is still live so the revoked fixture stops cleanly.
+      :ok = CodeLease.release(lease)
+      assert :ok = Loader.reload(pid)
+      assert ExtRegistry.get(ext_name) == :error
+      refute Process.alive?(ext_pid)
     end
 
     test "dynamic uninspectable mcp_server declaration in .minga.exs is withheld on load" do
