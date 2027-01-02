@@ -481,6 +481,31 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoderTest do
       assert section!(cmd4, 0x1E) == nil
       assert section!(cmd4, 0x20) == nil
 
+      # Bound section 0x20 within u16 (65,535 bytes) even when row count fits in u8.
+      deep_label = String.duplicate("deeply/nested/", 280) <> "file.txt"
+
+      large_batch =
+        for row_id <- 1..30 do
+          %{row_id: row_id, kind: :file, label: deep_label, byte_size: 128}
+        end
+
+      bounded_payload = section!(encode(%{chat | draft_attachment_items: large_batch}), 0x20)
+      assert is_binary(bounded_payload)
+      assert byte_size(bounded_payload) <= 65_535
+      <<kept_count::8, _rest::binary>> = bounded_payload
+      assert kept_count > 0
+      assert kept_count < 30
+      expected_item_bytes = 15 + byte_size(deep_label)
+      assert byte_size(bounded_payload) == 1 + kept_count * expected_item_bytes
+      assert 1 + (kept_count + 1) * expected_item_bytes > 65_535
+
+      # An item whose single label exceeds u16 is omitted cleanly without crashing.
+      oversized_item = [
+        %{row_id: 1, kind: :file, label: String.duplicate("a", 70_000), byte_size: 70_000}
+      ]
+
+      assert section!(encode(%{chat | draft_attachment_items: oversized_item}), 0x20) == nil
+
       scratch = %{
         kind: :scratch,
         label: "Scratch",

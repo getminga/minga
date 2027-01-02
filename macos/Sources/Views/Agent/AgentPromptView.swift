@@ -36,7 +36,9 @@ public struct AgentPromptView: View {
         case queue(generation: UInt64, offer: UInt64, followUp: Bool, target: AgentQueueTarget)
         case abort(AgentStopTarget)
         case resume(AgentStopTarget)
+        case attachFiles
         case attachments
+        case removeDraftSnapshot(offer: UInt64, rowID: UInt64)
         /// Runs a conversation command from the composer's controls (model, thinking, and the overflow menu).
         case executeCommand(String)
         /// Accepts the completion row whose BEAM-authored id this is, as Enter does.
@@ -138,9 +140,22 @@ public struct AgentPromptView: View {
                     .accessibilityLabel(note)
             }
             let hints = visibleComposerHints
-            if !hints.isEmpty {
-                AgentComposerHints(hints: hints)
+            HStack(spacing: Spacing.md) {
+                if !hints.isEmpty {
+                    AgentComposerHints(hints: hints)
+                }
+                Spacer(minLength: 0)
+                if state.lifecycle == .conversation {
+                    Text("Drop images or text files")
+                        .font(Typography.font(.small))
+                        .foregroundStyle(theme.agentMutedFg.opacity(0.65))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .accessibilityLabel("Drop images or eligible UTF-8 text files onto the conversation to attach")
+                        .anatomyPart("conversation.dropHint", text: "Drop images or text files", font: .small)
+                }
             }
+            .padding(.horizontal, Spacing.hairline)
         }
         .conversationColumn()
         .padding(.top, Spacing.xs)
@@ -151,7 +166,7 @@ public struct AgentPromptView: View {
 
     private var attachmentsButton: some View {
         Button {
-            sendAction?(.attachments)
+            sendAction?(.attachFiles)
         } label: {
             HStack(spacing: Spacing.xs) {
                 Image(systemName: "paperclip")
@@ -172,9 +187,86 @@ public struct AgentPromptView: View {
         .buttonStyle(.plain)
         .foregroundStyle(state.draftAttachmentCount > 0 ? theme.agentInputBorder : theme.agentMutedFg)
         .onHover { isAttachmentsHovered = $0 }
-        .help("Draft attachments")
-        .accessibilityLabel("Draft attachments")
-        .accessibilityValue("\(state.draftAttachmentCount)")
+        .contextMenu {
+            Button("Attach files…") { sendAction?(.attachFiles) }
+            Button("Draft attachments") { sendAction?(.attachments) }
+        }
+        .help("Attach files… (images or UTF-8 text snapshots). Right-click to inspect draft attachments.")
+        .accessibilityLabel("Attach files")
+        .accessibilityValue("\(state.draftAttachmentCount) attached")
+        .accessibilityHint("Opens the native file chooser to attach images or UTF-8 text snapshots to this draft")
+        .anatomyPart("conversation.attachButton")
+    }
+
+    @ViewBuilder
+    private var draftAttachmentChips: some View {
+        if !state.draftAttachmentItems.isEmpty {
+            HomeWrapFlowLayout(horizontalSpacing: Spacing.xs, verticalSpacing: Spacing.xs) {
+                ForEach(state.draftAttachmentItems) { item in
+                    draftSnapshotChip(item)
+                }
+            }
+            .padding(.horizontal, Spacing.lg)
+            .padding(.bottom, Spacing.xs)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Attached text snapshots")
+            .anatomyPart("conversation.draftSnapshots")
+        }
+    }
+
+    private func draftSnapshotChip(_ item: AgentDraftAttachmentItem) -> some View {
+        let offer = state.draftAttachmentOffer
+        return HStack(spacing: Spacing.xs) {
+            Image(systemName: "doc.text")
+                .font(Typography.font(.caption))
+                .foregroundStyle(theme.roleColor(.textMuted))
+                .fixedSize(horizontal: true, vertical: false)
+                .layoutPriority(1)
+            Text("Text snapshot")
+                .font(Typography.font(.caption, weight: .semibold))
+                .foregroundStyle(theme.roleColor(.textMuted))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .layoutPriority(1)
+            Text(item.label)
+                .font(Typography.font(.small))
+                .foregroundStyle(theme.roleColor(.text))
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .layoutPriority(-1)
+            Button {
+                guard offer > 0 else { return }
+                sendAction?(.removeDraftSnapshot(offer: offer, rowID: item.rowID))
+            } label: {
+                Image(systemName: "xmark")
+                    .font(Typography.font(.tiny, weight: .semibold))
+                    .foregroundStyle(theme.roleColor(.textMuted))
+                    .frame(width: Typography.Step.heading.rawValue, height: Typography.Step.heading.rawValue)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .layoutPriority(1)
+            .disabled(offer == 0)
+            .help("Remove \(item.label) text snapshot")
+            .accessibilityLabel("Remove \(item.label) text snapshot")
+            .anatomyPart("conversation.draftSnapshotRemove")
+        }
+        .padding(.leading, Spacing.sm)
+        .padding(.trailing, Spacing.xs)
+        .padding(.vertical, Spacing.hairline)
+        .background(
+            RoundedRectangle(cornerRadius: Radius.sm)
+                .fill(theme.roleColor(.surfaceRaised))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: Radius.sm)
+                .strokeBorder(theme.agentTextFg.opacity(0.14), lineWidth: Spacing.pixel)
+        )
+        .help("\(item.kind.sourceDescription) text snapshot: \(item.label) (\(item.formattedByteSize))")
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Text snapshot, \(item.label), \(item.formattedByteSize)")
+        .anatomyPart("conversation.draftSnapshotChip", text: item.label, font: .small)
     }
 
     @ViewBuilder
@@ -205,6 +297,8 @@ public struct AgentPromptView: View {
                     .padding(.top, ConversationMetrics.composerTextPaddingTop)
                     .padding(.bottom, ConversationMetrics.composerTextPaddingBottom)
             }
+
+            draftAttachmentChips
 
             // Quiet controls share the same unified surface below the writing zone:
             // attachments, model selector, and overflow on the left, send and stop buttons on the right.

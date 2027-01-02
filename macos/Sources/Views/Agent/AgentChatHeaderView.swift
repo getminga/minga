@@ -78,7 +78,7 @@ public struct AgentChatControls: View {
         .contentShape(Circle())
         .onHover { isOverflowHovered = $0 }
         .modifier(AgentHeaderControlPointingHandModifier(isEnabled: true))
-        .help("More Agent actions: tasks, queue, history, session details, move to project, keys, close")
+        .help("More Agent actions: draft attachments, tasks, queue, history, session details, move to project, keys, close")
         .accessibilityLabel("More Agent actions")
     }
 
@@ -88,6 +88,7 @@ public struct AgentChatControls: View {
 
     /// The commands the overflow menu offers, each with its key in its tooltip.
     enum HeaderCommand: String, CaseIterable {
+        case draftAttachments = "agent_draft_attachments"
         case checklist = "agent_checklist"
         case queuedInputs = "agent_queued_inputs"
         case retainedHistory = "agent_retained_history"
@@ -98,6 +99,7 @@ public struct AgentChatControls: View {
 
         var title: String {
             switch self {
+            case .draftAttachments: "Draft Attachments"
             case .checklist: "Tasks"
             case .queuedInputs: "Queued Inputs"
             case .retainedHistory: "Retained History"
@@ -110,6 +112,7 @@ public struct AgentChatControls: View {
 
         var systemImage: String {
             switch self {
+            case .draftAttachments: "paperclip"
             case .checklist: "checklist"
             case .queuedInputs: "list.bullet.rectangle"
             case .retainedHistory: "clock.arrow.circlepath"
@@ -122,6 +125,7 @@ public struct AgentChatControls: View {
 
         var help: String {
             switch self {
+            case .draftAttachments: "Inspect and remove draft attachments (SPC a x l)"
             case .checklist: "Inspect Agent checklist (SPC m k)"
             case .queuedInputs: "Inspect queued Agent inputs (SPC m q)"
             case .retainedHistory: "Read retained messages (SPC m h)"
@@ -136,12 +140,13 @@ public struct AgentChatControls: View {
         var accessibilityHint: String {
             switch self {
             case .help: "Shows keybinding cheatsheet"
-            case .checklist, .queuedInputs, .retainedHistory, .sessionDetails, .moveToProject, .close: ""
+            case .draftAttachments, .checklist, .queuedInputs, .retainedHistory, .sessionDetails, .moveToProject, .close: ""
             }
         }
 
         var accessibilityLabel: String {
             switch self {
+            case .draftAttachments: "Draft attachments"
             case .checklist: "Agent checklist"
             case .queuedInputs: "Queued Agent inputs"
             case .retainedHistory: "Retained Agent history"

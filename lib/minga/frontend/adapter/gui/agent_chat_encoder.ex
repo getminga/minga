@@ -541,27 +541,63 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
     [encode_section(section, payload) | sections]
   end
 
+  @max_section16_bytes 65_535
+  @max_draft_attachment_items 255
+  # Each encoded draft_attachment_item has row_id(u64) + kind(u8) + label_len(u16) + byte_size(u32).
+  @draft_attachment_item_overhead_bytes 15
+
   @spec add_draft_attachment_items_section([binary()], [AgentChat.draft_attachment_item()]) ::
           [binary()]
   defp add_draft_attachment_items_section(sections, []), do: sections
 
   defp add_draft_attachment_items_section(sections, items) when is_list(items) do
-    encoded_items =
-      Enum.map(items, fn item ->
-        %{
-          row_id: item.row_id,
-          kind: item.kind,
-          label: item.label,
-          byte_size: item.byte_size
-        }
-      end)
+    encoded_items = bounded_draft_attachment_items(items)
 
-    payload =
-      %{items: encoded_items}
-      |> Minga.Protocol.Encode.encode_gui_agent_chat_draft_attachment_items()
-      |> IO.iodata_to_binary()
+    case encoded_items do
+      [] ->
+        sections
 
-    [encode_section(@section_chat_draft_attachment_items, payload) | sections]
+      _ ->
+        payload =
+          %{items: encoded_items}
+          |> Minga.Protocol.Encode.encode_gui_agent_chat_draft_attachment_items()
+          |> IO.iodata_to_binary()
+
+        [encode_section(@section_chat_draft_attachment_items, payload) | sections]
+    end
+  end
+
+  @spec bounded_draft_attachment_items([AgentChat.draft_attachment_item()]) :: [map()]
+  defp bounded_draft_attachment_items(items) do
+    # Start with 1 byte for the array's u8 length prefix.
+    take_bounded_draft_attachment_items(items, 1, 0, [])
+  end
+
+  @spec take_bounded_draft_attachment_items(
+          [AgentChat.draft_attachment_item()],
+          non_neg_integer(),
+          non_neg_integer(),
+          [map()]
+        ) :: [map()]
+  defp take_bounded_draft_attachment_items([], _used_bytes, _count, acc), do: Enum.reverse(acc)
+
+  defp take_bounded_draft_attachment_items([item | rest], used_bytes, count, acc) do
+    label_bytes = byte_size(item.label)
+    item_bytes = @draft_attachment_item_overhead_bytes + label_bytes
+
+    if count < @max_draft_attachment_items and label_bytes <= @max_section16_bytes and
+         used_bytes + item_bytes <= @max_section16_bytes do
+      entry = %{
+        row_id: item.row_id,
+        kind: item.kind,
+        label: item.label,
+        byte_size: item.byte_size
+      }
+
+      take_bounded_draft_attachment_items(rest, used_bytes + item_bytes, count + 1, [entry | acc])
+    else
+      Enum.reverse(acc)
+    end
   end
 
   @spec encode_prompt(AgentChat.t()) :: binary()

@@ -315,6 +315,11 @@ enum StoryboardCapture {
         }
 
         switch transcript.scenario {
+        case "minga.composer.attach_files":
+            appState.gui.agentChatState.setDraftAttachmentItems([
+                AgentDraftAttachmentItem(rowID: 1, kind: .file, label: "notes.txt", byteSize: 420),
+                AgentDraftAttachmentItem(rowID: 2, kind: .selection, label: "lib/minga_editor/agent/image_attach.ex:197-240", byteSize: 1850),
+            ])
         case "minga.composer.image.preview.hover":
             guard view.showStoryboardInlineObjectPreview(focused: false) else {
                 throw Failure.notPresented("\(transcript.scenario): no inline object on screen to preview")
@@ -406,8 +411,8 @@ enum StoryboardCapture {
         switch scenario {
         case "minga.composer.image.drag.transcript": return ([file("shot.png")], false)
         case "minga.composer.image.drag.composer": return ([file("shot.png"), file("diagram.png")], true)
-        case "minga.composer.image.drag.refused": return ([file("notes.txt")], false)
-        case "minga.composer.image.drag.mixed": return ([file("shot.png"), file("diagram.png"), file("notes.txt")], false)
+        case "minga.composer.image.drag.refused": return ([file("notes.bmp")], false)
+        case "minga.composer.image.drag.mixed": return ([file("shot.png"), file("diagram.png"), file("notes.bmp")], false)
         default: return nil
         }
     }

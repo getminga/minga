@@ -976,6 +976,35 @@ button.minga-composer-stop.minga-composer-stopping {{ padding: 0 {sm}px; }}
 .minga-composer-hints .minga-composer-hint-key {{ color: @minga_text_muted; }}
 .minga-composer-hints .minga-composer-hint-action {{ color: alpha(@minga_text_muted, 0.75); }}
 .minga-composer-hints:backdrop .minga-composer-hint-key {{ color: alpha(@minga_text_muted, 0.75); }}
+.minga-composer-drop-hint {{ color: alpha(@minga_text_muted, 0.70); }}
+
+.minga-draft-snapshots {{
+  padding: 0 {lg}px {xs}px {lg}px;
+}}
+.minga-draft-snapshots flowboxchild {{
+  padding: 0;
+  margin: 0;
+  background-color: transparent;
+}}
+.minga-draft-snapshot-chip {{
+  background-color: {raised_card};
+  border: 1px solid alpha(@minga_text, 0.14);
+  border-radius: {radius_sm}px;
+  padding: {hairline}px {xs}px {hairline}px {sm}px;
+}}
+.minga-draft-snapshot-kind {{ color: @minga_text_muted; }}
+.minga-draft-snapshot-name {{ color: @minga_text; }}
+button.minga-draft-snapshot-remove {{
+  min-width: 16px;
+  min-height: 16px;
+  padding: 0;
+  border-radius: {radius_sm}px;
+  color: @minga_text_muted;
+}}
+button.minga-draft-snapshot-remove:hover {{
+  background-color: alpha(@minga_text, 0.10);
+  color: @minga_text;
+}}
 
 .minga-completion-popup {{
   background-color: {raised_card};

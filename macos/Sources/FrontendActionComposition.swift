@@ -61,6 +61,8 @@ nonisolated public enum FrontendActionComposition {
             )
         case .editTimelineAction(let offer, let actionID, let rowID):
             .surfaceAction(surface: .structuredList(.editTimeline), offer: offer, actionID: actionID, rowID: rowID)
+        case .removeDraftSnapshot(let offer, let rowID):
+            .surfaceAction(surface: .singleton(.agentDraftAttachments), offer: offer, actionID: "remove_snapshot", rowID: rowID)
         }
     }
     public static func outbound(_ action: AgentApprovalCard.Action) -> OutboundAction {

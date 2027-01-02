@@ -32,6 +32,16 @@ public final class MingaConversationSnapshot: @unchecked Sendable {
             // The level is an identity the shell matches against the chat's thinking level; the label is display text.
             return MingaAgentChatPair(pair, first: MingaText.string, second: MingaText.display)
         }
+        let draftAttachmentItems = (0..<raw.draft_attachment_item_count).compactMap { index -> MingaDraftAttachmentItem? in
+            var item = CMingaMacosCore.MingaDraftAttachmentItem()
+            guard minga_conversation_snapshot_chat_draft_attachment_item(handle, index, &item) else { return nil }
+            return MingaDraftAttachmentItem(
+                rowID: item.row_id,
+                kind: item.kind,
+                label: MingaText.display(item.label),
+                byteSize: item.byte_size
+            )
+        }
         var usage = CMingaMacosCore.MingaAgentChatPair()
         return MingaAgentChat(
             visible: raw.visible, status: raw.status, model: MingaText.display(raw.model),
@@ -62,7 +72,8 @@ public final class MingaConversationSnapshot: @unchecked Sendable {
             scrollGen: raw.scroll_gen,
             stopping: raw.stopping,
             workingFolder: workingFolder,
-            sendErrorRecovery: sendErrorRecovery
+            sendErrorRecovery: sendErrorRecovery,
+            draftAttachmentItems: draftAttachmentItems
         )
     }
 
@@ -217,6 +228,8 @@ public struct MingaAgentChat: Sendable, Equatable {
     public let workingFolder: MingaAgentWorkingFolder?
     /// Optional inline recovery action attached to a `gui_agent_transcript` error row (section 0x1D).
     public let sendErrorRecovery: MingaAgentSendErrorRecovery?
+    /// Retained draft text-snapshot items shown as chips with filename and Remove action (section 0x20).
+    public let draftAttachmentItems: [MingaDraftAttachmentItem]
 
     /// The chat a fresh session starts with.
     static let hidden = MingaAgentChat(
@@ -229,8 +242,26 @@ public struct MingaAgentChat: Sendable, Equatable {
         focusedEntryID: 0, focusedBlockIndex: -1, railToggleEntryID: 0, railToggleGen: 0, scrollCmd: 0, scrollGen: 0,
         stopping: false,
         workingFolder: nil,
-        sendErrorRecovery: nil
+        sendErrorRecovery: nil,
+        draftAttachmentItems: []
     )
+}
+
+/// One retained draft text-snapshot item shown as a chip with filename and Remove action (section 0x20).
+public struct MingaDraftAttachmentItem: Sendable, Equatable, Identifiable {
+    public let rowID: UInt64
+    public let kind: UInt8
+    public let label: String
+    public let byteSize: UInt32
+
+    public var id: UInt64 { rowID }
+
+    public init(rowID: UInt64, kind: UInt8, label: String, byteSize: UInt32) {
+        self.rowID = rowID
+        self.kind = kind
+        self.label = label
+        self.byteSize = byteSize
+    }
 }
 
 /// Optional inline recovery action attached to a `gui_agent_transcript` error row (section 0x1D).

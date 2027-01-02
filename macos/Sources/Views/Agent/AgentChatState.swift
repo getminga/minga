@@ -157,6 +157,51 @@ public struct AgentTranscriptMessages: @MainActor BidirectionalCollection {
 }
 
 /// Persistent working-folder and remote-host attribution for the open chat's composer badge (section 0x1C).
+/// One retained draft text-snapshot item shown as a chip with filename and Remove action (section 0x20, v161, #6700).
+nonisolated public struct AgentDraftAttachmentItem: Equatable, Sendable, Identifiable {
+    public enum Kind: UInt8, Equatable, Sendable {
+        case selection = 0
+        case buffer = 1
+        case file = 2
+        case diagnostics = 3
+
+        public init?(wire: UInt8) {
+            self.init(rawValue: wire)
+        }
+
+        public var sourceDescription: String {
+            switch self {
+            case .selection: "Selection"
+            case .buffer: "Buffer"
+            case .file: "File"
+            case .diagnostics: "Diagnostics"
+            }
+        }
+    }
+
+    public let rowID: UInt64
+    public let kind: Kind
+    public let label: String
+    public let byteSize: UInt32
+
+    public var id: UInt64 { rowID }
+
+    public init(rowID: UInt64, kind: Kind, label: String, byteSize: UInt32) {
+        self.rowID = rowID
+        self.kind = kind
+        self.label = label
+        self.byteSize = byteSize
+    }
+
+    public var formattedByteSize: String {
+        if byteSize < 1024 {
+            return "\(byteSize) B"
+        }
+        let kib = Int((Double(byteSize) / 1024.0).rounded(.up))
+        return "\(kib) KiB"
+    }
+}
+
 /// Optional inline recovery action attached to one `gui_agent_transcript` error row (`0x05`, `level = 1`, section `0x1D`, v157, #6515).
 nonisolated public struct AgentSendErrorRecovery: Equatable, Sendable {
     public enum Kind: UInt8, Equatable, Sendable {
@@ -430,6 +475,13 @@ public final class AgentChatState {
 
     public func setSendErrorRecovery(_ recovery: AgentSendErrorRecovery?) {
         if sendErrorRecovery != recovery { sendErrorRecovery = recovery }
+    }
+
+    /// Retained draft text-snapshot items shown as chips with filename and Remove action (section 0x20, v161, #6700).
+    public private(set) var draftAttachmentItems: [AgentDraftAttachmentItem] = []
+
+    public func setDraftAttachmentItems(_ items: [AgentDraftAttachmentItem]) {
+        if draftAttachmentItems != items { draftAttachmentItems = items }
     }
 
     public func setModelPill(_ label: String) {
@@ -773,6 +825,7 @@ public final class AgentChatState {
         setTitle("")
         setWorkingFolder(nil)
         setSendErrorRecovery(nil)
+        setDraftAttachmentItems([])
         setContextUsage(nil)
         setModelRouting(nil)
         setPendingModelChange("")

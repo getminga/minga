@@ -3,7 +3,7 @@
 //! The rule is the reference model's (`rust/reference/src/conversation.rs`, `chat_of`), which follows what the macOS app did before it read the chat from this core: the command is the whole chat, an absent section takes its default, and the sections are read in wire order, each assigning as it goes.
 
 use minga_wire::generated::messages::{
-    ComposerHint, GuiAgentChatContextUsage, GuiAgentChatContinueTarget,
+    ComposerHint, DraftAttachmentItem, GuiAgentChatContextUsage, GuiAgentChatContinueTarget,
     GuiAgentChatDraftAttachments, GuiAgentChatQueueTarget, GuiAgentChatSendErrorRecovery,
     GuiAgentChatWorkingFolder, ThinkingOption,
 };
@@ -83,6 +83,8 @@ pub struct Chat {
     pub send_error_recovery: Option<GuiAgentChatSendErrorRecovery>,
     /// Section 0x1E: whether an in-flight stop request for the displayed active turn is awaiting settlement. Absent: `false`.
     pub stopping: bool,
+    /// Section 0x20: retained draft text snapshots shown as chips with filename and Remove action. Absent: empty.
+    pub draft_attachment_items: Vec<DraftAttachmentItem>,
 }
 
 impl Default for Chat {
@@ -128,6 +130,7 @@ impl Default for Chat {
             working_folder: None,
             send_error_recovery: None,
             stopping: false,
+            draft_attachment_items: Vec::new(),
         }
     }
 }
@@ -213,6 +216,9 @@ fn read_section(chat: &mut Chat, section: &AgentChatSection) {
         }
         AgentChatSection::Stopping(stopping) => {
             chat.stopping = stopping.pending != 0;
+        }
+        AgentChatSection::DraftAttachmentItems(items) => {
+            chat.draft_attachment_items = items.items.clone();
         }
     }
 }

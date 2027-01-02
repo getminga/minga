@@ -6,22 +6,51 @@ import CoreGraphics
 import Foundation
 import Observation
 
-/// One dragged file as the drag offers it: its name, when the drag names it yet, and whether its type is one the composer attaches.
+/// One dragged file as the drag offers it: its name, when the drag names it yet, and what kind of attachment candidate it is.
 nonisolated public struct DroppedFileCandidate: Equatable, Sendable {
+    public enum Kind: Equatable, Sendable {
+        case image
+        case text
+        case unsupported
+    }
+
     public let name: String?
-    public let isImage: Bool
+    public let kind: Kind
+
+    public var isImage: Bool { kind == .image }
+    public var isText: Bool { kind == .text }
+    public var isSupported: Bool { kind != .unsupported }
+
+    public init(name: String?, kind: Kind) {
+        self.name = name
+        self.kind = kind
+    }
 
     public init(name: String?, isImage: Bool) {
-        self.name = name
-        self.isImage = isImage
+        self.init(name: name, kind: isImage ? .image : .unsupported)
     }
 
     /// The image extensions the composer attaches; the BEAM checks the files themselves after release.
     public static let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "webp"]
 
-    /// A file judged by its name's extension, case-insensitively.
+    /// Image extensions Minga recognizes but refuses rather than treating as text (matches `MingaAgent.ImageInput`).
+    public static let unsupportedImageExtensions: Set<String> = [
+        "bmp", "heic", "heif", "svg", "tif", "tiff", "avif", "ico"
+    ]
+
+    /// A file judged by its name's extension, case-insensitively, matching the BEAM's `ImageAttach.read_mixed_files/1` split.
+    /// Non-image names stay advisory text candidates so the core decides eligibility identically for drop and chooser.
     public init(url: URL) {
-        self.init(name: url.lastPathComponent, isImage: Self.imageExtensions.contains(url.pathExtension.lowercased()))
+        let ext = url.pathExtension.lowercased()
+        let kind: Kind
+        if Self.imageExtensions.contains(ext) {
+            kind = .image
+        } else if Self.unsupportedImageExtensions.contains(ext) {
+            kind = .unsupported
+        } else {
+            kind = .text
+        }
+        self.init(name: url.lastPathComponent, kind: kind)
     }
 }
 
@@ -36,7 +65,15 @@ nonisolated public struct ConversationDropPreview: Equatable, Sendable {
         case refused
     }
 
+    public enum ContentKind: Equatable, Sendable {
+        case images
+        case text
+        case mixed
+        case none
+    }
+
     public let verdict: Verdict
+    public let contentKind: ContentKind
     /// The caption's main text, such as "Drop to attach 2 images".
     public let caption: String
     /// The caption's dimmed reason, such as "· skip 1", or empty.
@@ -44,8 +81,9 @@ nonisolated public struct ConversationDropPreview: Equatable, Sendable {
     /// Where the files will land, in the conversation's own points: a 2 pt bar a row tall. Nil when the composer is not on screen.
     public let caret: CGRect?
 
-    public init(verdict: Verdict, caption: String, reason: String, caret: CGRect?) {
+    public init(verdict: Verdict, contentKind: ContentKind = .images, caption: String, reason: String, caret: CGRect?) {
         self.verdict = verdict
+        self.contentKind = contentKind
         self.caption = caption
         self.reason = reason
         self.caret = caret
@@ -54,16 +92,76 @@ nonisolated public struct ConversationDropPreview: Equatable, Sendable {
     /// The preview for `files`, with the caret where they will land.
     public init(files: [DroppedFileCandidate], caret: CGRect?) {
         let images = files.filter(\.isImage)
-        let skipped = files.count - images.count
-        if images.isEmpty {
+        let texts = files.filter(\.isText)
+        let supportedCount = images.count + texts.count
+        let skipped = files.count - supportedCount
+
+        if supportedCount == 0 {
             let subject = files.count == 1 ? files[0].name ?? "this file" : "\(files.count) files"
-            self.init(verdict: .refused, caption: "Can't attach \(subject)", reason: "· PNG, JPEG, GIF or WebP only", caret: nil)
-        } else if skipped > 0 {
-            self.init(verdict: .mixed, caption: "Attach \(images.count)", reason: "· skip \(skipped)", caret: caret)
-        } else if images.count == 1 {
-            self.init(verdict: .attach, caption: "Drop to attach \(images[0].name ?? "1 image")", reason: "", caret: caret)
+            self.init(
+                verdict: .refused,
+                contentKind: .none,
+                caption: "Can't attach \(subject)",
+                reason: "· Images or UTF-8 text files only",
+                caret: nil
+            )
+            return
+        }
+
+        let contentKind: ContentKind = switch (images.isEmpty, texts.isEmpty) {
+        case (false, true): .images
+        case (true, false): .text
+        default: .mixed
+        }
+
+        if skipped > 0 {
+            self.init(
+                verdict: .mixed,
+                contentKind: contentKind,
+                caption: "Attach \(supportedCount)",
+                reason: "· skip \(skipped)",
+                caret: caret
+            )
+        } else if images.count == 1 && texts.isEmpty {
+            self.init(
+                verdict: .attach,
+                contentKind: .images,
+                caption: "Drop to attach \(images[0].name ?? "1 image")",
+                reason: "",
+                caret: caret
+            )
+        } else if texts.isEmpty {
+            self.init(
+                verdict: .attach,
+                contentKind: .images,
+                caption: "Drop to attach \(images.count) images",
+                reason: "",
+                caret: caret
+            )
+        } else if texts.count == 1 && images.isEmpty {
+            self.init(
+                verdict: .attach,
+                contentKind: .text,
+                caption: "Drop to attach \(texts[0].name ?? "1 file")",
+                reason: "· Text snapshot",
+                caret: caret
+            )
+        } else if images.isEmpty {
+            self.init(
+                verdict: .attach,
+                contentKind: .text,
+                caption: "Drop to attach \(texts.count) text snapshots",
+                reason: "",
+                caret: caret
+            )
         } else {
-            self.init(verdict: .attach, caption: "Drop to attach \(images.count) images", reason: "", caret: caret)
+            self.init(
+                verdict: .attach,
+                contentKind: .mixed,
+                caption: "Drop to attach \(supportedCount) files",
+                reason: "· \(images.count) image\(images.count == 1 ? "" : "s"), \(texts.count) text snapshot\(texts.count == 1 ? "" : "s")",
+                caret: caret
+            )
         }
     }
 

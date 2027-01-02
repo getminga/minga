@@ -15,17 +15,18 @@ use minga_frontend_core::StructuredListChrome;
 use minga_model::design_tokens::{ColorRole, SpineState};
 use minga_model::pure::chat::Chat;
 use minga_wire::generated::enums::{
-    AgentRemoteConnectionStatus, AgentWorkingFolderKind, StructuredListSurface, StructuredListTone,
+    AgentRemoteConnectionStatus, AgentWorkingFolderKind, DraftAttachmentKind,
+    StructuredListSurface, StructuredListTone,
 };
 use minga_wire::generated::messages::{
-    ComposerHint, GuiAgentChatContinueTarget, GuiAgentChatWorkingFolder, StructuredListRow,
-    ThinkingOption,
+    ComposerHint, DraftAttachmentItem, GuiAgentChatContinueTarget, GuiAgentChatWorkingFolder,
+    StructuredListRow, ThinkingOption,
 };
 use minga_wire::hand::gui_theme::{GuiTheme, ThemeSlot};
 use minga_wire::hand::set_cursor_shape::CursorShape;
 use minga_wire::outbound::{
     GuiAction, InlineObjectOperation, PresentationLifetime, PromptProportionalMetrics, QueueKind,
-    TextPosition,
+    SURFACE_AGENT_DRAFT_ATTACHMENTS, TextPosition,
 };
 
 use super::agent::image_preview::{
@@ -407,7 +408,13 @@ pub fn stop_button_visible(chat: &Chat) -> bool {
 }
 
 /// Fixed overflow commands matching `AgentChatHeaderView.HeaderCommand` (`AgentChatHeaderView.swift:120-174`).
-pub const OVERFLOW_COMMANDS: [(&str, &str, &str, &str); 6] = [
+pub const OVERFLOW_COMMANDS: [(&str, &str, &str, &str); 7] = [
+    (
+        "agent_draft_attachments",
+        "Draft Attachments",
+        "Inspect and remove draft attachments (SPC a x l)",
+        "Draft attachments",
+    ),
     (
         "agent_checklist",
         "Tasks",
@@ -921,6 +928,7 @@ struct SharedState {
     menu_signature: (Vec<ThinkingOption>, Vec<u8>),
     hover_signature: HoverSignature,
     working_folder_signature: Option<GuiAgentChatWorkingFolder>,
+    draft_items_signature: (u64, Vec<DraftAttachmentItem>),
     hints_signature: (bool, u8, Vec<ComposerHint>),
     changes_signature: Option<ChangesSignature>,
     changes_full_label: String,
@@ -936,8 +944,10 @@ pub struct AgentComposer {
     editor_view: EditorView,
     preview_popover: Rc<ImagePreviewPopover>,
     placeholder_label: gtk::Label,
+    snapshot_chips_box: gtk::FlowBox,
     attach_count_label: gtk::Label,
     attach_btn: gtk::Button,
+    attach_menu_popover: gtk::Popover,
     prompt_overlay: gtk::Overlay,
     controls_spacer: gtk::Box,
     working_folder_btn: gtk::MenuButton,
@@ -970,7 +980,9 @@ pub struct AgentComposer {
     pending_model_box: gtk::Box,
     pending_model_label: gtk::Label,
     question_note_label: gtk::Label,
+    hints_row: gtk::Box,
     hints_box: gtk::Box,
+    drop_hint_label: gtk::Label,
     sink: IntentSink,
     state: Rc<RefCell<SharedState>>,
     showing_continue: Cell<Option<bool>>,
@@ -991,6 +1003,7 @@ impl Drop for AgentComposer {
         self.preview_popover.dismiss();
         self.preview_popover.popover().unparent();
         self.model_hover_popover.unparent();
+        self.attach_menu_popover.unparent();
     }
 }
 
@@ -1070,11 +1083,84 @@ impl AgentComposer {
             .child(&attach_content)
             .can_focus(false)
             .focus_on_click(false)
-            .tooltip_text("Draft attachments")
+            .tooltip_text("Attach files… (images or UTF-8 text snapshots). Right-click to inspect draft attachments.")
             .css_classes(["flat", "minga-composer-attach"])
             .build();
         attach_btn.set_cursor_from_name(Some("pointer"));
-        attach_btn.update_property(&[gtk::accessible::Property::Label("Draft attachments")]);
+        attach_btn.update_property(&[gtk::accessible::Property::Label("Attach files")]);
+
+        // Secondary context menu on right-click keeping Draft attachments inspector reachable.
+        let attach_menu_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(metrics::spacing::HAIRLINE as i32)
+            .css_classes(["minga-composer-menu"])
+            .build();
+        let attach_menu_popover = gtk::Popover::builder()
+            .child(&attach_menu_box)
+            .has_arrow(false)
+            .autohide(true)
+            .position(gtk::PositionType::Top)
+            .build();
+        attach_menu_popover.set_parent(&attach_btn);
+        for (cmd, title, a11y) in [
+            ("agent_attach_files", "Attach files…", "Attach files"),
+            (
+                "agent_draft_attachments",
+                "Draft attachments",
+                "Inspect draft attachments",
+            ),
+        ] {
+            let lbl = gtk::Label::builder()
+                .label(title)
+                .xalign(0.0)
+                .hexpand(true)
+                .css_classes(["minga-text-body"])
+                .build();
+            let item_btn = gtk::Button::builder()
+                .child(&lbl)
+                .can_focus(false)
+                .focus_on_click(false)
+                .css_classes(["flat", "minga-composer-menu-item"])
+                .build();
+            item_btn.set_cursor_from_name(Some("pointer"));
+            item_btn.update_property(&[gtk::accessible::Property::Label(a11y)]);
+            let sink_cb = sink.clone();
+            let pop_weak = attach_menu_popover.downgrade();
+            item_btn.connect_clicked(move |_| {
+                if let Some(p) = pop_weak.upgrade() {
+                    p.popdown();
+                }
+                sink_cb.action(GuiAction::ExecuteCommand {
+                    name: cmd.as_bytes().to_vec(),
+                });
+            });
+            attach_menu_box.append(&item_btn);
+        }
+        {
+            let right_click = gtk::GestureClick::builder().button(3).build();
+            let pop_weak = attach_menu_popover.downgrade();
+            right_click.connect_pressed(move |gesture, _, _, _| {
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                if let Some(p) = pop_weak.upgrade() {
+                    p.popup();
+                }
+            });
+            attach_btn.add_controller(right_click);
+        }
+
+        let snapshot_chips_box = gtk::FlowBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .homogeneous(false)
+            .max_children_per_line(16)
+            .column_spacing(metrics::spacing::XS)
+            .row_spacing(metrics::spacing::XS)
+            .halign(gtk::Align::Start)
+            .hexpand(true)
+            .visible(false)
+            .css_classes(["minga-draft-snapshots"])
+            .build();
+        snapshot_chips_box
+            .update_property(&[gtk::accessible::Property::Label("Attached text snapshots")]);
 
         // Working-folder badge + popover (same placement as Home: before the model selector, never next to Send).
         let wf_content = gtk::Box::builder()
@@ -1445,9 +1531,10 @@ impl AgentComposer {
         controls_row.append(&stop_btn);
 
         capsule.append(&prompt_overlay);
+        capsule.append(&snapshot_chips_box);
         capsule.append(&controls_row);
 
-        // Below capsule: pending model change, question queue note, focused composer hints
+        // Below capsule: pending model change, question queue note, focused composer hints + quiet drop hint
         let pending_model_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(metrics::spacing::XS as i32)
@@ -1471,6 +1558,14 @@ impl AgentComposer {
             .css_classes(["minga-composer-note", "minga-text-small"])
             .build();
 
+        let hints_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::MD as i32)
+            .hexpand(true)
+            .visible(false)
+            .css_classes(["minga-composer-hints-row"])
+            .build();
+
         let hints_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(metrics::spacing::MD as i32)
@@ -1479,10 +1574,27 @@ impl AgentComposer {
             .build();
         hints_box.update_property(&[gtk::accessible::Property::Label("Composer keys")]);
 
+        let hints_spacer = gtk::Box::builder().hexpand(true).build();
+        let drop_hint_label = gtk::Label::builder()
+            .label("Drop images or text files")
+            .xalign(1.0)
+            .single_line_mode(true)
+            .ellipsize(pango::EllipsizeMode::End)
+            .visible(false)
+            .css_classes(["minga-composer-drop-hint", "minga-text-small"])
+            .build();
+        drop_hint_label.update_property(&[gtk::accessible::Property::Label(
+            "Drop images or eligible UTF-8 text files onto the conversation to attach",
+        )]);
+
+        hints_row.append(&hints_box);
+        hints_row.append(&hints_spacer);
+        hints_row.append(&drop_hint_label);
+
         root.append(&capsule);
         root.append(&pending_model_box);
         root.append(&question_note_label);
-        root.append(&hints_box);
+        root.append(&hints_row);
 
         let state = Rc::new(RefCell::new(SharedState {
             prompt_source: None,
@@ -1505,6 +1617,7 @@ impl AgentComposer {
             menu_signature: (Vec::new(), Vec::new()),
             hover_signature: HoverSignature::default(),
             working_folder_signature: None,
+            draft_items_signature: (0, Vec::new()),
             hints_signature: (false, 0, Vec::new()),
             changes_signature: None,
             changes_full_label: String::new(),
@@ -1518,7 +1631,7 @@ impl AgentComposer {
             let sink = sink.clone();
             attach_btn.connect_clicked(move |_| {
                 sink.action(GuiAction::ExecuteCommand {
-                    name: b"agent_draft_attachments".to_vec(),
+                    name: b"agent_attach_files".to_vec(),
                 });
             });
         }
@@ -1874,8 +1987,10 @@ impl AgentComposer {
             editor_view,
             preview_popover,
             placeholder_label,
+            snapshot_chips_box,
             attach_count_label,
             attach_btn,
+            attach_menu_popover,
             prompt_overlay,
             controls_spacer,
             working_folder_btn,
@@ -1908,7 +2023,9 @@ impl AgentComposer {
             pending_model_box,
             pending_model_label,
             question_note_label,
+            hints_row,
             hints_box,
+            drop_hint_label,
             sink,
             state,
             showing_continue: Cell::new(None),
@@ -1975,6 +2092,11 @@ impl AgentComposer {
     /// Maps a snapped composer grid cell to a wire [`TextPosition`] for `drop_files`, `drop_image_data`, or `Move`.
     pub fn text_position_for_cell(&self, cell: PointerCell) -> Option<TextPosition> {
         resolve_text_position(&self.state.borrow(), cell)
+    }
+
+    /// Returns the committed prompt presentation generation (0 when absent).
+    pub fn prompt_presentation(&self) -> u64 {
+        self.state.borrow().prompt_presentation
     }
 
     /// Returns whether the composer holds a committed presentation that can accept drops.
@@ -2176,6 +2298,7 @@ impl AgentComposer {
         if !visible {
             self.overflow_popover.popdown();
             self.model_hover_popover.popdown();
+            self.attach_menu_popover.popdown();
             self.preview_popover.dismiss();
             self.editor_view.clear_drop_caret();
             let discarded = {
@@ -2191,8 +2314,10 @@ impl AgentComposer {
                     .presentation(PROMPT_WINDOW_ID, id, PresentationLifetime::Discarded);
             }
             self.prompt_overlay.set_visible(false);
+            self.snapshot_chips_box.set_visible(false);
             self.placeholder_label.set_visible(false);
             self.attach_btn.set_visible(false);
+            self.attach_menu_popover.popdown();
             self.model_pill_btn.set_visible(false);
             self.overflow_btn.set_visible(false);
             self.controls_spacer.set_visible(false);
@@ -2209,6 +2334,9 @@ impl AgentComposer {
             self.pending_model_box.set_visible(false);
             self.question_note_label.set_visible(false);
             self.hints_box.set_visible(false);
+            self.drop_hint_label.set_visible(false);
+            self.hints_row.set_visible(false);
+            self.state.borrow_mut().draft_items_signature = (0, Vec::new());
             self.capsule.remove_css_class("minga-composer-insert");
             self.capsule.remove_css_class("minga-composer-focused");
             if badge_only {
@@ -2339,6 +2467,19 @@ impl AgentComposer {
             .update_property(&[gtk::accessible::Property::Description(&format!(
                 "{attach_count} attached"
             ))]);
+
+        // Text snapshot chips (section 0x20, surface_id = 201 remove_snapshot)
+        let items_sig = (
+            chat.draft_attachments.offer,
+            chat.draft_attachment_items.clone(),
+        );
+        if self.state.borrow().draft_items_signature != items_sig {
+            self.rebuild_draft_snapshot_chips(
+                chat.draft_attachments.offer,
+                &chat.draft_attachment_items,
+            );
+            self.state.borrow_mut().draft_items_signature = items_sig;
+        }
 
         // Working-folder badge (before the model selector, matching Home)
         if self.state.borrow().working_folder_signature != chat.working_folder {
@@ -2486,7 +2627,7 @@ impl AgentComposer {
             self.question_note_label.set_visible(true);
         }
 
-        // Composer hints (shown ONLY while chat.input_focused)
+        // Composer hints (shown ONLY while chat.input_focused) + quiet drop hint at rest
         let hints_sig = (
             chat.input_focused,
             chat.prompt.vim_mode,
@@ -2501,6 +2642,112 @@ impl AgentComposer {
             );
             self.state.borrow_mut().hints_signature = hints_sig;
         }
+        let show_drop_hint = chat.lifecycle.is_none();
+        self.drop_hint_label.set_visible(show_drop_hint);
+        self.hints_row
+            .set_visible(show_drop_hint || self.hints_box.is_visible());
+    }
+
+    fn rebuild_draft_snapshot_chips(&self, offer: u64, items: &[DraftAttachmentItem]) {
+        while let Some(child) = self.snapshot_chips_box.first_child() {
+            self.snapshot_chips_box.remove(&child);
+        }
+        if items.is_empty() {
+            self.snapshot_chips_box.set_visible(false);
+            return;
+        }
+        for item in items {
+            let label_text = checked_text(&item.label).into_owned();
+            let source_desc = match item.kind {
+                DraftAttachmentKind::Selection => "Selection",
+                DraftAttachmentKind::Buffer => "Buffer",
+                DraftAttachmentKind::File => "File",
+                DraftAttachmentKind::Diagnostics => "Diagnostics",
+            };
+            let size_text = if item.byte_size < 1024 {
+                format!("{} B", item.byte_size)
+            } else {
+                let kib = (u64::from(item.byte_size).saturating_add(1023)) / 1024;
+                format!("{kib} KiB")
+            };
+
+            let chip = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(metrics::spacing::XS as i32)
+                .halign(gtk::Align::Start)
+                .hexpand(false)
+                .valign(gtk::Align::Center)
+                .tooltip_text(format!(
+                    "{source_desc} text snapshot: {label_text} ({size_text})"
+                ))
+                .css_classes(["minga-draft-snapshot-chip"])
+                .build();
+            chip.update_property(&[gtk::accessible::Property::Label(&format!(
+                "Text snapshot, {label_text}, {size_text}"
+            ))]);
+
+            chip.append(&build_icon(
+                ComposerIcon::FileDoc,
+                ICON_SIZE_NOTE,
+                &["minga-muted"],
+            ));
+            let kind_lbl = gtk::Label::builder()
+                .label("Text snapshot")
+                .single_line_mode(true)
+                .css_classes([
+                    "minga-draft-snapshot-kind",
+                    "minga-text-caption",
+                    "minga-semibold",
+                ])
+                .build();
+            let name_lbl = gtk::Label::builder()
+                .label(&label_text)
+                .single_line_mode(true)
+                .ellipsize(pango::EllipsizeMode::Middle)
+                .css_classes(["minga-draft-snapshot-name", "minga-text-small"])
+                .build();
+            let remove_icon = gtk::Image::builder()
+                .icon_name("window-close-symbolic")
+                .pixel_size(ICON_SIZE_CHEVRON)
+                .build();
+            let remove_btn = gtk::Button::builder()
+                .child(&remove_icon)
+                .can_focus(false)
+                .focus_on_click(false)
+                .sensitive(offer > 0)
+                .tooltip_text(format!("Remove {label_text} text snapshot"))
+                .css_classes(["flat", "minga-draft-snapshot-remove"])
+                .build();
+            remove_btn.set_cursor_from_name(Some("pointer"));
+            remove_btn.update_property(&[gtk::accessible::Property::Label(&format!(
+                "Remove {label_text} text snapshot"
+            ))]);
+
+            let sink = self.sink.clone();
+            let row_id = item.row_id;
+            remove_btn.connect_clicked(move |_| {
+                if offer > 0 {
+                    sink.action(GuiAction::SurfaceAction {
+                        surface_id: SURFACE_AGENT_DRAFT_ATTACHMENTS,
+                        offer,
+                        action_id: b"remove_snapshot".to_vec(),
+                        row_id,
+                    });
+                }
+            });
+
+            chip.append(&kind_lbl);
+            chip.append(&name_lbl);
+            chip.append(&remove_btn);
+            let item_wrap = gtk::FlowBoxChild::builder()
+                .child(&chip)
+                .halign(gtk::Align::Start)
+                .hexpand(false)
+                .focusable(false)
+                .build();
+            self.snapshot_chips_box.insert(&item_wrap, -1);
+        }
+        self.snapshot_chips_box.set_visible(true);
     }
 
     fn rebuild_overflow_menu(&self, options: &[ThinkingOption], current_level: &[u8]) {

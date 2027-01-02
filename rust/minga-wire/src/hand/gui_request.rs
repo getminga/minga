@@ -13,6 +13,8 @@ pub enum RequestType {
     Open,
     /// Choose where to save the buffer.
     SaveAs,
+    /// Choose one or more files to attach to an Agent draft.
+    AttachFiles,
 }
 
 impl RequestType {
@@ -21,6 +23,7 @@ impl RequestType {
         match raw {
             0 => Some(RequestType::Open),
             1 => Some(RequestType::SaveAs),
+            2 => Some(RequestType::AttachFiles),
             _ => None,
         }
     }
@@ -30,6 +33,7 @@ impl RequestType {
         match self {
             RequestType::Open => 0,
             RequestType::SaveAs => 1,
+            RequestType::AttachFiles => 2,
         }
     }
 }

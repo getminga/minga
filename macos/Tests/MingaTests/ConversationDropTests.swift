@@ -38,23 +38,90 @@ struct ConversationDropPreviewTests {
         #expect(preview.caption == "Drop to attach 1 image")
     }
 
+    @Test("a single eligible text file shows a Text snapshot preview with the caret")
+    func singleText() {
+        let preview = ConversationDropPreview(files: files("notes.txt"), caret: caret)
+        #expect(preview.verdict == .attach)
+        #expect(preview.contentKind == .text)
+        #expect(preview.attachesAnything)
+        #expect(preview.caption == "Drop to attach notes.txt")
+        #expect(preview.reason == "· Text snapshot")
+        #expect(preview.caret == caret)
+    }
+
     @Test("a drag where nothing attaches is refused, says why and has no caret")
     func refused() {
-        let preview = ConversationDropPreview(files: files("notes.txt"), caret: caret)
+        let preview = ConversationDropPreview(files: files("notes.bmp"), caret: caret)
         #expect(preview.verdict == .refused)
         #expect(!preview.attachesAnything)
-        #expect(preview.caption == "Can't attach notes.txt")
-        #expect(preview.reason == "· PNG, JPEG, GIF or WebP only")
+        #expect(preview.caption == "Can't attach notes.bmp")
+        #expect(preview.reason == "· Images or UTF-8 text files only")
         #expect(preview.caret == nil)
+    }
+
+    @Test("a mixed drag of supported images and text attaches all with a breakdown caption")
+    func mixedSupported() {
+        let preview = ConversationDropPreview(files: files("a.png", "notes.txt"), caret: caret)
+        #expect(preview.verdict == .attach)
+        #expect(preview.contentKind == .mixed)
+        #expect(preview.attachesAnything)
+        #expect(preview.caption == "Drop to attach 2 files")
+        #expect(preview.reason == "· 1 image, 1 text snapshot")
+        #expect(preview.caret == caret)
     }
 
     @Test("a mixed drag counts what attaches and what is skipped")
     func mixed() {
-        let preview = ConversationDropPreview(files: files("a.png", "b.jpg", "notes.txt"), caret: caret)
+        let preview = ConversationDropPreview(files: files("a.png", "b.jpg", "notes.bmp"), caret: caret)
         #expect(preview.verdict == .mixed)
         #expect(preview.attachesAnything)
         #expect(preview.caption == "Attach 2")
         #expect(preview.reason == "· skip 1")
+    }
+
+    @Test("non-image names like exported-public.key stay advisory text candidates matching the core")
+    func advisoryTextExtension() {
+        let preview = ConversationDropPreview(files: files("exported-public.key"), caret: caret)
+        #expect(preview.verdict == .attach)
+        #expect(preview.contentKind == .text)
+        #expect(preview.attachesAnything)
+        #expect(preview.caption == "Drop to attach exported-public.key")
+        #expect(preview.reason == "· Text snapshot")
+        #expect(preview.caret == caret)
+    }
+
+    @Test("transcript file drops pin the displayed draft presentation when cursor is offscreen and refuse without one")
+    @MainActor
+    func transcriptDropRequiresPinnedComposerPosition() throws {
+        _ = NSApplication.shared
+        let spy = SpyEncoder()
+        let guiState = GUIState()
+        let disp = CommandDispatcher(cols: 80, rows: 24, guiState: guiState)
+        let fm = FontManager(name: "Menlo", size: 13.0, scale: 1.0)
+        let ctRenderer = try #require(makeOffscreenRenderer(factories: offscreenNativeTestFactories(), fontManager: fm))
+        let editor = EditorNSView(
+            encoder: spy,
+            dispatcher: disp,
+            coreTextRenderer: ctRenderer,
+            fontManager: fm
+        )
+        // With no presentation at all, even allowOffscreenCursor refuses.
+        #expect(editor.conversationDropTarget(for: .transcript(caret: nil), allowOffscreenCursor: true) == nil)
+        #expect(guiState.conversationDropState.refusalFlashes == 1)
+
+        // With a live composer presentation (e.g. long draft scrolled offscreen), file drops pin that draft's identity with row/offset 0 so the core attaches at its real cursor or refuses after a chat switch.
+        guiState.agentChatState.update(
+            visible: true, status: .idle, model: "", thinkingLevel: "",
+            prompt: "long draft", promptLineCount: 1, promptCursorLine: 0, promptCursorCol: 1,
+            promptMode: .insert, promptVisibleRows: 2, promptCompletion: nil,
+            promptPresentation: 901, promptFocused: false
+        )
+        #expect(
+            editor.conversationDropTarget(for: .transcript(caret: nil), allowOffscreenCursor: true)
+                == .text(EditorTextTarget(windowID: EditorNSView.composerWindowID, presentationID: 901, rowIndex: 0, rowID: 0, utf16Offset: 0))
+        )
+        // Raw image drops keep requiring a visible cursor row.
+        #expect(editor.conversationDropTarget(for: .transcript(caret: nil), allowOffscreenCursor: false) == nil)
     }
 }
 

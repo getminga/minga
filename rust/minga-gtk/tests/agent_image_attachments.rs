@@ -951,7 +951,7 @@ fn child() {
         &[
             Path::new("/a/1.png"),
             Path::new("/a/2.jpg"),
-            Path::new("/a/notes.txt"),
+            Path::new("/a/notes.bmp"),
         ],
         None,
     );
@@ -959,23 +959,32 @@ fn child() {
     assert_eq!(p_mixed.caption, "Attach 2");
     assert_eq!(p_mixed.reason, "\u{00b7} skip 1");
 
-    let p_refused = chat.preview_drop_paths(&[Path::new("/a/notes.txt")], Some((50.0, 8.0)));
+    let p_mixed_supported =
+        chat.preview_drop_paths(&[Path::new("/a/1.png"), Path::new("/a/notes.txt")], None);
+    assert_eq!(p_mixed_supported.verdict, DropVerdict::Attach);
+    assert_eq!(p_mixed_supported.caption, "Drop to attach 2 files");
+    assert_eq!(
+        p_mixed_supported.reason,
+        "\u{00b7} 1 image, 1 text snapshot"
+    );
+
+    let p_refused = chat.preview_drop_paths(&[Path::new("/a/notes.bmp")], Some((50.0, 8.0)));
     assert_eq!(p_refused.verdict, DropVerdict::Refused);
     assert!(!p_refused.attaches_anything());
-    assert_eq!(p_refused.caption, "Can't attach notes.txt");
-    assert_eq!(p_refused.reason, "\u{00b7} PNG, JPEG, GIF or WebP only");
+    assert_eq!(p_refused.caption, "Can't attach notes.bmp");
+    assert_eq!(p_refused.reason, "\u{00b7} Images or UTF-8 text files only");
     assert!(
         chat.composer().editor_view().drop_caret_rect().is_none(),
         "refused drag preview over composer must clear the drop landing caret"
     );
-    let _ = chat.preview_drop_paths(&[Path::new("/a/notes.txt")], None);
+    let _ = chat.preview_drop_paths(&[Path::new("/a/notes.bmp")], None);
     assert!(
         chat.composer().editor_view().drop_caret_rect().is_none(),
         "refused drag preview over transcript must keep the drop landing caret cleared"
     );
 
     // Releasing refused files does nothing.
-    assert!(!chat.commit_drop_paths(&[Path::new("/a/notes.txt")], Some((20.0, 8.0))));
+    assert!(!chat.commit_drop_paths(&[Path::new("/a/notes.bmp")], Some((20.0, 8.0))));
     assert!(outbound.borrow().is_empty());
 
     // Dropping valid file on composer sends DropFiles target Text(PROMPT_WINDOW_ID).
@@ -2446,7 +2455,7 @@ fn child() {
                 ],
             });
             settle(&window);
-            chat.preview_drop_paths(&[Path::new("/home/user/notes.txt")], None);
+            chat.preview_drop_paths(&[Path::new("/home/user/notes.bmp")], None);
             let png = render_png(&window, root.upcast_ref(), None, 980, 560);
             maybe_save(
                 capture_dir.as_deref(),

@@ -1768,9 +1768,38 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       assert editor_state(ctx).workspace.agent_ui.draft_save.attachments == []
     end
 
-    test "agent_attach_files is not exposed in the command picker before frontend decoder support lands" do
-      names = Enum.map(MingaEditor.Commands.Agent.__commands__(), & &1.name)
-      refute :agent_attach_files in names
+    test "agent_attach_files is registered in the command picker and invokes the native file chooser",
+         %{editor_ctx: ctx} do
+      command =
+        Enum.find(MingaEditor.Commands.Agent.__commands__(), &(&1.name == :agent_attach_files))
+
+      assert command != nil
+      refute command.requires_buffer
+      assert command.description == "Attach files to an Agent draft"
+
+      next_state = command.execute.(editor_state(ctx))
+      assert match?({:attach_files, _request_id, %{owner: _}}, next_state.frontend.file_dialog)
+    end
+
+    test "offscreen-cursor transcript file drop resolves to :cursor for the matching presentation and refuses when stale",
+         %{editor_ctx: ctx} do
+      _model = install_composer_reader(ctx, 777)
+      state = editor_state(ctx)
+      buffer = state.workspace.agent_ui.panel.prompt_buffer
+
+      current = %{
+        window_id: 65_534,
+        presentation_id: 777,
+        row_index: 0,
+        row_id: 0,
+        utf16_offset: 0
+      }
+
+      assert {:ok, ^buffer, :cursor} =
+               MingaEditor.Agent.PromptInput.composer_drop_position(state, current)
+
+      stale = %{current | presentation_id: 999_999}
+      assert :error = MingaEditor.Agent.PromptInput.composer_drop_position(state, stale)
     end
 
     test "pending text snapshots and follow-up texts stay out of OTP diagnostic reports", %{

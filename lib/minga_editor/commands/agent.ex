@@ -3572,6 +3572,12 @@ defmodule MingaEditor.Commands.Agent do
         execute: &MingaEditor.UI.Picker.SelectionAttachmentTargetSource.open_buffer/1
       },
       %Minga.Command{
+        name: :agent_attach_files,
+        description: "Attach files to an Agent draft",
+        requires_buffer: false,
+        execute: &MingaEditor.Agent.ImageAttach.choose_files/1
+      },
+      %Minga.Command{
         name: :agent_attach_file,
         description: "Attach a project file to an Agent draft",
         requires_buffer: false,

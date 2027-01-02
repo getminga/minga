@@ -288,7 +288,33 @@ defmodule MingaEditor.Agent.PromptInput do
   Unlike `composer_position/2` for modal clicks, an offset at or past the end of a displayed row stays at the end of that row instead of clamping onto its final character.
   """
   @spec composer_drop_position(state(), MingaEditor.Frontend.Protocol.GUI.text_position()) ::
-          {:ok, pid(), Buffer.position()} | :error
+          {:ok, pid(), Buffer.position() | :cursor} | :error
+  def composer_drop_position(
+        %State{
+          render: %{text_interaction_reader: reader},
+          workspace: %{agent_ui: %UIState{panel: panel}}
+        } = state,
+        %{
+          window_id: 65_534,
+          presentation_id: presentation_id,
+          row_index: 0,
+          row_id: 0,
+          utf16_offset: 0
+        }
+      )
+      when reader != nil and is_integer(presentation_id) and presentation_id > 0 do
+    buffer = Panel.input_buffer(panel)
+
+    with {:ok, {^buffer, _version}} <- Reader.source(reader, 65_534, presentation_id),
+         {:ok, _id} <- agent_window(state) do
+      {:ok, buffer, :cursor}
+    else
+      _unresolved -> :error
+    end
+  catch
+    :exit, _reason -> :error
+  end
+
   def composer_drop_position(state, position),
     do: resolve_composer_position(state, position, &Reader.resolve_boundary/2)
 
