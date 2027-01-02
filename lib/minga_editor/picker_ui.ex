@@ -245,6 +245,12 @@ defmodule MingaEditor.PickerUI do
 
   defp opening_notice(_source, _ctx), do: nil
 
+  @spec opening_group_notices(module(), Context.t()) :: [MingaEditor.UI.Picker.GroupNotice.t()]
+  defp opening_group_notices(MingaEditor.UI.Picker.AgentBranchTurnSource, ctx),
+    do: MingaEditor.UI.Picker.AgentBranchTurnSource.group_notices(ctx)
+
+  defp opening_group_notices(_source, _ctx), do: []
+
   @spec schedule_current_fetch(state(), module(), reference()) :: state()
   defp schedule_current_fetch(state, source_module, revision) do
     picker_state = picker_state(state)
@@ -629,7 +635,8 @@ defmodule MingaEditor.PickerUI do
         max_visible: max_vis,
         results: picker_results(source_module),
         search_mode: search_mode,
-        source_notice: notice
+        source_notice: notice,
+        group_notices: opening_group_notices(source_module, ctx)
       )
 
     layout = Source.layout(source_module, callback_source)

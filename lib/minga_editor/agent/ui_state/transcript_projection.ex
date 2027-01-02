@@ -184,6 +184,16 @@ defmodule MingaEditor.Agent.UIState.TranscriptProjection do
   def turn_count(%__MODULE__{index: nil}), do: 0
   def turn_count(%__MODULE__{index: index}), do: Index.turn_count(index)
 
+  @doc "Returns the ID of the last active transcript entry, or `nil` when empty."
+  @spec last_entry_id(t()) :: pos_integer() | nil
+  def last_entry_id(%__MODULE__{index: nil}), do: nil
+  def last_entry_id(%__MODULE__{index: index}), do: Index.last_entry_id(index)
+
+  @doc "Returns every active user prompt in transcript order with its 1-based turn number and 0-based source entry index."
+  @spec user_turns(t()) :: [Index.user_turn()]
+  def user_turns(%__MODULE__{index: nil}), do: []
+  def user_turns(%__MODULE__{index: index}), do: Index.user_turns(index)
+
   @spec line_count(t()) :: non_neg_integer()
   def line_count(%__MODULE__{empty_item: {_item, {count, _types}}}), do: count
   def line_count(%__MODULE__{index: nil}), do: 0

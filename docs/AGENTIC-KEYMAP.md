@@ -396,6 +396,8 @@ A restored remote conversation starts disconnected. Press `c` or choose **Connec
 
 ### Reading the agent transcript
 
+Hovering or keyboard-focusing a user prompt in the transcript reveals its authoritative turn number (for example `Turn 3`) alongside its timestamp on both macOS and Linux GTK4; at rest the pill stays hidden. Run `/branch` with no arguments to open the turn picker without counting raw messages, or pass an explicit 0-based message index (`/branch <number>`). Branching rewinds conversation history only and leaves file edits on disk; use Review (`SPC a r` / `SPC a u`) to revert edits.
+
 These apply while the composer is not focused.
 
 | Keys | Action |

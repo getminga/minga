@@ -4677,6 +4677,7 @@ extension CoreCommittedStateTests {
             Self.expectText(details.footerLabel, want["FooterLabel"], "\(golden.name) footer label")
             Self.expectText(details.footerDuration, want["FooterDuration"], "\(golden.name) footer duration")
             #expect(details.occurredAtUnixMs == Self.number(want["OccurredAtUnixMs"]), "\(golden.name) occurred_at_unix_ms")
+            #expect(UInt64(details.turnNumber) == Self.number(want["TurnNumber"]), "\(golden.name) turn_number")
         }
     }
 

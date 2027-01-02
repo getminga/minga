@@ -2373,6 +2373,7 @@ typedef struct MingaTranscriptDetails {
     MingaBytes footer_label;
     MingaBytes footer_duration;
     uint64_t occurred_at_unix_ms;
+    uint32_t turn_number;
 } MingaTranscriptDetails;
 
 /** Writes the details of message `index` of a transcript; false when it has none. */

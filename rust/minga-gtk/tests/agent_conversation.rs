@@ -5794,6 +5794,188 @@ fn verify_transcript_details_footer_diffs_timers_and_header(
         "finished tool step must drop the live elapsed timer label"
     );
 
+    // ── Turn number metadata stays hidden at rest and appears in hover/focus/a11y ──
+    {
+        let t1: u64 = 1_766_260_800_000;
+        let t2: u64 = t1 + 120_000;
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            6,
+            &frappe.roles,
+            vec![
+                Command::GuiAgentTranscriptDetails(GuiAgentTranscriptDetails {
+                    epoch: 12,
+                    entries: vec![
+                        AgentTranscriptEntryDetails {
+                            id: 801,
+                            occurred_at_unix_ms: t1,
+                            turn_number: 1,
+                            ..AgentTranscriptEntryDetails::default()
+                        },
+                        AgentTranscriptEntryDetails {
+                            id: 802,
+                            occurred_at_unix_ms: t1 + 2_000,
+                            turn_number: 0,
+                            ..AgentTranscriptEntryDetails::default()
+                        },
+                        AgentTranscriptEntryDetails {
+                            id: 803,
+                            occurred_at_unix_ms: t2,
+                            turn_number: 2,
+                            ..AgentTranscriptEntryDetails::default()
+                        },
+                    ],
+                }),
+                Command::GuiAgentTranscript(Transcript {
+                    epoch: 12,
+                    truncated: false,
+                    update: TranscriptUpdate::FullReplace,
+                    messages: vec![
+                        TranscriptMessage {
+                            id: 801,
+                            body: MessageBody::User {
+                                text: b"Refactor the retry loop".to_vec(),
+                            },
+                        },
+                        TranscriptMessage {
+                            id: 802,
+                            body: MessageBody::Assistant {
+                                text: b"Updated backoff in lib/retry.ex.".to_vec(),
+                            },
+                        },
+                        TranscriptMessage {
+                            id: 803,
+                            body: MessageBody::User {
+                                text: b"Add a focused test for timeouts".to_vec(),
+                            },
+                        },
+                    ],
+                }),
+                Command::GuiAgentChat(GuiAgentChat {
+                    sections: vec![
+                        AgentChatSection::Header(GuiAgentChatHeader {
+                            visible: 1,
+                            status: 0,
+                        }),
+                        AgentChatSection::TranscriptFocus(GuiAgentChatTranscriptFocus {
+                            focused_entry_id: 0,
+                            focused_block_index: u32::MAX,
+                            rail_toggle_entry_id: 0,
+                            rail_toggle_gen: 0,
+                            scroll_cmd: 0,
+                            scroll_gen: 0,
+                        }),
+                    ],
+                }),
+            ],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+
+        let mut all_boxes = Vec::new();
+        collect_descendants::<gtk::Box>(widget.upcast_ref(), &mut all_boxes);
+        let you_turns: Vec<gtk::Box> = all_boxes
+            .into_iter()
+            .filter(|b| b.css_classes().iter().any(|c| c == "minga-agent-turn-you"))
+            .collect();
+        assert_eq!(you_turns.len(), 2);
+        let second_overlay = you_turns[1].parent().expect("second user overlay");
+        let second_pill: gtk::Label = find_descendant(&second_overlay, |l: &gtk::Label| {
+            l.css_classes()
+                .iter()
+                .any(|c| c == "minga-agent-hover-meta")
+        })
+        .expect("second user hover pill");
+        assert!(
+            !second_pill.is_visible(),
+            "Turn 2 hover pill must remain hidden at rest"
+        );
+        assert!(
+            second_pill.label().starts_with("Turn 2 \u{00b7} "),
+            "expected Turn 2 metadata pill, got {:?}",
+            second_pill.label()
+        );
+
+        // Keyboard-focus user prompt 803 so Turn 2 metadata appears in the focus strip.
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            7,
+            &frappe.roles,
+            vec![Command::GuiAgentChat(GuiAgentChat {
+                sections: vec![
+                    AgentChatSection::Header(GuiAgentChatHeader {
+                        visible: 1,
+                        status: 0,
+                    }),
+                    AgentChatSection::TranscriptFocus(GuiAgentChatTranscriptFocus {
+                        focused_entry_id: 803,
+                        focused_block_index: u32::MAX,
+                        rail_toggle_entry_id: 0,
+                        rail_toggle_gen: 0,
+                        scroll_cmd: 0,
+                        scroll_gen: 0,
+                    }),
+                ],
+            })],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+
+        let focus_strip: gtk::Box = find_descendant(you_turns[1].upcast_ref(), |b: &gtk::Box| {
+            b.css_classes()
+                .iter()
+                .any(|c| c == "minga-agent-focus-meta")
+        })
+        .expect("second user focus strip");
+        assert!(focus_strip.is_visible());
+        assert!(
+            find_descendant(focus_strip.upcast_ref(), |l: &gtk::Label| {
+                l.text().starts_with("Turn 2 \u{00b7} ")
+            })
+            .is_some(),
+            "focused user prompt must show Turn 2 metadata"
+        );
+
+        if let Some(dir) = std::env::var_os(CAPTURE_ENV).map(PathBuf::from) {
+            let themes = bundled_themes().expect("bundled themes load");
+            let astrodark = themes.iter().find(|t| t.id == "astrodark").unwrap();
+            let latte = themes.iter().find(|t| t.id == "catppuccin_latte").unwrap();
+            for (theme_name, theme) in [
+                ("astrodark", astrodark),
+                ("catppuccin_frappe", frappe),
+                ("catppuccin_latte", latte),
+            ] {
+                sheet.set_roles(&theme.roles);
+                agent_surface.set_theme(theme.roles.clone(), EditorTheme::from_roles(&theme.roles));
+                window.set_default_size(900, 520);
+                settle(&window);
+                let normal_png = render_png(&window, widget.upcast_ref(), 900, 520);
+                maybe_save(
+                    Some(dir.as_path()),
+                    &format!("6757-turn-focus-{theme_name}-normal.png"),
+                    &normal_png,
+                );
+                window.set_default_size(380, 520);
+                settle(&window);
+                let narrow_png = render_png(&window, widget.upcast_ref(), 380, 520);
+                maybe_save(
+                    Some(dir.as_path()),
+                    &format!("6757-turn-focus-{theme_name}-narrow.png"),
+                    &narrow_png,
+                );
+            }
+            window.set_default_size(900, 720);
+        }
+    }
+
     settings.set_gtk_enable_animations(prev_anim);
     window.destroy();
     drop(elapsed_lbl);

@@ -522,6 +522,7 @@ defmodule MingaEditor.WindowFocus do
     |> MingaEditor.Agent.ConnectionSetup.retire_prompt()
     |> MingaEditor.UI.Picker.AgentRetainedOutputSource.dismiss_if_stale()
     |> MingaEditor.UI.Picker.AgentHistorySource.dismiss_if_stale()
+    |> MingaEditor.UI.Picker.AgentBranchTurnSource.dismiss_if_stale()
     |> MingaEditor.UI.Picker.DirectorySource.dismiss_if_stale()
   end
 end

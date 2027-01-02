@@ -115,7 +115,7 @@ defmodule MingaEditor.Agent.SlashCommand do
       name: "branch",
       group: "Conversation",
       description: "Branch the conversation at a turn",
-      usage: "/branch <turn_number> [summary focus]"
+      usage: "/branch alone to pick a turn, or /branch <turn_number> [summary focus]"
     },
     %Command{
       name: "branches",
@@ -2133,7 +2133,11 @@ defmodule MingaEditor.Agent.SlashCommand do
     do: {:error, "Usage: /memory, /memory add <text>, /memory clear"}
 
   @spec do_branch(state(), String.t()) :: {:ok, state()} | {:error, String.t()}
-  defp do_branch(_state, ""), do: {:error, "Usage: /branch <turn_number>"}
+  defp do_branch(state, "") do
+    with {:ok, _session} <- require_unmoving_session(state) do
+      {:ok, MingaEditor.UI.Picker.AgentBranchTurnSource.open(state)}
+    end
+  end
 
   defp do_branch(state, args) do
     with {:ok, turn_index, focus} <-
@@ -2141,6 +2145,52 @@ defmodule MingaEditor.Agent.SlashCommand do
       offer_branch_move(state, {:turn, turn_index}, focus)
     end
   end
+
+  @doc "Offers to branch the active conversation at the exact 0-based `transcript.active` entry index, or resolves a user turn's completed boundary when `entry_id` is given."
+  @spec offer_turn_branch(state(), non_neg_integer(), pos_integer() | nil, keyword()) ::
+          {:ok, state()} | {:error, String.t()}
+  def offer_turn_branch(state, entry_index, entry_id \\ nil, branch_opts \\ [])
+
+  def offer_turn_branch(state, entry_index, nil, _branch_opts)
+      when is_integer(entry_index) and entry_index >= 0 do
+    offer_branch_move(state, {:turn, entry_index}, nil)
+  end
+
+  def offer_turn_branch(state, entry_index, entry_id, branch_opts)
+      when is_integer(entry_index) and entry_index >= 0 and is_integer(entry_id) and entry_id > 0 and
+             is_list(branch_opts) do
+    origin = branch_pane(state)
+
+    session_action(state, fn session, destination ->
+      # minga:allow-blocking — session_action runs the remote branch lookup on its admitted peer worker.
+      case Session.branch_point_for_turn(session, entry_index, entry_id) do
+        {:ok, boundary_index, expected} ->
+          opts =
+            branch_opts
+            |> Keyword.take([:guard, :turn_number])
+            |> Keyword.put(:expected, expected)
+            |> maybe_put_display_turn(Keyword.get(branch_opts, :turn_number))
+
+          offer_branch_for_session(
+            destination,
+            session,
+            {:turn, boundary_index},
+            nil,
+            origin,
+            opts
+          )
+
+        {:error, reason} ->
+          {:error, branch_error({:turn, entry_index}, reason)}
+      end
+    end)
+  end
+
+  defp maybe_put_display_turn(opts, turn_number)
+       when is_integer(turn_number) and turn_number > 0,
+       do: Keyword.put(opts, :display_turn, turn_number)
+
+  defp maybe_put_display_turn(opts, _turn_number), do: opts
 
   @spec do_branches(state()) :: {:ok, state()} | {:error, String.t()}
   defp do_branches(state) do
@@ -2179,21 +2229,32 @@ defmodule MingaEditor.Agent.SlashCommand do
     origin = branch_pane(state)
 
     session_action(state, fn session, destination ->
-      # minga:allow-blocking — session_action runs the remote branch offer on its admitted peer worker.
-      case Session.branch_leaving(session, target) do
-        _ when is_binary(focus) ->
-          move_after_lookup(destination, session, target, summarize: true, instructions: focus)
-
-        {:ok, leaving} when leaving > 0 ->
-          {:branch_offer, target, leaving, origin}
-
-        {:ok, 0} ->
-          move_after_lookup(destination, session, target, [])
-
-        {:error, reason} ->
-          {:error, branch_error(target, reason)}
-      end
+      offer_branch_for_session(destination, session, target, focus, origin)
     end)
+  end
+
+  defp offer_branch_for_session(destination, session, target, focus, origin, branch_opts \\ []) do
+    move_opts = Keyword.take(branch_opts, [:expected, :display_turn])
+
+    # minga:allow-blocking — session_action runs the remote branch offer on its admitted peer worker.
+    case Session.branch_leaving(session, target) do
+      _ when is_binary(focus) ->
+        move_after_lookup(
+          destination,
+          session,
+          target,
+          [summarize: true, instructions: focus] ++ move_opts
+        )
+
+      {:ok, leaving} when leaving > 0 ->
+        {:branch_offer, target, leaving, origin, branch_opts}
+
+      {:ok, 0} ->
+        move_after_lookup(destination, session, target, move_opts)
+
+      {:error, reason} ->
+        {:error, branch_error(target, reason)}
+    end
   end
 
   defp move_after_lookup(destination, session, target, opts) do
@@ -2329,6 +2390,16 @@ defmodule MingaEditor.Agent.SlashCommand do
     end
   end
 
+  defp apply_remote_action(state, {:branch_offer, _, _, origin, _opts} = offer) do
+    if not is_nil(origin) and branch_pane(state) == origin and
+         MingaEditor.Shell.Traditional.ModalWorkflow.admit_open(state, :picker) == :ok do
+      {:ok, next} = action_reply(state, offer)
+      next
+    else
+      state
+    end
+  end
+
   defp apply_remote_action(state, result) do
     case action_reply(state, result) do
       {:ok, next} -> next
@@ -2342,6 +2413,9 @@ defmodule MingaEditor.Agent.SlashCommand do
 
   defp action_reply(state, {:branch_offer, target, leaving, _origin}),
     do: {:ok, MingaEditor.UI.Picker.BranchSummarySource.open(state, target, leaving)}
+
+  defp action_reply(state, {:branch_offer, target, leaving, _origin, branch_opts}),
+    do: {:ok, MingaEditor.UI.Picker.BranchSummarySource.open(state, target, leaving, branch_opts)}
 
   defp action_reply(_, {:error, _} = error), do: error
 

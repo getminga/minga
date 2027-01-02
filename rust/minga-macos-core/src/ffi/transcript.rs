@@ -438,7 +438,7 @@ pub unsafe extern "C" fn minga_conversation_snapshot_transcript(
     .unwrap_or(false)
 }
 
-/// The details a `gui_agent_transcript_details` (0xB9) gave one message: `has_diff` with the exact line counts (the wire flag 1; any other value is no counts), the file an edit approval names, the Unix-millisecond start of a running tool (0 for none), the Stop key, the BEAM-formatted local time, the reply footer: `footer_kind` as sent (0 none, 1 waiting, 2 changed; any other kind is held and names no footer) with its label and duration, and the entry's Unix-millisecond wall-clock timestamp (0 when absent). The texts are held as sent and may not be UTF-8; empty means absent.
+/// The details a `gui_agent_transcript_details` (0xB9) gave one message: `has_diff` with the exact line counts (the wire flag 1; any other value is no counts), the file an edit approval names, the Unix-millisecond start of a running tool (0 for none), the Stop key, the BEAM-formatted local time, the reply footer: `footer_kind` as sent (0 none, 1 waiting, 2 changed; any other kind is held and names no footer) with its label and duration, the entry's Unix-millisecond wall-clock timestamp (0 when absent), and the authoritative 1-based user turn number (`0` for non-user entries or when unset). The texts are held as sent and may not be UTF-8; empty means absent.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct MingaTranscriptDetails {
@@ -453,6 +453,7 @@ pub struct MingaTranscriptDetails {
     pub footer_label: MingaBytes,
     pub footer_duration: MingaBytes,
     pub occurred_at_unix_ms: u64,
+    pub turn_number: u32,
 }
 
 impl Default for MingaTranscriptDetails {
@@ -469,6 +470,7 @@ impl Default for MingaTranscriptDetails {
             footer_label: NO_BYTES,
             footer_duration: NO_BYTES,
             occurred_at_unix_ms: 0,
+            turn_number: 0,
         }
     }
 }
@@ -509,6 +511,7 @@ pub unsafe extern "C" fn minga_conversation_snapshot_message_details(
                 footer_label: bytes(&details.footer_label),
                 footer_duration: bytes(&details.footer_duration),
                 occurred_at_unix_ms: details.occurred_at_unix_ms,
+                turn_number: details.turn_number,
             });
         }
         true

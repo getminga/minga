@@ -82,8 +82,58 @@ defmodule MingaEditor.Agent.UIState.TranscriptProjection.Index do
   @spec names_and_turns(t()) :: {String.t() | nil, String.t() | nil, non_neg_integer()}
   def names_and_turns(%__MODULE__{tree: tree}), do: Tree.names_and_turns(tree)
 
+  @typedoc "A selectable active user prompt with its authoritative 1-based turn number and 0-based source entry index."
+  @type user_turn :: %{
+          turn_number: pos_integer(),
+          entry_index: non_neg_integer(),
+          entry_id: pos_integer(),
+          text: String.t(),
+          occurred_at: DateTime.t() | nil
+        }
+
   @spec turn_count(t()) :: non_neg_integer()
   def turn_count(%__MODULE__{tree: tree}), do: Tree.turn_count(tree)
+
+  @spec last_entry_id(t()) :: pos_integer() | nil
+  def last_entry_id(%__MODULE__{tree: tree}) do
+    case Tree.count(tree) do
+      0 ->
+        nil
+
+      count ->
+        case Tree.fetch(tree, count - 1) do
+          %Row{entry: %Entry{id: id}} -> id
+          nil -> nil
+        end
+    end
+  end
+
+  @spec user_turns(t()) :: [user_turn()]
+  def user_turns(%__MODULE__{tree: tree}) do
+    {_count, turns} =
+      Tree.reduce_range(tree, 0, Tree.count(tree), :all, {0, []}, fn
+        %Row{role: {:user, text}, entry: %Entry{id: id, ordinal: ordinal, occurred_at: at}},
+        {turn, acc} ->
+          next_turn = turn + 1
+
+          {next_turn,
+           [
+             %{
+               turn_number: next_turn,
+               entry_index: ordinal,
+               entry_id: id,
+               text: text,
+               occurred_at: at
+             }
+             | acc
+           ]}
+
+        _row, acc ->
+          acc
+      end)
+
+    Enum.reverse(turns)
+  end
 
   @spec first_run?(t()) :: boolean()
   def first_run?(%__MODULE__{tree: tree}), do: Tree.first_run?(tree)

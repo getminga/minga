@@ -1245,6 +1245,98 @@ fn child() {
         "Reduce Motion hides picker immediately without fade timer"
     );
 
+    // ── /branch turn picker with History only warning notice ──
+    {
+        let mut branch_chrome = base_popup_chrome(
+            "Branch at turn",
+            "",
+            vec![
+                make_item(
+                    1,
+                    "Turn 1",
+                    "Refactor the retry loop with jittered backoff",
+                    "4:12 PM",
+                    0x00,
+                    &[],
+                    "",
+                    PickerStatusTone::None,
+                ),
+                make_item(
+                    2,
+                    "Turn 2",
+                    "Add focused tests for timeout recovery and cancellation",
+                    "4:18 PM",
+                    0x00,
+                    &[],
+                    "",
+                    PickerStatusTone::None,
+                ),
+                make_item(
+                    3,
+                    "Turn 3",
+                    "Update AGENTIC-KEYMAP docs for bare /branch",
+                    "4:22 PM",
+                    0x00,
+                    &[],
+                    "",
+                    PickerStatusTone::None,
+                ),
+            ],
+            0,
+            77,
+            false,
+        );
+        for item in &mut branch_chrome.items {
+            item.group = b"Turns".to_vec();
+        }
+        branch_chrome.group_notices = vec![minga_wire::generated::messages::PickerGroupNotice {
+            group: b"Turns".to_vec(),
+            status: b"History only".to_vec(),
+            status_tone: PickerStatusTone::Warn,
+            message: b"Rewinds conversation history only; file edits stay on disk. Use Review (SPC a r / SPC a u) to revert edits.".to_vec(),
+        }];
+        branch_chrome.placeholder = b"Filter turns\xe2\x80\xa6".to_vec();
+        branch_chrome.row_layout = minga_wire::generated::enums::GuiPickerRowLayout::Inline;
+
+        if let Some(dir) = capture_dir.as_deref() {
+            let astrodark = themes.iter().find(|t| t.id == "astrodark").unwrap();
+            let latte = themes.iter().find(|t| t.id == "catppuccin_latte").unwrap();
+            for (theme_name, theme) in [
+                ("astrodark", astrodark),
+                ("catppuccin_frappe", frappe),
+                ("catppuccin_latte", latte),
+            ] {
+                sheet.set_roles(&theme.roles);
+                picker.present_picker(Some(&branch_chrome), None, 0, theme_triple(&theme.roles));
+                window.set_default_size(960, 640);
+                settle(&window);
+                maybe_save(
+                    Some(dir),
+                    &format!("6757-branch-picker-{theme_name}-normal.png"),
+                    &render_png(&window, composer_overlay.upcast_ref(), 960, 640),
+                );
+                window.set_default_size(420, 640);
+                settle(&window);
+                maybe_save(
+                    Some(dir),
+                    &format!("6757-branch-picker-{theme_name}-narrow.png"),
+                    &render_png(&window, composer_overlay.upcast_ref(), 420, 640),
+                );
+            }
+            window.set_default_size(960, 640);
+        } else {
+            picker.present_picker(Some(&branch_chrome), None, 0, theme_triple(&frappe.roles));
+            settle(&window);
+        }
+        assert!(
+            find_descendant(picker.list_box().upcast_ref(), |l: &gtk::Label| {
+                l.text().contains("Rewinds conversation history only")
+            })
+            .is_some(),
+            "branch picker must show history-only notice"
+        );
+    }
+
     // Keep ActMenuTarget variant reachable and tested cleanly on Picker::new.
     let _ = ActMenuTarget::Picker {
         generation: 1,
