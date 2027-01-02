@@ -173,7 +173,8 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
     %{
       state
       | input_drawer: :unknown,
-        input_frame: {frame.generation, frame.frame_seq}
+        input_frame: {frame.generation, frame.frame_seq},
+        input_drawer_epoch: nil
     }
   end
 
@@ -181,7 +182,8 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
     %{
       state
       | input_drawer: frame.drawer_binding,
-        input_frame: {frame.generation, frame.frame_seq}
+        input_frame: {frame.generation, frame.frame_seq},
+        input_drawer_epoch: frame.editor_epoch
     }
   end
 
@@ -373,6 +375,7 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
         output_pressure: OutputPressure.new(),
         input_drawer: :legacy,
         input_frame: nil,
+        input_drawer_epoch: nil,
         editor_epoch: state.editor_epoch + 1,
         pending_inputs: [],
         asset_channel: MingaEditor.Frontend.AssetChannel.reset(state.asset_channel)

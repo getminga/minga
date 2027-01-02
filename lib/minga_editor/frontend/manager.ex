@@ -43,6 +43,7 @@ defmodule MingaEditor.Frontend.Manager do
   alias MingaEditor.Frontend.Manager.OutputPressure
   alias MingaEditor.Frontend.Protocol
   alias MingaEditor.Frontend.TerminalOverrides
+  alias MingaEditor.Input.SnapshotDrawer.KeyBinding
 
   @typedoc "Renderer backend."
   @type backend :: MingaEditor.Frontend.Resolve.backend()
@@ -655,11 +656,11 @@ defmodule MingaEditor.Frontend.Manager do
 
     editor_epoch = if dropped_last?, do: state.editor_epoch + 1, else: state.editor_epoch
 
-    {input_drawer, input_frame} =
+    {input_drawer, input_frame, input_drawer_epoch} =
       if dropped_last? and state.input_drawer == :unowned do
-        {:unknown, nil}
+        {:unknown, nil, nil}
       else
-        {state.input_drawer, state.input_frame}
+        {state.input_drawer, state.input_frame, state.input_drawer_epoch}
       end
 
     {:noreply,
@@ -668,7 +669,8 @@ defmodule MingaEditor.Frontend.Manager do
        | subscribers: subscribers,
          editor_epoch: editor_epoch,
          input_drawer: input_drawer,
-         input_frame: input_frame
+         input_frame: input_frame,
+         input_drawer_epoch: input_drawer_epoch
      }}
   end
 
@@ -1307,7 +1309,13 @@ defmodule MingaEditor.Frontend.Manager do
   end
 
   defp deliver_or_queue_input(state, payload) do
-    broadcast(state.subscribers, {:minga_input, payload})
+    msg =
+      transform_input_witness(
+        {:minga_input, payload},
+        &KeyBinding.for_editor_epoch(&1, state.input_drawer_epoch, state.editor_epoch)
+      )
+
+    broadcast(state.subscribers, msg)
     state
   end
 
@@ -1317,37 +1325,56 @@ defmodule MingaEditor.Frontend.Manager do
   defp replay_pending_inputs(pid, state) do
     state.pending_inputs
     |> Enum.reverse()
-    |> Enum.each(&send(pid, sanitize_replayed_input(&1)))
+    |> Enum.each(fn msg ->
+      send(
+        pid,
+        transform_input_witness(msg, fn witness ->
+          sanitize_witness(witness, state.input_drawer_epoch, state.editor_epoch)
+        end)
+      )
+    end)
 
     %{state | pending_inputs: []}
   end
 
-  @spec sanitize_replayed_input(term()) :: term()
-  defp sanitize_replayed_input({:minga_input, {:key_press, cp, mods, seq, offer, :unowned}}) do
-    {:minga_input, {:key_press, cp, mods, seq, offer, :unknown}}
+  @spec transform_input_witness(
+          term(),
+          (KeyBinding.displayed() -> KeyBinding.displayed())
+        ) :: term()
+  defp transform_input_witness({:minga_input, {:key_press, cp, mods, seq, offer, witness}}, fun) do
+    {:minga_input, {:key_press, cp, mods, seq, offer, fun.(witness)}}
   end
 
-  defp sanitize_replayed_input({:minga_input, {:paste_event, text, :unowned}}) do
-    {:minga_input, {:paste_event, text, :unknown}}
+  defp transform_input_witness({:minga_input, {:paste_event, text, witness}}, fun) do
+    {:minga_input, {:paste_event, text, fun.(witness)}}
   end
 
-  defp sanitize_replayed_input(
-         {:minga_input, {:gui_action, {:text_commit, {:ordered, :unowned}, text}}}
+  defp transform_input_witness(
+         {:minga_input, {:gui_action, {:text_commit, {:ordered, witness}, text}}},
+         fun
        ) do
-    {:minga_input, {:gui_action, {:text_commit, {:ordered, :unknown}, text}}}
+    {:minga_input, {:gui_action, {:text_commit, {:ordered, fun.(witness)}, text}}}
   end
 
-  defp sanitize_replayed_input(
-         {:minga_input, {:gui_action, {:text_commit, {:document, w, p, :unowned}, text}}}
+  defp transform_input_witness(
+         {:minga_input, {:gui_action, {:text_commit, {:document, w, p, witness}, text}}},
+         fun
        ) do
-    {:minga_input, {:gui_action, {:text_commit, {:document, w, p, :unknown}, text}}}
+    {:minga_input, {:gui_action, {:text_commit, {:document, w, p, fun.(witness)}, text}}}
   end
 
-  defp sanitize_replayed_input({:minga_input, {:gui_action, {:witnessed, :unowned, action}}}) do
-    {:minga_input, {:gui_action, {:witnessed, :unknown, action}}}
+  defp transform_input_witness({:minga_input, {:gui_action, {:witnessed, witness, action}}}, fun) do
+    {:minga_input, {:gui_action, {:witnessed, fun.(witness), action}}}
   end
 
-  defp sanitize_replayed_input(msg), do: msg
+  defp transform_input_witness(msg, _fun), do: msg
+
+  @spec sanitize_witness(KeyBinding.displayed(), non_neg_integer() | nil, non_neg_integer()) ::
+          KeyBinding.displayed()
+  defp sanitize_witness(:unowned, _drawer_epoch, _epoch), do: :unknown
+
+  defp sanitize_witness(witness, drawer_epoch, epoch),
+    do: KeyBinding.for_editor_epoch(witness, drawer_epoch, epoch)
 
   @spec broadcast([pid()], term()) :: :ok
   defp broadcast(subscribers, message) do

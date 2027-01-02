@@ -112,6 +112,36 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerTest do
     end)
   end
 
+  @tag :tmp_dir
+  test "closing acknowledged Extensions drawer with q passes Ctrl+S and colon before close ACK",
+       %{tmp_dir: dir} do
+    path = Path.join(dir, "ext_close_save.txt")
+    File.write!(path, "original")
+
+    RecoveryDriver.with_driver([], fn driver ->
+      _initial = open_native_extensions(driver, 20)
+      {:ok, buf} = Minga.Buffer.start_link(file_path: path)
+
+      Call.replace_state(driver.editor, fn state ->
+        MingaEditor.Handlers.BufferRegistry.add_buffer(state, buf)
+      end)
+
+      assert :ok = Buffer.insert_text(buf, "edited ")
+      assert Buffer.dirty?(buf)
+
+      after_q = native_key(driver, ?q, 1)
+      refute ExtensionsDrawerWorkflow.shown(after_q)
+
+      after_save = native_key(driver, ?s, 2, 0x02)
+      refute Buffer.dirty?(buf)
+      assert File.read!(path) == "edited original"
+      assert Minga.Editing.mode(after_save) == :normal
+
+      after_colon = native_key(driver, ?:, 3)
+      assert Minga.Editing.mode(after_colon) == :command
+    end)
+  end
+
   test "a native Extensions key parked behind Ordered keeps its admitted command across unbind" do
     RecoveryDriver.with_driver([], fn driver ->
       initial = open_native_extensions(driver, 20)

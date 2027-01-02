@@ -7,7 +7,7 @@ defmodule MingaEditor.Input.SnapshotDrawer.KeyBinding do
   alias Minga.RenderModel.UI.StructuredList.{Control, Row}
 
   @enforce_keys [:offer, :selected_id, :row, :controls, :empty, :policy, :mode]
-  defstruct [:scoped_key | @enforce_keys]
+  defstruct @enforce_keys ++ [:scoped_key, restarted?: false]
 
   @type policy ::
           {:visit | :first_action, %{non_neg_integer() => String.t()}}
@@ -20,7 +20,8 @@ defmodule MingaEditor.Input.SnapshotDrawer.KeyBinding do
           empty: Minga.RenderModel.UI.EmptyList.t() | nil,
           policy: policy(),
           mode: atom(),
-          scoped_key: Scope.resolve_result() | nil
+          scoped_key: Scope.resolve_result() | nil,
+          restarted?: boolean()
         }
   @type frame_binding :: t() | :unowned | :unchanged
   @type displayed :: t() | :unowned | :unknown | :legacy
@@ -59,6 +60,15 @@ defmodule MingaEditor.Input.SnapshotDrawer.KeyBinding do
         :unowned
     end
   end
+
+  @doc "Marks a displayed drawer binding from a prior Editor generation as pre-restart input."
+  @spec for_editor_epoch(displayed(), non_neg_integer() | nil, non_neg_integer()) :: displayed()
+  def for_editor_epoch(%__MODULE__{} = binding, drawer_epoch, editor_epoch)
+      when is_integer(drawer_epoch) and drawer_epoch != editor_epoch do
+    %{binding | restarted?: true}
+  end
+
+  def for_editor_epoch(displayed, _drawer_epoch, _editor_epoch), do: displayed
 
   @doc "Passive navigation advances the ordered selection without acting on a row."
   @spec navigation?(non_neg_integer(), non_neg_integer()) :: boolean()

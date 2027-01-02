@@ -142,7 +142,7 @@ defmodule MingaEditor.Input.SnapshotDrawer do
 
   @spec missing_drawer_key(State.t(), KeyBinding.t(), non_neg_integer(), non_neg_integer()) ::
           Handler.result()
-  defp missing_drawer_key(state, witness, ?\s, 0) do
+  defp missing_drawer_key(state, %KeyBinding{restarted?: true} = witness, ?\s, 0) do
     if not KeyBinding.owns_key?(witness, ?\s, 0) and Editing.binding_state(state) == :normal do
       {:passthrough, state}
     else
@@ -150,8 +150,17 @@ defmodule MingaEditor.Input.SnapshotDrawer do
     end
   end
 
-  defp missing_drawer_key(state, _witness, _cp, _mods) do
+  defp missing_drawer_key(state, %KeyBinding{restarted?: true}, _cp, _mods) do
     {:handled, NoticeWorkflow.publish(state, "Key not accepted; its drawer is no longer open")}
+  end
+
+  defp missing_drawer_key(state, witness, cp, mods) do
+    if KeyBinding.owns_key?(witness, cp, mods) or
+         Editing.binding_state(state) not in [:normal, :cua] do
+      {:handled, NoticeWorkflow.publish(state, "Key not accepted; its drawer is no longer open")}
+    else
+      {:passthrough, state}
+    end
   end
 
   @doc "Routes a native paste against its archived projection after overlay owners pass."
