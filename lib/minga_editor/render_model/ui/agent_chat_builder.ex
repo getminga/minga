@@ -243,6 +243,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       pending_question: pending_question_model,
       stop_target: stop_target,
       stop_key_hint: if(stop_target, do: ctx.intent.frame.agent_stop_key_hint),
+      stopping?: not preview? and stop_target != nil and ctx.intent.frame.agent_stopping?,
       transcript_focus: transcript_focus,
       continue_target: continue_target,
       send_error_recovery: if(preview?, do: nil, else: send_error_recovery),
@@ -493,8 +494,11 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
     agent_ui = intent.workspace.agent_ui
 
     stop_key =
-      if intent.frame.capabilities.platform == :macos,
-        do: DefaultKeys.platform_key(:agent_abort)
+      case intent.frame.capabilities.platform do
+        :macos -> DefaultKeys.platform_key(:agent_abort)
+        :gtk4 when intent.frame.editing_model == :cua -> AgentScope.cua_stop_hint()
+        _other -> nil
+      end
 
     shell_state = intent.frame.shell_state
     session = transcript_session(agent_ui)
@@ -503,7 +507,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
     source_scope = source_scope(intent.frame.transcript_source_scope, scope)
 
     %{
-      scope: {scope, source_scope},
+      scope: {scope, source_scope, stop_key},
       approval: approval_target(approval, approval_key_hint(intent, agent_ui.panel)),
       footer: resident_footer(identity, session, intent.frame.transcript_enrichments),
       max_bytes: Minga.Config.get(:agent_transcript_resident_max_bytes),
@@ -762,7 +766,9 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   end
 
   # Keeps focus blue exclusive: suppresses the focus target while another surface or card owns keys.
-  # Still carries rail_toggle_* and scroll_* when their generations are nonzero.
+  # Still allows transcript focus during an active conversation search (`/` prompt) so incremental
+  # matches highlight and scroll in view as the user types. Still carries rail_toggle_* and scroll_*
+  # when their generations are nonzero.
   @spec build_transcript_focus(
           Context.t(),
           UIState.t(),
@@ -771,14 +777,8 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
           Minga.RenderModel.UI.QuestionCard.t() | nil
         ) :: AgentChat.transcript_focus() | nil
   defp build_transcript_focus(ctx, agent_ui, panel, session, pending_question_model) do
-    approval_waiting? =
-      pending_approval(shell_pending_approval(ctx.intent.frame.shell_state), session) != nil
-
     focus_allowed? =
-      question_focused?(ctx, panel) and
-        pending_question_model == nil and
-        not QueueSurface.focused?(agent_ui.queue) and
-        not approval_waiting?
+      transcript_focus_allowed?(ctx, agent_ui, panel, session, pending_question_model)
 
     {entry_id, block_index} =
       case {focus_allowed?, panel.focused_transcript_item} do
@@ -796,6 +796,31 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
         scroll_gen: panel.scroll_gen
       }
     end
+  end
+
+  @spec transcript_focus_allowed?(
+          Context.t(),
+          UIState.t(),
+          Panel.t(),
+          pid() | nil,
+          Minga.RenderModel.UI.QuestionCard.t() | nil
+        ) :: boolean()
+  defp transcript_focus_allowed?(ctx, agent_ui, panel, session, pending_question_model) do
+    approval_waiting? =
+      pending_approval(shell_pending_approval(ctx.intent.frame.shell_state), session) != nil
+
+    (question_focused?(ctx, panel) or search_focus_allowed?(ctx, agent_ui, panel)) and
+      pending_question_model == nil and
+      not QueueSurface.focused?(agent_ui.queue) and
+      not approval_waiting?
+  end
+
+  @spec search_focus_allowed?(Context.t(), UIState.t(), Panel.t()) :: boolean()
+  defp search_focus_allowed?(ctx, agent_ui, panel) do
+    ctx.workspace.keymap_scope == :agent and not panel.input_focused and
+      ctx.intent.frame.focus_owner.responder == :editor_view and
+      ctx.intent.frame.focus_owner.surface == :search and
+      UIState.searching?(agent_ui)
   end
 
   # The focused composer's key hints come from the Agent scope, which binds the
@@ -1264,6 +1289,13 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
     do: sentence
 
   defp tool_call_step(
+         %ToolCall{name: "background_job", args: %{"summary" => summary}},
+         _status
+       )
+       when is_binary(summary),
+       do: summary
+
+  defp tool_call_step(
          %ToolCall{terminal_reason: :before_execution, name: "fetch_url", args: args},
          :cancelled
        ),
@@ -1324,8 +1356,15 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   @partial_grep_prefix "Search capture incomplete (capture_byte_limit). Retained prefix:\n"
   @partial_grep_notice "Partial results · output limit reached. Narrow the pattern, path, or glob to see all matches."
 
+  @doc "Returns `{step, summary, result}` exactly as projected onto the visible tool row."
+  @spec visible_tool_parts(ToolCall.t()) :: {String.t(), String.t(), String.t()}
+  def visible_tool_parts(%ToolCall{} = tc) do
+    status = tool_call_status(tc)
+    {tool_call_step(tc, status), tool_call_summary(tc), display_tool_result(tc)}
+  end
+
   @doc "Formats a tool call's result text for display, rewriting partial grep output limits with narrowing guidance."
-  @spec display_tool_result(ToolCall.t()) :: String.t() | nil
+  @spec display_tool_result(ToolCall.t()) :: String.t()
   def display_tool_result(%ToolCall{result: result} = tc) do
     if partial_grep_with_matches?(tc) and is_binary(result) do
       partial_grep_result(result)
@@ -1434,6 +1473,8 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
 
   defp tool_call_summary(%ToolCall{name: "fetch_url", args: args}),
     do: "fetch_url" |> ToolArgSummary.summarize(sanitize_fetch_args(args))
+
+  defp tool_call_summary(%ToolCall{name: "background_job"}), do: ""
 
   defp tool_call_summary(%ToolCall{name: name, args: args})
        when name in ["shell", "bash", "run_command"],

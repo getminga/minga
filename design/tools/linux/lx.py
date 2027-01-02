@@ -82,16 +82,78 @@ def page(title, label, sections, notes):
 def row3(*items): return '<div style="display:flex;gap:24px;align-items:flex-start">' + "".join(labeled(a, b, h) for a, b, h in items) + "</div>"
 
 # ===== 1. Linux_WindowFrame
+def headerbar_v2(focused=True):
+    """GNOME client-side header bar (has_header_bar = true): clickable minga ⌄, Radius.md Project+Agents control, Nodes, 3 pane toggles + close divider."""
+    bg = "#222329" if focused else "#1c1d22"
+    dim = "opacity:0.65;" if not focused else ""
+    close = (f'<span style="width:24px;height:24px;border-radius:12px;background:{"rgba(255,255,255,0.10)" if focused else "rgba(255,255,255,0.05)"};'
+             f'display:flex;align-items:center;justify-content:center;color:{"#ecebe8" if focused else "#7a7c85"};font-size:13px;flex:none">×</span>')
+    tog = lambda g, on=False: (f'<span style="width:24px;height:24px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;'
+                               f'font-size:11px;{"background:rgba(255,255,255,0.10);color:#ecebe8" if on else "color:#8f8d88"}">{g}</span>')
+    divider = '<span style="width:1px;height:14px;background:rgba(255,255,255,0.22);margin:0 8px;flex:none"></span>'
+    return (f'<div style="height:38px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 7px 0 12px;background:{bg};'
+            f'border-bottom:1px solid rgba(255,255,255,0.06);font-family:{UI};font-size:12px;{dim}">'
+            f'<span style="height:24px;padding:0 6px;border-radius:6px;display:inline-flex;align-items:center;gap:4px;font-family:\'Instrument Serif\',serif;font-style:italic;font-size:15px;color:#8f8d88">minga<span style="font-family:{UI};font-style:normal;font-size:10px">⌄</span></span>'
+            f'<span style="height:24px;border-radius:6px;border:1px solid rgba(255,255,255,0.16);background:rgba(255,255,255,0.04);display:inline-flex;align-items:center;overflow:hidden">'
+            f'<span style="padding:0 8px;font-weight:600;color:#ecebe8">minga</span>'
+            f'<span style="width:1px;height:14px;background:rgba(255,255,255,0.14)"></span>'
+            f'<span style="padding:0 8px;display:inline-flex;align-items:center;gap:5px;color:#ecebe8"><span style="width:6px;height:6px;border-radius:50%;background:#ef9f76"></span><b>1</b></span></span>'
+            f'<span style="display:inline-flex;align-items:center;gap:4px">'
+            f'<span style="height:24px;padding:0 6px;border-radius:6px;display:inline-flex;align-items:center;gap:4px;color:#ecebe8;font-size:11.5px">▤ 2</span>'
+            f'{tog("◧", True)}{tog("⬓")}{tog("◨")}{divider}{close}</span></div>')
+
+def kwinbar_plain(title="retry.ex", focused=True):
+    """KDE Plasma: KWin draws the frame (server-side decoration); has_header_bar = false."""
+    bg = "#31363b" if focused else "#2a2e32"
+    btn = lambda g: f'<span style="width:20px;text-align:center;color:{"#dfe1e3" if focused else "#7f8489"};font-size:12px">{g}</span>'
+    return (f'<div style="height:30px;flex:none;display:flex;align-items:center;gap:6px;padding:0 8px;background:{bg};position:relative;font-family:\'Noto Sans\',system-ui,sans-serif;font-size:12px">'
+            f'<img src="{APP_ICON}" width="16" height="16" alt="Minga" style="border-radius:3px">'
+            f'<div style="position:absolute;left:0;right:0;text-align:center;pointer-events:none;color:{"#dfe1e3" if focused else "#7f8489"}">minga - {title}</div>'
+            f'<span style="flex:1"></span>{btn("⌄")}{btn("⌃")}{btn("×")}</div>')
+
+def jumpbar_v2(path="lib › minga_agent › ", leaf="retry.ex"):
+    return (f'<div style="height:32px;flex:none;padding:0 16px;background:#262832;border-bottom:1px solid rgba(255,255,255,0.08);'
+            f'display:flex;align-items:center;gap:4px;font-family:{UI};font-size:12px;position:relative">'
+            f'<span style="color:#8f8d88">{path}</span><span style="color:#ecebe8;font-weight:600;font-size:13px">{leaf}</span>'
+            f'<span style="position:absolute;left:0;right:0;bottom:0;height:2px;background:{ACCENT}"></span></div>')
+
+def body_v2(has_header_bar):
+    rows = "".join(mrow(n, t, bg=("rgba(255,255,255,0.03)" if n == 239 else ""), numcol=("#ecebe8" if n == 239 else "#7a7c85")) for n, t in R_CODE)
+    cursor = f'<div style="position:absolute;left:96px;top:42px;width:8px;height:16px;background:{ACCENT}"></div>'
+    mcp_plug = '<span title="MCP server on" style="display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="#a6d189" stroke-width="1.5" stroke-linecap="round"><path d="M6 2v3.5M10 2v3.5M4.5 5.5h7v2.3a3.5 3.5 0 0 1-7 0zM8 11.3V14"/></svg></span>'
+    if has_header_bar:
+        ml = (f'<div style="height:32px;flex:none;padding:0 16px;background:#222329;display:flex;align-items:center;gap:8px;font-size:12px">'
+              f'<span style="padding:2px 6px;border-radius:4px;background:#8caaee;color:#1e1f24;font-weight:600">NORMAL</span>'
+              f'<span style="color:#8f8d88">main</span><span style="flex:1"></span>'
+              f'{mcp_plug}<span style="color:#8f8d88">elixir</span><span style="color:#8f8d88">239:32</span></div>')
+    else:
+        ml = (f'<div style="height:32px;flex:none;padding:0 16px;background:#222329;display:flex;align-items:center;gap:8px;font-size:12px">'
+              f'<span style="padding:2px 6px;border-radius:4px;background:#8caaee;color:#1e1f24;font-weight:600">NORMAL</span>'
+              f'<span style="color:#ecebe8;font-weight:600">minga</span>'
+              f'<span style="color:#8f8d88">main</span>'
+              f'<span style="display:inline-flex;align-items:center;gap:4px;color:#ecebe8;font-weight:600"><span style="width:6px;height:6px;border-radius:50%;background:#ef9f76"></span>1</span>'
+              f'<span style="flex:1"></span>'
+              f'<span style="color:#8f8d88">▤ 2</span>{mcp_plug}<span style="color:#8f8d88">elixir</span><span style="color:#8f8d88">239:32</span></div>')
+    return jumpbar_v2() + f'<div style="position:relative;flex:1;min-height:0">{area(rows)}{cursor}</div>' + ml
+
+def gtkwin_v2(kind, w=440, h=300):
+    shell = f"width:{w}px;height:{h}px;flex:none;overflow:hidden;display:flex;flex-direction:column;background:#1e1f24;color:#ecebe8;font-family:{UI};font-size:13px"
+    if kind == "gnome":
+        return f'<div style="{shell};border-radius:12px;border:1px solid #2e3038;box-shadow:0 10px 30px rgba(0,0,0,0.45)">{headerbar_v2(True)}{body_v2(True)}</div>'
+    if kind == "kde":
+        return f'<div style="{shell};border-radius:6px 6px 0 0;border:1px solid #3daee9;box-shadow:0 10px 30px rgba(0,0,0,0.45)">{kwinbar_plain()}{body_v2(False)}</div>'
+    return f'<div style="{shell};border:2px solid {ACCENT};border-radius:0">{body_v2(False)}</div>'
+
 frames = row3(
-    ("GNOME", "Minga's header bar: the wordmark, the file and its folder, as on macOS, and the close button GNOME shows by default", gtkwin("gnome")),
-    ("KDE Plasma", "no header bar: KWin draws the frame in the user's decoration theme, with Minga's app icon where the wordmark would be", gtkwin("kde")),
-    ("Tiled (Hyprland, Sway, i3)", "no frame at all: the window manager draws the border and the gaps", gtkwin("tiled")))
+    ("GNOME (Frame::HeaderBar)", "has_header_bar = true: clickable minga ⌄, Radius.md Project+Agents control, Nodes, 3 pane toggles + close divider; persistent 32 px Jump Bar; decluttered modeline", gtkwin_v2("gnome")),
+    ("KDE Plasma (Frame::Desktop)", "has_header_bar = false: KWin draws the frame; persistent 32 px Jump Bar stays; modeline automatically carries Project, Agents, and Nodes fallback", gtkwin_v2("kde")),
+    ("Tiled (Frame::Desktop)", "has_header_bar = false: no title bar at all; 32 px Jump Bar meets compositor border; modeline carries Project, Agents, and Nodes fallback", gtkwin_v2("tiled")))
 write("Linux_WindowFrame.dc.html", page(
-    "Linux: the window frame", ("The window frame on Linux", "the desktop decides the frame; Minga adds only the title, and never a menu"),
-    [("Three desktops", "the same editor in each; only the frame changes", frames)],
-    note("Who draws what", "Minga asks for a header bar only where the desktop expects one (GNOME and other client-side desktops). On KDE it leaves the frame to KWin, which shows Minga's app icon in place of the wordmark, and on a tiling window manager it draws none, so no dead bar and no buttons that do nothing. A setting turns the header bar off on any desktop; on GNOME that leaves no frame at all. The title is the file and its folder, as on macOS; it never holds buttons, tabs or a menu.", 430)
-    + note("No menu bar, no menu button", "Every command is in which-key, and the mode pill is its mouse path: click it and the SPC list opens, exactly as in the TUI (<code>Mouse_MenuBar</code>, TUI half). <code>:</code> runs a command by name. Right-click opens the act menu, as on macOS (<code>Mouse_ActMenu</code>); it is not a stock context menu.", 430)
-    + note("Accessibility", "Because there is no menu, the mode pill, which-key, the act menu and the modeline segments are real accessible widgets with labels, so Orca reaches every command the way VoiceOver reaches the macOS menu bar.", 380)))
+    "Linux: the window frame", ("The window frame on Linux", "has_header_bar switches window-scoped chrome between GtkHeaderBar and the modeline fallback"),
+    [("Three desktops", "every desktop keeps the persistent 32 px Jump Bar; only the window frame and fallback modeline change", frames)],
+    note("Frame::HeaderBar (has_header_bar = true)", "GNOME and other client-side desktops render the 38 px GtkHeaderBar with clickable <code>minga ⌄</code> (toggles root which-key), the centered 24 px <code>Radius.md</code> Project and Agents segmented control, <code>[server] N</code> Connected Nodes popover trigger, and three 24×24 px Cairo-vector pane toggles separated from native close by a 1 px × 14 px divider with 8 px padding each side. Project, Agents, and Nodes are omitted from the modeline so nothing repeats.", 430)
+    + note("Frame::Desktop (has_header_bar = false)", "KDE Plasma (KWin), X11, and tiling compositors (Hyprland, Sway, i3) draw no app header bar. Every pane still shows the persistent 32 px Jump Bar, and the modeline automatically restores Project, Agents, and Connected Nodes (when N &gt; 0 or degraded). Mode pill stays the mouse front door to which-key.", 430)
+    + note("Focus &amp; Orca", "All header-bar buttons set <code>focus_on_click(false)</code> and <code>can_focus(false)</code> so editor and IME focus are never stolen. A window-level Orca announcer owns <code>needs_you</code> speech regardless of header bar vs modeline placement. Icons use Cairo vectors, never desktop symbolic icon themes.", 380)))
 
 # ===== 2. Linux_FocusLost
 fl = row3(

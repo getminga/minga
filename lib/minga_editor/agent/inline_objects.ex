@@ -38,7 +38,8 @@ defmodule MingaEditor.Agent.InlineObjects do
   @doc "Returns `{:ok, object_id, image}` when the composer cursor sits on a live image marker."
   @spec at_cursor(State.t()) :: {:ok, DraftImages.object_id(), Image.t()} | :error
   def at_cursor(%State{workspace: %{agent_ui: %UIState{panel: panel}}}) do
-    with %{prompt_buffer: buffer, draft_images: images} when is_pid(buffer) <- panel,
+    with %{history_preview: nil, prompt_buffer: buffer, draft_images: images} when is_pid(buffer) <-
+           panel,
          false <- DraftImages.empty?(images),
          %TextSnapshot{content: content} <- Buffer.text_snapshot(buffer),
          cursor <- Buffer.cursor(buffer),
@@ -105,7 +106,9 @@ defmodule MingaEditor.Agent.InlineObjects do
   defp run_file_mention(%State{} = state, object_id, :remove) do
     marker = DraftFileMentions.marker(object_id)
 
-    with %UIState{panel: %{prompt_buffer: buffer, draft_file_mentions: mentions}}
+    with %UIState{
+           panel: %{history_preview: nil, prompt_buffer: buffer, draft_file_mentions: mentions}
+         }
          when is_pid(buffer) <- state.workspace.agent_ui,
          {:ok, _path} <- DraftFileMentions.fetch(mentions, object_id),
          {:ok, {_content, snapshot, position}} <- locate_marker(buffer, marker) do
@@ -120,7 +123,8 @@ defmodule MingaEditor.Agent.InlineObjects do
 
   @spec run_image(State.t(), pos_integer(), action()) :: State.t()
   defp run_image(%State{} = state, object_id, action) do
-    with %UIState{panel: %{prompt_buffer: buffer, draft_images: images}} when is_pid(buffer) <-
+    with %UIState{panel: %{history_preview: nil, prompt_buffer: buffer, draft_images: images}}
+         when is_pid(buffer) <-
            state.workspace.agent_ui,
          {:ok, image} <- DraftImages.fetch(images, object_id),
          {:ok, found} <- locate_marker(buffer, DraftImages.marker(object_id)) do

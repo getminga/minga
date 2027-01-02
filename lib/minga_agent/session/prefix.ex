@@ -143,4 +143,49 @@ defmodule MingaAgent.Session.Prefix do
       do: true
 
   def requalifies_replay_identity?(_captured, _current), do: false
+
+  # Pre-#6788 sessions appended one live remote-worker line inside `## Environment`.
+  @legacy_remote_workers_in_prompt ~r/(\n## Environment\n\n(?:- Project root: [^\n]*|- No working folder\. [^\n]*))\n- Remote workers: [^\n]+\. Use `task` with `host: "auto"` \(default\) to offload Linux-capable worktree tasks, `host: "local"` \/ `platform: "macos"` for macOS or uncommitted local buffer edits, or a worker name to target one directly\.(?=\n\n|\z)/
+
+  @doc """
+  Allows an existing conversation to keep its captured instructions when the only change is removal of the legacy remote-workers line from `## Environment`.
+  """
+  @spec matches_without_legacy_remote_workers?(t(), t()) :: boolean()
+  def matches_without_legacy_remote_workers?(
+        %__MODULE__{
+          schemas_id: schemas_id,
+          schemas: schemas,
+          skills: skills,
+          omitted: omitted,
+          instructions: captured_instructions,
+          identity: captured_identity
+        },
+        %__MODULE__{
+          schemas_id: schemas_id,
+          schemas: schemas,
+          skills: skills,
+          omitted: omitted,
+          instructions: current_instructions,
+          identity: current_identity
+        }
+      ) do
+    (captured_identity == current_identity or
+       requalifies_replay_identity?(captured_identity, current_identity)) and
+      legacy_remote_workers_removed?(captured_instructions, current_instructions)
+  end
+
+  def matches_without_legacy_remote_workers?(%__MODULE__{}, %__MODULE__{}), do: false
+
+  @spec legacy_remote_workers_removed?(String.t(), String.t()) :: boolean()
+  defp legacy_remote_workers_removed?(captured, current)
+       when is_binary(captured) and is_binary(current) and captured != current do
+    Regex.replace(
+      @legacy_remote_workers_in_prompt,
+      captured,
+      fn _match, environment -> environment end,
+      global: false
+    ) == current
+  end
+
+  defp legacy_remote_workers_removed?(_captured, _current), do: false
 end

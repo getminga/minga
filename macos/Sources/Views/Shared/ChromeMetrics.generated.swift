@@ -90,6 +90,36 @@ nonisolated public enum PaneHeaderMetrics {
     public static let unfocusedReviewOpacity: Double = 0.75
 }
 
+nonisolated public enum HeaderBarMetrics {
+    public static let clusterGap: CGFloat = Spacing.md
+    public static let controlHeight: CGFloat = Spacing.panel
+    public static let controlPaddingH: CGFloat = Spacing.md
+    public static let controlRadius: CGFloat = Radius.md
+    public static let fullscreenHeight: CGFloat = Spacing.section
+    public static let gnomeDividerHeight: CGFloat = Typography.Step.title.rawValue
+    public static let gtkHeight: CGFloat = Spacing.section + Spacing.sm
+    public static let iconToCountGap: CGFloat = Spacing.xs
+    public static let iconToLabelGap: CGFloat = Spacing.sm
+    public static let leadingInset: CGFloat = Spacing.lg
+    public static let mcpPopoverMaxWidth: CGFloat = 340
+    public static let mcpPopoverMinWidth: CGFloat = 280
+    public static let narrowCompactWidth: CGFloat = 900
+    public static let narrowDropNodesWidth: CGFloat = 420
+    public static let narrowDropTogglesWidth: CGFloat = 480
+    public static let narrowHideCenterWidth: CGFloat = 240
+    public static let narrowOverflowWidth: CGFloat = 640
+    public static let nodesPopoverMaxWidth: CGFloat = 420
+    public static let nodesPopoverMinWidth: CGFloat = 340
+    public static let nodesRowMinHeight: CGFloat = 44
+    public static let popoverRadius: CGFloat = Radius.lg
+    public static let toggleGap: CGFloat = Spacing.xs
+    public static let trailingInset: CGFloat = Spacing.lg
+}
+
+extension ModelineMetrics {
+    public static let iconButtonMinWidth: CGFloat = Spacing.panel
+}
+
 public enum TaskReviewMetrics {
     public static let cardOuterMarginH: CGFloat = Spacing.lg
     public static let cardOuterMarginTop: CGFloat = Spacing.md + Spacing.hairline

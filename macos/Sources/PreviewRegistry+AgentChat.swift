@@ -1083,4 +1083,29 @@ extension PreviewRegistry {
         ])
         return productionAgentChatView(state: state, width: 760, height: 360, themeSlots: themeSlots)
     }
+
+    static func agentChatStoppingPreview(
+        themeSlots: [(UInt8, UInt8, UInt8, UInt8)]
+    ) -> some View {
+        let state = AgentChatState()
+        state.update(
+            visible: true,
+            status: .thinking,
+            model: "anthropic:claude-sonnet-4",
+            thinkingLevel: "medium",
+            prompt: "",
+            promptLineCount: 1,
+            promptCursorLine: 0,
+            promptCursorCol: 0,
+            promptMode: .normal,
+            promptVisibleRows: 1,
+            promptCompletion: nil,
+            stopTarget: makePreviewStopTarget(),
+            stopping: true
+        )
+        state.seed(messages: [
+            .user(id: 1, text: "Check formatting, tests, and git status."),
+        ])
+        return productionAgentChatView(state: state, width: 760, height: 360, themeSlots: themeSlots)
+    }
 }

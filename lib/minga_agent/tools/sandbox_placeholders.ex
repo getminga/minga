@@ -343,10 +343,12 @@ defmodule MingaAgent.Tools.SandboxPlaceholders do
   @spec placeholder?(term()) :: boolean()
   defp placeholder?({path, kind}) when is_binary(path) do
     name = Path.basename(path)
+    parent = Path.dirname(path)
 
     Path.type(path) == :absolute and Path.expand(path) == path and
       ((name in SandboxPolicy.protected_names() and kind == :directory) or
-         (name in @git_dir_names and git_dir?(Path.dirname(path)) and kind == git_kind(name)))
+         (name == "skills" and Path.basename(parent) == ".agents" and kind == :directory) or
+         (name in @git_dir_names and git_dir?(parent) and kind == git_kind(name)))
   end
 
   defp placeholder?(_other), do: false

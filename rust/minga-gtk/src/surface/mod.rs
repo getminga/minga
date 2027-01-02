@@ -1,8 +1,6 @@
 //! Surfaces: each part of the window the BEAM describes, one module each.
 //!
 //! A surface implements [`Surface`]. The shell builds every surface once with an [`IntentSink`], places its widget, and calls [`Surface::present`] on the main loop after each published frame with the committed model by shared reference. A surface keeps nothing it read past the call except what it needs to draw, never writes the model, and sends what the user does through its sink. That is the whole contract; `rust/AGENTS.md` ("Surfaces") says how a surface ticket uses it.
-//!
-//! Most surfaces are not drawn yet. Each of those shows [`Fallback`]: the design's empty-state anatomy (`docs/design/surfaces.md`, "Empty states and notices with actions"; `docs/design/anatomy.md`, "Empty state") with a title that names the surface and one muted line, shown exactly while the BEAM says the surface is open. Keys keep going to the BEAM, so the surface still works by keyboard. The agent surfaces stay placeholders until the macOS redesign (#5430, #5432, #5433, #5434) settles them.
 
 pub mod act_menu;
 pub mod agent;

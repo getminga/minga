@@ -1,5 +1,5 @@
 module
-public import MingaProofs.WireHandBase
+public import MingaProofs.WireHandOverlay
 @[expose] public section
 open Aeneas Aeneas.Std Result MingaProofs
 

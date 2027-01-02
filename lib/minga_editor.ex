@@ -561,6 +561,13 @@ defmodule MingaEditor do
         |> Map.replace(:message, :onboarding_redacted)
         |> Map.replace(:reason, :redacted)
 
+      private_prompt_history?(Map.get(status, :state)) or
+          private_prompt_history_message?(Map.get(status, :message)) ->
+        status
+        |> Map.replace(:state, :redacted)
+        |> Map.replace(:message, :redacted)
+        |> Map.replace(:reason, :redacted)
+
       true ->
         status
     end
@@ -570,9 +577,10 @@ defmodule MingaEditor do
   defp redact_status_queue(%{queue: queue} = status) when is_list(queue) do
     redacted =
       Enum.map(queue, fn msg ->
-        if sensitive_onboarding_message?(msg) or private_attachment_message?(msg),
-          do: :redacted,
-          else: msg
+        if sensitive_onboarding_message?(msg) or private_attachment_message?(msg) or
+             private_prompt_history_message?(msg),
+           do: :redacted,
+           else: msg
       end)
 
     Map.put(status, :queue, redacted)
@@ -676,6 +684,30 @@ defmodule MingaEditor do
 
   defp private_held_image_attaches?(_state), do: false
 
+  @spec private_prompt_history?(term()) :: boolean()
+  defp private_prompt_history?(%EditorState{
+         workspace: %{agent_ui: %{panel: %{history_preview: preview}}}
+       })
+       when is_pid(preview),
+       do: true
+
+  defp private_prompt_history?(%EditorState{
+         conversations: conversations,
+         agent_connection: %{turn_requests: requests}
+       }) do
+    Enum.any?(requests, &match?({_, %TurnRequest{work: {:recall, _, _, _, _}}}, &1)) or
+      Enum.any?(
+        conversations,
+        &match?({_, %{ui: %{panel: %{history_preview: preview}}}} when is_pid(preview), &1)
+      )
+  end
+
+  defp private_prompt_history?(_state), do: false
+
+  @spec private_prompt_history_message?(term()) :: boolean()
+  defp private_prompt_history_message?({:composer_mentions_read, %{selection: _}, _}), do: true
+  defp private_prompt_history_message?(_message), do: false
+
   @spec private_attachment_message?(term()) :: boolean()
   defp private_attachment_message?({:effect_result, _, %Outcome{} = outcome}),
     do: private_attachment_outcome?(outcome)
@@ -690,6 +722,12 @@ defmodule MingaEditor do
 
   defp private_attachment_message?({:minga_input, {:gui_action, {:drop_image_data, _, _, _}}}),
     do: true
+
+  defp private_attachment_message?({:drop_image_prepared, _, _}), do: true
+  defp private_attachment_message?({:minga_input, {:drop_image_prepared, _, _}}), do: true
+
+  defp private_attachment_message?({[:alias | _], {:image, _}}), do: true
+  defp private_attachment_message?({ref, {:image, _}}) when is_reference(ref), do: true
 
   defp private_attachment_message?({:composer_images_read, _, _}), do: true
 
@@ -1566,17 +1604,25 @@ defmodule MingaEditor do
              :input_barrier,
              :resize,
              :application_quit_request,
-             :application_quit_decision
+             :application_quit_decision,
+             :drop_image_prepared
            ] do
     {:noreply, enqueue_durable_input(state, event)}
+  end
+
+  def handle_info(
+        {:minga_input,
+         {:gui_action, {:witnessed, witness, {:execute_command, "paste_system_clipboard"}}}},
+        state
+      ) do
+    {:noreply, dispatch_witnessed_clipboard_paste(state, witness)}
   end
 
   def handle_info(
         {:minga_input, {:gui_action, {:execute_command, "paste_system_clipboard"}}},
         state
       ) do
-    state = Input.CUA.SpaceLeader.clear_held_space(state)
-    {:noreply, Input.ClipboardPaste.begin(state)}
+    {:noreply, dispatch_witnessed_clipboard_paste(state, :legacy)}
   end
 
   def handle_info({:ordered_input_timeout, {:parser, ref}}, state) do
@@ -1719,9 +1765,12 @@ defmodule MingaEditor do
   end
 
   # ── Payload-bearing paste event (terminal bracketed paste and IME) ──
-  def handle_info({:minga_input, {:paste_event, text}}, state) do
+  def handle_info({:minga_input, {:paste_event, text}}, state),
+    do: handle_info({:minga_input, {:paste_event, text, :legacy}}, state)
+
+  def handle_info({:minga_input, {:paste_event, text, witness}}, state) do
     state = Input.CUA.SpaceLeader.clear_held_space(state)
-    {:noreply, Input.Router.dispatch_paste(admit_interaction(state), text)}
+    {:noreply, Input.Router.dispatch_paste(admit_interaction(state), text, witness)}
   end
 
   # ── File watcher notification ──
@@ -2109,6 +2158,9 @@ defmodule MingaEditor do
 
   def handle_info({:minga_input, {:gui_action, action}}, state),
     do: {:noreply, dispatch_gui_input(state, action)}
+
+  def handle_info({:minga_input, {:drop_image_prepared, ref, prepared_payload}}, state),
+    do: {:noreply, MingaEditor.Agent.ImageAttach.data_prepared(state, ref, prepared_payload)}
 
   def handle_info({:whichkey_reveal, generation}, state) do
     new_state = MingaEditor.Shell.Traditional.WhichKeyWorkflow.reveal(state, generation)
@@ -2626,6 +2678,16 @@ defmodule MingaEditor do
     {:noreply, state}
   end
 
+  def handle_info({:sessions_retry_countdown_tick, token}, state) when is_reference(token) do
+    case MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.handle_retry_countdown_tick(
+           state,
+           token
+         ) do
+      {:render, next_state} -> {:noreply, schedule_render(next_state, 0)}
+      {:stale, next_state} -> {:noreply, next_state}
+    end
+  end
+
   def handle_info(
         {:DOWN, ref, :process, pid, _reason},
         %{session: %{mcp_server: %{pid: pid, monitor: ref}}} = state
@@ -2786,6 +2848,17 @@ defmodule MingaEditor do
 
   def handle_info({:composer_images_read, attempt, result}, state) do
     {:noreply, MingaEditor.Agent.ImageAttach.read(state, attempt, result)}
+  end
+
+  def handle_info(
+        {:drop_image_prepared, ref, prepared_payload},
+        %{interaction: %{ordered_input: %{dispatching?: false}}} = state
+      ) do
+    {:noreply, enqueue_durable_input(state, {:drop_image_prepared, ref, prepared_payload})}
+  end
+
+  def handle_info({:drop_image_prepared, ref, prepared_payload}, state) do
+    {:noreply, MingaEditor.Agent.ImageAttach.data_prepared(state, ref, prepared_payload)}
   end
 
   def handle_info({:composer_image_opened, number, result}, state) do
@@ -3024,6 +3097,43 @@ defmodule MingaEditor do
     end)
   end
 
+  @spec dispatch_witnessed_clipboard_paste(
+          state(),
+          Input.SnapshotDrawer.KeyBinding.displayed()
+        ) :: state()
+  defp dispatch_witnessed_clipboard_paste(state, witness)
+       when witness in [:legacy, :unowned] do
+    state
+    |> Input.CUA.SpaceLeader.clear_held_space()
+    |> Input.ClipboardPaste.begin()
+  end
+
+  defp dispatch_witnessed_clipboard_paste(state, :unknown) do
+    state
+    |> Input.CUA.SpaceLeader.clear_held_space()
+    |> MingaEditor.Shell.Traditional.NoticeWorkflow.publish(
+      "Key not accepted yet; waiting for display focus after restart"
+    )
+    |> Renderer.render_or_async()
+  end
+
+  defp dispatch_witnessed_clipboard_paste(
+         state,
+         %Input.SnapshotDrawer.KeyBinding{} = witness
+       ) do
+    state = Input.CUA.SpaceLeader.clear_held_space(state)
+
+    if Input.SnapshotDrawer.admits_gui_action?(state, witness) do
+      Input.ClipboardPaste.begin(state)
+    else
+      state
+      |> MingaEditor.Shell.Traditional.NoticeWorkflow.publish(
+        "Key not accepted; its drawer is no longer open"
+      )
+      |> Renderer.render_or_async()
+    end
+  end
+
   @spec dispatch_gui_input(state(), term()) :: state()
   defp dispatch_gui_input(state, action) do
     tag = gui_action_tag(action)
@@ -3215,6 +3325,7 @@ defmodule MingaEditor do
   # Identifies the GUI action for the dispatch telemetry span (issue #2357 AC7),
   # so slow synchronous actions can be found by their tag without logging paths.
   @spec gui_action_tag(term()) :: atom()
+  defp gui_action_tag({:witnessed, _witness, action}), do: gui_action_tag(action)
   defp gui_action_tag(action) when is_atom(action), do: action
 
   defp gui_action_tag(action) when is_tuple(action) and tuple_size(action) > 0,
@@ -3598,8 +3709,11 @@ defmodule MingaEditor do
   defp observe_task(state, _session_pid, _event, owner) when owner in [:inline_edit, :inline_ask],
     do: state
 
-  defp observe_task(state, session_pid, event, _owner),
-    do: MingaEditor.Agent.TaskWorkflow.observe(state, session_pid, event)
+  defp observe_task(state, session_pid, event, _owner) do
+    state
+    |> MingaEditor.Agent.TaskWorkflow.observe(session_pid, event)
+    |> MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.sync_retry_countdown()
+  end
 
   # Applies a coalesced stream batch (#2289). Mirrors route_agent_event owner
   # routing: the active foreground agent's batch mutates the agent surface once;

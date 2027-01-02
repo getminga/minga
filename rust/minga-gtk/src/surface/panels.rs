@@ -1,8 +1,8 @@
-//! Panels: the home screen, sidebars other than the file tree, the edit timeline, extension overlays and panels, and settings.
+//! Panels: the home screen, sidebars other than the file tree, the edit timeline, extension overlays and panels.
 //!
 //! Observatory and Extension Sidebars render through `SidebarStructuredListView` (`gui_structured_list`, `0xBB`). Edit Timeline renders as a compact horizontal strip through `EditTimelineStripView` (`gui_structured_list`, `0xBB`). Extension panels render through `ExtensionPanelCardsView` (`gui_popover_card`, `0xBC`).
 //!
-//! `gui_config_state` carries the settings panel's data but never opens it, so the settings fallback shows only once a settings surface exists to open. `gui_menu_bar` has no surface on Linux, which has no menu bar (`docs/design/linux.md`).
+//! Linux opens its configuration with `:settings` rather than mounting a Settings panel. `gui_menu_bar` has no surface on Linux, which has no menu bar (`docs/design/linux.md`).
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -16,22 +16,21 @@ use minga_frontend_core::StructuredListChrome;
 use minga_wire::generated::enums::{
     StructuredListControlKind, StructuredListStatus, StructuredListSurface,
 };
+use minga_wire::hand::gui_drop_result::GuiDropResult;
 use minga_wire::outbound::GuiAction;
 
 use super::drawers::StructuredListDrawer;
-use super::fallback::Placeholder;
 use super::home::HomeSurface;
 use super::popover_card::ExtensionPanelCardsView;
 use super::{IntentSink, Presented, Surface, SurfaceKind};
 use crate::editor::columns::checked_text;
 
 /// The surfaces this module owns.
-pub const KINDS: [SurfaceKind; 5] = [
+pub const KINDS: [SurfaceKind; 4] = [
     SurfaceKind::EmptyState,
     SurfaceKind::Sidebar,
     SurfaceKind::EditTimeline,
     SurfaceKind::Extension,
-    SurfaceKind::Settings,
 ];
 
 const OBSERVATORY_WIDTH_PX: i32 = 416;
@@ -920,7 +919,6 @@ enum PanelInner {
     Sidebar(SidebarStructuredListView),
     EditTimeline(EditTimelineStripView),
     ExtensionCards(ExtensionPanelCardsView),
-    Placeholder(Placeholder),
 }
 
 pub struct Panel {
@@ -938,7 +936,7 @@ impl Panel {
             SurfaceKind::Extension => {
                 PanelInner::ExtensionCards(ExtensionPanelCardsView::new(sink))
             }
-            _ => PanelInner::Placeholder(Placeholder::new(kind)),
+            _ => unreachable!("panels::KINDS only lists owned surface kinds"),
         };
         Panel { inner }
     }
@@ -983,6 +981,20 @@ impl Panel {
         }
     }
 
+    /// Routes `Effect::DropResult` to `HomeSurface` when this panel is `SurfaceKind::EmptyState`.
+    pub fn handle_home_drop_result(&self, result: &GuiDropResult) {
+        if let PanelInner::Home(home) = &self.inner {
+            home.handle_drop_result(result);
+        }
+    }
+
+    /// Clears transient Home drop/refusal state on BEAM reconnect.
+    pub fn reset_home_connection_state(&self) {
+        if let PanelInner::Home(home) = &self.inner {
+            home.reset_connection_state();
+        }
+    }
+
     /// Updates available height for docked extension panel extents.
     pub fn set_available_height(&self, height: i32) {
         if let PanelInner::ExtensionCards(view) = &self.inner {
@@ -1002,9 +1014,7 @@ impl Panel {
         match &self.inner {
             PanelInner::Sidebar(view) => view.root.is_visible(),
             PanelInner::EditTimeline(view) => view.root.is_visible(),
-            PanelInner::Home(_) | PanelInner::ExtensionCards(_) | PanelInner::Placeholder(_) => {
-                self.widget().is_visible()
-            }
+            PanelInner::Home(_) | PanelInner::ExtensionCards(_) => self.widget().is_visible(),
         }
     }
 
@@ -1033,10 +1043,9 @@ impl Panel {
     pub fn has_pending_focus(&self) -> bool {
         match &self.inner {
             PanelInner::Sidebar(view) => view.has_pending_focus(),
-            PanelInner::Home(_)
-            | PanelInner::EditTimeline(_)
-            | PanelInner::ExtensionCards(_)
-            | PanelInner::Placeholder(_) => false,
+            PanelInner::Home(_) | PanelInner::EditTimeline(_) | PanelInner::ExtensionCards(_) => {
+                false
+            }
         }
     }
 
@@ -1051,10 +1060,9 @@ impl Panel {
     pub fn sidebar_divider(&self) -> Option<gtk::Widget> {
         match &self.inner {
             PanelInner::Sidebar(view) => Some(view.sidebar_divider()),
-            PanelInner::Home(_)
-            | PanelInner::EditTimeline(_)
-            | PanelInner::ExtensionCards(_)
-            | PanelInner::Placeholder(_) => None,
+            PanelInner::Home(_) | PanelInner::EditTimeline(_) | PanelInner::ExtensionCards(_) => {
+                None
+            }
         }
     }
 
@@ -1062,10 +1070,9 @@ impl Panel {
     pub fn drag_sidebar_width(&self, delta_x: i32) -> Option<i32> {
         match &self.inner {
             PanelInner::Sidebar(view) => Some(view.drag_sidebar_width(delta_x)),
-            PanelInner::Home(_)
-            | PanelInner::EditTimeline(_)
-            | PanelInner::ExtensionCards(_)
-            | PanelInner::Placeholder(_) => None,
+            PanelInner::Home(_) | PanelInner::EditTimeline(_) | PanelInner::ExtensionCards(_) => {
+                None
+            }
         }
     }
 
@@ -1080,10 +1087,9 @@ impl Panel {
     pub fn dispatch_hint_key(&self, key_char: char) -> bool {
         match &self.inner {
             PanelInner::Sidebar(view) => view.dispatch_hint_key(key_char),
-            PanelInner::Home(_)
-            | PanelInner::EditTimeline(_)
-            | PanelInner::ExtensionCards(_)
-            | PanelInner::Placeholder(_) => false,
+            PanelInner::Home(_) | PanelInner::EditTimeline(_) | PanelInner::ExtensionCards(_) => {
+                false
+            }
         }
     }
 
@@ -1091,10 +1097,9 @@ impl Panel {
     pub fn text_entry_focused(&self) -> bool {
         match &self.inner {
             PanelInner::Sidebar(view) => view.text_entry_focused(),
-            PanelInner::Home(_)
-            | PanelInner::EditTimeline(_)
-            | PanelInner::ExtensionCards(_)
-            | PanelInner::Placeholder(_) => false,
+            PanelInner::Home(_) | PanelInner::EditTimeline(_) | PanelInner::ExtensionCards(_) => {
+                false
+            }
         }
     }
 
@@ -1118,7 +1123,7 @@ impl Panel {
             PanelInner::Sidebar(view) => view.focus_inside(),
             PanelInner::EditTimeline(view) => view.focus_inside(),
             PanelInner::ExtensionCards(view) => view.overlay_widgets().iter().any(widget_has_focus),
-            PanelInner::Home(_) | PanelInner::Placeholder(_) => false,
+            PanelInner::Home(_) => false,
         }
     }
 
@@ -1168,7 +1173,6 @@ impl Panel {
             PanelInner::Sidebar(view) => overlay.add_overlay(&view.widget()),
             PanelInner::EditTimeline(view) => overlay.add_overlay(&view.widget()),
             PanelInner::ExtensionCards(view) => view.mount_on_overlay(overlay),
-            PanelInner::Placeholder(placeholder) => overlay.add_overlay(&placeholder.widget()),
         }
     }
 
@@ -1179,7 +1183,6 @@ impl Panel {
             PanelInner::Sidebar(view) => vec![view.widget()],
             PanelInner::EditTimeline(view) => vec![view.widget()],
             PanelInner::ExtensionCards(view) => view.overlay_widgets().into(),
-            PanelInner::Placeholder(placeholder) => vec![placeholder.widget()],
         }
     }
 }
@@ -1191,7 +1194,6 @@ impl Surface for Panel {
             PanelInner::Sidebar(view) => view.kind(),
             PanelInner::EditTimeline(view) => view.kind(),
             PanelInner::ExtensionCards(view) => view.kind(),
-            PanelInner::Placeholder(placeholder) => placeholder.kind(),
         }
     }
 
@@ -1201,7 +1203,6 @@ impl Surface for Panel {
             PanelInner::Sidebar(view) => view.widget(),
             PanelInner::EditTimeline(view) => view.widget(),
             PanelInner::ExtensionCards(view) => view.widget(),
-            PanelInner::Placeholder(placeholder) => placeholder.widget(),
         }
     }
 
@@ -1211,7 +1212,6 @@ impl Surface for Panel {
             PanelInner::Sidebar(view) => view.present(model),
             PanelInner::EditTimeline(view) => view.present(model),
             PanelInner::ExtensionCards(view) => view.present(model),
-            PanelInner::Placeholder(placeholder) => placeholder.present(model),
         }
     }
 }

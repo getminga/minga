@@ -15,8 +15,8 @@ use crate::generated::decode::{
     decode_gui_agent_chat_pending_model_change, decode_gui_agent_chat_prompt_presentation,
     decode_gui_agent_chat_queue_target, decode_gui_agent_chat_reply_chrome,
     decode_gui_agent_chat_send_error_recovery, decode_gui_agent_chat_stop_key_hint,
-    decode_gui_agent_chat_thinking_options, decode_gui_agent_chat_transcript_focus,
-    decode_gui_agent_chat_working_folder,
+    decode_gui_agent_chat_stopping, decode_gui_agent_chat_thinking_options,
+    decode_gui_agent_chat_transcript_focus, decode_gui_agent_chat_working_folder,
 };
 use crate::generated::enums::AgentSendErrorRecoveryKind;
 use crate::generated::messages::{
@@ -25,7 +25,8 @@ use crate::generated::messages::{
     GuiAgentChatModelPill, GuiAgentChatPaneLabel, GuiAgentChatPaneTarget,
     GuiAgentChatPendingModelChange, GuiAgentChatPromptPresentation, GuiAgentChatQueueTarget,
     GuiAgentChatReplyChrome, GuiAgentChatSendErrorRecovery, GuiAgentChatStopKeyHint,
-    GuiAgentChatThinkingOptions, GuiAgentChatTranscriptFocus, GuiAgentChatWorkingFolder,
+    GuiAgentChatStopping, GuiAgentChatThinkingOptions, GuiAgentChatTranscriptFocus,
+    GuiAgentChatWorkingFolder,
 };
 
 /// One decoded `gui_agent_chat` command: its sections in wire order. A hidden chat has none.
@@ -91,6 +92,8 @@ pub enum AgentChatSection {
     WorkingFolder(GuiAgentChatWorkingFolder),
     /// 0x1D. Optional inline recovery action attached to a `gui_agent_transcript` error row (`0x05`, `level = 1`).
     SendErrorRecovery(GuiAgentChatSendErrorRecovery),
+    /// 0x1E. Whether an in-flight stop request for the displayed turn is awaiting settlement.
+    Stopping(GuiAgentChatStopping),
 }
 
 /// Section 0x03: the retained composer prompt.
@@ -324,6 +327,7 @@ impl AgentChatSection {
             AgentChatSection::TranscriptFocus(_) => 0x1B,
             AgentChatSection::WorkingFolder(_) => 0x1C,
             AgentChatSection::SendErrorRecovery(_) => 0x1D,
+            AgentChatSection::Stopping(_) => 0x1E,
         }
     }
 }
@@ -493,6 +497,10 @@ fn read_section_body(
             Ok(v) => AgentChatSection::SendErrorRecovery(v),
             Err(e) => return Err(e),
         },
+        0x1E => match read_stopping(cursor) {
+            Ok(v) => AgentChatSection::Stopping(v),
+            Err(e) => return Err(e),
+        },
         _ => {
             // An unknown section is skipped whole.
             cursor.pos = cursor.bytes.len();
@@ -540,6 +548,19 @@ fn read_send_error_recovery(
         | AgentSendErrorRecoveryKind::OpenMessages => {}
     }
     if raw.message_id == 0 || raw.offer == 0 || raw.action_label.len() == 0 || raw.pending > 1 {
+        cursor.pos = start;
+        return Err(ErrorKind::UnknownEnumValue);
+    }
+    Ok(raw)
+}
+
+fn read_stopping(cursor: &mut Cursor<'_>) -> Result<GuiAgentChatStopping, ErrorKind> {
+    let start = cursor.pos;
+    let raw = match decode_gui_agent_chat_stopping(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    if raw.pending > 1 {
         cursor.pos = start;
         return Err(ErrorKind::UnknownEnumValue);
     }
@@ -1150,6 +1171,10 @@ pub(crate) fn golden(chat: &GuiAgentChat) -> crate::generated::golden::GoldenVal
             AgentChatSection::SendErrorRecovery(r) => (
                 "SendErrorRecovery",
                 crate::generated::golden::golden_gui_agent_chat_send_error_recovery(r),
+            ),
+            AgentChatSection::Stopping(s) => (
+                "Stopping",
+                crate::generated::golden::golden_gui_agent_chat_stopping(s),
             ),
         };
         fields.push(entry);

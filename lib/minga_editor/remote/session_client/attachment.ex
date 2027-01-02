@@ -28,6 +28,7 @@ defmodule MingaEditor.Remote.SessionClient.Attachment do
              MingaAgent.Session.approval_decision()}
           | :detach
           | :begin_oauth
+          | {:begin_oauth, pos_integer()}
           | {:complete_oauth, String.t(), String.t()}
           | {:system_message, String.t(), :info | :error}
 
@@ -93,6 +94,11 @@ defmodule MingaEditor.Remote.SessionClient.Attachment do
   defp control_timeout({:run, {:composer, {:attach_images, _, _, _}}, _destination}), do: 40_000
   defp control_timeout({:run, {:composer, {:submit, _, _, _, _}}, _destination}), do: 25_000
   defp control_timeout({:run, {:composer, {:queue, _, _, _, _}}, _destination}), do: 25_000
+  defp control_timeout({:run, {:composer, {:send_recalled, _, _}}, _destination}), do: 25_000
+
+  defp control_timeout({:run, {:composer, {:queue_recalled, _, _, _, _}}, _destination}),
+    do: 25_000
+
   defp control_timeout(_operation), do: @call_timeout
 
   defp post(%__MODULE__{pid: endpoint, capability: capability}, operation) do
@@ -338,6 +344,10 @@ defmodule MingaEditor.Remote.SessionClient.Attachment do
 
   defp perform(%{session: session}, :begin_oauth, _receipt, dispatch),
     do: SessionClient.begin_oauth(session, self(), dispatch)
+
+  defp perform(%{session: session}, {:begin_oauth, port}, _receipt, dispatch)
+       when is_integer(port) and port > 0,
+       do: SessionClient.begin_oauth(session, self(), dispatch, port: port)
 
   defp perform(%{session: session}, {:complete_oauth, ref, pasted}, _receipt, dispatch),
     do: SessionClient.complete_oauth(session, ref, pasted, self(), dispatch)

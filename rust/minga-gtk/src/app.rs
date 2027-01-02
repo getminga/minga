@@ -26,7 +26,7 @@ use minga_gtk::shell::quit::{QuitHandshake, QuitOutcome};
 use minga_gtk::style::{RoleColors, Stylesheet, bundled_themes};
 use minga_gtk::surface::editor::EditorSurface;
 use minga_gtk::surface::{
-    Placement, Presented, Surface, SurfacePlacement, act_menu, agent, drawers, file_tree,
+    Placement, Presented, Surface, SurfacePlacement, act_menu, agent, drawers, file_tree, home,
     minibuffer, modeline, new_project_modal, notifications, onboarding, panels, picker, popups,
     task_review, tasks_drawer, which_key,
 };
@@ -158,10 +158,12 @@ pub(crate) struct Shell {
     picker: picker::Picker,
     home_panel: Option<Rc<panels::Panel>>,
     sidebar_panel: Option<Rc<panels::Panel>>,
+    file_tree: Rc<file_tree::FileTree>,
     edit_timeline_panel: Option<Rc<panels::Panel>>,
     extension_panels: Option<Rc<panels::Panel>>,
     extension_focus: RefCell<ExtensionFocusStream>,
     presenting: Cell<bool>,
+    last_focused_composer_is_cua: Cell<bool>,
     new_project_modal: Rc<new_project_modal::NewProjectModal>,
     onboarding: Rc<onboarding::OnboardingSurface>,
     drawers_box: gtk::Box,
@@ -277,7 +279,8 @@ impl Shell {
             }
             surfaces.push(Box::new(panel));
         }
-        surfaces.push(Box::new(file_tree::FileTree::new(sink.clone())));
+        let file_tree = Rc::new(file_tree::FileTree::new(sink.clone()));
+        surfaces.push(Box::new(Rc::clone(&file_tree)));
         let mut list_drawers = Vec::new();
         for kind in drawers::KINDS {
             let drawer = Rc::new(drawers::StructuredListDrawer::new(kind, sink.clone()));
@@ -374,10 +377,12 @@ impl Shell {
             picker,
             home_panel,
             sidebar_panel,
+            file_tree,
             edit_timeline_panel,
             extension_panels,
             extension_focus: RefCell::default(),
             presenting: Cell::new(false),
+            last_focused_composer_is_cua: Cell::new(false),
             new_project_modal,
             onboarding,
             drawers_box,
@@ -624,6 +629,10 @@ impl Shell {
                 );
                 self.assets.reset();
                 self.extension_focus.borrow_mut().reset_connection();
+                self.editor.set_link_cursor(false);
+                if let Some(home_panel) = &self.home_panel {
+                    home_panel.reset_home_connection_state();
+                }
                 if let Some(chat) = &self.agent_chat {
                     chat.reset_connection_state();
                 }
@@ -834,7 +843,12 @@ impl Shell {
                 // The editor reads a frame's registered fonts from the committed model (`apply_font`).
                 Effect::RegisterFont(_) => {}
                 Effect::DropResult(result) => {
-                    if let Some(chat) = self.agent_chat.as_ref().and_then(|s| s.as_chat())
+                    if (result.drop_id & home::HOME_DROP_ID_MASK) != 0
+                        && (result.drop_id & 0x8000_0000) == 0
+                        && let Some(home_panel) = &self.home_panel
+                    {
+                        home_panel.handle_home_drop_result(&result);
+                    } else if let Some(chat) = self.agent_chat.as_ref().and_then(|s| s.as_chat())
                         && (result.drop_id & 0x8000_0000) == 0
                     {
                         chat.handle_drop_result(&result);
@@ -856,11 +870,17 @@ impl Shell {
                     }
                 }
                 Effect::MessageImages(images) => self.assets.set_message_images(&images),
-                // The Linux shell has no link cursor, presentation receipts, native file dialog or file location actions yet, so these have no reader.
-                Effect::LinkCursor(_)
-                | Effect::PresentationOperation(_)
-                | Effect::FileDialog(_)
-                | Effect::FileLocation(_) => {}
+                Effect::LinkCursor(active) => self.editor.set_link_cursor(active),
+                Effect::FileLocation(action) => {
+                    let notice = self.notice.clone();
+                    let sink = self.sink.clone();
+                    minga_gtk::shell::file_location::execute(&action, move |msg| {
+                        notice.show(&msg);
+                        sink.log_warning(&msg);
+                    });
+                }
+                // The Linux shell has no presentation receipts or native file dialog yet, so these have no reader.
+                Effect::PresentationOperation(_) | Effect::FileDialog(_) => {}
             }
         }
     }
@@ -907,6 +927,15 @@ impl Shell {
     /// Presents the published model to every surface.
     fn present(&self) {
         self.presenting.set(true);
+        {
+            let model = self.model.borrow();
+            let chat = model.committed().conversation().chat();
+            self.last_focused_composer_is_cua
+                .set(agent::drop::composer_is_cua_from_hints(
+                    chat,
+                    self.last_focused_composer_is_cua.get(),
+                ));
+        }
         self.apply_theme();
         self.apply_font();
         if let Some(chat) = &self.agent_chat {
@@ -923,7 +952,8 @@ impl Shell {
             .panel_focus_targets()
             .into_iter()
             .flatten()
-            .any(panels::Panel::focus_inside);
+            .any(panels::Panel::focus_inside)
+            || self.file_tree.focus_inside();
         let (switcher_open, picker_owns_focus, focus_surface) = {
             let model = self.model.borrow();
             let chrome = self.chrome.borrow();
@@ -1431,7 +1461,58 @@ impl Shell {
             ) {
                 return propagation;
             }
-            if !shell.committed_owner_blocks_panel_focus()
+            if shell
+                .file_tree
+                .owns_edit_keyboard(shell.chrome.borrow().focus())
+            {
+                if keyval == gdk::Key::Escape && !state.contains(gdk::ModifierType::SHIFT_MASK) {
+                    shell.sink.action(GuiAction::FileTreeEditCancel);
+                    return glib::Propagation::Stop;
+                }
+                return glib::Propagation::Proceed;
+            }
+            let panel_keys_allowed = !shell.committed_owner_blocks_panel_focus();
+            if panel_keys_allowed && shell.file_tree.focus_inside() {
+                let has_chord = state.intersects(
+                    gdk::ModifierType::CONTROL_MASK
+                        | gdk::ModifierType::ALT_MASK
+                        | gdk::ModifierType::SUPER_MASK,
+                );
+                if !has_chord {
+                    if keyval == gdk::Key::F6
+                        || (keyval == gdk::Key::Escape
+                            && !state.contains(gdk::ModifierType::SHIFT_MASK))
+                    {
+                        shell.restore_focus_from_panel();
+                        return glib::Propagation::Stop;
+                    }
+                    if shell.file_tree.beam_focused()
+                        && matches!(
+                            keyval,
+                            gdk::Key::j | gdk::Key::k | gdk::Key::h | gdk::Key::l
+                        )
+                    {
+                        // Vim motion chooses a BEAM row, not a GTK header control.
+                        shell.restore_primary_focus();
+                    }
+                    if panels::panel_keeps_key(keyval, state)
+                        || (keyval == gdk::Key::space
+                            && !state.contains(gdk::ModifierType::SHIFT_MASK))
+                    {
+                        return glib::Propagation::Proceed;
+                    }
+                    if !shell.file_tree.beam_focused()
+                        && (keyval.to_unicode().is_some()
+                            || matches!(
+                                keyval,
+                                gdk::Key::BackSpace | gdk::Key::Delete | gdk::Key::KP_Delete
+                            ))
+                    {
+                        return glib::Propagation::Stop;
+                    }
+                }
+            }
+            if panel_keys_allowed
                 && let Some(propagation) = drawers::route_query_entry_key_press(
                     &shell.list_drawers,
                     || {
@@ -1508,9 +1589,21 @@ impl Shell {
                 || shell.restore_focus_from_panel(),
                 keyval,
                 state,
-                extension_focused || !shell.committed_owner_blocks_panel_focus(),
+                extension_focused || panel_keys_allowed,
             ) {
                 return propagation;
+            }
+            if keyval == gdk::Key::F6
+                && !state.intersects(
+                    gdk::ModifierType::CONTROL_MASK
+                        | gdk::ModifierType::ALT_MASK
+                        | gdk::ModifierType::SUPER_MASK,
+                )
+                && panel_keys_allowed
+                && shell.file_tree.has_focusable_control()
+                && shell.file_tree.focus_first_control()
+            {
+                return glib::Propagation::Stop;
             }
             if !extension_focused
                 && let Some(event) = controller.current_event()
@@ -1525,7 +1618,14 @@ impl Shell {
                     codepoint,
                     modifiers,
                 } => {
-                    if extension_focused {
+                    if !extension_focused
+                        && codepoint == 'v'
+                        && modifiers == keys::mods::CTRL
+                        && shell.composer_focused()
+                        && shell.last_focused_composer_is_cua.get()
+                    {
+                        shell.paste_from_clipboard();
+                    } else if extension_focused {
                         shell.extension_focus.borrow_mut().send_key(
                             &shell.sink,
                             codepoint,
@@ -1539,30 +1639,29 @@ impl Shell {
                     shell.sink.action(GuiAction::CmdCopy);
                 }
                 KeyRoute::Paste => {
-                    let sink = shell.sink.clone();
-                    shell.window.widget().clipboard().read_text_async(
-                        None::<&gio::Cancellable>,
-                        move |text| {
-                            if let Ok(Some(text)) = text
-                                && !text.is_empty()
-                            {
-                                sink.paste(&text);
-                            }
-                        },
-                    );
+                    shell.paste_from_clipboard();
                 }
-                KeyRoute::Ignore => return glib::Propagation::Proceed,
+                KeyRoute::Ignore => {
+                    if matches!(shell.commit_owner(), CommitOwner::Document { .. }) {
+                        shell.editor.handle_modifier_key_event(keyval, state, true);
+                    }
+                    return glib::Propagation::Proceed;
+                }
             }
             glib::Propagation::Stop
         });
         let weak = Rc::downgrade(self);
-        keys.connect_key_released(move |controller, _, _, _| {
-            if let Some(shell) = weak.upgrade()
-                && keys::should_forward_key_release_to_ime(&shell.window_capture_context())
-                && !shell.extension_focus.borrow().has_local_focus()
-                && let Some(event) = controller.current_event()
-            {
-                shell.ime().key_released(&event);
+        keys.connect_key_released(move |controller, keyval, _, state| {
+            if let Some(shell) = weak.upgrade() {
+                if matches!(shell.commit_owner(), CommitOwner::Document { .. }) {
+                    shell.editor.handle_modifier_key_event(keyval, state, false);
+                }
+                if keys::should_forward_key_release_to_ime(&shell.window_capture_context())
+                    && !shell.extension_focus.borrow().has_local_focus()
+                    && let Some(event) = controller.current_event()
+                {
+                    shell.ime().key_released(&event);
+                }
             }
         });
         #[cfg(feature = "visible-response")]
@@ -1624,18 +1723,90 @@ impl Shell {
         }
     }
 
+    fn paste_from_clipboard(self: &Rc<Self>) {
+        let initiated_paste = Rc::new(self.capture_composer_paste_target());
+        let clipboard = self.window.widget().clipboard();
+        let weak_text = Rc::downgrade(self);
+        let weak_check = Rc::downgrade(self);
+        let weak_img = Rc::downgrade(self);
+        let weak_refuse = Rc::downgrade(self);
+        let initiated_check = Rc::clone(&initiated_paste);
+        let initiated_img = Rc::clone(&initiated_paste);
+        agent::drop::acquire_clipboard_paste(
+            &clipboard,
+            move |text| {
+                if let Some(shell) = weak_text.upgrade() {
+                    shell.sink.paste(text);
+                }
+            },
+            move || {
+                let Some(shell) = weak_check.upgrade() else {
+                    return false;
+                };
+                let Some((release_ctx, expected_pos)) = initiated_check.as_ref() else {
+                    return false;
+                };
+                shell.composer_paste_target_matches(release_ctx, expected_pos.as_ref())
+            },
+            move |media_type, bytes| {
+                if let Some(shell) = weak_img.upgrade()
+                    && let Some((release_ctx, expected_pos)) = initiated_img.as_ref()
+                    && let Some(chat) = shell.agent_chat.as_ref().and_then(|s| s.as_chat())
+                {
+                    chat.commit_pasted_raw_image(
+                        release_ctx,
+                        expected_pos.clone(),
+                        media_type,
+                        bytes,
+                    );
+                }
+            },
+            move |msg| {
+                if let Some(shell) = weak_refuse.upgrade()
+                    && let Some(chat) = shell.agent_chat.as_ref().and_then(|s| s.as_chat())
+                {
+                    chat.report_pasted_image_refusal(msg);
+                }
+            },
+        );
+    }
+
     fn composer_focused(&self) -> bool {
         let chrome = self.chrome.borrow();
-        let peek_focused = chrome
-            .subagent_peek()
-            .is_some_and(|p| p.panes.first().is_some_and(|pane| pane.flags & 0x01 != 0));
-        if peek_focused {
-            return false;
-        }
-        let focus_is_agent = chrome.focus().is_some_and(|f| f.surface == 2);
         let model = self.model.borrow();
         let chat = model.committed().conversation().chat();
-        focus_is_agent && chat.visible && chat.input_focused
+        agent::drop::is_composer_paste_target(&chrome, chat)
+    }
+
+    fn capture_composer_paste_target(
+        &self,
+    ) -> Option<(
+        agent::ConversationDropContext,
+        Option<minga_wire::outbound::TextPosition>,
+    )> {
+        if !self.composer_focused() {
+            return None;
+        }
+        let chat = self.agent_chat.as_ref().and_then(|s| s.as_chat())?;
+        Some((
+            chat.drop_context_snapshot(),
+            chat.composer().cursor_text_position(),
+        ))
+    }
+
+    fn composer_paste_target_matches(
+        &self,
+        release_ctx: &agent::ConversationDropContext,
+        expected_pos: Option<&minga_wire::outbound::TextPosition>,
+    ) -> bool {
+        if !self.composer_focused() {
+            return false;
+        }
+        let Some(chat) = self.agent_chat.as_ref().and_then(|s| s.as_chat()) else {
+            return false;
+        };
+        chat.drop_context_snapshot().matches_release(release_ctx)
+            && chat.composer().cursor_text_position().as_ref() == expected_pos
     }
 
     fn update_im_cursor_for(
@@ -2023,6 +2194,7 @@ fn layout(
         .hexpand(true)
         .vexpand(true)
         .build();
+    file_tree::install_sidebar_split_layout(&body_box);
     let panes = gtk::Overlay::builder().hexpand(true).vexpand(true).build();
     let mut sidebars = Vec::new();
     let mut strips = Vec::new();

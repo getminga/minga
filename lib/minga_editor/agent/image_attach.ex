@@ -34,11 +34,12 @@ defmodule MingaEditor.Agent.ImageAttach do
   @typedoc "Where a drop's images came from: file paths or raw image bytes with an optional source app label."
   @type drop_source :: :files | {:data, String.t()}
 
-  @typedoc "A drop being attached: the id its answer echoes, the files skipped because they are not images Minga can attach, and where the drop came from."
-  @type drop :: %{id: non_neg_integer(), skipped: [String.t()], source: drop_source()}
+  @typedoc "A drop being attached: the id its answer echoes (or nil for a clipboard paste that sends no drop acknowledgement), the files skipped because they are not images Minga can attach, and where the drop came from."
+  @type drop :: %{id: non_neg_integer() | nil, skipped: [String.t()], source: drop_source()}
 
   @typedoc "A paste or drop being read: whose composer, where the markers go and what was pasted. `drop` is nil for a paste."
   @type attempt :: %{
+          optional(:history_paste) => PromptBuffer.history_paste_target() | nil,
           owner: String.t(),
           buffer: pid(),
           mark: String.t(),
@@ -50,11 +51,15 @@ defmodule MingaEditor.Agent.ImageAttach do
 
   @typedoc "One file the session is storing, with the number it gets if the store succeeds."
   @type file :: %{
-          object_id: DraftImages.object_id(),
-          number: pos_integer(),
-          path: String.t(),
-          media_type: String.t(),
-          byte_size: non_neg_integer()
+          required(:object_id) => DraftImages.object_id(),
+          required(:number) => pos_integer(),
+          required(:path) => String.t(),
+          required(:media_type) => String.t(),
+          required(:byte_size) => non_neg_integer(),
+          optional(:original_byte_size) => non_neg_integer(),
+          optional(:original_dimensions) => ImageInput.dimensions(),
+          optional(:prepared_dimensions) => ImageInput.dimensions(),
+          optional(:resized?) => boolean()
         }
 
   @typedoc "An attach waiting for the session's answer."
@@ -104,7 +109,8 @@ defmodule MingaEditor.Agent.ImageAttach do
         text: text,
         paths: paths,
         mode: mode,
-        drop: nil
+        drop: nil,
+        history_paste: history_paste_target(state.workspace.agent_ui.panel, mode)
       })
 
       {:ok, state}
@@ -139,7 +145,7 @@ defmodule MingaEditor.Agent.ImageAttach do
          %UIState{panel: %{prompt_buffer: buffer}} when is_pid(buffer) <-
            state.workspace.agent_ui,
          owner when is_binary(owner) <- DraftWorkflow.front_owner(state),
-         {:ok, mark} <- mark_drop_point(buffer, at) do
+         {:ok, mark} <- mark_drop_point(buffer, draft_drop_position(state, at)) do
       read_off_editor(state, %{
         owner: owner,
         buffer: buffer,
@@ -161,28 +167,26 @@ defmodule MingaEditor.Agent.ImageAttach do
   @doc """
   Starts attaching raw image bytes dropped from another application at a composer position, or at the composer's cursor.
 
-  The bytes are checked off the Editor process against the 5 MB limit and PNG, JPEG, GIF, or WebP magic bytes. Read-only views and rejected drops leave focus and mode as they are.
+  The bytes are checked and prepared off the Editor process against the 25 MB raw input limit, 1568 px / 3.5 MB prepared ceiling, and PNG, JPEG, GIF, or WebP magic bytes. Read-only views and rejected drops leave focus and mode as they are.
   """
   @spec drop_data(
           State.t(),
           non_neg_integer(),
-          ProtocolGUI.dropped_image_data(),
+          ImageInput.drop_or_paste_payload(),
           Buffer.position() | :cursor
         ) :: State.t()
   def drop_data(
         %State{} = state,
         drop_id,
-        %{
-          media_type: media_type,
-          suggested_name: suggested_name,
-          source_label: source_label,
-          data: data
-        } = image_data,
+        %{media_type: media_type, suggested_name: suggested_name, source_label: source_label} =
+          image_data,
         at
       )
       when is_integer(drop_id) and is_binary(media_type) and is_binary(suggested_name) and
-             is_binary(source_label) and is_binary(data) do
-    display_name = ImageInput.raw_display_name(suggested_name, media_type, data)
+             is_binary(source_label) and
+             (is_map_key(image_data, :pending) or is_map_key(image_data, :result) or
+                is_map_key(image_data, :data)) do
+    display_name = ImageInput.raw_display_name(image_data)
     drop = %{id: drop_id, skipped: [], source: {:data, source_label}}
 
     case SessionsSidebarWorkflow.read_only_peek_notice(state) do
@@ -194,34 +198,85 @@ defmodule MingaEditor.Agent.ImageAttach do
     end
   end
 
+  @doc """
+  Starts attaching raw or already-prepared image bytes pasted from the system clipboard into the composer at its cursor.
+
+  Follows the same preparation and refusal path as `drop_data/4`, without sending a `gui_drop_result` acknowledgement.
+  """
+  @spec paste_data(State.t(), ImageInput.drop_or_paste_payload()) :: State.t()
+  def paste_data(
+        %State{} = state,
+        %{media_type: media_type, suggested_name: suggested_name, source_label: source_label} =
+          image_data
+      )
+      when is_binary(media_type) and is_binary(suggested_name) and is_binary(source_label) and
+             (is_map_key(image_data, :result) or is_map_key(image_data, :data)) do
+    display_name = ImageInput.raw_display_name(image_data)
+
+    drop =
+      if source_label == "", do: nil, else: %{id: nil, skipped: [], source: {:data, source_label}}
+
+    case SessionsSidebarWorkflow.read_only_peek_notice(state) do
+      {:read_only, message} ->
+        refuse_read_only_peek(state, [display_name], drop, message)
+
+      :writable ->
+        start_data_drop(state, display_name, image_data, drop, :cursor)
+    end
+  end
+
+  @doc "Refuses an oversized image-only clipboard paste whose byte count exceeded 25 MB before decoding."
+  @spec refuse_pasted_too_large(State.t(), non_neg_integer()) :: State.t()
+  def refuse_pasted_too_large(%State{} = state, size) when is_integer(size) and size > 0 do
+    notice = ImageInput.refusal_message("image", {:too_large, size, ImageInput.max_raw_bytes()})
+    Minga.Log.message(:warning, :agent, notice)
+    NoticeWorkflow.publish(state, notice)
+  end
+
+  @doc "Refuses an image-only clipboard paste with the specific preflight dimension or memory reason."
+  @spec refuse_pasted_reason(State.t(), String.t()) :: State.t()
+  def refuse_pasted_reason(%State{} = state, reason) when is_binary(reason) do
+    notice = ImageInput.refusal_message("image", {:unreadable, reason})
+    Minga.Log.message(:warning, :agent, notice)
+    NoticeWorkflow.publish(state, notice)
+  end
+
   @spec start_data_drop(
           State.t(),
           String.t(),
-          ProtocolGUI.dropped_image_data(),
-          drop(),
+          ImageInput.drop_or_paste_payload(),
+          drop() | nil,
           Buffer.position() | :cursor
         ) :: State.t()
   defp start_data_drop(state, display_name, image_data, drop, at) do
+    mode = if(Minga.Editing.mode(state) == :insert, do: :insert, else: :normal)
+
     with %UIState{panel: %{prompt_buffer: buffer}} when is_pid(buffer) <-
            state.workspace.agent_ui,
          owner when is_binary(owner) <- DraftWorkflow.front_owner(state),
-         {:ok, mark} <- mark_drop_point(buffer, at) do
-      validate_data_off_editor(
-        state,
-        %{
-          owner: owner,
-          buffer: buffer,
-          mark: mark,
-          text: "",
-          paths: [display_name],
-          mode: if(Minga.Editing.mode(state) == :insert, do: :insert, else: :normal),
-          drop: drop
-        },
-        display_name,
-        image_data
-      )
+         position = resolve_data_position(state, buffer, mode, drop, at),
+         {:ok, mark} <- mark_drop_point(buffer, position) do
+      attempt = %{
+        owner: owner,
+        buffer: buffer,
+        mark: mark,
+        text: "",
+        paths: [display_name],
+        mode: mode,
+        drop: drop
+      }
 
-      state
+      case image_data do
+        %{ref: ref, pending: true} when is_reference(ref) ->
+          State.put_pending_data_drop(state, ref, attempt)
+
+        %{result: result} ->
+          read(state, attempt, [{display_name, result}])
+
+        %{data: _} ->
+          validate_data_off_editor(state, attempt, display_name, image_data)
+          state
+      end
     else
       :read_only ->
         report(state, {:images_not_attached, [%{path: display_name}], :read_only, drop})
@@ -231,7 +286,7 @@ defmodule MingaEditor.Agent.ImageAttach do
     end
   end
 
-  @spec refuse_read_only_peek(State.t(), [String.t()], drop(), String.t()) :: State.t()
+  @spec refuse_read_only_peek(State.t(), [String.t()], drop() | nil, String.t()) :: State.t()
   defp refuse_read_only_peek(state, paths, drop, message) do
     Enum.each(paths, fn path ->
       Minga.Log.message(
@@ -241,10 +296,37 @@ defmodule MingaEditor.Agent.ImageAttach do
       )
     end)
 
+    state = if drop, do: answer(state, drop, :refused, message), else: state
+
     state
-    |> answer(drop, :refused, message)
     |> Notifications.conversation_read_only(message)
     |> NoticeWorkflow.publish(message)
+  end
+
+  # A pointer position in the history preview has no corresponding position in the draft.
+  @spec draft_drop_position(State.t(), Buffer.position() | :cursor) :: Buffer.position() | :cursor
+  defp draft_drop_position(
+         %State{workspace: %{agent_ui: %{panel: %{history_preview: preview}}}},
+         _at
+       )
+       when is_pid(preview),
+       do: :cursor
+
+  defp draft_drop_position(_state, at), do: at
+
+  @spec resolve_data_position(
+          State.t(),
+          pid(),
+          :insert | :normal,
+          drop() | nil,
+          Buffer.position() | :cursor
+        ) :: Buffer.position() | :cursor
+  defp resolve_data_position(state, buffer, mode, drop, at) do
+    case {draft_drop_position(state, at), drop} do
+      {:cursor, nil} -> insert_position(buffer, mode)
+      {:cursor, %{id: nil}} -> insert_position(buffer, mode)
+      {resolved, _drop} -> resolved
+    end
   end
 
   @spec mark_drop_point(pid(), Buffer.position() | :cursor) ::
@@ -294,6 +376,14 @@ defmodule MingaEditor.Agent.ImageAttach do
       nil -> {line, col}
     end
   end
+
+  @spec history_paste_target(UIState.Panel.t(), :insert | :normal) ::
+          PromptBuffer.history_paste_target() | nil
+  defp history_paste_target(%{history_preview: preview, history_selection: selection}, mode)
+       when is_pid(preview),
+       do: {selection, Buffer.file_sync_revision(preview), insert_position(preview, mode)}
+
+  defp history_paste_target(_panel, _mode), do: nil
 
   @spec read_off_editor(State.t(), attempt()) :: :ok
   defp read_off_editor(%State{effect_scheduler: scheduler}, attempt) when scheduler != nil do
@@ -368,6 +458,27 @@ defmodule MingaEditor.Agent.ImageAttach do
     _error -> :unread
   end
 
+  @doc """
+  Settles a raw image drop whose buffer mark was reserved before off-Editor preparation ran.
+
+  Delegates unknown `ref` values to `Launchpad.data_prepared/3` in case the drop targeted Home.
+  """
+  @spec data_prepared(State.t(), reference(), ImageInput.prepared_payload()) :: State.t()
+  def data_prepared(
+        %State{} = state,
+        ref,
+        %{display_name: display_name, result: result} = payload
+      )
+      when is_reference(ref) do
+    case State.take_pending_data_drop(state, ref) do
+      {:ok, attempt, next_state} ->
+        read(next_state, attempt, [{display_name, result}])
+
+      :none ->
+        MingaEditor.Commands.Launchpad.data_prepared(state, ref, payload)
+    end
+  end
+
   @doc "Takes the worker's answer for a paste or drop and attaches, refuses, or pastes the text as typed."
   @spec read(State.t(), attempt(), read_result()) :: State.t()
   def read(state, attempt, :unread) do
@@ -391,6 +502,22 @@ defmodule MingaEditor.Agent.ImageAttach do
 
   # A path that names no file means this was typed or copied text, not a drop.
   @spec paste_as_text(State.t(), attempt()) :: State.t()
+  defp paste_as_text(state, %{
+         buffer: buffer,
+         mark: mark,
+         text: text,
+         history_paste: {_, _, _} = target
+       }) do
+    case take_mark(buffer, mark) do
+      {:ok, _position} ->
+        ui = PromptBuffer.insert_history_paste(state.workspace.agent_ui, target, text)
+        Workflow.install_agent_ui(state, ui)
+
+      :unset ->
+        state
+    end
+  end
+
   defp paste_as_text(state, %{buffer: buffer, mark: mark, text: text}) do
     case take_mark(buffer, mark) do
       {:ok, position} ->
@@ -417,10 +544,10 @@ defmodule MingaEditor.Agent.ImageAttach do
 
   @spec front_buffer?(State.t(), pid()) :: boolean()
   defp front_buffer?(
-         %{workspace: %{agent_ui: %UIState{panel: %{prompt_buffer: buffer}}}},
+         %{workspace: %{agent_ui: %UIState{panel: panel}}},
          buffer
        ),
-       do: true
+       do: MingaEditor.Agent.UIState.Panel.input_buffer(panel) == buffer
 
   defp front_buffer?(_state, _buffer), do: false
 
@@ -436,7 +563,7 @@ defmodule MingaEditor.Agent.ImageAttach do
           State.t()
   defp refuse(state, %{buffer: buffer, mark: mark, drop: drop}, results) do
     _ = take_mark(buffer, mark)
-    gesture = if drop, do: "drop", else: "paste"
+    gesture = if drop && drop.id != nil, do: "drop", else: "paste"
 
     Enum.each(results, fn
       {path, {:error, reason}} ->
@@ -515,9 +642,13 @@ defmodule MingaEditor.Agent.ImageAttach do
       space = trailing_space(buffer, line, after_mark, drop)
       text = Enum.map_join(object_ids, &DraftImages.marker/1) <> space
 
-      if mode == :insert and Buffer.cursor(buffer) == position,
-        do: Buffer.insert_text(buffer, text),
-        else: insert_at(buffer, position, text)
+      if mode == :insert and Buffer.cursor(buffer) == position do
+        :ok = Buffer.break_undo_coalescing(buffer)
+        :ok = Buffer.insert_text(buffer, text)
+        :ok = Buffer.break_undo_coalescing(buffer)
+      else
+        insert_at(buffer, position, text)
+      end
     end
 
     :ok
@@ -526,7 +657,7 @@ defmodule MingaEditor.Agent.ImageAttach do
   end
 
   @spec trailing_space(pid(), non_neg_integer(), String.t(), drop() | nil) :: String.t()
-  defp trailing_space(_buffer, _line, after_mark, nil) do
+  defp trailing_space(_buffer, _line, after_mark, drop) when drop == nil or drop.id == nil do
     if String.match?(after_mark, ~r/\A\s/u), do: "", else: " "
   end
 
@@ -662,6 +793,12 @@ defmodule MingaEditor.Agent.ImageAttach do
   Leaves CUA mode, pastes, refused drops, disconnected hosts, read-only views, and open exclusive modals untouched.
   """
   @spec focus_after_drop(State.t(), outcome()) :: State.t()
+  def focus_after_drop(
+        %State{} = state,
+        {:images_attached, _files, %{source: {:data, "clipboard"}}}
+      ),
+      do: state
+
   def focus_after_drop(%State{} = state, {:images_attached, _files, %{} = _drop}) do
     if focus_after_drop?(state) do
       case PromptInput.focus_composer(state) do
@@ -742,8 +879,11 @@ defmodule MingaEditor.Agent.ImageAttach do
 
   defp log_name(path, _drop), do: path
 
-  # Every drop is answered exactly once, when its outcome is known.
+  # Every drop is answered exactly once, when its outcome is known. Clipboard
+  # pastes carry `id: nil` and send no `gui_drop_result`.
   @spec answer(State.t(), drop(), :attached | :refused, String.t()) :: State.t()
+  defp answer(state, %{id: nil}, _outcome, _announcement), do: state
+
   defp answer(state, %{id: id}, outcome, announcement) do
     :ok = MingaEditor.Frontend.send_drop_result(state.frontend, id, outcome, announcement)
     state
@@ -774,7 +914,7 @@ defmodule MingaEditor.Agent.ImageAttach do
       Minga.Log.message(
         :info,
         :agent,
-        "Attached #{log_name(file.path, drop)} as Image #{file.number} · #{ImageInput.format_name(file.media_type)} · #{ImageInput.format_size(file.byte_size)}"
+        "Attached #{log_name(file.path, drop)} as Image #{file.number} · #{ImageInput.attachment_details(file)}"
       )
     end)
 

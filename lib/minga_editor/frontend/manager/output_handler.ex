@@ -48,7 +48,7 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
   def admit_commands(state, commands, panel_binding, drawer_binding) do
     log_frame_transaction_violation(commands)
 
-    case PendingFrame.from_commands(commands, panel_binding, drawer_binding) do
+    case PendingFrame.from_commands(commands, panel_binding, drawer_binding, state.editor_epoch) do
       {:ok, _frame} when not state.ready -> {{:refused, :not_ready}, state}
       {:ok, frame} -> admit_frame(state, frame)
       {:error, _reason} -> admit_control(state, commands)
@@ -165,11 +165,25 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
 
   defp promote_drawer_input(state, %{drawer_binding: :unchanged}), do: state
 
+  defp promote_drawer_input(
+         %State{subscribers: subscribers, editor_epoch: epoch} = state,
+         %{editor_epoch: frame_epoch} = frame
+       )
+       when subscribers == [] or frame_epoch != epoch do
+    %{
+      state
+      | input_drawer: :unknown,
+        input_frame: {frame.generation, frame.frame_seq},
+        input_drawer_epoch: nil
+    }
+  end
+
   defp promote_drawer_input(state, frame) do
     %{
       state
       | input_drawer: frame.drawer_binding,
-        input_frame: {frame.generation, frame.frame_seq}
+        input_frame: {frame.generation, frame.frame_seq},
+        input_drawer_epoch: frame.editor_epoch
     }
   end
 
@@ -361,6 +375,9 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
         output_pressure: OutputPressure.new(),
         input_drawer: :legacy,
         input_frame: nil,
+        input_drawer_epoch: nil,
+        editor_epoch: state.editor_epoch + 1,
+        pending_inputs: [],
         asset_channel: MingaEditor.Frontend.AssetChannel.reset(state.asset_channel)
     }
   end

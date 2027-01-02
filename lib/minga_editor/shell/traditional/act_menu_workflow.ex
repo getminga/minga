@@ -303,7 +303,8 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
 
     with %Window{id: window, content: {:agent_chat, _conversation_id}} <-
            SessionState.active_window_struct(state.workspace),
-         %{input_focused: true, prompt_buffer: buffer} when is_pid(buffer) <- ui.panel,
+         %{input_focused: true} <- ui.panel,
+         buffer when is_pid(buffer) <- MingaEditor.Agent.UIState.Panel.input_buffer(ui.panel),
          %CursorContext{} = cursor <- Buffer.cursor_context(buffer) do
       owner = PromptInput.current_owner(state)
       attachment = DraftSave.attachment_offer(ui.draft_save)
@@ -726,6 +727,10 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
 
   @spec reveal_label(Capabilities.t()) :: String.t() | nil
   defp reveal_label(%Capabilities{platform: :macos}), do: "Reveal in Finder"
+
+  defp reveal_label(%Capabilities{frontend_type: :native_gui, platform: :gtk4}),
+    do: "Reveal in File Manager"
+
   defp reveal_label(%Capabilities{}), do: nil
 
   @spec click(State.t(), non_neg_integer(), non_neg_integer(), boolean()) :: State.t()
@@ -1798,6 +1803,9 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
     end
   end
 
+  defp approval_menu_title(%{offer: %{access_lines: [_ | _] = lines}}),
+    do: "Needs you · " <> Enum.join(lines, " · ")
+
   defp approval_menu_title(_approval), do: "Needs you · Tool approval"
 
   @doc """
@@ -1895,13 +1903,17 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
 
   @spec home_project_choices(State.t()) :: {[ActMenu.choice()], [ActMenu.choice()]}
   defp home_project_choices(state) do
-    file_location_actions? =
-      Capabilities.supports_file_location_actions?(state.frontend.capabilities)
+    caps = state.frontend.capabilities
+    file_location_actions? = Capabilities.supports_file_location_actions?(caps)
+    os_type = if caps.platform == :macos, do: {:unix, :darwin}, else: {:unix, :linux}
 
     lead = [{"This project", "↩", "Open project", "↩", "", false, {:home, :open}}]
 
     rows =
-      ProjectSource.project_actions(file_location_actions?: file_location_actions?)
+      ProjectSource.project_actions(
+        file_location_actions?: file_location_actions?,
+        os_type: os_type
+      )
       |> Enum.reject(fn {_label, action} -> action in [:switch, :open_home] end)
       |> Enum.map(fn {label, action} ->
         {key, destructive?} = home_project_action_meta(action)
@@ -1937,9 +1949,10 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
         else: []
 
     native =
-      if Capabilities.supports_file_location_actions?(state.frontend.capabilities),
-        do: [{"This file", "v", ProjectSource.reveal_label(), "", "", false, {:home, :reveal}}],
-        else: []
+      case reveal_label(state.frontend.capabilities) do
+        nil -> []
+        label -> [{"This file", "v", label, "", "", false, {:home, :reveal}}]
+      end
 
     {lead, base ++ relative ++ native}
   end

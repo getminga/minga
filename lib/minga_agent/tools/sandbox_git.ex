@@ -11,6 +11,7 @@ defmodule MingaAgent.Tools.SandboxGit do
   Everything here reads the filesystem and runs `git`; it never starts a confined process.
   """
 
+  alias Minga.Project.ProtectedPaths
   alias MingaAgent.Tools.SandboxPolicy
 
   @type layout :: %{
@@ -128,7 +129,7 @@ defmodule MingaAgent.Tools.SandboxGit do
         {:error, _reason} -> []
       end
 
-    [Path.join(git_dir, "hooks"), Path.join(git_dir, "config")] ++
+    Enum.map(ProtectedPaths.git_entry_names(), &Path.join(git_dir, &1)) ++
       Enum.flat_map([git_dir | Enum.filter(registered, &File.dir?/1)], &redirects/1)
   end
 

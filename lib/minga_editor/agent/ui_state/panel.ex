@@ -24,19 +24,34 @@ defmodule MingaEditor.Agent.UIState.Panel do
           {msg_index :: non_neg_integer(), col_start :: non_neg_integer(),
            col_end :: non_neg_integer()}
 
+  @typedoc "A confirmed conversation search preserved across subsequent cancelled prompts."
+  @type confirmed_search :: %{
+          query: String.t(),
+          matches: [search_match()],
+          current: non_neg_integer(),
+          saved_scroll: non_neg_integer(),
+          saved_pinned: boolean(),
+          saved_focus: {pos_integer(), integer()} | nil,
+          saved_anchor: {pos_integer(), integer()} | nil,
+          input_active: boolean()
+        }
+
   @typedoc "Search state for the chat panel."
   @type search_state :: %{
           query: String.t(),
           matches: [search_match()],
           current: non_neg_integer(),
           saved_scroll: non_neg_integer(),
+          saved_pinned: boolean(),
+          saved_focus: {pos_integer(), integer()} | nil,
+          saved_anchor: {pos_integer(), integer()} | nil,
+          previous_search: confirmed_search() | nil,
           input_active: boolean()
         }
 
   @typedoc "A one-shot transcript scroll command emitted via section 0x1B."
   @type scroll_cmd :: :none | :page_down | :page_up | :bottom | :top
 
-  @typedoc "Prompt editing and chat display state."
   @type t :: %__MODULE__{
           visible: boolean(),
           scroll: Scroll.t(),
@@ -44,6 +59,8 @@ defmodule MingaEditor.Agent.UIState.Panel do
           prompt_viewport: PromptViewport.t(),
           prompt_history: [String.t()],
           history_index: integer(),
+          history_preview: pid() | nil,
+          history_selection: reference() | nil,
           spinner_frame: non_neg_integer(),
           provider_name: String.t(),
           provider_label: String.t() | nil,
@@ -77,13 +94,15 @@ defmodule MingaEditor.Agent.UIState.Panel do
           credential_readiness: Credentials.readiness()
         }
 
-  @derive {Inspect, except: [:held_image_attaches]}
+  @derive {Inspect, except: [:held_image_attaches, :pasted_blocks]}
   defstruct visible: false,
             scroll: %Scroll{},
             prompt_buffer: nil,
             prompt_viewport: %PromptViewport{},
             prompt_history: [],
             history_index: -1,
+            history_preview: nil,
+            history_selection: nil,
             spinner_frame: 0,
             provider_name: "",
             provider_label: nil,
@@ -117,9 +136,21 @@ defmodule MingaEditor.Agent.UIState.Panel do
 
   # ── Search ──────────────────────────────────────────────────────────────────
 
-  @doc "Starts a search, saving the current scroll position."
-  @spec start_search(t(), non_neg_integer()) :: t()
-  def start_search(%__MODULE__{} = view, current_scroll) do
+  @doc "Starts a search, saving the current scroll position and focus state."
+  @spec start_search(
+          t(),
+          non_neg_integer(),
+          boolean(),
+          {pos_integer(), integer()} | nil,
+          {pos_integer(), integer()} | nil
+        ) :: t()
+  def start_search(
+        %__MODULE__{search: existing} = view,
+        current_scroll,
+        saved_pinned \\ false,
+        saved_focus \\ nil,
+        saved_anchor \\ nil
+      ) do
     %{
       view
       | search: %{
@@ -127,10 +158,32 @@ defmodule MingaEditor.Agent.UIState.Panel do
           matches: [],
           current: 0,
           saved_scroll: current_scroll,
+          saved_pinned: saved_pinned,
+          saved_focus: saved_focus,
+          saved_anchor: saved_anchor,
+          previous_search: preserve_confirmed_search(existing),
           input_active: true
         }
     }
   end
+
+  @spec preserve_confirmed_search(search_state() | nil) :: confirmed_search() | nil
+  defp preserve_confirmed_search(%{input_active: false, query: query} = search)
+       when is_binary(query) and query != "" do
+    Map.take(search, [
+      :query,
+      :matches,
+      :current,
+      :saved_scroll,
+      :saved_pinned,
+      :saved_focus,
+      :saved_anchor,
+      :input_active
+    ])
+  end
+
+  defp preserve_confirmed_search(%{previous_search: prev}) when is_map(prev), do: prev
+  defp preserve_confirmed_search(_other), do: nil
 
   @doc "Returns true if search is active (either inputting or confirmed with matches)."
   @spec searching?(t()) :: boolean()
@@ -160,29 +213,86 @@ defmodule MingaEditor.Agent.UIState.Panel do
 
   @doc "Moves to the next search match."
   @spec next_search_match(t()) :: t()
-  def next_search_match(%__MODULE__{search: nil} = view), do: view
-  def next_search_match(%__MODULE__{search: %{matches: []}} = view), do: view
-
-  def next_search_match(%__MODULE__{search: search} = view) do
-    next = rem(search.current + 1, Enum.count(search.matches))
-    %{view | search: %{search | current: next}}
+  def next_search_match(%__MODULE__{} = view) do
+    {updated, _wrapped?} = step_search_match(view, :next)
+    updated
   end
 
   @doc "Moves to the previous search match."
   @spec prev_search_match(t()) :: t()
-  def prev_search_match(%__MODULE__{search: nil} = view), do: view
-  def prev_search_match(%__MODULE__{search: %{matches: []}} = view), do: view
-
-  def prev_search_match(%__MODULE__{search: search} = view) do
-    count = Enum.count(search.matches)
-    prev = rem(search.current - 1 + count, count)
-    %{view | search: %{search | current: prev}}
+  def prev_search_match(%__MODULE__{} = view) do
+    {updated, _wrapped?} = step_search_match(view, :prev)
+    updated
   end
 
-  @doc "Cancels search and returns nil (caller restores scroll)."
+  @doc "Steps to the next or previous search match, returning `{panel, wrapped?}`."
+  @spec step_search_match(t(), :next | :prev) :: {t(), boolean()}
+  def step_search_match(%__MODULE__{search: nil} = view, _dir), do: {view, false}
+  def step_search_match(%__MODULE__{search: %{matches: []}} = view, _dir), do: {view, false}
+
+  def step_search_match(%__MODULE__{search: search} = view, :next) do
+    count = length(search.matches)
+    raw_next = search.current + 1
+    wrapped? = raw_next >= count
+    next = rem(raw_next, count)
+    {%{view | search: %{search | current: next}}, wrapped?}
+  end
+
+  def step_search_match(%__MODULE__{search: search} = view, :prev) do
+    count = length(search.matches)
+    wrapped? = search.current == 0
+    prev = rem(search.current - 1 + count, count)
+    {%{view | search: %{search | current: prev}}, wrapped?}
+  end
+
+  @doc "Cancels search and restores any prior confirmed search."
   @spec cancel_search(t()) :: t()
+  def cancel_search(%__MODULE__{search: %{previous_search: prev}} = view) when is_map(prev) do
+    restored =
+      prev
+      |> Map.put(:previous_search, nil)
+      |> Map.put(:input_active, false)
+
+    %{view | search: restored}
+  end
+
   def cancel_search(%__MODULE__{} = view) do
     %{view | search: nil}
+  end
+
+  @doc "Clears the active query while keeping the prompt open and preserving its origin."
+  @spec clear_active_search_input(t()) :: t()
+  def clear_active_search_input(%__MODULE__{search: nil} = view), do: view
+
+  def clear_active_search_input(%__MODULE__{search: search} = view) do
+    %{view | search: %{search | query: "", matches: [], current: 0, input_active: true}}
+  end
+
+  @doc "Restores pre-search scroll, pin, anchor, and focus state without clearing search."
+  @spec restore_search_origin(t()) :: {t(), boolean()}
+  def restore_search_origin(%__MODULE__{search: nil} = view), do: {view, false}
+
+  def restore_search_origin(%__MODULE__{search: search} = view) do
+    was_unpinned? = not view.scroll.pinned
+    saved_pinned? = Map.get(search, :saved_pinned, false)
+    saved_focus = Map.get(search, :saved_focus)
+    saved_anchor = Map.get(search, :saved_anchor)
+
+    scroll =
+      if saved_pinned? do
+        Scroll.pin_to_bottom(view.scroll)
+      else
+        Scroll.set_offset(view.scroll, search.saved_scroll)
+      end
+
+    restored = %{
+      view
+      | scroll: scroll,
+        focused_transcript_item: saved_focus,
+        viewport_anchor: saved_anchor
+    }
+
+    {restored, saved_pinned? and was_unpinned?}
   end
 
   @doc "Confirms search (keeps matches for n/N navigation, disables input)."
@@ -436,8 +546,17 @@ defmodule MingaEditor.Agent.UIState.Panel do
     %{panel | model_name: model, provider_label: nil}
   end
 
-  @doc "Returns a renderer-boundary copy without the retained transcript display."
+  @doc "Returns the buffer currently displayed and edited by the composer."
+  @spec input_buffer(t()) :: pid() | nil
+  def input_buffer(%__MODULE__{history_preview: preview, prompt_buffer: draft}),
+    do: preview || draft
+
+  @doc "Returns a renderer-boundary copy without retained transcript or hidden draft paste contents."
   @spec render_snapshot(t()) :: t()
+  def render_snapshot(%__MODULE__{history_preview: preview} = panel) when is_pid(preview) do
+    render_snapshot(%{panel | prompt_buffer: preview, history_preview: nil, pasted_blocks: []})
+  end
+
   def render_snapshot(%__MODULE__{transcript: projection} = panel) do
     case TranscriptProjection.render_snapshot(projection) do
       ^projection -> panel

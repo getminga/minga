@@ -62,6 +62,8 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
   alias MingaEditor.Handlers.GuiActionHandler.Admission
   alias MingaEditor.Input.CUA.SpaceLeader
+  alias MingaEditor.Input.SnapshotDrawer, as: InputSnapshotDrawer
+  alias MingaEditor.Input.SnapshotDrawer.KeyBinding
 
   alias MingaAgent.Session, as: AgentSession
 
@@ -87,18 +89,83 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   """
   @spec dispatch(
           state(),
-          Protocol.GUI.gui_action() | {:space_leader_gesture, SpaceLeader.admitted_gesture()},
+          Protocol.GUI.gui_action()
+          | {:space_leader_gesture, SpaceLeader.admitted_gesture()}
+          | {:witnessed, KeyBinding.displayed(), Protocol.GUI.gui_action()},
           keyword()
         ) :: state()
   def dispatch(state, action, opts \\ [])
 
   def dispatch(state, action, _opts) do
     if Admission.admits?(state, action) do
-      dispatch_action(state, action)
+      dispatch_witnessed_action(state, action)
     else
       refuse_covered_drop(state, action)
     end
   end
+
+  @spec dispatch_witnessed_action(state(), term()) :: state()
+  defp dispatch_witnessed_action(state, {:witnessed, witness, action})
+       when witness in [:legacy, :unowned] do
+    dispatch_action(state, action)
+  end
+
+  defp dispatch_witnessed_action(state, {:witnessed, :unknown, {:space_leader_gesture, :cancel}}) do
+    SpaceLeader.clear_held_space(state)
+  end
+
+  defp dispatch_witnessed_action(state, {:witnessed, :unknown, {:space_leader_gesture, _gesture}}) do
+    state
+    |> SpaceLeader.clear_held_space()
+    |> NoticeWorkflow.publish("Key not accepted yet; waiting for display focus after restart")
+  end
+
+  defp dispatch_witnessed_action(state, {:witnessed, :unknown, _action}) do
+    NoticeWorkflow.publish(
+      state,
+      "Key not accepted yet; waiting for display focus after restart"
+    )
+  end
+
+  defp dispatch_witnessed_action(
+         state,
+         {:witnessed, %KeyBinding{offer: offer}, {:space_leader_gesture, gesture} = action}
+       ) do
+    cond do
+      InputSnapshotDrawer.focused_offer?(state, offer) ->
+        dispatch_action(state, action)
+
+      gesture == :cancel ->
+        SpaceLeader.clear_held_space(state)
+
+      true ->
+        state
+        |> SpaceLeader.clear_held_space()
+        |> NoticeWorkflow.publish("Key not accepted; its drawer is no longer open")
+    end
+  end
+
+  defp dispatch_witnessed_action(
+         state,
+         {:witnessed, %KeyBinding{},
+          {:surface_action_payload, 8, filter_offer, "set_query", 0, 0, _text} = action}
+       ) do
+    if InputSnapshotDrawer.focused_filter_offer?(state, filter_offer) do
+      dispatch_action(state, action)
+    else
+      NoticeWorkflow.publish(state, "Key not accepted; its drawer is no longer open")
+    end
+  end
+
+  defp dispatch_witnessed_action(state, {:witnessed, %KeyBinding{} = witness, action}) do
+    if InputSnapshotDrawer.admits_gui_action?(state, witness) do
+      dispatch_action(state, action)
+    else
+      NoticeWorkflow.publish(state, "Key not accepted; its drawer is no longer open")
+    end
+  end
+
+  defp dispatch_witnessed_action(state, action), do: dispatch_action(state, action)
 
   @spec refuse_covered_drop(state(), ProtocolGUI.gui_action()) :: state()
   defp refuse_covered_drop(state, {:drop_files, drop_id, {:home, offer}, _paths}) do
@@ -1627,15 +1694,55 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
           state(),
           non_neg_integer(),
           ProtocolGUI.drop_target(),
-          ProtocolGUI.dropped_image_data()
+          MingaAgent.ImageInput.drop_or_paste_payload()
         ) :: state()
   defp drop_image_data(state, drop_id, {:home, offer}, image_data),
     do: Commands.Launchpad.drop_composer_image_data(state, offer, drop_id, image_data)
 
+  defp drop_image_data(state, drop_id, :transcript, %{source_label: "clipboard"} = image_data) do
+    if MingaEditor.FocusOwner.buffer_edit_target(state) == :composer do
+      MingaEditor.Agent.ImageAttach.drop_data(state, drop_id, image_data, :cursor)
+    else
+      :ok = MingaEditor.Frontend.send_drop_result(state.frontend, drop_id, :refused, "")
+      state
+    end
+  end
+
   defp drop_image_data(state, drop_id, :transcript, image_data),
     do: MingaEditor.Agent.ImageAttach.drop_data(state, drop_id, image_data, :cursor)
 
-  defp drop_image_data(state, drop_id, {:text, %{window_id: 65_534} = position}, image_data) do
+  defp drop_image_data(
+         state,
+         drop_id,
+         {:text, %{window_id: 65_534}} = target,
+         %{source_label: "clipboard"} = image_data
+       ) do
+    if MingaEditor.FocusOwner.buffer_edit_target(state) == :composer do
+      drop_composer_image_data(state, drop_id, target, image_data)
+    else
+      :ok = MingaEditor.Frontend.send_drop_result(state.frontend, drop_id, :refused, "")
+      state
+    end
+  end
+
+  defp drop_image_data(state, drop_id, {:text, %{window_id: 65_534}} = target, image_data),
+    do: drop_composer_image_data(state, drop_id, target, image_data)
+
+  defp drop_image_data(state, drop_id, {:text, _position}, image_data) do
+    why = "dropped image data can only be attached to an agent conversation"
+    display_name = log_raw_image_refusal(image_data, why)
+    announcement = "Not attached: #{display_name}, because #{why}"
+    :ok = MingaEditor.Frontend.send_drop_result(state.frontend, drop_id, :refused, announcement)
+    MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, announcement)
+  end
+
+  @spec drop_composer_image_data(
+          state(),
+          non_neg_integer(),
+          ProtocolGUI.drop_target(),
+          MingaAgent.ImageInput.drop_or_paste_payload()
+        ) :: state()
+  defp drop_composer_image_data(state, drop_id, {:text, position}, image_data) do
     case MingaEditor.Agent.PromptInput.composer_drop_position(state, position) do
       {:ok, _buffer, at} ->
         MingaEditor.Agent.ImageAttach.drop_data(state, drop_id, image_data, at)
@@ -1651,22 +1758,10 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     end
   end
 
-  defp drop_image_data(state, drop_id, {:text, _position}, image_data) do
-    why = "dropped image data can only be attached to an agent conversation"
-    display_name = log_raw_image_refusal(image_data, why)
-    announcement = "Not attached: #{display_name}, because #{why}"
-    :ok = MingaEditor.Frontend.send_drop_result(state.frontend, drop_id, :refused, announcement)
-    MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, announcement)
-  end
-
-  @spec log_raw_image_refusal(ProtocolGUI.dropped_image_data(), String.t()) :: String.t()
+  @spec log_raw_image_refusal(MingaAgent.ImageInput.drop_or_paste_payload(), String.t()) ::
+          String.t()
   defp log_raw_image_refusal(image_data, why) do
-    display_name =
-      MingaAgent.ImageInput.raw_display_name(
-        image_data.suggested_name,
-        image_data.media_type,
-        image_data.data
-      )
+    display_name = MingaAgent.ImageInput.raw_display_name(image_data)
 
     provenance =
       MingaAgent.ImageInput.raw_provenance_name(display_name, image_data.source_label)

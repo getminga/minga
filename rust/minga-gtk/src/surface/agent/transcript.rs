@@ -25,13 +25,14 @@ use minga_wire::outbound::{GuiAction, SURFACE_AGENT_ERROR_RECOVERY, SubagentPeek
 
 use super::activity_rail::{
     RailAnalysis, RailScrollState, RailState, RailUiAction, render_activity_rail,
+    render_activity_rail_with_stop_keys, try_update_activity_rail_in_place,
 };
 use super::image_preview;
 use super::inline_code;
 use super::markdown;
 use super::pane_label::{MARK_SIZE_PX, build_state_mark};
 use super::tool_card::{
-    extract_tool_parts, render_approval_fallback, render_tool_card, resolved_state,
+    extract_tool_parts, render_approval_fallback, render_tool_card_with_stop_key, resolved_state,
 };
 use crate::assets::{AssetCache, MessageImageAttachment, MessageImageSurface};
 use crate::editor::columns::checked_text;
@@ -505,6 +506,7 @@ pub enum DisplayItem {
     },
     MilestoneGroup {
         first_id: u32,
+        entry_ids: Vec<u32>,
         labels: Vec<String>,
     },
     TimeDivider {
@@ -629,6 +631,7 @@ fn segment_transcript_layout<'a>(
     let mut rail_first_id: Option<u32> = None;
     let mut rail_occurred_at_ms: u64 = 0;
     let mut milestone_first_id: Option<u32> = None;
+    let mut milestone_entry_ids: Vec<u32> = Vec::new();
     let mut milestone_labels: Vec<String> = Vec::new();
     let mut last_message: Option<&Arc<TranscriptMessage>> = None;
 
@@ -663,6 +666,7 @@ fn segment_transcript_layout<'a>(
 
     let flush_milestones = |raw: &mut Vec<RawTurnItem>,
                             milestone_first_id: &mut Option<u32>,
+                            milestone_entry_ids: &mut Vec<u32>,
                             milestone_labels: &mut Vec<String>| {
         if let Some(first_id) = milestone_first_id.take()
             && !milestone_labels.is_empty()
@@ -674,10 +678,12 @@ fn segment_transcript_layout<'a>(
                 usage: None,
                 item: DisplayItem::MilestoneGroup {
                     first_id,
+                    entry_ids: std::mem::take(milestone_entry_ids),
                     labels: std::mem::take(milestone_labels),
                 },
             });
         } else {
+            milestone_entry_ids.clear();
             milestone_labels.clear();
             *milestone_first_id = None;
         }
@@ -726,7 +732,12 @@ fn segment_transcript_layout<'a>(
                 || extract_tool_parts(&msg.body).is_some());
 
         if is_rail_activity {
-            flush_milestones(&mut raw, &mut milestone_first_id, &mut milestone_labels);
+            flush_milestones(
+                &mut raw,
+                &mut milestone_first_id,
+                &mut milestone_entry_ids,
+                &mut milestone_labels,
+            );
             if rail_first_id.is_none() {
                 rail_first_id = Some(msg.id);
                 rail_occurred_at_ms = entry_occurred_at_ms;
@@ -753,9 +764,15 @@ fn segment_transcript_layout<'a>(
                         if milestone_first_id.is_none() {
                             milestone_first_id = Some(msg.id);
                         }
+                        milestone_entry_ids.push(msg.id);
                         milestone_labels.push(label);
                     } else {
-                        flush_milestones(&mut raw, &mut milestone_first_id, &mut milestone_labels);
+                        flush_milestones(
+                            &mut raw,
+                            &mut milestone_first_id,
+                            &mut milestone_entry_ids,
+                            &mut milestone_labels,
+                        );
                         raw.push(RawTurnItem {
                             speaker: Speaker::System,
                             anchor_id: msg.id,
@@ -769,7 +786,12 @@ fn segment_transcript_layout<'a>(
                     }
                 }
                 _ => {
-                    flush_milestones(&mut raw, &mut milestone_first_id, &mut milestone_labels);
+                    flush_milestones(
+                        &mut raw,
+                        &mut milestone_first_id,
+                        &mut milestone_entry_ids,
+                        &mut milestone_labels,
+                    );
                     let speaker = if matches!(msg.body, MessageBody::User { .. }) {
                         Speaker::You
                     } else {
@@ -799,7 +821,12 @@ fn segment_transcript_layout<'a>(
         false,
         show_working_tail,
     );
-    flush_milestones(&mut raw, &mut milestone_first_id, &mut milestone_labels);
+    flush_milestones(
+        &mut raw,
+        &mut milestone_first_id,
+        &mut milestone_entry_ids,
+        &mut milestone_labels,
+    );
 
     if show_working_tail && !has_trailing_rail && needs_immediate_working_placeholder(last_message)
     {
@@ -939,6 +966,7 @@ struct ItemSnapshot {
     theme_generation: u64,
     message_images_sig: Vec<(String, bool, bool)>,
     error_recovery: Option<GuiAgentChatSendErrorRecovery>,
+    stop_keys: Vec<(u32, String)>,
 }
 
 impl ItemSnapshot {
@@ -950,6 +978,7 @@ impl ItemSnapshot {
             || self.theme_generation != other.theme_generation
             || self.message_images_sig != other.message_images_sig
             || self.error_recovery != other.error_recovery
+            || self.stop_keys != other.stop_keys
         {
             return false;
         }
@@ -990,13 +1019,15 @@ impl ItemSnapshot {
             (
                 DisplayItem::MilestoneGroup {
                     first_id: ia,
+                    entry_ids: ea,
                     labels: la,
                 },
                 DisplayItem::MilestoneGroup {
                     first_id: ib,
+                    entry_ids: eb,
                     labels: lb,
                 },
-            ) => ia == ib && la == lb,
+            ) => ia == ib && ea == eb && la == lb,
             (
                 DisplayItem::TimeDivider {
                     anchor_id: ia,
@@ -1010,6 +1041,38 @@ impl ItemSnapshot {
             (DisplayItem::WorkingPlaceholder, DisplayItem::WorkingPlaceholder) => true,
             _ => false,
         }
+    }
+
+    fn key(&self) -> ItemKey {
+        match &self.item {
+            DisplayItem::Single { msg, .. } => ItemKey::Single(msg.id),
+            DisplayItem::ActivityRail { id, .. } => ItemKey::ActivityRail(*id),
+            DisplayItem::MilestoneGroup { first_id, .. } => ItemKey::MilestoneGroup(*first_id),
+            DisplayItem::TimeDivider { anchor_id, .. } => ItemKey::TimeDivider(*anchor_id),
+            DisplayItem::WorkingPlaceholder => ItemKey::WorkingPlaceholder,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ItemKey {
+    Single(u32),
+    ActivityRail(u32),
+    MilestoneGroup(u32),
+    TimeDivider(u32),
+    WorkingPlaceholder,
+}
+
+impl ItemKey {
+    fn has_nonzero_id(self) -> bool {
+        matches!(
+            self,
+            Self::Single(id)
+                | Self::ActivityRail(id)
+                | Self::MilestoneGroup(id)
+                | Self::TimeDivider(id)
+                if id > 0
+        )
     }
 }
 
@@ -1278,6 +1341,18 @@ struct FollowState {
     scroll_anim_tick: Option<gtk::TickCallbackId>,
 }
 
+struct PendingScrollAnchor {
+    generation: u64,
+    widget: gtk::Widget,
+    old_y: f64,
+    old_scroll_y: f64,
+}
+
+struct PreScrollAnchor {
+    old_scroll_y: f64,
+    bounds: HashMap<usize, (f64, f64)>,
+}
+
 struct PeekStepsState {
     window_id: u16,
     steps: Vec<SubagentPeekStep>,
@@ -1317,7 +1392,11 @@ pub struct TranscriptView {
     peek_steps_dirty: Cell<bool>,
     send_error_recovery: RefCell<Option<GuiAgentChatSendErrorRecovery>>,
     error_recovery_dirty: Cell<bool>,
+    stop_key_hint: RefCell<String>,
+    stop_key_hint_dirty: Cell<bool>,
     follow: Rc<RefCell<FollowState>>,
+    pending_scroll_anchor: RefCell<Option<PendingScrollAnchor>>,
+    pending_anchor_gen: Cell<u64>,
     pending_catch_up: Rc<Cell<bool>>,
     pill_hide_timer: Rc<RefCell<Option<glib::SourceId>>>,
     reference_now_unix_ms: Rc<Cell<Option<u64>>>,
@@ -1328,6 +1407,8 @@ pub struct TranscriptView {
     last_reported_anchor: Cell<Option<(u32, u32, i32)>>,
     focus_state: Cell<TranscriptFocusState>,
     last_scrolled_focus: Cell<TranscriptFocusState>,
+    input_focused: Cell<bool>,
+    pre_focus_scroll_y: Cell<Option<f64>>,
     asset_cache: RefCell<Option<(AssetCache, u64)>>,
     preview_popover: Rc<image_preview::ImagePreviewPopover>,
 }
@@ -1378,6 +1459,9 @@ impl TranscriptView {
             .vexpand(true)
             .child(&list_column)
             .build();
+        if let Some(vp) = scroller.child().and_downcast::<gtk::Viewport>() {
+            vp.set_scroll_to_focus(false);
+        }
         root.set_child(Some(&scroller));
 
         // Sticky prompt anchor bar (pinned to top when active user prompt scrolls offscreen).
@@ -1493,6 +1577,8 @@ impl TranscriptView {
             peek_steps_dirty: Cell::new(false),
             send_error_recovery: RefCell::new(None),
             error_recovery_dirty: Cell::new(false),
+            stop_key_hint: RefCell::new(String::new()),
+            stop_key_hint_dirty: Cell::new(false),
             follow: Rc::new(RefCell::new(FollowState {
                 following: true,
                 last_geometry: None,
@@ -1501,6 +1587,8 @@ impl TranscriptView {
                 programmatic_scroll: false,
                 scroll_anim_tick: None,
             })),
+            pending_scroll_anchor: RefCell::new(None),
+            pending_anchor_gen: Cell::new(0),
             pending_catch_up: Rc::new(Cell::new(false)),
             pill_hide_timer: Rc::new(RefCell::new(None)),
             reference_now_unix_ms: Rc::new(Cell::new(None)),
@@ -1511,6 +1599,8 @@ impl TranscriptView {
             last_reported_anchor: Cell::new(None),
             focus_state: Cell::new(TranscriptFocusState::default()),
             last_scrolled_focus: Cell::new(TranscriptFocusState::default()),
+            input_focused: Cell::new(false),
+            pre_focus_scroll_y: Cell::new(None),
             asset_cache: RefCell::new(None),
             preview_popover,
         });
@@ -1546,11 +1636,13 @@ impl TranscriptView {
             if let Some(view) = weak.upgrade()
                 && let Some(transcript) = view.last_transcript.borrow().clone()
             {
+                let pre_anchor = view.capture_pre_scroll_anchor();
                 view.reconcile_turns(
                     &transcript,
                     view.last_turn_active.get(),
                     view.last_show_working_tail.get(),
                     view.last_actions_enabled.get(),
+                    pre_anchor,
                 );
             }
         });
@@ -1558,11 +1650,13 @@ impl TranscriptView {
             old_cache.disconnect_changed(old_id);
         }
         if let Some(transcript) = self.last_transcript.borrow().clone() {
+            let pre_anchor = self.capture_pre_scroll_anchor();
             self.reconcile_turns(
                 &transcript,
                 self.last_turn_active.get(),
                 self.last_show_working_tail.get(),
                 self.last_actions_enabled.get(),
+                pre_anchor,
             );
         }
     }
@@ -1571,6 +1665,14 @@ impl TranscriptView {
     /// disabling the 60-second live refresh timer while set.
     pub fn set_reference_now_unix_ms(&self, now_ms: Option<u64>) {
         self.reference_now_unix_ms.set(now_ms);
+    }
+
+    /// Updates whether the composer owns keyboard input, clearing any saved manual scroll restore point.
+    pub fn set_input_focused(&self, focused: bool) {
+        if focused {
+            self.pre_focus_scroll_y.set(None);
+        }
+        self.input_focused.set(focused);
     }
 
     /// Updates role colors for inline code spans across transcript messages and the sticky bar.
@@ -1586,11 +1688,13 @@ impl TranscriptView {
         if let Some(view) = self.self_weak.get().and_then(Weak::upgrade)
             && let Some(transcript) = view.last_transcript.borrow().clone()
         {
+            let pre_anchor = view.capture_pre_scroll_anchor();
             view.reconcile_turns(
                 &transcript,
                 view.last_turn_active.get(),
                 view.last_show_working_tail.get(),
                 view.last_actions_enabled.get(),
+                pre_anchor,
             );
             view.last_theme_generation.set(view.theme_generation.get());
         }
@@ -1664,6 +1768,16 @@ impl TranscriptView {
         }
         *self.send_error_recovery.borrow_mut() = next;
         self.error_recovery_dirty.set(true);
+    }
+
+    /// Updates the active conversation's advertised Stop key hint (`chat.stop_key_hint`).
+    /// Running tool stop hints render only while the active scope advertises a stop shortcut.
+    pub fn set_stop_key_hint(&self, hint: &str) {
+        if *self.stop_key_hint.borrow() == hint {
+            return;
+        }
+        *self.stop_key_hint.borrow_mut() = hint.to_string();
+        self.stop_key_hint_dirty.set(true);
     }
 
     pub fn is_following(&self) -> bool {
@@ -1775,6 +1889,9 @@ impl TranscriptView {
             if let Some(view) = weak.upgrade() {
                 if !view.follow.borrow().programmatic_scroll {
                     view.preview_popover.dismiss();
+                    if view.last_scrolled_focus.get().entry_id > 0 {
+                        view.pre_focus_scroll_y.set(None);
+                    }
                 }
                 view.on_scroll_geometry_changed();
             }
@@ -1789,6 +1906,9 @@ impl TranscriptView {
 
     /// Simulates a user scroll/geometry change in tests or responds to live `vadjustment` updates.
     fn on_scroll_geometry_changed(self: &Rc<Self>) {
+        if !self.follow.borrow().programmatic_scroll && self.try_apply_pending_scroll_anchor(true) {
+            return;
+        }
         self.update_sticky_bar();
         let vadj = self.scroller.vadjustment();
         let visible_height = vadj.page_size().round();
@@ -1862,6 +1982,7 @@ impl TranscriptView {
     }
 
     pub fn resume_follow(self: &Rc<Self>) {
+        self.pre_focus_scroll_y.set(None);
         self.follow.borrow_mut().last_geometry = None;
         self.set_following(true);
         self.schedule_scroll_to_bottom();
@@ -1884,6 +2005,7 @@ impl TranscriptView {
         }
         self.update_follow_pill(!following);
         if following {
+            *self.pending_scroll_anchor.borrow_mut() = None;
             self.cancel_pending_anchor_report();
             self.last_reported_anchor.set(None);
             self.sink.action(GuiAction::ChatReturnedToBottom);
@@ -2052,6 +2174,81 @@ impl TranscriptView {
         drop(state);
         vadj.set_value(clamped);
         self.follow.borrow_mut().programmatic_scroll = false;
+    }
+
+    fn capture_pre_scroll_anchor(&self) -> Option<PreScrollAnchor> {
+        if self.is_following() {
+            return None;
+        }
+        let old_scroll_y = self.scroller.vadjustment().value();
+        let bounds: HashMap<usize, (f64, f64)> = self
+            .rendered_turns
+            .borrow()
+            .iter()
+            .flat_map(|t| t.items.iter())
+            .filter_map(|item| {
+                item.widget.compute_bounds(&self.list_box).map(|b| {
+                    (
+                        item.widget.as_ptr() as usize,
+                        (f64::from(b.y()), f64::from(b.height())),
+                    )
+                })
+            })
+            .collect();
+        Some(PreScrollAnchor {
+            old_scroll_y,
+            bounds,
+        })
+    }
+
+    fn try_apply_pending_scroll_anchor(self: &Rc<Self>, from_scroll_signal: bool) -> bool {
+        let Some((expected_gen, widget, old_y, old_scroll_y)) = self
+            .pending_scroll_anchor
+            .borrow()
+            .as_ref()
+            .map(|a| (a.generation, a.widget.clone(), a.old_y, a.old_scroll_y))
+        else {
+            return false;
+        };
+
+        if self.is_following() || self.pending_anchor_gen.get() != expected_gen {
+            *self.pending_scroll_anchor.borrow_mut() = None;
+            return false;
+        }
+
+        let Some(new_y) = widget
+            .compute_bounds(&self.list_box)
+            .map(|b| f64::from(b.y()))
+        else {
+            *self.pending_scroll_anchor.borrow_mut() = None;
+            return false;
+        };
+
+        let delta = new_y - old_y;
+        let vadj = self.scroller.vadjustment();
+        if delta.abs() > 0.5 {
+            *self.pending_scroll_anchor.borrow_mut() = None;
+            let target = (old_scroll_y + delta).max(0.0);
+            self.scroll_to_offset_now(target);
+            let visible_height = vadj.page_size().round();
+            if visible_height > 0.0 {
+                let mut state = self.follow.borrow_mut();
+                state.last_geometry = Some(ScrollGeometry {
+                    offset_y: vadj.value().round(),
+                    visible_height,
+                    content_height: vadj.upper().round(),
+                    row_count: state.row_count,
+                });
+            }
+            self.update_sticky_bar();
+            self.schedule_debounced_anchor_report();
+            return true;
+        }
+
+        if !from_scroll_signal || (vadj.value() - old_scroll_y).abs() > 0.5 {
+            *self.pending_scroll_anchor.borrow_mut() = None;
+        }
+        false
     }
 
     fn scroll_by_half_page(self: &Rc<Self>, direction: f64) {
@@ -2232,6 +2429,7 @@ impl TranscriptView {
             self.last_reported_anchor.set(None);
             self.last_scrolled_focus
                 .set(TranscriptFocusState::default());
+            self.pre_focus_scroll_y.set(None);
             {
                 let mut state = self.follow.borrow_mut();
                 state.following = true;
@@ -2247,6 +2445,7 @@ impl TranscriptView {
         let same = !epoch_changed
             && !self.peek_steps_dirty.get()
             && !self.error_recovery_dirty.get()
+            && !self.stop_key_hint_dirty.get()
             && self.last_theme_generation.get() == current_theme_gen
             && self.last_turn_active.get() == turn_active
             && self.last_show_working_tail.get() == show_working_tail
@@ -2261,6 +2460,7 @@ impl TranscriptView {
         }
         self.peek_steps_dirty.set(false);
         self.error_recovery_dirty.set(false);
+        self.stop_key_hint_dirty.set(false);
         self.last_theme_generation.set(current_theme_gen);
 
         let prev_count = self
@@ -2280,10 +2480,18 @@ impl TranscriptView {
             state.row_count = new_count;
         }
 
+        let pre_anchor = self.capture_pre_scroll_anchor();
+
         self.earlier_btn
             .set_visible(transcript.truncated() && actions_enabled);
 
-        self.reconcile_turns(transcript, turn_active, show_working_tail, actions_enabled);
+        self.reconcile_turns(
+            transcript,
+            turn_active,
+            show_working_tail,
+            actions_enabled,
+            pre_anchor,
+        );
 
         if self.is_following() && (new_count > prev_count || turn_active || epoch_changed) {
             self.schedule_scroll_to_bottom();
@@ -2296,6 +2504,7 @@ impl TranscriptView {
         _turn_active: bool,
         show_working_tail: bool,
         actions_enabled: bool,
+        pre_anchor: Option<PreScrollAnchor>,
     ) {
         let peek_steps = self.peek_steps.borrow();
         let active_error_recovery = self.send_error_recovery.borrow();
@@ -2304,6 +2513,21 @@ impl TranscriptView {
             .map(|state| state.by_entry_id.keys().copied().collect())
             .unwrap_or_default();
         let details_slice: Vec<Option<Details>> = transcript.details().iter().cloned().collect();
+        let active_stop_hint = self.stop_key_hint.borrow().clone();
+        let stop_keys_by_id: HashMap<u32, String> = if active_stop_hint.is_empty() {
+            HashMap::new()
+        } else {
+            transcript
+                .messages()
+                .iter()
+                .zip(details_slice.iter())
+                .filter_map(|(msg, detail)| {
+                    let detail = detail.as_ref()?;
+                    let key = checked_text(&detail.stop_key);
+                    (!key.is_empty()).then(|| (msg.id, key.into_owned()))
+                })
+                .collect()
+        };
         let kickoff = self.kickoff_prompt.borrow();
         let seg = segment_transcript_layout(
             transcript.messages(),
@@ -2322,7 +2546,20 @@ impl TranscriptView {
         let theme_generation = self.theme_generation.get();
         let cache_for_sig = self.asset_cache.borrow().as_ref().map(|(c, _)| c.clone());
         let mut rail_states = self.rail_states.borrow_mut();
+        let mut rail_scroll_states = self.rail_scroll_states.borrow_mut();
         let mut rendered = self.rendered_turns.borrow_mut();
+
+        let prior_rail_entries: Vec<(u32, Vec<u32>)> = rendered
+            .iter()
+            .flat_map(|t| t.items.iter())
+            .filter_map(|ri| match &ri.snapshot.item {
+                DisplayItem::ActivityRail { id, entries, .. } => Some((
+                    *id,
+                    entries.iter().filter(|e| e.id > 0).map(|e| e.id).collect(),
+                )),
+                _ => None,
+            })
+            .collect();
 
         let mut make_snapshot = |item: DisplayItem| -> ItemSnapshot {
             let (rail_folded, unacknowledged_attention_id) = match &item {
@@ -2332,6 +2569,20 @@ impl TranscriptView {
                     is_active_phase,
                     followed_by_prose,
                 } => {
+                    if !rail_states.contains_key(id)
+                        && let Some((old_id, _)) =
+                            prior_rail_entries.iter().find(|(old_id, ids)| {
+                                old_id != id
+                                    && ids.iter().any(|oid| entries.iter().any(|e| e.id == *oid))
+                            })
+                    {
+                        if let Some(prev_state) = rail_states.remove(old_id) {
+                            rail_states.insert(*id, prev_state);
+                        }
+                        if let Some(prev_scroll) = rail_scroll_states.remove(old_id) {
+                            rail_scroll_states.insert(*id, prev_scroll);
+                        }
+                    }
                     let analysis =
                         RailAnalysis::inspect(entries, *is_active_phase, *followed_by_prose);
                     let st = rail_states.entry(*id).or_insert_with(|| RailState {
@@ -2339,13 +2590,6 @@ impl TranscriptView {
                         acknowledged_attention_ids: std::collections::BTreeSet::new(),
                         was_working: analysis.is_working,
                     });
-                    if st.was_working
-                        && !analysis.is_working
-                        && !analysis.keeps_open_when_finished()
-                    {
-                        // Turn/phase finished cleanly: clear manual overrides before resolving fold state.
-                        st.user_fold_override = None;
-                    }
                     let (folded, attn_id) = analysis.resolve_folded(st, !entries.is_empty());
                     if attn_id.is_some() {
                         st.user_fold_override = None;
@@ -2391,6 +2635,23 @@ impl TranscriptView {
                 }
                 _ => None,
             };
+            let stop_keys = match &item {
+                DisplayItem::ActivityRail { entries, .. } => entries
+                    .iter()
+                    .filter_map(|entry| {
+                        stop_keys_by_id
+                            .get(&entry.id)
+                            .map(|key| (entry.id, key.clone()))
+                    })
+                    .collect(),
+                DisplayItem::Single { msg, .. } => stop_keys_by_id
+                    .get(&msg.id)
+                    .map(|key| vec![(msg.id, key.clone())])
+                    .unwrap_or_default(),
+                DisplayItem::MilestoneGroup { .. }
+                | DisplayItem::TimeDivider { .. }
+                | DisplayItem::WorkingPlaceholder => Vec::new(),
+            };
             ItemSnapshot {
                 item,
                 rail_folded,
@@ -2400,6 +2661,7 @@ impl TranscriptView {
                 theme_generation,
                 message_images_sig,
                 error_recovery,
+                stop_keys,
             }
         };
 
@@ -2435,78 +2697,105 @@ impl TranscriptView {
             })
             .collect();
         drop(rail_states);
+        drop(rail_scroll_states);
 
-        // Find longest unchanged prefix of turns.
-        let mut prefix_turns = 0usize;
-        while prefix_turns < rendered.len() && prefix_turns < new_snapshots.len() {
-            let old_turn = &rendered[prefix_turns];
-            let new_turn = &new_snapshots[prefix_turns];
-            let matches = old_turn.speaker == new_turn.speaker
-                && old_turn.top_gap == new_turn.top_gap
-                && old_turn.user_entry_id == new_turn.user_entry_id
-                && old_turn.occurred_at_unix_ms == new_turn.occurred_at_unix_ms
-                && old_turn.usage == new_turn.usage
-                && old_turn.items.len() == new_turn.items.len()
-                && old_turn
-                    .items
-                    .iter()
-                    .zip(new_turn.items.iter())
-                    .all(|(old_i, new_i)| old_i.snapshot.same_content(new_i));
-            if !matches {
-                break;
+        let item_snapshots_share_identity = |old: &ItemSnapshot, new: &ItemSnapshot| -> bool {
+            let nk = new.key();
+            if nk.has_nonzero_id() && old.key() == nk {
+                return true;
             }
-            prefix_turns += 1;
-        }
-
-        // Drop turns past `new_snapshots.len()`.
-        while rendered.len() > new_snapshots.len() {
-            if let Some(removed) = rendered.pop() {
-                self.list_box.remove(&removed.wrapper);
-            }
-        }
-
-        // Update or replace turns from `prefix_turns` onwards.
-        // Keep structural reuse keyed on speaker, gap, and user entry identity so
-        // timestamp/usage updates mutate the hover pill and accessible description in place
-        // without rebuilding live child widgets.
-        for (turn_idx, new_turn) in new_snapshots.into_iter().enumerate().skip(prefix_turns) {
-            if turn_idx < rendered.len()
-                && rendered[turn_idx].speaker == new_turn.speaker
-                && rendered[turn_idx].top_gap == new_turn.top_gap
-                && rendered[turn_idx].user_entry_id == new_turn.user_entry_id
+            if let (
+                DisplayItem::ActivityRail {
+                    entries: old_entries,
+                    ..
+                },
+                DisplayItem::ActivityRail {
+                    entries: new_entries,
+                    ..
+                },
+            ) = (&old.item, &new.item)
             {
-                let turn = &mut rendered[turn_idx];
-                if turn.occurred_at_unix_ms != new_turn.occurred_at_unix_ms
-                    || turn.usage != new_turn.usage
-                {
-                    turn.occurred_at_unix_ms = new_turn.occurred_at_unix_ms;
-                    turn.usage = new_turn.usage;
-                    if turn.speaker != Speaker::System {
-                        let hover_usage = if turn.speaker == Speaker::Minga {
-                            turn.usage
-                        } else {
-                            None
-                        };
-                        let next_text =
-                            format_hover_metadata(turn.occurred_at_unix_ms, hover_usage)
-                                .unwrap_or_default();
-                        *turn.hover_meta_text.borrow_mut() = next_text.clone();
-                        if let Some(ref pill) = turn.hover_pill {
-                            pill.set_label(&next_text);
-                            pill.set_visible(turn.hover_active.get() && !next_text.is_empty());
-                        }
-                        turn.container
-                            .update_property(&[gtk::accessible::Property::Description(&next_text)]);
-                    }
-                }
-                self.reconcile_turn_items(turn, new_turn.items);
-            } else {
-                // Remove old turn from `turn_idx` onwards if speaker/gap/user identity changed.
-                while rendered.len() > turn_idx {
-                    if let Some(removed) = rendered.pop() {
+                return new_entries
+                    .iter()
+                    .any(|ne| ne.id > 0 && old_entries.iter().any(|oe| oe.id == ne.id));
+            }
+            false
+        };
+
+        // Reconcile turns by stable turn/message identity so `trim_front > 0` evicts only leading widgets without tearing down surviving turn widgets or wiping text selection.
+        let mut old_turns: Vec<Option<RenderedTurn>> = rendered.drain(..).map(Some).collect();
+        let mut search_from = 0usize;
+        let mut next_rendered: Vec<RenderedTurn> = Vec::with_capacity(new_snapshots.len());
+        let mut surviving_wrappers: Vec<gtk::Widget> = Vec::with_capacity(new_snapshots.len());
+
+        let turns_match_identity = |old: &RenderedTurn, new: &TurnSnapshot| -> bool {
+            if old.speaker != new.speaker {
+                return false;
+            }
+            if old.user_entry_id.is_some() && old.user_entry_id == new.user_entry_id {
+                return true;
+            }
+            let has_shared_id = new.items.iter().any(|ni| {
+                old.items
+                    .iter()
+                    .any(|oi| item_snapshots_share_identity(&oi.snapshot, ni))
+            });
+            if has_shared_id {
+                return true;
+            }
+            old.items.len() == 1
+                && new.items.len() == 1
+                && old.items[0].snapshot.key() == ItemKey::WorkingPlaceholder
+                && new.items[0].key() == ItemKey::WorkingPlaceholder
+        };
+
+        for new_turn in new_snapshots {
+            let match_idx = (search_from..old_turns.len()).find(|&idx| {
+                old_turns[idx]
+                    .as_ref()
+                    .is_some_and(|old| turns_match_identity(old, &new_turn))
+            });
+
+            if let Some(idx) = match_idx {
+                for slot in &mut old_turns[search_from..idx] {
+                    if let Some(removed) = slot.take() {
                         self.list_box.remove(&removed.wrapper);
                     }
                 }
+                if let Some(mut turn) = old_turns[idx].take() {
+                    if turn.top_gap != new_turn.top_gap {
+                        turn.top_gap = new_turn.top_gap;
+                        turn.wrapper.set_margin_top(new_turn.top_gap);
+                    }
+                    if turn.occurred_at_unix_ms != new_turn.occurred_at_unix_ms
+                        || turn.usage != new_turn.usage
+                    {
+                        turn.occurred_at_unix_ms = new_turn.occurred_at_unix_ms;
+                        turn.usage = new_turn.usage;
+                        if turn.speaker != Speaker::System {
+                            let hover_usage = if turn.speaker == Speaker::Minga {
+                                turn.usage
+                            } else {
+                                None
+                            };
+                            let next_text =
+                                format_hover_metadata(turn.occurred_at_unix_ms, hover_usage)
+                                    .unwrap_or_default();
+                            *turn.hover_meta_text.borrow_mut() = next_text.clone();
+                            if let Some(ref pill) = turn.hover_pill {
+                                pill.set_label(&next_text);
+                                pill.set_visible(turn.hover_active.get() && !next_text.is_empty());
+                            }
+                            turn.container.update_property(&[
+                                gtk::accessible::Property::Description(&next_text),
+                            ]);
+                        }
+                    }
+                    surviving_wrappers.extend(self.reconcile_turn_items(&mut turn, new_turn.items));
+                    next_rendered.push(turn);
+                }
+                search_from = idx + 1;
+            } else {
                 let turn = self.build_turn_widget(
                     new_turn.speaker,
                     new_turn.top_gap,
@@ -2515,11 +2804,83 @@ impl TranscriptView {
                     new_turn.usage,
                     new_turn.items,
                 );
-                self.list_box.append(&turn.wrapper);
-                rendered.push(turn);
+                let after_widget = next_rendered
+                    .last()
+                    .map(|t| t.wrapper.clone())
+                    .unwrap_or_else(|| self.earlier_btn.clone().upcast());
+                turn.wrapper
+                    .insert_after(&self.list_box, Some(&after_widget));
+                next_rendered.push(turn);
             }
         }
+
+        for slot in &mut old_turns[search_from..] {
+            if let Some(removed) = slot.take() {
+                self.list_box.remove(&removed.wrapper);
+            }
+        }
+        *rendered = next_rendered;
         drop(rendered);
+
+        if let Some(PreScrollAnchor {
+            old_scroll_y,
+            bounds: pre_bounds,
+        }) = pre_anchor
+            && !self.is_following()
+        {
+            let keep_existing = self
+                .pending_scroll_anchor
+                .borrow()
+                .as_ref()
+                .is_some_and(|existing| surviving_wrappers.iter().any(|w| w == &existing.widget));
+            if !keep_existing {
+                let candidate = surviving_wrappers
+                    .iter()
+                    .filter_map(|w| {
+                        pre_bounds
+                            .get(&(w.as_ptr() as usize))
+                            .map(|&(y, h)| (w, y, h))
+                    })
+                    .find(|&(_, y, h)| y + h >= old_scroll_y - 1.0)
+                    .or_else(|| {
+                        surviving_wrappers.iter().rev().find_map(|w| {
+                            pre_bounds
+                                .get(&(w.as_ptr() as usize))
+                                .map(|&(y, h)| (w, y, h))
+                        })
+                    });
+
+                if let Some((widget, old_y, _)) = candidate {
+                    let next_gen = self.pending_anchor_gen.get().wrapping_add(1);
+                    self.pending_anchor_gen.set(next_gen);
+                    *self.pending_scroll_anchor.borrow_mut() = Some(PendingScrollAnchor {
+                        generation: next_gen,
+                        widget: widget.clone(),
+                        old_y,
+                        old_scroll_y,
+                    });
+                    let weak = Rc::downgrade(self);
+                    let post_layout = Cell::new(false);
+                    self.list_box.add_tick_callback(move |_, _| {
+                        let Some(view) = weak.upgrade() else {
+                            return glib::ControlFlow::Break;
+                        };
+                        if view.pending_anchor_gen.get() != next_gen {
+                            return glib::ControlFlow::Break;
+                        }
+                        if !post_layout.get() {
+                            post_layout.set(true);
+                            return glib::ControlFlow::Continue;
+                        }
+                        view.try_apply_pending_scroll_anchor(false);
+                        glib::ControlFlow::Break
+                    });
+                } else {
+                    *self.pending_scroll_anchor.borrow_mut() = None;
+                }
+            }
+        }
+
         self.apply_focus_in_place(self.focus_state.get());
         self.update_sticky_bar();
     }
@@ -2568,6 +2929,7 @@ impl TranscriptView {
         self.apply_focus_in_place(next_focus);
 
         if let Some(cmd) = pending_scroll {
+            self.pre_focus_scroll_y.set(None);
             match cmd {
                 ScrollCommand::PageDown => self.scroll_by_half_page(1.0),
                 ScrollCommand::PageUp => self.scroll_by_half_page(-1.0),
@@ -2583,10 +2945,25 @@ impl TranscriptView {
             }
             self.last_scrolled_focus.set(next_focus);
         } else if next_focus.entry_id == 0 {
+            let prev_scrolled = self.last_scrolled_focus.get();
             self.last_scrolled_focus
                 .set(TranscriptFocusState::default());
+            if prev_scrolled.entry_id > 0 && !self.input_focused.get() {
+                if let Some(saved_y) = self.pre_focus_scroll_y.take() {
+                    self.set_following(false);
+                    self.scroll_to_offset_now(saved_y);
+                    self.schedule_debounced_anchor_report();
+                }
+            } else {
+                self.pre_focus_scroll_y.set(None);
+            }
         } else if next_focus != self.last_scrolled_focus.get() {
-            if self.is_latest_focus_target(next_focus) {
+            let prev_scrolled = self.last_scrolled_focus.get();
+            if prev_scrolled.entry_id == 0 && !self.input_focused.get() && !self.is_following() {
+                self.pre_focus_scroll_y
+                    .set(Some(self.scroller.vadjustment().value()));
+            }
+            if next_focus.block_index < 0 && self.is_latest_focus_target(next_focus) {
                 if self.is_following() {
                     self.last_scrolled_focus.set(next_focus);
                 } else {
@@ -2600,6 +2977,7 @@ impl TranscriptView {
                 self.set_following(false);
                 if self.scroll_to_focused_item(next_focus) {
                     self.last_scrolled_focus.set(next_focus);
+                    self.schedule_post_layout_focus_scroll(next_focus);
                 }
             }
         }
@@ -2764,6 +3142,23 @@ impl TranscriptView {
                         | DisplayItem::WorkingPlaceholder => {}
                     }
                 }
+            } else if turn.speaker == Speaker::System {
+                for item in &turn.items {
+                    let system_focused = match &item.snapshot.item {
+                        DisplayItem::Single { msg, .. } => {
+                            focus.entry_id > 0
+                                && focus.block_index == -1
+                                && msg.id == focus.entry_id
+                        }
+                        DisplayItem::MilestoneGroup { entry_ids, .. } => {
+                            focus.entry_id > 0
+                                && focus.block_index == -1
+                                && entry_ids.contains(&focus.entry_id)
+                        }
+                        _ => false,
+                    };
+                    set_css_class(&item.widget, "minga-agent-reply-focused", system_focused);
+                }
             }
 
             if let Some(ref meta_lbl) = turn.focus_meta_label {
@@ -2781,22 +3176,55 @@ impl TranscriptView {
         let Some(widget) = self.find_focused_widget(focus) else {
             return false;
         };
-        let origin = graphene::Point::new(0.0, 0.0);
-        let Some(pt) = widget.compute_point(&self.list_box, &origin) else {
+        // Compute in the scrolled content coordinate space so CSS padding on `list_box` does not shift focused items downward by the top padding height, and use `compute_bounds` so card borders and padding are included in the centered box.
+        let scroll_content = self
+            .scroller
+            .child()
+            .and_then(|child| child.downcast::<gtk::Viewport>().ok())
+            .and_then(|vp| vp.child());
+        let target_widget = scroll_content
+            .as_ref()
+            .unwrap_or_else(|| self.list_box.upcast_ref());
+        let Some(bounds) = widget.compute_bounds(target_widget) else {
             return false;
         };
         let vadj = self.scroller.vadjustment();
         let page = vadj.page_size();
         let max_val = (vadj.upper() - page).max(0.0);
-        let h = f64::from(widget.height());
+        let h = f64::from(bounds.height());
         let center_pad = ((page - h) * 0.5).max(0.0);
-        let target = (f64::from(pt.y()) - center_pad).clamp(0.0, max_val);
+        let target = (f64::from(bounds.y()) - center_pad).clamp(0.0, max_val);
         let mut state = self.follow.borrow_mut();
         state.programmatic_scroll = true;
         drop(state);
         vadj.set_value(target);
         self.follow.borrow_mut().programmatic_scroll = false;
         true
+    }
+
+    fn schedule_post_layout_focus_scroll(self: &Rc<Self>, focus: TranscriptFocusState) {
+        let Some(clock) = self.scroller.frame_clock() else {
+            return;
+        };
+        let weak = Rc::downgrade(self);
+        let initial_y = self.scroller.vadjustment().value();
+        let handler: Rc<RefCell<Option<glib::SignalHandlerId>>> = Rc::new(RefCell::new(None));
+        let handler_ref = Rc::clone(&handler);
+        let id = clock.connect_after_paint(move |clock| {
+            if let Some(sig) = handler_ref.borrow_mut().take() {
+                clock.disconnect(sig);
+            }
+            if let Some(view) = weak.upgrade()
+                && view.focus_state.get() == focus
+                && view.last_scrolled_focus.get() == focus
+                && !view.is_following()
+                && (view.scroller.vadjustment().value() - initial_y).abs() <= 1.0
+            {
+                view.scroll_to_focused_item(focus);
+            }
+        });
+        *handler.borrow_mut() = Some(id);
+        clock.request_phase(gdk::FrameClockPhase::PAINT);
     }
 
     fn find_focused_widget(&self, focus: TranscriptFocusState) -> Option<gtk::Widget> {
@@ -2808,6 +3236,11 @@ impl TranscriptView {
             for item in &turn.items {
                 match &item.snapshot.item {
                     DisplayItem::ActivityRail { id, .. } if *id == focus.entry_id => {
+                        return Some(item.widget.clone());
+                    }
+                    DisplayItem::MilestoneGroup { entry_ids, .. }
+                        if entry_ids.contains(&focus.entry_id) =>
+                    {
                         return Some(item.widget.clone());
                     }
                     DisplayItem::Single { msg, .. } if msg.id == focus.entry_id => {
@@ -2837,56 +3270,213 @@ impl TranscriptView {
         self: &Rc<Self>,
         turn: &mut RenderedTurn,
         new_items: Vec<ItemSnapshot>,
-    ) {
-        let mut prefix = 0usize;
-        while prefix < turn.items.len() && prefix < new_items.len() {
-            if !turn.items[prefix].snapshot.same_content(&new_items[prefix]) {
-                break;
-            }
-            prefix += 1;
-        }
+    ) -> Vec<gtk::Widget> {
+        let mut old_items: Vec<Option<RenderedItem>> = turn.items.drain(..).map(Some).collect();
+        let mut search_from = 0usize;
+        let mut next_items: Vec<RenderedItem> = Vec::with_capacity(new_items.len());
+        let mut surviving_widgets: Vec<gtk::Widget> = Vec::with_capacity(new_items.len());
 
-        while turn.items.len() > new_items.len() {
-            if let Some(removed) = turn.items.pop() {
-                turn.container.remove(&removed.widget);
-            }
-        }
-
-        for (idx, snap) in new_items.into_iter().enumerate().skip(prefix) {
-            let restore_rail_focus = idx < turn.items.len()
-                && matches!(snap.item, DisplayItem::ActivityRail { .. })
-                && find_rail_toggle_button(&turn.items[idx].widget)
-                    .is_some_and(|btn| btn.has_focus() || btn.is_focus());
-            let new_widget = self.build_item_widget(&snap);
-            if idx < turn.items.len() {
-                if idx == 0 {
-                    if let Some(ref header) = turn.header_widget {
-                        new_widget.insert_after(&turn.container, Some(header));
-                    } else {
-                        turn.container.prepend(&new_widget);
+        for snap in new_items {
+            let new_key = snap.key();
+            let match_idx = (search_from..old_items.len()).find(|&idx| {
+                old_items[idx].as_ref().is_some_and(|old| {
+                    if old.snapshot.key() == new_key {
+                        return true;
                     }
-                } else {
-                    new_widget.insert_after(&turn.container, Some(&turn.items[idx - 1].widget));
+                    if let (
+                        DisplayItem::ActivityRail {
+                            entries: old_entries,
+                            ..
+                        },
+                        DisplayItem::ActivityRail {
+                            entries: new_entries,
+                            ..
+                        },
+                    ) = (&old.snapshot.item, &snap.item)
+                    {
+                        return new_entries
+                            .iter()
+                            .any(|ne| ne.id > 0 && old_entries.iter().any(|oe| oe.id == ne.id));
+                    }
+                    false
+                })
+            });
+
+            if let Some(idx) = match_idx {
+                for slot in &mut old_items[search_from..idx] {
+                    if let Some(removed) = slot.take() {
+                        turn.container.remove(&removed.widget);
+                    }
                 }
-                turn.container.remove(&turn.items[idx].widget);
-                if restore_rail_focus && let Some(new_btn) = find_rail_toggle_button(&new_widget) {
-                    new_btn.grab_focus();
+                if let Some(mut rendered_item) = old_items[idx].take() {
+                    if !rendered_item.snapshot.same_content(&snap) {
+                        if self.update_item_widget_in_place(
+                            &rendered_item.widget,
+                            &rendered_item.snapshot,
+                            &snap,
+                        ) {
+                            rendered_item.snapshot = snap;
+                            surviving_widgets.push(rendered_item.widget.clone());
+                        } else {
+                            let restore_rail_focus =
+                                matches!(snap.item, DisplayItem::ActivityRail { .. })
+                                    && find_rail_toggle_button(&rendered_item.widget)
+                                        .is_some_and(|btn| btn.has_focus() || btn.is_focus());
+                            let new_widget = self.build_item_widget(&snap);
+                            new_widget.insert_after(&turn.container, Some(&rendered_item.widget));
+                            turn.container.remove(&rendered_item.widget);
+                            if restore_rail_focus
+                                && let Some(new_btn) = find_rail_toggle_button(&new_widget)
+                            {
+                                new_btn.grab_focus();
+                            }
+                            rendered_item = RenderedItem {
+                                snapshot: snap,
+                                widget: new_widget,
+                            };
+                        }
+                    } else {
+                        surviving_widgets.push(rendered_item.widget.clone());
+                    }
+                    next_items.push(rendered_item);
                 }
-                turn.items[idx] = RenderedItem {
-                    snapshot: snap,
-                    widget: new_widget,
-                };
+                search_from = idx + 1;
             } else {
-                if let Some(ref meta) = turn.focus_meta_label {
-                    new_widget.insert_before(&turn.container, Some(meta));
+                let new_widget = self.build_item_widget(&snap);
+                if let Some(prev) = next_items.last() {
+                    new_widget.insert_after(&turn.container, Some(&prev.widget));
+                } else if let Some(ref header) = turn.header_widget {
+                    new_widget.insert_after(&turn.container, Some(header));
                 } else {
-                    turn.container.append(&new_widget);
+                    turn.container.prepend(&new_widget);
                 }
-                turn.items.push(RenderedItem {
+                next_items.push(RenderedItem {
                     snapshot: snap,
                     widget: new_widget,
                 });
             }
+        }
+
+        for slot in &mut old_items[search_from..] {
+            if let Some(removed) = slot.take() {
+                turn.container.remove(&removed.widget);
+            }
+        }
+        turn.items = next_items;
+        surviving_widgets
+    }
+
+    fn update_item_widget_in_place(
+        self: &Rc<Self>,
+        widget: &gtk::Widget,
+        old_snap: &ItemSnapshot,
+        new_snap: &ItemSnapshot,
+    ) -> bool {
+        if old_snap.theme_generation != new_snap.theme_generation
+            || old_snap.actions_enabled != new_snap.actions_enabled
+            || old_snap.peek_step != new_snap.peek_step
+            || old_snap.error_recovery != new_snap.error_recovery
+            || old_snap.message_images_sig != new_snap.message_images_sig
+        {
+            return false;
+        }
+        if let (
+            DisplayItem::ActivityRail {
+                entries: old_entries,
+                is_active_phase: old_active,
+                followed_by_prose: old_prose,
+                ..
+            },
+            DisplayItem::ActivityRail {
+                id: new_id,
+                entries: new_entries,
+                is_active_phase: new_active,
+                followed_by_prose: new_prose,
+            },
+        ) = (&old_snap.item, &new_snap.item)
+        {
+            let weak = Rc::downgrade(self);
+            let on_ui_action: Rc<dyn Fn(u32, RailUiAction)> = Rc::new(move |rail_id, action| {
+                if let Some(view) = weak.upgrade() {
+                    view.handle_rail_action(rail_id, action);
+                }
+            });
+            let old_stop_keys: HashMap<u32, String> = old_snap.stop_keys.iter().cloned().collect();
+            let new_stop_keys: HashMap<u32, String> = new_snap.stop_keys.iter().cloned().collect();
+            return try_update_activity_rail_in_place(
+                widget,
+                old_entries,
+                *old_active,
+                *old_prose,
+                old_snap.rail_folded,
+                &old_stop_keys,
+                *new_id,
+                new_entries,
+                *new_active,
+                *new_prose,
+                new_snap.rail_folded,
+                new_snap.unacknowledged_attention_id,
+                new_snap.actions_enabled,
+                &new_stop_keys,
+                &self.sink,
+                &self.rail_scroll_states,
+                on_ui_action,
+            );
+        }
+        let (DisplayItem::Single { msg: old_msg, .. }, DisplayItem::Single { msg: new_msg, .. }) =
+            (&old_snap.item, &new_snap.item)
+        else {
+            return false;
+        };
+        match (&old_msg.body, &new_msg.body) {
+            (MessageBody::Assistant { .. }, MessageBody::Assistant { text }) => {
+                let Some(lbl) = widget.downcast_ref::<gtk::Label>() else {
+                    return false;
+                };
+                let s = checked_text(text);
+                markdown::update_label_preserving_selection(lbl, |l| l.set_label(s.as_ref()));
+                true
+            }
+            (
+                MessageBody::StyledAssistant { lines: old_lines },
+                MessageBody::StyledAssistant { lines: new_lines },
+            ) => {
+                let Some(vbox) = widget.downcast_ref::<gtk::Box>() else {
+                    return false;
+                };
+                let code_bg = Some(
+                    self.roles
+                        .borrow()
+                        .get(minga_model::design_tokens::ColorRole::SurfaceBar),
+                );
+                markdown::reconcile_styled_lines_box(
+                    vbox,
+                    old_lines,
+                    new_lines,
+                    metrics::TypeStep::Title,
+                    false,
+                    true,
+                    true,
+                    code_bg,
+                );
+                true
+            }
+            (
+                MessageBody::AssistantMarkdown { blocks: old_blocks },
+                MessageBody::AssistantMarkdown { blocks: new_blocks },
+            ) => {
+                let Some(vbox) = widget.downcast_ref::<gtk::Box>() else {
+                    return false;
+                };
+                let code_bg = Some(
+                    self.roles
+                        .borrow()
+                        .get(minga_model::design_tokens::ColorRole::SurfaceBar),
+                );
+                markdown::reconcile_markdown_blocks_box(vbox, old_blocks, new_blocks, code_bg);
+                true
+            }
+            _ => false,
         }
     }
 
@@ -3048,7 +3638,8 @@ impl TranscriptView {
                             view.handle_rail_action(rail_id, action);
                         }
                     });
-                render_activity_rail(
+                let stop_keys: HashMap<u32, String> = snap.stop_keys.iter().cloned().collect();
+                render_activity_rail_with_stop_keys(
                     *id,
                     entries,
                     *is_active_phase,
@@ -3056,6 +3647,7 @@ impl TranscriptView {
                     snap.rail_folded,
                     snap.unacknowledged_attention_id,
                     snap.actions_enabled,
+                    &stop_keys,
                     &self.sink,
                     &self.rail_scroll_states,
                     on_ui_action,
@@ -3089,7 +3681,8 @@ impl TranscriptView {
                 if let Some((window_id, step)) = &snap.peek_step {
                     build_subagent_step_row(*window_id, step, msg, snap.actions_enabled, &self.sink)
                 } else {
-                    self.build_message_widget(msg, snap.actions_enabled)
+                    let stop_key = snap.stop_keys.first().map(|(_, k)| k.as_str());
+                    self.build_message_widget(msg, snap.actions_enabled, stop_key)
                 }
             }
         }
@@ -3109,16 +3702,23 @@ impl TranscriptView {
                 .extend(acknowledged_attention_ids);
         }
         if let Some(transcript) = self.last_transcript.borrow().clone() {
+            let pre_anchor = self.capture_pre_scroll_anchor();
             self.reconcile_turns(
                 &transcript,
                 self.last_turn_active.get(),
                 self.last_show_working_tail.get(),
                 self.last_actions_enabled.get(),
+                pre_anchor,
             );
         }
     }
 
-    fn build_message_widget(&self, msg: &TranscriptMessage, actions_enabled: bool) -> gtk::Widget {
+    fn build_message_widget(
+        &self,
+        msg: &TranscriptMessage,
+        actions_enabled: bool,
+        stop_key: Option<&str>,
+    ) -> gtk::Widget {
         match &msg.body {
             MessageBody::User { text } => {
                 let s = checked_text(text);
@@ -3242,7 +3842,14 @@ impl TranscriptView {
             MessageBody::Usage(_) => gtk::Box::new(gtk::Orientation::Vertical, 0).upcast(),
             other => {
                 if let Some(parts) = extract_tool_parts(other) {
-                    render_tool_card(msg.id, &parts, actions_enabled, &self.sink).upcast()
+                    render_tool_card_with_stop_key(
+                        msg.id,
+                        &parts,
+                        actions_enabled,
+                        stop_key,
+                        &self.sink,
+                    )
+                    .upcast()
                 } else {
                     gtk::Box::new(gtk::Orientation::Vertical, 0).upcast()
                 }
@@ -3262,6 +3869,7 @@ impl TranscriptView {
         self.focus_state.set(TranscriptFocusState::default());
         self.last_scrolled_focus
             .set(TranscriptFocusState::default());
+        self.pre_focus_scroll_y.set(None);
         *self.active_user.borrow_mut() = None;
         self.sticky_wrap.set_visible(false);
         let mut rendered = self.rendered_turns.borrow_mut();
@@ -4153,8 +4761,9 @@ mod tests {
         assert_eq!(seg.turns[2].speaker, Speaker::System);
         assert!(matches!(
             &seg.turns[2].items[0],
-            DisplayItem::MilestoneGroup { first_id: 6, labels }
-                if labels == &["Switched to claude-sonnet-4-6".to_string(), "Model changed cleanly".to_string()]
+            DisplayItem::MilestoneGroup { first_id: 6, entry_ids, labels }
+                if entry_ids == &[6, 7]
+                    && labels == &["Switched to claude-sonnet-4-6".to_string(), "Model changed cleanly".to_string()]
         ));
         assert_eq!(seg.turns[3].speaker, Speaker::You);
         assert_eq!(seg.turns[3].top_gap, metrics::spacing::SECTION as i32);

@@ -1809,14 +1809,19 @@ struct AgentChatViewTests {
         #expect(try link.accessibilityLabel().string() == "Open café.ex in editor")
         try link.tap()
         #expect(spy.actions == [.agentOpenTranscriptSource(messageID: id, offer: offer)])
-        let readerInRail = buttons.first { (try? $0.accessibilityLabel().string()) == "Read retained output" }
-        #expect(readerInRail == nil)
+        let readerInRail = try #require(buttons.first { (try? $0.accessibilityLabel().string()) == "Read retained output" })
+        try readerInRail.tap()
+        #expect(spy.actions == [
+            .agentOpenTranscriptSource(messageID: id, offer: offer),
+            .agentReadRetainedOutput(messageID: id, offer: retained)
+        ])
         let disclosure = try #require(buttons.first {
             (try? $0.accessibilityLabel().string()) == (collapsed ? "Expand result" : "Collapse result")
         })
         try disclosure.tap()
         #expect(spy.actions == [
             .agentOpenTranscriptSource(messageID: id, offer: offer),
+            .agentReadRetainedOutput(messageID: id, offer: retained),
             .agentToolToggle(messageID: id)
         ])
 
@@ -2964,6 +2969,9 @@ struct AgentChatViewTests {
         .environment(\.motionPaused, true)
 
         let inspected = try sut.inspect()
+        // Presented inside SwiftUI `.popover`, which provides its own rounded chrome and border.
+        // An outer stroked overlay on the content view clips against the system popover corners and arrow.
+        #expect((try? inspected.vStack().overlay()) == nil)
         #expect(try inspected.find(text: "fix-6688-skill-completion").string() == "fix-6688-skill-completion")
         #expect(try inspected.find(text: "Project").string() == "Project")
         #expect(try inspected.find(text: longPath).string() == longPath)
@@ -3807,8 +3815,9 @@ struct AgentChatViewTests {
         #expect(result.segments.count == 5)
         #expect(result.segments.map(\.placement.speaker) == [.system, .you, .minga, .system, .you])
 
-        if case .milestoneGroup(let firstID, let labels) = result.segments[0].kind {
+        if case .milestoneGroup(let firstID, let memberIDs, let labels) = result.segments[0].kind {
             #expect(firstID == 1)
+            #expect(memberIDs == [1, 2])
             #expect(labels == ["Stopped", "Switched agent provider to Antigravity"])
         } else {
             Issue.record("Expected merged .milestoneGroup for consecutive short milestones")

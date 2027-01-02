@@ -20,14 +20,17 @@ defmodule MingaEditor.UI.Picker.AgentRetainedOutputSource do
   @transfer_size 65_536
   @clipboard_limit 16 * 1_024 * 1_024
   @preview_lines 32
-  @typep origin :: {String.t(), ConnectionTarget.t()}
+  @typep origin ::
+           {String.t(), ConnectionTarget.t()}
+           | {:job, pid(), String.t(), String.t(), pos_integer()}
   @typep selection :: {:page, non_neg_integer()} | :copy_all
   @typep reader :: (Range.t() -> {:ok, Fetched.t()} | {:error, term()})
   @typep source :: %{
-           origin: origin(),
-           message_id: pos_integer(),
-           reference: Reference.t(),
-           selection: selection()
+           required(:origin) => origin(),
+           optional(:message_id) => pos_integer(),
+           optional(:checklist_item_id) => String.t(),
+           required(:reference) => Reference.t(),
+           required(:selection) => selection()
          }
 
   @doc "Opens a bounded detail for the retained output already resolved from the displayed tool card."
@@ -37,6 +40,40 @@ defmodule MingaEditor.UI.Picker.AgentRetainedOutputSource do
     reopen(state, %{
       origin: {conversation, target},
       message_id: message_id,
+      reference: reference,
+      selection: {:page, 0}
+    })
+  end
+
+  @doc "Opens a bounded detail for a background job or service's retained output without switching the active conversation."
+  @spec open_job(
+          State.t(),
+          pid(),
+          String.t(),
+          String.t(),
+          pos_integer(),
+          Reference.t()
+        ) :: State.t()
+  def open_job(state, session_pid, conversation_id, job_id, job_epoch, reference) do
+    reopen(state, %{
+      origin: {:job, session_pid, conversation_id, job_id, job_epoch},
+      reference: reference,
+      selection: {:page, 0}
+    })
+  end
+
+  @doc "Opens a bounded detail for a checklist item's retained result output."
+  @spec open_checklist_item(
+          State.t(),
+          String.t(),
+          ConnectionTarget.t(),
+          String.t(),
+          Reference.t()
+        ) :: State.t()
+  def open_checklist_item(state, conversation, target, item_id, reference) do
+    reopen(state, %{
+      origin: {conversation, target},
+      checklist_item_id: item_id,
       reference: reference,
       selection: {:page, 0}
     })
@@ -350,6 +387,33 @@ defmodule MingaEditor.UI.Picker.AgentRetainedOutputSource do
 
   @spec reader(source()) :: {:ok, reader()} | {:error, term()}
   defp reader(%{
+         origin: {:job, session_pid, session_id, job_id, job_epoch},
+         reference: reference
+       })
+       when node(session_pid) == node() do
+    # minga:allow-blocking: async_fetch/1 runs the reader in the picker fetch worker (async?/0 is true)
+    {:ok, &Session.read_job_output(session_pid, session_id, job_id, job_epoch, reference, &1)}
+  end
+
+  defp reader(%{origin: {:job, _session_pid, _session_id, _job_id, _job_epoch}}) do
+    {:error, :unauthorized}
+  end
+
+  defp reader(%{
+         origin: {_id, %ConnectionTarget{session: session} = target},
+         checklist_item_id: item_id,
+         reference: reference
+       })
+       when node(session) == node() do
+    # minga:allow-blocking: async_fetch/1 runs the reader in the picker fetch worker (async?/0 is true)
+    {:ok, &Session.read_checklist_output(target, item_id, reference, &1)}
+  end
+
+  defp reader(%{checklist_item_id: _item_id}) do
+    {:error, :unauthorized}
+  end
+
+  defp reader(%{
          origin: {_id, %ConnectionTarget{session: session} = target},
          message_id: message_id,
          reference: reference
@@ -375,6 +439,8 @@ defmodule MingaEditor.UI.Picker.AgentRetainedOutputSource do
         error
     end
   end
+
+  defp reader(_source), do: {:error, :not_found}
 
   @spec display(binary(), String.t()) :: {:text | :base64, String.t()}
   defp display(bytes, "text/" <> _subtype) do
@@ -432,6 +498,14 @@ defmodule MingaEditor.UI.Picker.AgentRetainedOutputSource do
   def current_fetch?(_state, _context), do: false
 
   @spec current?(State.t(), origin()) :: boolean()
+  defp current?(state, {:job, session_pid, conversation_id, _job_id, _job_epoch}) do
+    case MingaEditor.Agent.Tasks.fetch(state.agent_connection.tasks, session_pid) do
+      {:ok, %{task_id: ^conversation_id}} -> true
+      {:ok, _different_conversation} -> false
+      :error -> node(session_pid) == node() and Process.alive?(session_pid)
+    end
+  end
+
   defp current?(state, {id, target}),
     do: match?({:ok, ^id, %{target: ^target}}, ConnectionAction.origin(state))
 end

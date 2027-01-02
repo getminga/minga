@@ -27,6 +27,31 @@ defmodule MingaAgent.OAuth.Flow do
                            {:ok, OAuth.token_response()} | {:error, String.t()})
   @type write_fun :: (OAuth.token_response() -> :ok | {:error, String.t() | atom()})
   @type connection_result :: {:ok, :openai} | {:error, atom()}
+  @type external_begin_fun ::
+          (pos_integer() -> {:ok, String.t(), String.t()} | {:error, term()})
+  @type external_complete_fun :: (String.t(), String.t() -> {:ok, :openai} | {:error, term()})
+  @type external_error ::
+          :already_in_progress
+          | :ports_unavailable
+          | {:server_start_failed, pos_integer()}
+          | {:begin_failed, atom()}
+          | :invalid_authorize_url
+          | :browser_launch_failed
+          | :cancelled
+          | :timeout
+          | :authorization_denied
+          | {:complete_failed, atom()}
+  @type external_result :: {:ok, :openai} | {:error, external_error()}
+  @type remote_begin_error :: :too_many_pending_flows | :begin_failed
+  @type remote_complete_error ::
+          :invalid_input
+          | :expired
+          | :unknown_flow
+          | :wrong_owner
+          | :state_mismatch
+          | :authorization_denied
+          | :exchange_failed
+          | :write_failed
 
   @doc "Acquires OAuth material only after Session admits this exact worker."
   @spec run_connection(
@@ -149,6 +174,79 @@ defmodule MingaAgent.OAuth.Flow do
     case register_flow() do
       :ok -> run_registered_flow(pkce, state, ports, opts)
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc """
+  Runs a local browser callback listener for an externally generated OpenAI OAuth flow (such as a remote headless daemon).
+
+  Binds the local callback port (`1455`, fallback `1457`) before calling `begin_fun.(port)` so the remote `redirect_uri` matches the actual listener port. Validates that the returned authorize URL targets OpenAI with the bound callback port and a non-empty `state`, launches the local browser, awaits the matching callback inside a `:sensitive` process, and forwards only `code#state` to `complete_fun.(ref, pasted)`. The PKCE verifier and tokens never leave the remote host.
+  """
+  @spec run_external_browser_flow(external_begin_fun(), external_complete_fun(), keyword()) ::
+          external_result()
+  def run_external_browser_flow(begin_fun, complete_fun, opts \\ [])
+      when is_function(begin_fun, 1) and is_function(complete_fun, 2) and is_list(opts) do
+    old_sensitive = Process.flag(:sensitive, true)
+
+    try do
+      config = OAuth.openai_config()
+      port = Keyword.get(opts, :port, config.port)
+      fallback_port = Keyword.get(opts, :fallback_port, config.fallback_port)
+
+      case register_flow() do
+        :ok ->
+          try do
+            run_registered_external_flow(
+              begin_fun,
+              complete_fun,
+              {port, fallback_port},
+              opts
+            )
+          after
+            unregister_flow()
+          end
+
+        {:error, _reason} ->
+          {:error, :already_in_progress}
+      end
+    after
+      Process.flag(:sensitive, old_sensitive)
+    end
+  end
+
+  @doc "Begins a remote (session- or host-scoped) OAuth flow bound to `{session_id, client_pid}`, returning typed atom errors without raw diagnostic strings."
+  @spec begin_remote_manual(String.t() | nil, pid(), pos_integer(), keyword()) ::
+          {:ok, String.t(), String.t()} | {:error, remote_begin_error()}
+  def begin_remote_manual(session_id, client_pid, port, opts \\ [])
+      when (is_binary(session_id) or is_nil(session_id)) and is_pid(client_pid) and
+             is_integer(port) and port > 0 and is_list(opts) do
+    pkce = OAuth.generate_pkce()
+    state = generate_state()
+    timeout_ms = Keyword.get(opts, :timeout_ms, @flow_timeout_ms)
+    url = OAuth.openai_authorize_url(pkce.challenge, state, port)
+    flow = PendingFlow.Entry.new(pkce.verifier, state, port, session_id, client_pid)
+
+    case PendingFlow.put(flow, timeout_ms) do
+      {:ok, ref} -> {:ok, url, ref}
+      {:error, :too_many_pending_flows} -> {:error, :too_many_pending_flows}
+      {:error, _reason} -> {:error, :begin_failed}
+    end
+  end
+
+  @doc "Completes a remote (session- or host-scoped) OAuth flow bound to `{session_id, client_pid}`, returning typed atom errors so raw provider diagnostics never cross RPC boundaries."
+  @spec complete_remote_manual(String.t() | nil, pid(), String.t(), String.t(), keyword()) ::
+          {:ok, :openai} | {:error, remote_complete_error()}
+  def complete_remote_manual(session_id, client_pid, ref, pasted, opts \\ [])
+      when (is_binary(session_id) or is_nil(session_id)) and is_pid(client_pid) and
+             is_binary(ref) and is_binary(pasted) and is_list(opts) do
+    exchange_fun = Keyword.get(opts, :exchange_fun, &OAuth.exchange_code/3)
+    write_fun = Keyword.get(opts, :write_fun, &OAuth.write_oauth_file/1)
+
+    with {:ok, event} <- parse_host_callback(pasted),
+         {:ok, pending} <- take_remote_pending(ref, session_id, client_pid),
+         {:ok, code} <- validate_host_event(event, pending),
+         {:ok, tokens} <- exchange_host_code(code, pending.verifier, pending.port, exchange_fun) do
+      write_host_tokens(tokens, write_fun)
     end
   end
 
@@ -298,44 +396,264 @@ defmodule MingaAgent.OAuth.Flow do
   defp run_registered_flow(pkce, state, {port, fallback_port}, opts) do
     start_fun = Keyword.get(opts, :start_server_fun, &Bandit.start_link/1)
 
-    case start_server(port, fallback_port, start_fun) do
-      {:ok, bandit_pid, port} ->
-        try do
-          url = OAuth.openai_authorize_url(pkce.challenge, state, port)
+    try do
+      case start_server_with_fallback(port, fallback_port, start_fun) do
+        {:ok, bandit_pid, bound_port} ->
+          try do
+            url = OAuth.openai_authorize_url(pkce.challenge, state, bound_port)
 
-          case launch_browser(url, opts) do
-            :ok ->
-              await_and_exchange(state, pkce.verifier, port, opts)
+            case launch_browser(url, opts) do
+              :ok ->
+                await_and_exchange(state, pkce.verifier, bound_port, opts)
 
-            {:interrupted, reason} ->
-              {:error, reason}
+              {:interrupted, reason} ->
+                {:error, reason}
 
-            {:error, _reason} ->
-              owner_id = Keyword.get(opts, :session_id)
-              owner_pid = Keyword.get(opts, :client_pid)
+              {:error, _reason} ->
+                owner_id = Keyword.get(opts, :session_id)
+                owner_pid = Keyword.get(opts, :client_pid)
 
-              case begin_manual_flow(
-                     url,
-                     pkce.verifier,
-                     state,
-                     port,
-                     @flow_timeout_ms,
-                     owner_id,
-                     owner_pid,
-                     opts
-                   ) do
-                {:ok, manual_url, ref} -> {:manual_required, manual_url, ref}
-                {:error, reason} -> {:error, reason}
-              end
+                case begin_manual_flow(
+                       url,
+                       pkce.verifier,
+                       state,
+                       bound_port,
+                       @flow_timeout_ms,
+                       owner_id,
+                       owner_pid,
+                       opts
+                     ) do
+                  {:ok, manual_url, ref} -> {:manual_required, manual_url, ref}
+                  {:error, reason} -> {:error, reason}
+                end
+            end
+          after
+            stop_server(bandit_pid)
           end
+
+        {:error, :ports_unavailable} ->
+          {:error,
+           "Ports #{port} and #{fallback_port} are already in use. Free one of those ports or use /auth with an API key instead."}
+
+        {:error, {:start_failed, failed_port, reason}} ->
+          {:error, start_failed_message(failed_port, reason)}
+      end
+    after
+      unregister_flow()
+    end
+  end
+
+  defp run_registered_external_flow(begin_fun, complete_fun, {port, fallback_port}, opts) do
+    start_fun = Keyword.get(opts, :start_server_fun, &Bandit.start_link/1)
+    timeout_ms = Keyword.get(opts, :timeout_ms, @flow_timeout_ms)
+
+    case start_server_with_fallback(port, fallback_port, start_fun) do
+      {:ok, bandit_pid, bound_port} ->
+        try do
+          execute_external_flow(begin_fun, complete_fun, bound_port, timeout_ms, opts)
         after
           stop_server(bandit_pid)
-          unregister_flow()
         end
 
-      {:error, reason} ->
-        unregister_flow()
-        {:error, reason}
+      {:error, :ports_unavailable} ->
+        {:error, :ports_unavailable}
+
+      {:error, {:start_failed, failed_port, _reason}} ->
+        {:error, {:server_start_failed, failed_port}}
+    end
+  end
+
+  @spec start_server_with_fallback(
+          pos_integer(),
+          pos_integer(),
+          (keyword() -> Supervisor.on_start())
+        ) ::
+          {:ok, pid(), pos_integer()}
+          | {:error, :ports_unavailable | {:start_failed, pos_integer(), term()}}
+  defp start_server_with_fallback(port, fallback_port, start_fun) do
+    case start_server_on_port(port, start_fun) do
+      {:ok, pid} -> {:ok, pid, port}
+      {:error, :eaddrinuse} -> start_fallback_port(fallback_port, start_fun)
+      {:error, {:start_failed, reason}} -> {:error, {:start_failed, port, reason}}
+    end
+  end
+
+  @spec start_fallback_port(pos_integer(), (keyword() -> Supervisor.on_start())) ::
+          {:ok, pid(), pos_integer()}
+          | {:error, :ports_unavailable | {:start_failed, pos_integer(), term()}}
+  defp start_fallback_port(fallback_port, start_fun) do
+    case start_server_on_port(fallback_port, start_fun) do
+      {:ok, pid} -> {:ok, pid, fallback_port}
+      {:error, :eaddrinuse} -> {:error, :ports_unavailable}
+      {:error, {:start_failed, reason}} -> {:error, {:start_failed, fallback_port, reason}}
+    end
+  end
+
+  @spec execute_external_flow(
+          external_begin_fun(),
+          external_complete_fun(),
+          pos_integer(),
+          pos_integer(),
+          keyword()
+        ) :: external_result()
+  defp execute_external_flow(begin_fun, complete_fun, bound_port, timeout_ms, opts) do
+    with {:ok, url, ref} <- call_external_begin(begin_fun, bound_port),
+         {:ok, expected_state} <- validate_external_authorize_url(url, bound_port),
+         :ok <- call_external_browser(url, opts),
+         deadline = System.monotonic_time(:millisecond) + timeout_ms,
+         {:ok, pasted} <- await_external_callback(expected_state, deadline, opts) do
+      call_external_complete(complete_fun, ref, pasted)
+    end
+  end
+
+  @spec call_external_begin(external_begin_fun(), pos_integer()) ::
+          {:ok, String.t(), String.t()} | {:error, {:begin_failed, atom()}}
+  defp call_external_begin(begin_fun, bound_port) do
+    case begin_fun.(bound_port) do
+      {:ok, url, ref} when is_binary(url) and is_binary(ref) -> {:ok, url, ref}
+      {:error, reason} -> {:error, {:begin_failed, sanitize_external_reason(reason)}}
+      _other -> {:error, {:begin_failed, :invalid_response}}
+    end
+  end
+
+  @spec validate_external_authorize_url(String.t(), pos_integer()) ::
+          {:ok, String.t()} | {:error, :invalid_authorize_url}
+  defp validate_external_authorize_url(
+         "https://auth.openai.com/oauth/authorize?" <> _query = url,
+         bound_port
+       ) do
+    expected_redirect = OAuth.redirect_uri(bound_port)
+
+    with %URI{
+           scheme: "https",
+           host: "auth.openai.com",
+           port: 443,
+           userinfo: nil,
+           path: "/oauth/authorize",
+           query: query,
+           fragment: nil
+         }
+         when is_binary(query) <- URI.parse(url),
+         %{"state" => state, "redirect_uri" => ^expected_redirect}
+         when is_binary(state) and state != "" <- URI.decode_query(query) do
+      {:ok, state}
+    else
+      _invalid -> {:error, :invalid_authorize_url}
+    end
+  end
+
+  defp validate_external_authorize_url(_url, _bound_port), do: {:error, :invalid_authorize_url}
+
+  @spec call_external_browser(String.t(), keyword()) ::
+          :ok | {:error, :cancelled | :browser_launch_failed}
+  defp call_external_browser(url, opts) do
+    case launch_browser(url, opts) do
+      :ok -> :ok
+      {:interrupted, :cancelled} -> {:error, :cancelled}
+      {:interrupted, _reason} -> {:error, :browser_launch_failed}
+      {:error, _reason} -> {:error, :browser_launch_failed}
+    end
+  end
+
+  @spec await_external_callback(String.t(), integer(), keyword()) ::
+          {:ok, String.t()}
+          | {:error, :cancelled | :timeout | :authorization_denied}
+  defp await_external_callback(expected_state, deadline, opts) do
+    operation_ref = Keyword.get(opts, :operation_ref)
+    remaining = max(deadline - System.monotonic_time(:millisecond), 0)
+
+    receive do
+      {:oauth_callback, code, ^expected_state} when is_binary(code) and code != "" ->
+        {:ok, "#{code}##{expected_state}"}
+
+      {:oauth_callback_error, _reason, ^expected_state} ->
+        {:error, :authorization_denied}
+
+      {:oauth_callback, _code, _other_state} ->
+        await_external_callback(expected_state, deadline, opts)
+
+      {:oauth_callback_error, _reason, _other_state} ->
+        await_external_callback(expected_state, deadline, opts)
+
+      {:connection_cancelled, ^operation_ref} when is_reference(operation_ref) ->
+        {:error, :cancelled}
+    after
+      remaining ->
+        {:error, :timeout}
+    end
+  end
+
+  @spec call_external_complete(external_complete_fun(), String.t(), String.t()) ::
+          {:ok, :openai} | {:error, {:complete_failed, atom()}}
+  defp call_external_complete(complete_fun, ref, pasted) do
+    case complete_fun.(ref, pasted) do
+      {:ok, :openai} -> {:ok, :openai}
+      {:error, reason} -> {:error, {:complete_failed, sanitize_external_reason(reason)}}
+      _other -> {:error, {:complete_failed, :invalid_response}}
+    end
+  end
+
+  @spec sanitize_external_reason(term()) :: atom()
+  defp sanitize_external_reason({:remote_unavailable, _reason}), do: :disconnected
+  defp sanitize_external_reason(reason) when is_atom(reason), do: reason
+  defp sanitize_external_reason(_other), do: :failed
+
+  @spec parse_host_callback(String.t()) ::
+          {:ok,
+           {:oauth_callback, String.t(), String.t() | nil}
+           | {:oauth_callback_error, {:provider_error, String.t()} | :missing_code,
+              String.t() | nil}}
+          | {:error, :invalid_input}
+  defp parse_host_callback(pasted) do
+    case parse_manual_callback(pasted) do
+      {:ok, event} -> {:ok, event}
+      {:error, _msg} -> {:error, :invalid_input}
+    end
+  end
+
+  @spec take_remote_pending(String.t(), String.t() | nil, pid()) ::
+          {:ok, PendingFlow.flow()} | {:error, :expired | :unknown_flow | :wrong_owner}
+  defp take_remote_pending(ref, session_id, client_pid) do
+    case PendingFlow.take(ref, session_id: session_id, client_pid: client_pid) do
+      {:ok, {pending, _writer, _op_ref}} -> {:ok, pending}
+      {:error, :expired_flow} -> {:error, :expired}
+      {:error, :unknown_flow} -> {:error, :unknown_flow}
+      {:error, _other} -> {:error, :wrong_owner}
+    end
+  end
+
+  @spec validate_host_event(
+          {:oauth_callback, String.t(), String.t() | nil}
+          | {:oauth_callback_error, {:provider_error, String.t()} | :missing_code,
+             String.t() | nil},
+          PendingFlow.flow()
+        ) :: {:ok, String.t()} | {:error, :state_mismatch | :authorization_denied}
+  defp validate_host_event({:oauth_callback, code, state}, pending) when state == pending.state,
+    do: {:ok, code}
+
+  defp validate_host_event({:oauth_callback, code, nil}, _pending), do: {:ok, code}
+
+  defp validate_host_event({:oauth_callback, _code, _wrong_state}, _pending),
+    do: {:error, :state_mismatch}
+
+  defp validate_host_event({:oauth_callback_error, _reason, _state}, _pending),
+    do: {:error, :authorization_denied}
+
+  @spec exchange_host_code(String.t(), String.t(), pos_integer(), exchange_fun()) ::
+          {:ok, OAuth.token_response()} | {:error, :exchange_failed}
+  defp exchange_host_code(code, verifier, port, exchange_fun) do
+    case exchange_fun.(code, verifier, port) do
+      {:ok, tokens} -> {:ok, tokens}
+      {:error, _reason} -> {:error, :exchange_failed}
+    end
+  end
+
+  @spec write_host_tokens(OAuth.token_response(), write_fun()) ::
+          {:ok, :openai} | {:error, :write_failed}
+  defp write_host_tokens(tokens, write_fun) do
+    case write_fun.(tokens) do
+      :ok -> {:ok, :openai}
+      {:error, _reason} -> {:error, :write_failed}
     end
   end
 
@@ -388,28 +706,6 @@ defmodule MingaAgent.OAuth.Flow do
     Process.unregister(:minga_oauth_flow)
   rescue
     ArgumentError -> :ok
-  end
-
-  defp start_server(port, fallback_port, start_fun) do
-    case start_server_on_port(port, start_fun) do
-      {:ok, pid} -> {:ok, pid, port}
-      {:error, :eaddrinuse} -> start_fallback_server(port, fallback_port, start_fun)
-      {:error, {:start_failed, reason}} -> {:error, start_failed_message(port, reason)}
-    end
-  end
-
-  defp start_fallback_server(port, fallback_port, start_fun) do
-    case start_server_on_port(fallback_port, start_fun) do
-      {:ok, pid} ->
-        {:ok, pid, fallback_port}
-
-      {:error, :eaddrinuse} ->
-        {:error,
-         "Ports #{port} and #{fallback_port} are already in use. Free one of those ports or use /auth with an API key instead."}
-
-      {:error, {:start_failed, reason}} ->
-        {:error, start_failed_message(fallback_port, reason)}
-    end
   end
 
   defp start_server_on_port(port, start_fun) do
@@ -525,7 +821,8 @@ defmodule MingaAgent.OAuth.Flow do
   @spec parse_manual_callback(String.t()) ::
           {:ok,
            {:oauth_callback, String.t(), String.t() | nil}
-           | {:oauth_callback_error, {:provider_error, String.t()} | :missing_code}}
+           | {:oauth_callback_error, {:provider_error, String.t()} | :missing_code,
+              String.t() | nil}}
           | {:error, String.t()}
   defp parse_manual_callback(pasted) do
     pasted
@@ -536,7 +833,8 @@ defmodule MingaAgent.OAuth.Flow do
   @spec parse_manual_callback_value(String.t()) ::
           {:ok,
            {:oauth_callback, String.t(), String.t() | nil}
-           | {:oauth_callback_error, {:provider_error, String.t()} | :missing_code}}
+           | {:oauth_callback_error, {:provider_error, String.t()} | :missing_code,
+              String.t() | nil}}
           | {:error, String.t()}
   defp parse_manual_callback_value(""),
     do: {:error, "No redirect value was provided. Run /login --manual to try again."}
@@ -550,7 +848,8 @@ defmodule MingaAgent.OAuth.Flow do
   @spec parse_manual_uri(URI.t(), String.t()) ::
           {:ok,
            {:oauth_callback, String.t(), String.t() | nil}
-           | {:oauth_callback_error, {:provider_error, String.t()} | :missing_code}}
+           | {:oauth_callback_error, {:provider_error, String.t()} | :missing_code,
+              String.t() | nil}}
           | {:error, String.t()}
   defp parse_manual_uri(%URI{query: query}, _value) when is_binary(query) and query != "" do
     query
@@ -564,7 +863,8 @@ defmodule MingaAgent.OAuth.Flow do
   @spec parse_manual_blob(String.t()) ::
           {:ok,
            {:oauth_callback, String.t(), String.t() | nil}
-           | {:oauth_callback_error, {:provider_error, String.t()} | :missing_code}}
+           | {:oauth_callback_error, {:provider_error, String.t()} | :missing_code,
+              String.t() | nil}}
           | {:error, String.t()}
   defp parse_manual_blob(value) do
     value
@@ -613,7 +913,8 @@ defmodule MingaAgent.OAuth.Flow do
 
   @spec validate_manual_event(
           {:oauth_callback, String.t(), String.t() | nil}
-          | {:oauth_callback_error, {:provider_error, String.t()} | :missing_code},
+          | {:oauth_callback_error, {:provider_error, String.t()} | :missing_code,
+             String.t() | nil},
           PendingFlow.flow()
         ) :: {:ok, String.t()} | {:error, String.t()}
   defp validate_manual_event({:oauth_callback, code, state}, pending)
@@ -627,22 +928,31 @@ defmodule MingaAgent.OAuth.Flow do
     {:error, "OAuth state mismatch (possible CSRF). Run /login --manual to try again."}
   end
 
-  defp validate_manual_event({:oauth_callback_error, {:provider_error, message}}, _pending) do
+  defp validate_manual_event(
+         {:oauth_callback_error, {:provider_error, message}, _state},
+         _pending
+       ) do
     {:error, "Authorization failed: #{message}. Run /login --manual to try again."}
   end
 
-  defp validate_manual_event({:oauth_callback_error, :missing_code}, _pending) do
+  defp validate_manual_event({:oauth_callback_error, :missing_code, _state}, _pending) do
     {:error, "Authorization was denied or failed. Run /login --manual to try again."}
   end
 
   defp await_and_exchange(expected_state, verifier, port, opts) do
+    deadline = System.monotonic_time(:millisecond) + @flow_timeout_ms
+    await_and_exchange_until(expected_state, verifier, port, deadline, opts)
+  end
+
+  defp await_and_exchange_until(expected_state, verifier, port, deadline, opts) do
     operation_ref = Keyword.get(opts, :operation_ref)
     exchange_fun = Keyword.get(opts, :exchange_fun, &OAuth.exchange_code/3)
     writer = Keyword.get(opts, :write_fun, &OAuth.write_oauth_file/1)
     {owner_monitor, session_monitor} = Keyword.get(opts, :monitors, {nil, nil})
+    remaining = max(deadline - System.monotonic_time(:millisecond), 0)
 
     receive do
-      {:oauth_callback, code, state} when is_binary(code) and state == expected_state ->
+      {:oauth_callback, code, ^expected_state} when is_binary(code) and code != "" ->
         exchange_and_persist(code, verifier, port, exchange_fun, writer)
 
       {:connection_cancelled, ^operation_ref} when is_reference(operation_ref) ->
@@ -652,22 +962,22 @@ defmodule MingaAgent.OAuth.Flow do
       when monitor in [owner_monitor, session_monitor] ->
         {:error, :session_unavailable}
 
-      {:oauth_callback_error, _reason} when is_reference(operation_ref) ->
+      {:oauth_callback_error, _reason, ^expected_state} when is_reference(operation_ref) ->
         {:error, :authorization_failed}
 
-      {:oauth_callback, _code, nil} ->
-        {:error, "OAuth redirect was missing the state parameter. Run /login to try again."}
-
-      {:oauth_callback, _code, _wrong_state} ->
-        {:error, "OAuth state mismatch (possible CSRF). Run /login to try again."}
-
-      {:oauth_callback_error, {:provider_error, message}} ->
+      {:oauth_callback_error, {:provider_error, message}, ^expected_state} ->
         {:error, "Authorization failed: #{message}. Run /login to try again."}
 
-      {:oauth_callback_error, :missing_code} ->
+      {:oauth_callback_error, :missing_code, ^expected_state} ->
         {:error, "Authorization was denied or failed. Run /login to try again."}
+
+      {:oauth_callback, _code, _other_state} ->
+        await_and_exchange_until(expected_state, verifier, port, deadline, opts)
+
+      {:oauth_callback_error, _reason, _other_state} ->
+        await_and_exchange_until(expected_state, verifier, port, deadline, opts)
     after
-      @flow_timeout_ms ->
+      remaining ->
         {:error,
          "Authentication timed out after #{div(@flow_timeout_ms, 1000)} seconds. Run /login to try again."}
     end

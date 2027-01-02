@@ -134,9 +134,11 @@ defmodule MingaAgent.Session.ProviderHelpTest do
     end
   end
 
-  test "interactive approval is required and rechecked after a denial in current policy",
+  test "interactive approval is required under an explicit ask rule and rechecked after a denial",
        context do
-    assert {:ok, :all} = Options.set(context.options_name, :agent_tool_approval, :all)
+    assert {:ok, _} =
+             Options.set(context.options_name, :agent_tool_permissions, %{"minga_help" => :ask})
+
     {session, binding} = start_provider(context)
     :ok = Session.subscribe(session)
     request = start_request(session)
@@ -159,9 +161,11 @@ defmodule MingaAgent.Session.ProviderHelpTest do
     assert {:error, :permission_denied} = call(session, binding, request, query)
   end
 
-  test "an approval without a driver fails and cancellation retires an outstanding lookup",
+  test "an explicit approval without a driver fails and cancellation retires an outstanding lookup",
        context do
-    assert {:ok, :all} = Options.set(context.options_name, :agent_tool_approval, :all)
+    assert {:ok, _} =
+             Options.set(context.options_name, :agent_tool_permissions, %{"minga_help" => :ask})
+
     {session, binding} = start_provider(context)
     assert {:ok, []} = Help.list_for_session(session, binding)
     request = start_request(session)
@@ -185,7 +189,8 @@ defmodule MingaAgent.Session.ProviderHelpTest do
 
   test "an approval policy that rejects every request hides Help when it requires approval",
        context do
-    assert {:ok, :all} = Options.set(context.options_name, :agent_tool_approval, :all)
+    assert {:ok, _} =
+             Options.set(context.options_name, :agent_tool_permissions, %{"minga_help" => :ask})
 
     {session, binding} =
       start_provider(context, [], tool_approval_policy: {:reject, "No approval channel"})
@@ -196,6 +201,56 @@ defmodule MingaAgent.Session.ProviderHelpTest do
 
     assert {:error, :approval_unavailable} =
              call(session, binding, request, "Minga.API.content/0")
+  end
+
+  test "blanket all approval lets canonical registered-provider Help read docs and continuations without prompting",
+       context do
+    assert {:ok, :all} = Options.set(context.options_name, :agent_tool_approval, :all)
+
+    {session, binding} =
+      start_provider(context, [], tool_approval_policy: {:reject, "No approval channel"})
+
+    assert :ok = Session.subscribe(session)
+    assert {:ok, [descriptor]} = Help.list_for_session(session, binding)
+    assert descriptor == Lookup.descriptor()
+    request = start_request(session)
+
+    for query <- ["Minga.Config.command/3", "Minga.Config.command/3#example"] do
+      assert call(session, binding, request, query) == Lookup.call(%{"query" => query}, :host)
+    end
+
+    refute_received {:agent_event, ^session, {:approval_pending, _}}
+
+    assert {:ok, _} =
+             Options.set(context.options_name, :agent_tool_permissions, %{"minga_help" => :deny})
+
+    assert {:ok, []} = Help.list_for_session(session, binding)
+    assert {:error, :permission_denied} = call(session, binding, request, "Minga.API.content/0")
+  end
+
+  test "blanket all approval still prompts for an external provider's own tool named minga_help",
+       context do
+    assert {:ok, :all} = Options.set(context.options_name, :agent_tool_approval, :all)
+    {session, _binding} = start_provider(context)
+    assert :ok = Session.subscribe(session)
+    request = start_request(session)
+    assert is_binary(request)
+
+    send(
+      session,
+      {:agent_provider_event, request,
+       %Event.ToolApproval{
+         tool_call_id: "provider-own-help",
+         name: "minga_help",
+         args: %{"query" => "Minga.API.content/0"},
+         reply_to: self()
+       }}
+    )
+
+    assert_receive {:agent_event, ^session, {:approval_pending, %Public{target: target}}}
+    assert target.tool_call_id == "provider-own-help"
+    assert :ok = Session.respond_to_approval(session, target, :reject)
+    assert_receive {:tool_approval_response, "provider-own-help", :reject}
   end
 
   test "continuing after a stop binds Help to the resumed request", context do
@@ -391,7 +446,9 @@ defmodule MingaAgent.Session.ProviderHelpTest do
 
   test "the configured timeout retires an unanswered Help approval after its driver leaves",
        context do
-    assert {:ok, :all} = Options.set(context.options_name, :agent_tool_approval, :all)
+    assert {:ok, _} =
+             Options.set(context.options_name, :agent_tool_permissions, %{"minga_help" => :ask})
+
     assert {:ok, 100} = Options.set(context.options_name, :agent_approval_timeout, 100)
     {session, binding} = start_provider(context)
     driver = spawn_link(fn -> receive do: (:close -> :ok) end)

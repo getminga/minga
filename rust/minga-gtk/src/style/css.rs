@@ -65,6 +65,7 @@ pub fn rules() -> String {
     css.push_str(&home());
     css.push_str(&new_project_modal());
     css.push_str(&onboarding());
+    css.push_str(&file_tree());
     css
 }
 
@@ -856,14 +857,19 @@ button.minga-composer-action {{
 button.minga-composer-primary {{ background-color: @minga_focus; color: @minga_surface; }}
 button.minga-composer-primary:hover {{ opacity: 0.90; }}
 button.minga-composer-primary:active {{ opacity: 0.80; }}
-button.minga-composer-primary:disabled {{ background-color: alpha(@minga_text, 0.06); color: alpha(@minga_text_muted, 0.55); border: none; }}
+button.minga-composer-primary:disabled {{ background-color: alpha(@minga_text, 0.06); color: @minga_text_muted; border: none; }}
+button.minga-composer-primary:disabled label,
+button.minga-composer-primary:disabled image {{ color: @minga_text_muted; }}
 button.minga-composer-primary:not(:disabled):backdrop {{ background-color: alpha(@minga_text_muted, 0.45); color: @minga_surface; }}
 
 button.minga-composer-stop {{ background-color: alpha(@minga_failure, 0.14); color: @minga_failure; }}
 button.minga-composer-stop:hover {{ background-color: alpha(@minga_failure, 0.18); }}
 button.minga-composer-stop:active {{ background-color: alpha(@minga_failure, 0.26); }}
-button.minga-composer-stop:disabled {{ background-color: alpha(@minga_text, 0.05); color: alpha(@minga_text, 0.35); }}
-button.minga-composer-stop:backdrop {{ color: alpha(@minga_failure, 0.78); }}
+button.minga-composer-stop:disabled {{ background-color: alpha(@minga_text, 0.05); color: @minga_text_muted; }}
+button.minga-composer-stop:disabled label,
+button.minga-composer-stop:disabled image {{ color: @minga_text_muted; }}
+button.minga-composer-stop:not(:disabled):backdrop {{ color: alpha(@minga_failure, 0.78); }}
+button.minga-composer-stop.minga-composer-stopping {{ padding: 0 {sm}px; }}
 
 .minga-composer-note {{ color: alpha(@minga_text, 0.78); }}
 .minga-composer-note:backdrop {{ color: @minga_text_muted; }}
@@ -3226,7 +3232,8 @@ button.minga-structured-list-footer-action:disabled {{
   padding: 0 {md}px;
   color: @minga_text;
 }}
-.minga-structured-list-setup button.minga-structured-list-row.minga-structured-list-selected {{
+.minga-structured-list-setup button.minga-structured-list-row.minga-structured-list-selected,
+.minga-file-tree-empty button.minga-structured-list-row.minga-structured-list-selected {{
   background-color: alpha(@minga_focus, 0.12);
   box-shadow: inset {edge}px 0 @minga_focus;
 }}
@@ -4245,6 +4252,59 @@ textview.minga-home-composer-view:backdrop text {{
 }}
 .minga-home-composer-controls {{
   padding: {ctrl_t}px {ctrl_h}px {ctrl_b}px {ctrl_h}px;
+}}
+.minga-home-composer-drop-overlay:drop(active) > .minga-home-composer {{
+  border-color: @minga_focus;
+  box-shadow: 0 0 0 {bar_w}px alpha(@minga_focus, 0.25);
+}}
+.minga-drop-outline.minga-home-drop-outline {{
+  margin: 0;
+  border-radius: {card_r}px;
+}}
+flowbox.minga-home-attachments {{
+  padding: 0 {ctrl_h}px {sm}px {ctrl_h}px;
+  background-color: transparent;
+}}
+flowbox.minga-home-attachments flowboxchild {{
+  padding: 0;
+  background-color: transparent;
+}}
+.minga-home-attachment-chip {{
+  min-height: {target_h}px;
+  padding-left: {sm}px;
+  padding-right: {hairline}px;
+  border-radius: {btn_r}px;
+  background-color: @minga_surface;
+  border: 1px solid @minga_border;
+  color: @minga_text;
+  font-size: {body}px;
+}}
+.minga-home-attachment-icon {{
+  color: @minga_text_muted;
+}}
+.minga-home-attachment-name {{
+  font-size: {body}px;
+  color: @minga_text;
+}}
+button.minga-home-attachment-remove {{
+  min-width: {send_sz}px;
+  min-height: {send_sz}px;
+  padding: 0;
+  border-radius: 999px;
+  background-color: transparent;
+  color: @minga_text_muted;
+}}
+button.minga-home-attachment-remove:hover {{
+  background-color: alpha(@minga_text, 0.08);
+  color: @minga_text;
+}}
+.minga-home-drop-refusal {{
+  padding: {xs}px {md}px;
+  border-radius: {btn_r}px;
+  background-color: alpha(@minga_failure, 0.12);
+  border: 1px solid alpha(@minga_failure, 0.45);
+  color: @minga_failure;
+  font-size: {small}px;
 }}
 .minga-home-target-tag {{
   min-height: {target_h}px;
@@ -6257,6 +6317,239 @@ button.minga-onboarding-extras-source-btn + button.minga-onboarding-extras-sourc
     )
 }
 
+fn file_tree() -> String {
+    let (pixel, xs, sm, lg, xl) = (
+        spacing::PIXEL,
+        spacing::XS,
+        spacing::SM,
+        spacing::LG,
+        spacing::XL,
+    );
+    let (sm_r, md_r) = (radius::SM, radius::MD);
+    let (caption, small, body, emphasis) = (
+        TypeStep::Caption.px(),
+        TypeStep::Small.px(),
+        TypeStep::Body.px(),
+        TypeStep::Emphasis.px(),
+    );
+    let header_h = metrics::pane_header::HEIGHT_PX;
+    let header_tint = metrics::pane_header::FOCUSED_SURFACE_BAR_TINT_OPACITY;
+    let header_focus = metrics::pane_header::FOCUS_UNDERLINE_HEIGHT_PX;
+    let row_h = 26;
+    format!(
+        "
+.minga-file-tree-sidebar {{
+  background-color: @minga_surface_bar;
+  box-shadow: inset -{pixel}px 0 alpha(@minga_border, 0.45);
+}}
+.minga-file-tree-header {{
+  min-height: {header_h}px;
+  padding: 0 {sm}px 0 {lg}px;
+  background-color: @minga_surface_bar;
+  box-shadow: inset 0 -{pixel}px alpha(@minga_border, 0.35);
+}}
+.minga-file-tree-sidebar.minga-file-tree-focused:not(:backdrop) .minga-file-tree-header,
+.minga-file-tree-sidebar.minga-file-tree-native-focus:not(:backdrop) .minga-file-tree-header {{
+  background-color: mix(@minga_surface, @minga_surface_bar, {header_tint});
+  box-shadow: inset 0 -{header_focus}px @minga_focus;
+}}
+.minga-file-tree-nerd-icon {{
+  font-family: \"Symbols Nerd Font Mono\", monospace;
+  font-size: {body}px;
+}}
+.minga-file-tree-header-icon-glyph {{ color: @minga_focus; }}
+.minga-file-tree-header-title {{
+  font-size: {body}px;
+  font-weight: 600;
+  color: @minga_text;
+}}
+.minga-file-tree-header-branch-icon {{ color: alpha(@minga_text_muted, 0.72); }}
+.minga-file-tree-header-branch {{
+  font-size: {body}px;
+  color: alpha(@minga_text, 0.56);
+}}
+.minga-file-tree-header-btn,
+menubutton.minga-file-tree-header-more > button {{
+  min-width: 24px;
+  min-height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: {sm_r}px;
+  background-color: transparent;
+  color: alpha(@minga_text_muted, 0.78);
+}}
+.minga-file-tree-header-btn:hover,
+menubutton.minga-file-tree-header-more > button:hover {{
+  background-color: alpha(@minga_text, 0.08);
+  color: @minga_text;
+}}
+.minga-file-tree-close-label {{
+  font-size: {small}px;
+  color: @minga_text_muted;
+}}
+.minga-file-tree-list {{
+  background-color: transparent;
+  padding-top: 2px;
+}}
+.minga-file-tree-row-container {{
+  min-height: {row_h}px;
+  color: alpha(@minga_border, 0.85);
+}}
+.minga-file-tree-row-container:hover .minga-file-tree-row-bg:not(.minga-file-tree-selected):not(.minga-file-tree-editing) {{
+  background-color: alpha(@minga_text, 0.06);
+}}
+.minga-file-tree-row-bg {{
+  min-height: {row_h}px;
+  border-radius: {sm_r}px;
+  margin-left: {xs}px;
+  margin-right: {xs}px;
+}}
+.minga-file-tree-row-bg.minga-file-tree-selected {{
+  background-color: alpha(@minga_focus, 0.12);
+}}
+.minga-file-tree-row-bg.minga-file-tree-selected.minga-file-tree-focused {{
+  background-color: alpha(@minga_focus, 0.24);
+}}
+.minga-file-tree-sidebar:backdrop .minga-file-tree-row-bg.minga-file-tree-selected.minga-file-tree-focused {{
+  background-color: alpha(@minga_focus, 0.12);
+}}
+.minga-file-tree-row-bg.minga-file-tree-editing {{
+  background-color: alpha(@minga_focus, 0.24);
+}}
+.minga-file-tree-row-bg.minga-file-tree-heat-0 {{ background-color: alpha(@minga_info, 0.16); }}
+.minga-file-tree-row-bg.minga-file-tree-heat-1 {{ background-color: alpha(@minga_info, 0.09); }}
+.minga-file-tree-row-bg.minga-file-tree-heat-3 {{ background-color: alpha(@minga_warning, 0.09); }}
+.minga-file-tree-row-bg.minga-file-tree-heat-4 {{ background-color: alpha(@minga_warning, 0.16); }}
+.minga-file-tree-row-bg.minga-file-tree-active {{
+  color: @minga_focus;
+}}
+.minga-file-tree-row-container drawingarea.minga-file-tree-active {{
+  color: @minga_focus;
+}}
+button.minga-file-tree-chevron {{
+  min-width: 14px;
+  min-height: {row_h}px;
+  padding: 0;
+  border: none;
+  background-color: transparent;
+  font-size: {caption}px;
+  font-weight: 600;
+  color: alpha(@minga_text, 0.50);
+}}
+button.minga-file-tree-chevron:hover {{
+  color: @minga_text;
+}}
+button.minga-file-tree-chevron-animated > label {{
+  transition: transform 150ms ease-in-out;
+}}
+button.minga-file-tree-chevron-expanded > label {{
+  transform: rotate(90deg);
+}}
+button.minga-file-tree-row {{
+  min-height: {row_h}px;
+  padding: 0 {sm}px 0 0;
+  border: none;
+  background-color: transparent;
+}}
+.minga-file-tree-icon {{
+  font-family: \"Symbols Nerd Font Mono\", monospace;
+  font-size: {emphasis}px;
+  color: @minga_text_muted;
+}}
+.minga-file-tree-name {{
+  font-size: {emphasis}px;
+  color: @minga_text;
+}}
+.minga-file-tree-dir .minga-file-tree-name {{
+  color: @minga_text;
+  font-weight: 500;
+}}
+.minga-file-tree-active .minga-file-tree-name {{
+  color: @minga_focus;
+  font-weight: 600;
+}}
+.minga-file-tree-selected .minga-file-tree-name,
+.minga-file-tree-selected .minga-file-tree-icon {{
+  color: @minga_text;
+}}
+entry.minga-file-tree-edit-entry {{
+  min-height: 20px;
+  padding: 0 {xs}px;
+  border-radius: {sm_r}px;
+  background-color: @minga_surface;
+  border: {pixel}px solid @minga_focus;
+  color: @minga_text;
+  caret-color: @minga_focus;
+  font-size: {emphasis}px;
+}}
+entry.minga-file-tree-edit-entry text selection {{
+  background-color: alpha(@minga_focus, 0.35);
+  color: @minga_text;
+}}
+.minga-file-tree-diag {{
+  font-size: {body}px;
+  font-weight: 700;
+}}
+.minga-file-tree-diag-error {{ color: @minga_failure; }}
+.minga-file-tree-diag-warning {{ color: @minga_warning; }}
+.minga-file-tree-diag-info {{ color: @minga_info; }}
+.minga-file-tree-diag-hint {{ color: @minga_text_muted; font-weight: 500; }}
+.minga-file-tree-dirty {{
+  font-size: {small}px;
+  font-weight: 700;
+  color: @minga_warning;
+}}
+.minga-file-tree-git-dot {{
+  min-width: 7px;
+  min-height: 7px;
+  border-radius: 999px;
+}}
+.minga-file-tree-git-dot-conflict {{
+  min-width: 8px;
+  min-height: 8px;
+}}
+.minga-file-tree-git-modified {{ background-color: @minga_warning; }}
+.minga-file-tree-git-staged {{ background-color: @minga_done; }}
+.minga-file-tree-git-untracked {{ background-color: @minga_info; }}
+.minga-file-tree-git-conflict {{ background-color: @minga_failure; }}
+.minga-file-tree-git-renamed {{ background-color: @minga_done; }}
+.minga-file-tree-git-deleted {{ background-color: @minga_failure; }}
+.minga-file-tree-state {{
+  padding: {xl}px;
+}}
+.minga-file-tree-state-title {{
+  font-size: {emphasis}px;
+  font-weight: 600;
+  color: @minga_text;
+}}
+.minga-file-tree-state-subtitle {{
+  font-size: {body}px;
+  color: @minga_text_muted;
+}}
+button.minga-file-tree-state-btn {{
+  min-height: 28px;
+  padding: 0 {lg}px;
+  border-radius: {md_r}px;
+  background-color: @minga_focus;
+  color: @minga_surface;
+  font-size: {body}px;
+  font-weight: 600;
+}}
+button.minga-file-tree-state-btn:hover {{
+  opacity: 0.90;
+}}
+.minga-file-tree-empty {{
+  padding: {lg}px;
+}}
+.minga-file-tree-empty button.minga-structured-list-row {{
+  min-height: {row_h}px;
+  padding: 0 {sm}px;
+  border-radius: {sm_r}px;
+}}
+"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6654,6 +6947,12 @@ mod tests {
             ".minga-home-composer {",
             ".minga-home-composer.minga-home-composer-focused {",
             ".minga-home-composer.minga-home-composer-focused:backdrop {",
+            ".minga-home-composer-drop-overlay:drop(active) > .minga-home-composer {",
+            ".minga-drop-outline.minga-home-drop-outline {",
+            "flowbox.minga-home-attachments {",
+            ".minga-home-attachment-chip {",
+            "button.minga-home-attachment-remove {",
+            ".minga-home-drop-refusal {",
             ".minga-home-target-tag.minga-home-target-scratch {",
             "button.minga-home-provider-btn.minga-home-connect-provider {",
             "button.minga-home-send {",

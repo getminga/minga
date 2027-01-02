@@ -187,6 +187,8 @@ defmodule Minga.Keymap.GrammarTest do
             {:editor, [{?z, @cmd ||| @shift}], :redo},
             {:editor, [{?a, @ctrl}], :select_all},
             {:editor, [{?p, @ctrl ||| @shift}], :command_palette},
+            {:editor, [{?., @alt}], :agent_abort},
+            {:agent, [{?., @alt}], :agent_abort},
             {:git_status, [{?y, @ctrl}], :redo}
           ] do
         assert rules_for(scope, :cua, keys, command) == [], "#{inspect(keys)} #{command}"
@@ -202,6 +204,10 @@ defmodule Minga.Keymap.GrammarTest do
              :platform_key},
             {"listed key outside a CUA state", :agent, :insert, [{?a, @ctrl}], :select_all,
              :editing_collision},
+            {"CUA stop chord outside a CUA state", :agent, :insert, [{?., @alt}], :agent_abort,
+             :unconventional_modifier},
+            {"CUA stop chord with another command", :agent, :cua, [{?., @alt}], :act_menu,
+             :unconventional_modifier},
             {"three-modifier chord", :editor, :cua, [{?z, @ctrl ||| @alt ||| @shift}], :redo,
              :forbidden_chord},
             {"⌃⌘ chord", :editor, :cua, [{?c, @ctrl ||| @cmd}], :yank_visual_selection,

@@ -612,6 +612,7 @@ fn exercise_surfaces() {
     let mut session = Session::new();
 
     // 1. Extension sidebar with section header, toolbar action, and secondary row action.
+    #[allow(clippy::needless_update)]
     let ext_list = GuiStructuredList {
         surface_id: StructuredListSurface::ExtensionSidebar,
         instance_id: 42,
@@ -694,9 +695,11 @@ fn exercise_surfaces() {
                 ..Default::default()
             },
         ],
+        ..Default::default()
     };
 
     // 2. Edit Timeline with two muted rows, current_id = 1.
+    #[allow(clippy::needless_update)]
     let timeline_initial = GuiStructuredList {
         surface_id: StructuredListSurface::EditTimeline,
         instance_id: 0,
@@ -749,6 +752,7 @@ fn exercise_surfaces() {
                 ..Default::default()
             },
         ],
+        ..Default::default()
     };
 
     session.apply(ext_list, &sidebar, &timeline);

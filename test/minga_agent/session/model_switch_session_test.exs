@@ -32,7 +32,7 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
              _other -> false
            end)
 
-    send_release(session)
+    release_request(1)
 
     # The tool round ran, then the next model request went to the new model, carrying the
     # completed tool result and no new message.
@@ -127,7 +127,7 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     assert :ok = Session.set_model(session, "openai:other-model", Call.timeout())
     assert Session.model_selection(session).route.model_id == "gpt-6.1-sol"
 
-    send_release(session)
+    release_request(1)
     await_live_turn(session)
     assert Session.model_selection(session).route.model_id == "other-model"
 
@@ -169,7 +169,7 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     assert cycled != level
     assert :queued = Session.set_thinking_level(session, level)
 
-    send_release(session)
+    release_request(1)
 
     # The tool round ran, then the next request went out at the picked level.
     assert_receive {:transport_request, 2, "gpt-6.1-sol", _messages}
@@ -220,7 +220,7 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
 
     assert :ok = Session.set_model(session, "openai:other-model", Call.timeout())
     assert :queued = Session.set_thinking_level(session, "low")
-    send_release(session)
+    release_request(1)
 
     assert_receive {:transport_request, 2, "other-model", _messages}
     assert_receive {:transport_options, 2, resumed}
@@ -245,7 +245,7 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     assert :ok = Session.send_prompt(session, "write the file")
     assert_receive {:transport_request, 1, "gpt-6.1-sol", _messages}
     assert :ok = Session.set_model(session, "anthropic:target-model", Call.timeout())
-    send_release(session)
+    release_request(1)
 
     # The loop's assistant message came from another model and lost its thinking block, which
     # Anthropic requires when thinking is on, so this one request goes without thinking.
@@ -568,19 +568,13 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     if Session.editor_snapshot(session).status != :idle, do: await_finished(session)
   end
 
-  # The fixture transport waits in the provider's task for this message.
-  defp send_release(session) do
-    %{execution: %{task: task}} = Call.state(Session.get_provider(session))
-    send(task.pid, :release_transport)
-  end
-
   defp release_request(count) do
     assert_receive {:held_request, ^count, pid}
     send(pid, :release_transport)
   end
 
   # Reports each model request with the model it went to. The request numbered `hold` waits
-  # for `send_release/1`; the first response calls the write tool unless `tool_call?: false`.
+  # for `release_request/1`; the first response calls the write tool unless `tool_call?: false`.
   defp client(opts) do
     owner = self()
     calls = :atomics.new(1, [])
@@ -660,7 +654,7 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     assert Session.get_queued_messages(session) == {[], [image_parts]}
 
     # Letting the active turn finish applies the queued model switch and keeps the unsupported image queued.
-    send_release(session)
+    release_request(1)
     assert_receive {:agent_event, ^session, {:error, message}}
     assert message =~ "images_unsupported"
     assert Session.model_selection(session).route.model_id == "text-only-model"

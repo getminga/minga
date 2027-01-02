@@ -13,8 +13,12 @@ package struct DriverNode: Equatable, Sendable {
     package var frame: CGRect
     /// The surface this element and everything inside it belong to, when the element says so itself: the root element of an alert, sheet or popover window (#4742).
     package var surface: String?
+    package var selectedText: String? = nil
+    package var selectedTextRange: [Int]? = nil
+    package var visibleCharacterRange: [Int]? = nil
+    package var insertionPointLineNumber: Int? = nil
 
-    package init(parent: Int? = nil, role: String, label: String, value: String = "", identifier: String = "", frame: CGRect, surface: String? = nil) {
+    package init(parent: Int? = nil, role: String, label: String, value: String = "", identifier: String = "", frame: CGRect, surface: String? = nil, selectedText: String? = nil, selectedTextRange: [Int]? = nil, visibleCharacterRange: [Int]? = nil, insertionPointLineNumber: Int? = nil) {
         self.parent = parent
         self.role = role
         self.label = label
@@ -22,6 +26,10 @@ package struct DriverNode: Equatable, Sendable {
         self.identifier = identifier
         self.frame = frame
         self.surface = surface
+        self.selectedText = selectedText
+        self.selectedTextRange = selectedTextRange
+        self.visibleCharacterRange = visibleCharacterRange
+        self.insertionPointLineNumber = insertionPointLineNumber
     }
 }
 

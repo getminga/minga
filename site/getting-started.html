@@ -240,7 +240,7 @@ minga .</code></pre>
                   <pre><code id="gs-ask">Add a short Troubleshooting section to the end of README.md.</code></pre>
                 </div>
                 <p>If you stop this turn, choose <strong>Continue</strong> to resume it without sending any text you have drafted since then.</p>
-                <p>To show the model a screenshot, drag an image file or an image straight from a browser onto the conversation in the macOS or Linux app, or paste the image file's path into the composer. It becomes a marker such as <code>[Image 1]</code> with a thumbnail where you put it, and the model sees the image at that point in your message. PNG, JPEG, GIF and WebP images up to 5 MB work, with a model that accepts images. Hover a marker or press <kbd>K</kbd> in Normal mode to preview it, click it to open the image, or click its × to remove it. This also works in conversations connected to a headless server registered in <code>~/.config/minga/servers.exs</code>: Minga uploads the local image bytes automatically without you copying files to the remote host first.</p>
+                <p>To show the model a screenshot, drag an image file or an image straight from a browser onto the conversation in the macOS or Linux app, or paste the image file's path into the composer. It becomes a marker such as <code>[Image 1]</code> with a thumbnail where you put it, and the model sees the image at that point in your message. PNG, JPEG, GIF and WebP images up to 25 MB work (high-resolution screenshots over 1568 px or 3.5 MB are downscaled locally to fit within 3.5 MB while keeping crisp text), with a model that accepts images. Hover a marker or press <kbd>K</kbd> in Normal mode to preview it, click it to open the image, or click its × to remove it. This also works in conversations connected to a headless server registered in <code>~/.config/minga/servers.exs</code>: Minga prepares and uploads the local image bytes automatically without you copying files to the remote host first.</p>
               </div>
             </li>
             <li class="step-item">
@@ -298,12 +298,16 @@ minga .</code></pre>
               <span class="spec-detail"><strong>Open an edited file.</strong> Click a completed edit's underlined filename, or press <kbd>gf</kbd> in the transcript's Normal mode to choose the exact step. Return to the conversation with your draft intact using <kbd>SPC a v</kbd>.</span>
             </li>
             <li class="spec-row">
+              <span class="spec-key"><kbd>go</kbd></span>
+              <span class="spec-detail"><strong>View completed-run output.</strong> Click <strong>View output</strong> on a tool or background job card to open that run directly, or press <kbd>go</kbd> in the transcript's Normal mode to open the focused step's output or choose a completed run from the output picker.</span>
+            </li>
+            <li class="spec-row">
               <span class="spec-key"><kbd>SPC m q</kbd></span>
               <span class="spec-detail"><strong>Focus the conversation queue.</strong> <kbd>s</kbd> sends the selected message now, <kbd>dd</kbd> removes it, <kbd>p</kbd> or <kbd>P</kbd> puts it back, and <kbd>↩</kbd> opens it for editing. Removed messages are not sent unless you put them back.</span>
             </li>
             <li class="spec-row">
               <span class="spec-key"><kbd>SPC a l</kbd></span>
-              <span class="spec-detail"><strong>Sessions sidebar.</strong> Lists live and saved sessions in the left sidebar, Needs you first, with subagents collapsible beneath the session that started them. Move with <kbd>j</kbd>/<kbd>k</kbd> (or <kbd>⌃J</kbd>/<kbd>⌃K</kbd> and arrows while filtering) to preview sessions read-only in Chat, open and focus Chat with <kbd>↩</kbd>, open it side by side with <kbd>v</kbd> or below with <kbd>s</kbd> (also available from the <strong>Open in split…</strong> footer button), cycle scope (All, Active, Archived) with <kbd>[</kbd>/<kbd>]</kbd>, toggle All projects with <kbd>F</kbd>, filter with <kbd>/</kbd> (also opened with <kbd>SPC '</kbd>), expand or collapse with <kbd>Tab</kbd>, start a new session with <kbd>c</kbd>, rename with <kbd>r</kbd>, archive or restore with <kbd>A</kbd>, review changes with <kbd>R</kbd>, open the actions menu with <kbd>⌃.</kbd> or <kbd>g.</kbd>, and answer an approval with <kbd>y</kbd>, <kbd>a</kbd>, <kbd>t</kbd>, <kbd>l</kbd>, <kbd>=</kbd> (diff preview) or <kbd>n</kbd> when a Needs you row is selected. Close with <kbd>q</kbd> or <kbd>Esc</kbd>.</span>
+              <span class="spec-detail"><strong>Sessions sidebar.</strong> Lists live and saved sessions in the left sidebar, Needs you first, with subagents collapsible beneath the session that started them. Move with <kbd>j</kbd>/<kbd>k</kbd> (or <kbd>⌃J</kbd>/<kbd>⌃K</kbd> and arrows while filtering) to preview sessions read-only in Chat, open and focus Chat with <kbd>↩</kbd>, open it side by side with <kbd>v</kbd> or below with <kbd>s</kbd> (also available from the row's actions menu), cycle scope (All, Active, Archived) with <kbd>[</kbd>/<kbd>]</kbd>, toggle All projects with <kbd>F</kbd>, filter with <kbd>/</kbd> (also opened with <kbd>SPC '</kbd>), expand or collapse with <kbd>Tab</kbd>, start a new session with <kbd>c</kbd>, rename with <kbd>r</kbd>, archive or restore with <kbd>A</kbd>, review changes with <kbd>R</kbd>, stop a running or save-waiting session with <kbd>x</kbd>, open the actions menu with <kbd>⌃.</kbd> or <kbd>g.</kbd>, and answer an approval with <kbd>y</kbd>, <kbd>a</kbd>, <kbd>t</kbd>, <kbd>l</kbd>, <kbd>=</kbd> (diff preview) or <kbd>n</kbd> when a Needs you row is selected. Close with <kbd>q</kbd> or <kbd>Esc</kbd>.</span>
             </li>
             <li class="spec-row">
               <span class="spec-key"><kbd>SPC a r</kbd></span>
@@ -328,6 +332,10 @@ minga .</code></pre>
             <li class="spec-row">
               <span class="spec-key"><kbd>⌃↩</kbd></span>
               <span class="spec-detail"><strong>Send now.</strong> While the agent works, it reads your message after its current step instead of waiting for the turn to end.</span>
+            </li>
+            <li class="spec-row">
+              <span class="spec-key"><kbd>↑</kbd> / <kbd>↓</kbd></span>
+              <span class="spec-detail"><strong>Recall earlier messages.</strong> Up at the first line steps back through the conversation’s messages. Down past the newest one brings back your unsent draft. In Vim Insert mode, <kbd>⌃P</kbd> and <kbd>⌃N</kbd> do the same.</span>
             </li>
             <li class="spec-row">
               <span class="spec-key"><kbd>/</kbd> / <kbd>@</kbd></span>
@@ -359,7 +367,7 @@ minga .</code></pre>
             <summary>Prefer desktop shortcuts to Vim keys?</summary>
             <div class="essay-details-body">
               <p>Add one line to <code>~/.config/minga/config.exs</code>, then reload with <kbd>SPC h r</kbd>. On macOS, menu shortcuts work in both Vim and desktop shortcuts mode; on Linux, the <code>⌃</code> chords apply when <code>:editing_model</code> is <code>:cua</code> across the editor, agent, file tree, and git status panes.</p>
-              <p>Workspace chords: <kbd>⌘P</kbd> / <kbd>⌃P</kbd> opens Find a File, <kbd>⇧⌘P</kbd> / <kbd>⌃⇧P</kbd> opens Command Palette, <kbd>⌘N</kbd> / <kbd>⌃N</kbd> opens a New Buffer, <kbd>⇧⌘N</kbd> / <kbd>⌃⇧N</kbd> creates a New Project, <kbd>⌘O</kbd> opens a native file dialog on macOS only (unbound on Linux), <kbd>⌘B</kbd> / <kbd>⌃B</kbd> toggles the File Tree, and <kbd>⇧⌘R</kbd> / <kbd>⌃⇧R</kbd> opens Review Minga's edits. In a review, desktop shortcuts use Alt+Down and Alt+Up to step through changes, <kbd>⌘↩</kbd> (<kbd>⌃↩</kbd> on Linux) to accept, and <kbd>⌘⌫</kbd> (<kbd>⌃⌫</kbd> on Linux) to reject. See the <a href="/docs/agentic-keymap.html#with-desktop-shortcuts">desktop shortcuts table in the Key reference</a> for clipboard, undo, and the full list.</p>
+              <p>Workspace chords: <kbd>⌘P</kbd> / <kbd>⌃P</kbd> opens Find a File, <kbd>⇧⌘P</kbd> / <kbd>⌃⇧P</kbd> opens Command Palette, <kbd>⌘N</kbd> / <kbd>⌃N</kbd> opens a New Buffer, <kbd>⇧⌘N</kbd> / <kbd>⌃⇧N</kbd> creates a New Project, <kbd>⌘O</kbd> opens a native file dialog on macOS only (unbound on Linux), <kbd>⌘B</kbd> / <kbd>⌃B</kbd> toggles the File Tree, <kbd>⇧⌘R</kbd> / <kbd>⌃⇧R</kbd> opens Review Minga's edits, and <kbd>⌘.</kbd> / <kbd>⌥.</kbd> stops an active agent turn. In a review, desktop shortcuts use Alt+Down and Alt+Up to step through changes, <kbd>⌘↩</kbd> (<kbd>⌃↩</kbd> on Linux) to accept, and <kbd>⌘⌫</kbd> (<kbd>⌃⌫</kbd> on Linux) to reject. See the <a href="/docs/agentic-keymap.html#with-desktop-shortcuts">desktop shortcuts table in the Key reference</a> for clipboard, undo, and the full list.</p>
               <div class="code-card is-frappe" style="margin-bottom:0;">
                 <div class="code-header">
                   <span>~/.config/minga/config.exs</span>

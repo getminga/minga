@@ -21,7 +21,9 @@ use super::source::{
     EditorSource, EmptySource, FoldMark, INLINE_OBJECT_FILE, INLINE_OBJECT_IMAGE,
     INLINE_OBJECT_PASTE, Selection, SelectionKind, Sign, annotation_kind,
 };
-use super::text::{CapsuleKind, CellMetrics, FontSpec, ShapedRow, shape_label, shape_row};
+use super::text::{
+    CapsuleKind, CellMetrics, FontSpec, ShapedRow, shape_label, shape_row_with_mode,
+};
 use super::theme::EditorTheme;
 use super::{
     GridSize, OwedRelease, PointerArea, PointerCell, PointerEvent, Preedit, ReleaseLedger,
@@ -56,6 +58,7 @@ const ROW_CACHE_CAPACITY: usize = 4096;
 const GUTTER_CACHE_CAPACITY: usize = 1024;
 
 type GridCallback = Box<dyn Fn(GridSize)>;
+type WidthCallback = Box<dyn Fn(f64)>;
 type PointerCallback = Box<dyn Fn(&PointerEvent)>;
 type CaretCallback = Box<dyn Fn(Option<gdk::Rectangle>)>;
 type InlineObjectCallback = Box<dyn Fn(&InlineObjectEvent)>;
@@ -149,6 +152,39 @@ struct Presented {
     capsules: Vec<PresentedCapsule>,
     /// The caret's row and the column it was drawn at, after the end-of-row clamp.
     caret: Option<(usize, u16)>,
+    /// Whether this frame was laid out proportionally rather than on a fixed cell grid.
+    proportional: bool,
+    /// Row-local shaped maps for the drawn proportional rows (`(row_index, shaped)`). Empty for monospaced rows.
+    row_maps: Vec<(usize, Rc<ShapedRow>)>,
+}
+
+impl Presented {
+    fn shaped_row(&self, row: usize) -> Option<&ShapedRow> {
+        self.row_maps
+            .binary_search_by_key(&row, |&(r, _)| r)
+            .ok()
+            .map(|idx| self.row_maps[idx].1.as_ref())
+    }
+
+    fn x_at_col(&self, row: usize, col: u32, cell_w: f64) -> f64 {
+        if self.proportional
+            && let Some(shaped) = self.shaped_row(row)
+        {
+            shaped.x_at_col(col, cell_w)
+        } else {
+            f64::from(col) * cell_w
+        }
+    }
+
+    fn insertion_x_at_col(&self, row: usize, col: u32, cell_w: f64) -> f64 {
+        if self.proportional
+            && let Some(shaped) = self.shaped_row(row)
+        {
+            shaped.insertion_x_at_col(col, cell_w)
+        } else {
+            f64::from(col) * cell_w
+        }
+    }
 }
 
 type AccessibleChildSig = (u32, u8, String, i32, i32, i32, i32);
@@ -157,6 +193,8 @@ pub(super) struct State {
     source: Rc<dyn EditorSource>,
     theme: EditorTheme,
     font: FontSpec,
+    proportional: bool,
+    last_width: i32,
     metrics: Option<CellMetrics>,
     scale: i32,
     shaped: RowCache<Rc<ShapedRow>>,
@@ -184,6 +222,12 @@ pub(super) struct State {
     file_icon: Option<gtk::IconPaintable>,
     /// The inline object capsule currently under the pointer.
     hovered_capsule: Option<HoveredCapsule>,
+    /// Whether `set_link_cursor` (`Effect::LinkCursor`) wants the pointing-hand cursor.
+    link_cursor: bool,
+    /// Last pointer position observed inside this widget (`connect_motion`), for re-evaluating hover on modifier changes.
+    last_pointer: Option<(f64, f64)>,
+    /// Last `(cell, hover_modifiers)` emitted as `PointerEvent::Motion`, to avoid flooding duplicate hover intents.
+    last_motion_sent: Option<(PointerCell, gdk::ModifierType)>,
     /// Active left-button press on an image capsule (click vs drag-to-move).
     capsule_press: Option<CapsulePress>,
     /// Fade-in animation state for newly attached inline image capsules (160 ms).
@@ -213,6 +257,8 @@ impl Default for State {
             source: Rc::new(EmptySource),
             theme: EditorTheme::from_roles(&roles),
             font: FontSpec::default(),
+            proportional: false,
+            last_width: 0,
             metrics: None,
             scale: 1,
             shaped: RowCache::new(ROW_CACHE_CAPACITY),
@@ -233,6 +279,9 @@ impl Default for State {
             paste_icon: None,
             file_icon: None,
             hovered_capsule: None,
+            link_cursor: false,
+            last_pointer: None,
+            last_motion_sent: None,
             capsule_press: None,
             inline_fade: InlineObjectFade::new(),
             fade_tick: None,
@@ -257,6 +306,7 @@ mod imp {
     pub struct EditorView {
         pub(super) state: RefCell<State>,
         pub(super) grid_callbacks: RefCell<Vec<GridCallback>>,
+        pub(super) width_callbacks: RefCell<Vec<WidthCallback>>,
         pub(super) pointer_callbacks: RefCell<Vec<PointerCallback>>,
         pub(super) inline_object_callbacks: RefCell<Vec<InlineObjectCallback>>,
         pub(super) drawn_callback: RefCell<Option<Box<dyn Fn()>>>,
@@ -335,6 +385,7 @@ mod imp {
             self.parent_size_allocate(width, height, baseline);
             let obj = self.obj();
             obj.report_grid();
+            obj.report_width();
             obj.allocate_accessible_children();
         }
 
@@ -501,6 +552,26 @@ impl EditorView {
         self.font_changed();
     }
 
+    /// Enables or disables proportional layout (natural Pango advances for shaping, selection, caret, and hit-testing) while keeping the code editor on its fixed cell grid when false.
+    pub fn set_proportional(&self, proportional: bool) {
+        {
+            let mut state = self.state_mut();
+            if state.proportional == proportional {
+                return;
+            }
+            state.proportional = proportional;
+            state.shaped.clear();
+            state.nodes.clear();
+            state.gutter_nodes.clear();
+        }
+        self.queue_draw();
+    }
+
+    /// Whether this view uses proportional glyph positioning instead of a fixed cell grid.
+    pub fn is_proportional(&self) -> bool {
+        self.state().proportional
+    }
+
     /// The BEAM's `gui_cursor_animation` setting.
     pub fn set_caret_animation(&self, enabled: bool) {
         self.state_mut().motion.set_config_enabled(enabled);
@@ -514,6 +585,43 @@ impl EditorView {
             self.restart_blink();
         } else {
             self.stop_blink();
+        }
+    }
+
+    /// Updates whether the BEAM's `set_link_cursor` wants the pointing-hand cursor on this view.
+    pub fn set_link_cursor(&self, active: bool) {
+        let changed = {
+            let mut state = self.state_mut();
+            if state.link_cursor == active {
+                false
+            } else {
+                state.link_cursor = active;
+                true
+            }
+        };
+        if changed {
+            self.sync_pointer_cursor();
+        }
+    }
+
+    /// Returns whether `Effect::LinkCursor` is active on this view.
+    pub fn link_cursor(&self) -> bool {
+        self.state().link_cursor
+    }
+
+    fn sync_pointer_cursor(&self) {
+        let wants_hand = {
+            let state = self.state();
+            state.link_cursor
+                || state.hovered_capsule.is_some_and(|h| {
+                    h.kind == CapsuleKind::Image || (h.kind == CapsuleKind::File && h.on_remove)
+                })
+        };
+        if wants_hand {
+            let cursor = gdk::Cursor::from_name("pointer", None);
+            self.set_cursor(cursor.as_ref());
+        } else {
+            self.set_cursor(None);
         }
     }
 
@@ -547,6 +655,14 @@ impl EditorView {
     pub fn connect_grid_size(&self, callback: impl Fn(GridSize) + 'static) {
         self.imp()
             .grid_callbacks
+            .borrow_mut()
+            .push(Box::new(callback));
+    }
+
+    /// Calls `callback` whenever the widget's allocated pixel width changes (even when integer grid columns do not).
+    pub fn connect_width_changed(&self, callback: impl Fn(f64) + 'static) {
+        self.imp()
+            .width_callbacks
             .borrow_mut()
             .push(Box::new(callback));
     }
@@ -628,10 +744,7 @@ impl EditorView {
             }
         };
         if changed {
-            let wants_hand = hover.is_some_and(|h| {
-                h.kind == CapsuleKind::Image || (h.kind == CapsuleKind::File && h.on_remove)
-            });
-            self.set_cursor_from_name(wants_hand.then_some("pointer"));
+            self.sync_pointer_cursor();
             self.emit_inline_object(&InlineObjectEvent::HoverChanged(hover));
             self.queue_draw();
         }
@@ -663,7 +776,7 @@ impl EditorView {
             metrics.map(|m| {
                 let origin_x =
                     state.presented.text_x - f64::from(state.presented.scroll_left) * m.cell_w;
-                let x = origin_x + f64::from(col) * m.cell_w;
+                let x = origin_x + state.presented.insertion_x_at_col(row, col, m.cell_w);
                 let y = row as f64 * m.pitch - state.presented.top_px;
                 (x, y, m.pitch)
             })
@@ -716,7 +829,7 @@ impl EditorView {
             (had_hover, had_press || had_caret || had_hover)
         };
         if cleared_hover {
-            self.set_cursor_from_name(None);
+            self.sync_pointer_cursor();
             self.emit_inline_object(&InlineObjectEvent::HoverChanged(None));
         }
         if needs_draw {
@@ -788,12 +901,31 @@ impl EditorView {
                 && x < f64::from(c.bounds.x() + c.bounds.width())
         }) {
             let mid = f64::from(cap.bounds.x()) + f64::from(cap.bounds.width()) * 0.5;
-            let col = if x < mid {
+            let col = if presented.proportional
+                && let Some(shaped) = presented.shaped_row(row)
+            {
+                shaped.snap_col_at_x(x - origin_x, metrics.cell_w)
+            } else if x < mid {
                 u32::from(cap.start_col)
             } else {
                 u32::from(cap.end_col)
             };
-            let caret_x = origin_x + f64::from(col) * metrics.cell_w;
+            let caret_x = origin_x + presented.insertion_x_at_col(row, col, metrics.cell_w);
+            return (
+                PointerCell {
+                    row,
+                    col,
+                    area: PointerArea::Text,
+                },
+                Some((caret_x, row_y, metrics.pitch)),
+            );
+        }
+
+        if presented.proportional
+            && let Some(shaped) = presented.shaped_row(row)
+        {
+            let col = shaped.snap_col_at_x(x - origin_x, metrics.cell_w);
+            let caret_x = origin_x + shaped.insertion_x_at_col(col, metrics.cell_w);
             return (
                 PointerCell {
                     row,
@@ -1098,14 +1230,39 @@ impl EditorView {
         }
     }
 
+    fn report_width(&self) {
+        let width = self.width();
+        if width <= 0 {
+            return;
+        }
+        {
+            let mut state = self.state_mut();
+            if state.last_width == width {
+                return;
+            }
+            state.last_width = width;
+        }
+        let width_f = f64::from(width);
+        for callback in self.imp().width_callbacks.borrow().iter() {
+            callback(width_f);
+        }
+    }
+
     fn install_input(&self) {
         let keys = gtk::EventControllerKey::new();
         let weak = self.downgrade();
-        keys.connect_key_pressed(move |_, _, _, _| {
+        keys.connect_key_pressed(move |_, keyval, _, state| {
             if let Some(view) = weak.upgrade() {
                 view.restart_blink();
+                view.handle_modifier_key_event(keyval, state, true);
             }
             glib::Propagation::Proceed
+        });
+        let weak = self.downgrade();
+        keys.connect_key_released(move |_, keyval, _, state| {
+            if let Some(view) = weak.upgrade() {
+                view.handle_modifier_key_event(keyval, state, false);
+            }
         });
         self.add_controller(keys);
 
@@ -1219,15 +1376,17 @@ impl EditorView {
 
         let motion = gtk::EventControllerMotion::new();
         let weak = self.downgrade();
-        motion.connect_motion(move |_, x, y| {
+        motion.connect_motion(move |controller, x, y| {
             if let Some(view) = weak.upgrade() {
                 view.update_capsule_hover(Some((x, y)));
+                view.handle_pointer_motion(x, y, controller.current_event_state());
             }
         });
         let weak = self.downgrade();
         motion.connect_leave(move |_| {
             if let Some(view) = weak.upgrade() {
                 view.update_capsule_hover(None);
+                view.handle_pointer_leave();
             }
         });
         self.add_controller(motion);
@@ -1407,13 +1566,83 @@ impl EditorView {
             }
         };
         if changed {
-            let wants_hand = next.is_some_and(|h| {
-                h.kind == CapsuleKind::Image || (h.kind == CapsuleKind::File && h.on_remove)
-            });
-            self.set_cursor_from_name(wants_hand.then_some("pointer"));
+            self.sync_pointer_cursor();
             self.emit_inline_object(&InlineObjectEvent::HoverChanged(next));
             self.queue_draw();
         }
+    }
+
+    fn hover_modifiers(state: gdk::ModifierType) -> gdk::ModifierType {
+        state
+            & (gdk::ModifierType::SHIFT_MASK
+                | gdk::ModifierType::CONTROL_MASK
+                | gdk::ModifierType::ALT_MASK
+                | gdk::ModifierType::SUPER_MASK)
+    }
+
+    fn modifier_key_mask(keyval: gdk::Key) -> gdk::ModifierType {
+        match keyval {
+            gdk::Key::Control_L | gdk::Key::Control_R => gdk::ModifierType::CONTROL_MASK,
+            gdk::Key::Super_L | gdk::Key::Super_R | gdk::Key::Meta_L | gdk::Key::Meta_R => {
+                gdk::ModifierType::SUPER_MASK
+            }
+            gdk::Key::Shift_L | gdk::Key::Shift_R => gdk::ModifierType::SHIFT_MASK,
+            gdk::Key::Alt_L | gdk::Key::Alt_R => gdk::ModifierType::ALT_MASK,
+            _ => gdk::ModifierType::empty(),
+        }
+    }
+
+    fn handle_pointer_motion(&self, x: f64, y: f64, modifiers: gdk::ModifierType) {
+        self.state_mut().last_pointer = Some((x, y));
+        let on_chrome = self.state().hovered_capsule.is_some() || self.chip_at(x, y).is_some();
+        if on_chrome {
+            if self.state_mut().last_motion_sent.take().is_some() {
+                self.emit_pointer(&PointerEvent::Leave);
+            }
+            return;
+        }
+        let cell = self.cell_at(x, y);
+        let mods = Self::hover_modifiers(modifiers);
+        {
+            let mut state = self.state_mut();
+            if state.last_motion_sent == Some((cell, mods)) {
+                return;
+            }
+            state.last_motion_sent = Some((cell, mods));
+        }
+        self.emit_pointer(&PointerEvent::Motion {
+            cell,
+            modifiers: mods,
+        });
+    }
+
+    fn handle_pointer_leave(&self) {
+        let should_emit = {
+            let mut state = self.state_mut();
+            state.last_pointer = None;
+            state.last_motion_sent.take().is_some()
+        };
+        if should_emit {
+            self.emit_pointer(&PointerEvent::Leave);
+        }
+    }
+
+    /// Re-evaluates pointer hover at the last pointer position when a modifier key is pressed or released.
+    pub fn handle_modifier_key_event(
+        &self,
+        keyval: gdk::Key,
+        state: gdk::ModifierType,
+        pressed: bool,
+    ) {
+        let mask = Self::modifier_key_mask(keyval);
+        if mask.is_empty() {
+            return;
+        }
+        let Some((x, y)) = self.state().last_pointer else {
+            return;
+        };
+        let effective = if pressed { state | mask } else { state & !mask };
+        self.handle_pointer_motion(x, y, effective);
     }
 
     fn emit_inline_object(&self, event: &InlineObjectEvent) {
@@ -1490,6 +1719,19 @@ impl EditorView {
                 area: PointerArea::Gutter,
             };
         }
+        if presented.proportional {
+            let lookup_row = presented
+                .shaped_row(row)
+                .or_else(|| presented.row_maps.last().map(|(_, s)| s.as_ref()));
+            let col = lookup_row.map_or(0, |shaped| {
+                shaped.col_at_x(x - presented.text_x, metrics.cell_w)
+            });
+            return PointerCell {
+                row,
+                col,
+                area: PointerArea::Text,
+            };
+        }
         let col = ((x - presented.text_x) / metrics.cell_w).floor().max(0.0) as u32
             + u32::from(presented.scroll_left);
         PointerCell {
@@ -1532,6 +1774,7 @@ impl EditorView {
         crate::response::snapshot(self, &source, state.local_offset, metrics.pitch);
         let theme = state.theme.clone();
         let font = state.font.clone();
+        let proportional = state.proportional;
         let cw = metrics.cell_w;
         let pitch = metrics.pitch;
         let scale = f64::from(state.scale.max(1));
@@ -1542,7 +1785,11 @@ impl EditorView {
         let layout = source.gutter_layout();
         let gutter_w = Self::gutter_width(&metrics, layout.cells());
         let text_x = gutter_w;
-        let scroll_left = source.scroll_left();
+        let scroll_left = if proportional {
+            0
+        } else {
+            source.scroll_left()
+        };
         let origin_x = text_x - f64::from(scroll_left) * cw;
         let top = source.top_row();
         let top_px = top as f64 * pitch + state.local_offset;
@@ -1579,6 +1826,49 @@ impl EditorView {
                 // Block rows and the ends of a character selection stop at their columns; everything else runs to the pane's edges.
                 let block = selection.kind == SelectionKind::Block;
                 let char_end = |at: usize| selection.kind == SelectionKind::Char && row == at;
+                if proportional
+                    && (block || char_end(selection.start_row) || char_end(selection.end_row))
+                {
+                    let row_shaped = source.row_identity(row).map(|identity| {
+                        state.shaped.get_or_build(row_key(epoch, identity), || {
+                            let r = source.row(row).expect("a row the source just named");
+                            Rc::new(shape_row_with_mode(&context, &font, &metrics, &r, true))
+                        })
+                    });
+                    if let Some(shaped) = row_shaped {
+                        let start_col = if block || char_end(selection.start_row) {
+                            u32::from(selection.start_col)
+                        } else {
+                            0
+                        };
+                        let end_col = if block || char_end(selection.end_row) {
+                            u32::from(selection.end_col)
+                        } else {
+                            shaped.width_cols
+                        };
+                        for (sx, sw) in shaped.x_ranges_for_cols(start_col, end_col, cw) {
+                            let left = (origin_x + sx).max(text_x);
+                            let right = (origin_x + sx + sw).min(width);
+                            if right > left {
+                                snapshot.append_color(
+                                    &rgba(theme.selection),
+                                    &rect(left, row_y(row), right - left, pitch),
+                                );
+                            }
+                        }
+                        if !block
+                            && !char_end(selection.end_row)
+                            && origin_x + shaped.width_px < width
+                        {
+                            let left = (origin_x + shaped.width_px).max(text_x);
+                            snapshot.append_color(
+                                &rgba(theme.selection),
+                                &rect(left, row_y(row), width - left, pitch),
+                            );
+                        }
+                        continue;
+                    }
+                }
                 let left = if block || char_end(selection.start_row) {
                     (origin_x + f64::from(selection.start_col) * cw).max(text_x)
                 } else {
@@ -1601,34 +1891,61 @@ impl EditorView {
         // The caret: where the committed caret is, gliding there when it moved.
         let caret = source.caret().filter(|c| c.row < count);
         let mut resolved_caret = None;
+        let mut resolved_caret_span: Option<(f64, f64)> = None;
         let mut block_cursor_fills_capsule = false;
         let target = caret.map(|c| {
             let mut col = c.col;
+            let mut caret_local_x = f64::from(col) * cw;
+            let mut caret_w = cw;
             // A block caret past the end of a row covers the last character, not the empty cell after it (`resolvedSemanticCursorCol`).
             // Shaped here, before the row pass, so a frame that moves the caret to a row not yet drawn still clamps it.
-            if c.shape == CursorShape::Block
+            // In proportional mode every caret shape needs the shaped row for its exact x offset and width.
+            if (c.shape == CursorShape::Block || proportional)
                 && let Some(identity) = source.row_identity(c.row)
             {
                 let shaped = state.shaped.get_or_build(row_key(epoch, identity), || {
                     let row = source.row(c.row).expect("a row the source just named");
-                    Rc::new(shape_row(&context, &font, &metrics, &row))
+                    Rc::new(shape_row_with_mode(
+                        &context,
+                        &font,
+                        &metrics,
+                        &row,
+                        proportional,
+                    ))
                 });
-                let width_cols = shaped.width_cols;
-                if width_cols > 0 && u32::from(col) >= width_cols {
-                    col = (width_cols - 1) as u16;
+                if c.shape == CursorShape::Block {
+                    let width_cols = shaped.width_cols;
+                    if width_cols > 0 && u32::from(col) >= width_cols {
+                        col = (width_cols - 1) as u16;
+                    }
+                    block_cursor_fills_capsule = shaped
+                        .capsules
+                        .iter()
+                        .any(|cap| col >= cap.start_col && col < cap.end_col);
                 }
-                block_cursor_fills_capsule = shaped
-                    .capsules
-                    .iter()
-                    .any(|cap| col >= cap.start_col && col < cap.end_col);
+                if proportional {
+                    if c.shape == CursorShape::Beam {
+                        caret_local_x = shaped.insertion_x_at_col(u32::from(col), cw);
+                        caret_w = cw;
+                    } else {
+                        let (sx, sw) = shaped.caret_span_at_col(u32::from(col), cw);
+                        caret_local_x = sx;
+                        caret_w = sw;
+                    }
+                } else {
+                    caret_local_x = f64::from(col) * cw;
+                    caret_w = cw;
+                }
             }
             resolved_caret = Some((c.row, col));
+            resolved_caret_span = Some((caret_local_x, caret_w));
             let point = CaretPoint {
-                x: f64::from(col) * cw,
+                x: caret_local_x,
                 y: (c.row as f64 - top as f64) * pitch,
             };
             (point, u64::from(c.shape.to_wire()))
         });
+        let caret_draw_w = resolved_caret_span.map_or(cw, |(_, w)| w);
         let presented_caret = state.motion.present(target, now, pitch);
         let glide = state.motion.generation();
         let new_glide = glide != state.glide_generation;
@@ -1644,20 +1961,34 @@ impl EditorView {
             && !lost_focus
             && !block_cursor_fills_capsule
         {
-            snapshot.append_color(&rgba(theme.caret), &rect(x, y, snap(cw), snap(pitch)));
+            snapshot.append_color(
+                &rgba(theme.caret),
+                &rect(x, y, snap(caret_draw_w), snap(pitch)),
+            );
         }
 
         let selection = source.selection();
         let hovered_capsule = state.hovered_capsule;
         let (capsule_y_off, capsule_h) = paint::capsule_vertical_bounds(&metrics);
         let mut presented_capsules = Vec::new();
+        let mut row_maps: Vec<(usize, Rc<ShapedRow>)> = if proportional {
+            Vec::with_capacity(last.saturating_sub(first))
+        } else {
+            Vec::new()
+        };
         let mut image_object_ids = HashSet::new();
         for index in first..last {
             if let Some(identity) = source.row_identity(index) {
                 let key = row_key(epoch, identity);
                 let shaped = state.shaped.get_or_build(key, || {
                     let row = source.row(index).expect("a row the source just named");
-                    Rc::new(shape_row(&context, &font, &metrics, &row))
+                    Rc::new(shape_row_with_mode(
+                        &context,
+                        &font,
+                        &metrics,
+                        &row,
+                        proportional,
+                    ))
                 });
                 for cap in &shaped.capsules {
                     if matches!(cap.kind, CapsuleKind::Image | CapsuleKind::File) {
@@ -1685,8 +2016,17 @@ impl EditorView {
             let key = row_key(epoch, identity);
             let shaped = state.shaped.get_or_build(key, || {
                 let row = source.row(index).expect("a row the source just named");
-                Rc::new(shape_row(&context, &font, &metrics, &row))
+                Rc::new(shape_row_with_mode(
+                    &context,
+                    &font,
+                    &metrics,
+                    &row,
+                    proportional,
+                ))
             });
+            if proportional {
+                row_maps.push((index, Rc::clone(&shaped)));
+            }
             let node = state.nodes.get_or_build(key, || {
                 paint::row_node(&shaped, &theme, &metrics, theme.foreground)
             });
@@ -1834,9 +2174,9 @@ impl EditorView {
                     capsule_h,
                 );
                 let icon_bounds = rect(
-                    origin_x + capsule.x + cw,
+                    origin_x + capsule.icon_x,
                     row_y(index) + capsule_y_off,
-                    2.0 * cw,
+                    capsule.icon_width,
                     capsule_h,
                 );
                 presented_capsules.push(PresentedCapsule {
@@ -1903,13 +2243,30 @@ impl EditorView {
                 } else {
                     0
                 };
+                let row_shaped = source
+                    .row_identity(row)
+                    .and_then(|i| state.shaped.peek(&row_key(epoch, i)));
+                if proportional && let Some(shaped) = row_shaped {
+                    let end_col = if row == diagnostic.end_row {
+                        u32::from(diagnostic.end_col)
+                    } else {
+                        shaped.width_cols
+                    };
+                    for (dx, dw) in shaped.x_ranges_for_cols(u32::from(start), end_col, cw) {
+                        paint::wavy_line(
+                            snapshot,
+                            origin_x + dx,
+                            row_y(row) + metrics.underline_y + 1.0,
+                            dw,
+                            theme.diagnostic(diagnostic.severity),
+                        );
+                    }
+                    continue;
+                }
                 let end = if row == diagnostic.end_row {
                     f64::from(diagnostic.end_col)
                 } else {
-                    source
-                        .row_identity(row)
-                        .and_then(|i| state.shaped.peek(&row_key(epoch, i)))
-                        .map_or(0.0, |s| f64::from(s.width_cols))
+                    row_shaped.map_or(0.0, |s| f64::from(s.width_cols))
                 };
                 let x = origin_x + f64::from(start) * cw;
                 let w = (end - f64::from(start)) * cw;
@@ -1929,11 +2286,11 @@ impl EditorView {
             if annotations.is_empty() {
                 continue;
             }
-            let row_end = source
+            let row_end_x = source
                 .row_identity(index)
                 .and_then(|i| state.shaped.peek(&row_key(epoch, i)))
-                .map_or(0.0, |s| f64::from(s.width_cols));
-            let mut x = origin_x + row_end * cw + ANNOTATION_GAP;
+                .map_or(0.0, |s| s.end_x(cw));
+            let mut x = origin_x + row_end_x + ANNOTATION_GAP;
             let y = row_y(index);
             for annotation in &annotations {
                 if annotation.kind == annotation_kind::GUTTER_ICON {
@@ -1972,12 +2329,14 @@ impl EditorView {
 
         if let Some((x, y, shape)) = caret_rect {
             if lost_focus {
-                paint::outline(snapshot, x, y, snap(cw), snap(pitch), theme.caret);
+                paint::outline(snapshot, x, y, snap(caret_draw_w), snap(pitch), theme.caret);
             } else if blink_on {
                 match shape {
                     CursorShape::Block => {}
                     CursorShape::Beam => {
-                        let beam_x = if x > text_x {
+                        let beam_x = if proportional {
+                            x.clamp(text_x, (width - CARET_BAR).max(text_x))
+                        } else if x > text_x {
                             (x + 1.0).min((width - CARET_BAR).max(0.0))
                         } else {
                             x
@@ -1989,7 +2348,12 @@ impl EditorView {
                     }
                     CursorShape::Underline => snapshot.append_color(
                         &rgba(theme.caret),
-                        &rect(x, y + snap(pitch) - CARET_BAR, snap(cw), CARET_BAR),
+                        &rect(
+                            x,
+                            y + snap(pitch) - CARET_BAR,
+                            snap(caret_draw_w),
+                            CARET_BAR,
+                        ),
                     ),
                 }
             }
@@ -2198,6 +2562,8 @@ impl EditorView {
             chip,
             capsules: presented_capsules,
             caret: resolved_caret,
+            proportional,
+            row_maps,
         };
         let mut hover_cleared = false;
         if let Some(hover) = state.hovered_capsule
@@ -2294,12 +2660,26 @@ impl EditorView {
         let child_a11y_changed = state.accessible_children_sig != accessible_child_specs;
 
         let caret_rect = resolved_caret.map(|(row, col)| {
-            let x = text_x + (f64::from(col) - f64::from(scroll_left)) * metrics.cell_w;
+            let (local_x, caret_w) = resolved_caret_span.unwrap_or_else(|| {
+                let x = if proportional {
+                    state
+                        .presented
+                        .x_at_col(row, u32::from(col), metrics.cell_w)
+                } else {
+                    (f64::from(col) - f64::from(scroll_left)) * metrics.cell_w
+                };
+                (x, metrics.cell_w)
+            });
+            let x = if proportional {
+                text_x + local_x
+            } else {
+                text_x + (f64::from(col) - f64::from(scroll_left)) * metrics.cell_w
+            };
             let y = row as f64 * metrics.pitch - top_px;
             gdk::Rectangle::new(
                 x.round() as i32,
                 y.round() as i32,
-                metrics.cell_w.ceil() as i32,
+                caret_w.ceil().max(1.0) as i32,
                 metrics.pitch.ceil() as i32,
             )
         });
@@ -2325,7 +2705,7 @@ impl EditorView {
         drop(guard);
 
         if hover_cleared {
-            self.set_cursor_from_name(None);
+            self.sync_pointer_cursor();
             self.emit_inline_object(&InlineObjectEvent::HoverChanged(None));
         }
         if let Some(callback) = self.imp().drawn_callback.borrow().as_ref() {
@@ -2600,7 +2980,12 @@ fn draw_preedit(
     let (x, y) = (f64::from(at.x()), f64::from(at.y()));
     snapshot.append_color(
         &rgba(theme.background),
-        &rect(x, y, width.max(metrics.cell_w), metrics.pitch),
+        &rect(
+            x,
+            y,
+            width.max(f64::from(at.width())).max(1.0),
+            metrics.pitch,
+        ),
     );
     snapshot.save();
     snapshot.translate(&graphene::Point::new(

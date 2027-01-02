@@ -444,9 +444,19 @@ defmodule MingaAgent.Tools.MingaHelpTest do
              capabilities: [],
              context_requirements: [:tool_context],
              parameter_schema: schema
-           } = MingaHelp.spec()
+           } = spec = MingaHelp.spec()
 
     assert schema == Lookup.descriptor()["inputSchema"]
+    assert MingaHelp.canonical_read_only?(spec)
+    refute MingaHelp.canonical_read_only?(%{spec | source: {:extension, :other}})
+    refute MingaHelp.canonical_read_only?(%{spec | effect: :mutating})
+    refute MingaHelp.canonical_read_only?(%{spec | approval_level: :ask})
+    refute MingaHelp.canonical_read_only?(%{spec | capabilities: [:read_project]})
+
+    refute MingaHelp.canonical_read_only?(%{
+             spec
+             | build: fn _context -> fn _args -> {:ok, ""} end end
+           })
   end
 
   defp answer(query), do: Lookup.call(%{"query" => query}, :host)

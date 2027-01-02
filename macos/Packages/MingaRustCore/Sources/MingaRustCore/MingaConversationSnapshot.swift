@@ -60,6 +60,7 @@ public final class MingaConversationSnapshot: @unchecked Sendable {
             railToggleGen: raw.rail_toggle_gen,
             scrollCmd: raw.scroll_cmd,
             scrollGen: raw.scroll_gen,
+            stopping: raw.stopping,
             workingFolder: workingFolder,
             sendErrorRecovery: sendErrorRecovery
         )
@@ -210,6 +211,8 @@ public struct MingaAgentChat: Sendable, Equatable {
     public let scrollCmd: UInt8
     /// Monotonic generation of the one-shot transcript scroll command; 0 for none (section 0x1B).
     public let scrollGen: UInt32
+    /// Whether an in-flight stop request for the displayed turn is awaiting settlement (section 0x1E).
+    public let stopping: Bool
     /// Persistent working-folder and remote-host attribution for the open chat's composer badge (section 0x1C).
     public let workingFolder: MingaAgentWorkingFolder?
     /// Optional inline recovery action attached to a `gui_agent_transcript` error row (section 0x1D).
@@ -224,6 +227,7 @@ public struct MingaAgentChat: Sendable, Equatable {
         pendingModelChange: "", thinkingOptions: [], paneLabel: 0, modelPill: "", stopKeyHint: "",
         sessionStartedAtUnixMs: 0, replyReviewKey: "",
         focusedEntryID: 0, focusedBlockIndex: -1, railToggleEntryID: 0, railToggleGen: 0, scrollCmd: 0, scrollGen: 0,
+        stopping: false,
         workingFolder: nil,
         sendErrorRecovery: nil
     )

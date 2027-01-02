@@ -21,7 +21,13 @@ defmodule MingaAgent.InferenceRouteTest do
   describe "Spec.new/1" do
     test "accepts an extension or bundle source with a lowercase route id" do
       for source <- [{:extension, :bridge}, {:bundle, :local_runtime}] do
-        assert {:ok, %Spec{source: ^source, id: "claude_sub-1", display_name: "Claude"}} =
+        assert {:ok,
+                %Spec{
+                  source: ^source,
+                  id: "claude_sub-1",
+                  display_name: "Claude",
+                  stall_handling: :host
+                }} =
                  Spec.new(
                    source: source,
                    id: "claude_sub-1",
@@ -29,6 +35,15 @@ defmodule MingaAgent.InferenceRouteTest do
                    display_name: " Claude "
                  )
       end
+
+      assert {:ok, %Spec{stall_handling: :route}} =
+               Spec.new(
+                 source: {:extension, :bridge},
+                 id: "claude_sub-2",
+                 module: FixtureInferenceRoute,
+                 display_name: "Claude",
+                 stall_handling: :route
+               )
     end
 
     test "rejects invalid sources, ids, modules, and display names" do
@@ -49,7 +64,8 @@ defmodule MingaAgent.InferenceRouteTest do
             {:id, "apple", :reserved_id},
             {:module, nil, :invalid_module},
             {:module, "Mod", :invalid_module},
-            {:display_name, "  ", :invalid_display_name}
+            {:display_name, "  ", :invalid_display_name},
+            {:stall_handling, :bridge, :invalid_stall_handling}
           ] do
         assert {:error, ^reason} = Spec.new(Map.put(valid, field, value)),
                "expected #{inspect(field)} = #{inspect(value)} to fail with #{inspect(reason)}"

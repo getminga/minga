@@ -122,11 +122,11 @@ struct AgentTranscriptFocusTests {
         #expect(state.railToggleGen == 0)
     }
 
-    @Test("Focusing the latest navigable item keeps or resumes auto-follow instead of pausing it")
+    @Test("Focusing a code card pauses auto-follow and centers even on the latest reply")
     @MainActor func latestItemFocusPreservesOrResumesAutoFollow() {
         let messages: [ChatMessageEntry] = [
             .user(id: 1, text: "Check"),
-            .assistant(id: 2, text: "Two blocks:\n```elixir\n:one\n```\n```elixir\n:two\n```"),
+            .assistant(id: 2, text: "Two blocks:\n```elixir\n:one\n```\n```elixir\n:two\n```\nTrailing explanation"),
         ]
         let transcript = AgentTranscriptMessages(entries: messages)
         let seg = AgentTranscriptSegmentation.build(transcript, peekState: nil, showWorkingTail: false)
@@ -135,17 +135,17 @@ struct AgentTranscriptFocusTests {
         #expect(latest?.entryID == 2)
         #expect(latest?.blockIndex == 1)
 
+        // Code cards pause auto-follow and center so trailing prose never pushes them offscreen.
         #expect(
             AgentTranscriptSegmentation.focusScrollDecision(
                 entryID: 2, blockIndex: 1, following: true, in: seg.segments, messages: transcript
-            ) == .keepFollowing
+            ) == .pauseFollowAndCenter
         )
         #expect(
             AgentTranscriptSegmentation.focusScrollDecision(
                 entryID: 2, blockIndex: 1, following: false, in: seg.segments, messages: transcript
-            ) == .resumeFollowAndScrollToBottom
+            ) == .pauseFollowAndCenter
         )
-        // Earlier item (or earlier block of latest reply) pauses auto-follow and centers.
         #expect(
             AgentTranscriptSegmentation.focusScrollDecision(
                 entryID: 2, blockIndex: 0, following: true, in: seg.segments, messages: transcript
@@ -155,6 +155,23 @@ struct AgentTranscriptFocusTests {
             AgentTranscriptSegmentation.focusScrollDecision(
                 entryID: 1, blockIndex: -1, following: true, in: seg.segments, messages: transcript
             ) == .pauseFollowAndCenter
+        )
+
+        // Latest non-code item (user prompt or prose-only reply) still keeps or resumes auto-follow.
+        let userTail = AgentTranscriptMessages(entries: [
+            .assistant(id: 1, text: "Done"),
+            .user(id: 2, text: "Follow-up"),
+        ])
+        let userTailSeg = AgentTranscriptSegmentation.build(userTail, peekState: nil, showWorkingTail: false)
+        #expect(
+            AgentTranscriptSegmentation.focusScrollDecision(
+                entryID: 2, blockIndex: -1, following: true, in: userTailSeg.segments, messages: userTail
+            ) == .keepFollowing
+        )
+        #expect(
+            AgentTranscriptSegmentation.focusScrollDecision(
+                entryID: 2, blockIndex: -1, following: false, in: userTailSeg.segments, messages: userTail
+            ) == .resumeFollowAndScrollToBottom
         )
     }
 
@@ -297,5 +314,85 @@ struct AgentTranscriptFocusTests {
         state.setTranscriptFocus(entryID: 2, blockIndex: -1, railToggleEntryID: 2, railToggleGen: 1, scrollCmd: 2, scrollGen: 1)
         #expect(state.consumePendingScrollCommand() == nil)
         #expect(!state.applyPendingRailToggle(in: seg2.segments, messages: state.messages))
+    }
+
+    @Test("Search targets on earlier replies, code blocks, rails, and system notices pause follow and center")
+    @MainActor func searchTargetsScrollAndFocusCleanly() {
+        let messages: [ChatMessageEntry] = [
+            .user(id: 1, text: "Find needle"),
+            .thinking(id: 2, text: "Inspecting", collapsed: true, durationMs: 50),
+            .system(id: 3, text: "System notice: needle", isError: false),
+            .assistant(id: 4, text: "Reply\n```elixir\n:needle\n```"),
+            .user(id: 5, text: "Latest prompt"),
+        ]
+        let transcript = AgentTranscriptMessages(entries: messages)
+        let seg = AgentTranscriptSegmentation.build(transcript, peekState: nil, showWorkingTail: false)
+
+        for (entryID, blockIndex) in [(UInt32(1), Int32(-1)), (2, -1), (3, -1), (4, 0)] {
+            #expect(
+                AgentTranscriptSegmentation.focusScrollDecision(
+                    entryID: entryID,
+                    blockIndex: blockIndex,
+                    following: true,
+                    in: seg.segments,
+                    messages: transcript
+                ) == .pauseFollowAndCenter
+            )
+        }
+
+        // Wrapping to the latest item resumes auto-follow and scrolls to bottom when paused.
+        #expect(
+            AgentTranscriptSegmentation.focusScrollDecision(
+                entryID: 5,
+                blockIndex: -1,
+                following: false,
+                in: seg.segments,
+                messages: transcript
+            ) == .resumeFollowAndScrollToBottom
+        )
+    }
+
+    @Test("Segment ID resolution and milestone focus match .rail, .message, and any member of a collapsed .milestoneGroup")
+    @MainActor func milestoneGroupResolutionAndMultiMemberFocus() {
+        let messages: [ChatMessageEntry] = [
+            .user(id: 1, text: "Run check"),
+            .thinking(id: 2, text: "Thinking", collapsed: true, durationMs: 50),
+            .system(id: 3, text: "Stopped", isError: false),
+            .system(id: 4, text: "Switched provider", isError: false),
+            .assistant(id: 5, text: "Done"),
+        ]
+        let transcript = AgentTranscriptMessages(entries: messages)
+        let seg = AgentTranscriptSegmentation.build(transcript, peekState: nil, showWorkingTail: false)
+
+        // Activity rail uses .rail(2), user/assistant use .message(id), and BOTH system entries resolve to .milestoneGroup(3).
+        #expect(AgentTranscriptSegmentation.scrollSegmentID(forEntryID: 1, in: seg.segments) == .message(1))
+        #expect(AgentTranscriptSegmentation.scrollSegmentID(forEntryID: 2, in: seg.segments) == .rail(2))
+        #expect(AgentTranscriptSegmentation.scrollSegmentID(forEntryID: 3, in: seg.segments) == .milestoneGroup(3))
+        #expect(AgentTranscriptSegmentation.scrollSegmentID(forEntryID: 4, in: seg.segments) == .milestoneGroup(3))
+        #expect(AgentTranscriptSegmentation.scrollSegmentID(forEntryID: 5, in: seg.segments) == .message(5))
+
+        guard let milestoneSeg = seg.segments.first(where: { $0.id == .milestoneGroup(3) }),
+              case .milestoneGroup(_, let memberIDs, _) = milestoneSeg.kind else {
+            Issue.record("Expected collapsed .milestoneGroup segment")
+            return
+        }
+        #expect(memberIDs == [3, 4])
+        #expect(AgentTranscriptSegmentation.isMilestoneGroupFocused(memberIDs: memberIDs, target: .init(entryID: 3, blockIndex: -1)))
+        #expect(AgentTranscriptSegmentation.isMilestoneGroupFocused(memberIDs: memberIDs, target: .init(entryID: 4, blockIndex: -1)))
+        #expect(!AgentTranscriptSegmentation.isMilestoneGroupFocused(memberIDs: memberIDs, target: .init(entryID: 5, blockIndex: -1)))
+        #expect(!AgentTranscriptSegmentation.isMilestoneGroupFocused(memberIDs: memberIDs, target: .init(entryID: 4, blockIndex: 0)))
+        #expect(!AgentTranscriptSegmentation.isMilestoneGroupFocused(memberIDs: memberIDs, target: .init(entryID: 0, blockIndex: -1)))
+    }
+
+    @Test("Clearing transcript focus restores pre-focus manual scroll anchor whenever saved and composer is unfocused")
+    func preFocusAnchorRestoreRules() {
+        let zero = AgentTranscriptSegmentation.FocusedTranscriptTarget(entryID: 0, blockIndex: -1)
+        let match = AgentTranscriptSegmentation.FocusedTranscriptTarget(entryID: 10, blockIndex: -1)
+
+        #expect(AgentTranscriptSegmentation.shouldRestorePreFocus(from: match, to: zero, inputFocused: false, hasSavedPreFocus: true))
+        #expect(!AgentTranscriptSegmentation.shouldRestorePreFocus(from: match, to: zero, inputFocused: false, hasSavedPreFocus: false))
+        #expect(!AgentTranscriptSegmentation.shouldRestorePreFocus(from: match, to: zero, inputFocused: true, hasSavedPreFocus: true))
+        #expect(!AgentTranscriptSegmentation.shouldRestorePreFocus(from: zero, to: zero, inputFocused: false, hasSavedPreFocus: true))
+        #expect(!AgentTranscriptSegmentation.shouldRestorePreFocus(from: match, to: .init(entryID: 12, blockIndex: -1), inputFocused: false, hasSavedPreFocus: true))
     }
 }

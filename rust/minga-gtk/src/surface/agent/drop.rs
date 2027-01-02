@@ -7,7 +7,7 @@
 //!   "Drop to attach 2 images", "Attach 2 · skip 1", or error "Can't attach notes.txt · PNG, JPEG, GIF or WebP only").
 //! - Accepts both local file lists (`gdk::FileList` / `text/uri-list` -> `drop_files`) and raw
 //!   image data without a backing file (`image/png`, `image/webp`, `image/gif`, `image/jpeg`,
-//!   `gdk::Texture` -> `drop_image_data`, capped at 5 MB).
+//!   `gdk::Texture` -> `drop_image_data`, capped at 25 MB).
 //! - Flashes the outline once in the error colour when `gui_drop_result` reports `Refused`
 //!   (instant solid 300 ms flash when `gtk-enable-animations` is false) and announces the result
 //!   via GTK accessibility.
@@ -261,9 +261,14 @@ impl ConversationDropOverlay {
 
     /// Allocates the next nonzero `drop_id` and records whether the preview considered it acceptable.
     pub fn next_drop_id(&self, acceptable: bool) -> u32 {
+        self.next_drop_id_with_mask(0, acceptable)
+    }
+
+    /// Allocates the next nonzero `drop_id` OR'd with `mask` (disjoint drop namespaces) and records acceptability.
+    pub fn next_drop_id_with_mask(&self, mask: u32, acceptable: bool) -> u32 {
         let mut state = self.state.borrow_mut();
-        state.next_drop_id = state.next_drop_id.wrapping_add(1).max(1);
-        let id = state.next_drop_id;
+        state.next_drop_id = (state.next_drop_id.wrapping_add(1) & 0x3FFF_FFFF).max(1);
+        let id = mask | state.next_drop_id;
         if acceptable {
             state.acceptable_drops.insert(id);
         }
@@ -437,6 +442,123 @@ pub fn preferred_raw_image_mime(formats: &gdk::ContentFormats) -> Option<&'stati
         .find(|mime| formats.contain_mime_type(mime))
 }
 
+/// Whether `formats` offers a `gdk::Texture` (for clipboards without a compressed image MIME type).
+pub fn offers_texture(formats: &gdk::ContentFormats) -> bool {
+    formats.contains_type(gdk::Texture::static_type())
+}
+
+/// Whether the committed agent chat and chrome state admit a composer clipboard paste.
+/// Mirrors `FocusOwner.buffer_edit_target/1 == :composer` on the BEAM, including blocking while Agent Help or Subagent Peek owns input.
+pub fn is_composer_paste_target(
+    chrome: &crate::shell::chrome::Chrome,
+    chat: &minga_model::conversation::Chat,
+) -> bool {
+    if chrome.is_open(crate::surface::SurfaceKind::AgentHelp) {
+        return false;
+    }
+    let peek_focused = chrome
+        .subagent_peek()
+        .is_some_and(|p| p.panes.first().is_some_and(|pane| pane.flags & 0x01 != 0));
+    if peek_focused {
+        return false;
+    }
+    let focus_is_agent = chrome.focus().is_some_and(|f| f.surface == 2);
+    focus_is_agent && chat.visible && chat.input_focused
+}
+
+/// Tracks whether the focused composer is in CUA mode from its BEAM-authored `composer_hints`, matching macOS `AgentChatState.lastFocusedComposerIsVim`.
+pub fn composer_is_cua_from_hints(chat: &minga_model::conversation::Chat, previous: bool) -> bool {
+    if !chat.visible {
+        return false;
+    }
+    if chat.completion.is_none() && !chat.composer_hints.is_empty() {
+        return !chat.composer_hints.iter().any(|h| {
+            (h.keys == b"esc" && h.action == b"normal") || (h.keys == b"i" && h.action == b"insert")
+        });
+    }
+    previous
+}
+
+/// Acquires clipboard text first; when empty and `can_paste_image()` holds, reads a raw image MIME or `gdk::Texture` asynchronously without blocking the GTK main loop.
+pub fn acquire_clipboard_paste(
+    clipboard: &gdk::Clipboard,
+    on_text: impl FnOnce(&str) + 'static,
+    can_paste_image: impl Fn() -> bool + 'static,
+    on_image: impl FnOnce(&str, &[u8]) + 'static,
+    on_refused: impl FnOnce(&str) + 'static,
+) {
+    let clipboard_for_img = clipboard.clone();
+    clipboard.read_text_async(None::<&gio::Cancellable>, move |text| {
+        if let Ok(Some(text)) = text
+            && !text.is_empty()
+        {
+            on_text(&text);
+            return;
+        }
+        if !can_paste_image() {
+            return;
+        }
+        let formats = clipboard_for_img.formats();
+        if let Some(mime) = preferred_raw_image_mime(&formats) {
+            clipboard_for_img.read_async(
+                &[mime],
+                glib::Priority::DEFAULT,
+                None::<&gio::Cancellable>,
+                move |res| {
+                    if let Ok((stream, resolved_mime)) = res {
+                        let media_type = resolved_mime.to_string();
+                        read_stream_capped(stream, move |bytes_res| {
+                            if !can_paste_image() {
+                                return;
+                            }
+                            if let Ok(bytes) = bytes_res {
+                                on_image(&media_type, &bytes);
+                            }
+                        });
+                    }
+                },
+            );
+        } else if offers_texture(&formats) {
+            clipboard_for_img.read_texture_async(None::<&gio::Cancellable>, move |res| {
+                if !can_paste_image() {
+                    return;
+                }
+                if let Ok(Some(texture)) = res {
+                    if let Err(msg) = validate_texture_dimensions(texture.width(), texture.height())
+                    {
+                        on_refused(&msg);
+                        return;
+                    }
+                    let bytes = texture.save_to_png_bytes();
+                    on_image("image/png", bytes.as_ref());
+                }
+            });
+        }
+    });
+}
+
+/// Preflight guard for clipboard `gdk::Texture` dimensions before PNG encoding (matches the 16384 px / 67M px limits).
+pub fn validate_texture_dimensions(width: i32, height: i32) -> Result<(), String> {
+    const MAX_DIM: i64 = 16_384;
+    const MAX_PIXELS: i64 = 67_108_864;
+    if width <= 0 || height <= 0 {
+        return Err("Not attached: clipboard image is empty".to_string());
+    }
+    let w = i64::from(width);
+    let h = i64::from(height);
+    if w > MAX_DIM || h > MAX_DIM {
+        return Err(format!(
+            "Not attached: image (image dimensions ({w}x{h}) exceed the {MAX_DIM}px limit)"
+        ));
+    }
+    if w * h > MAX_PIXELS {
+        return Err(format!(
+            "Not attached: image (image decoded working memory ({w}x{h}) exceeds the 300 MiB safety limit)"
+        ));
+    }
+    Ok(())
+}
+
 /// Reads up to `MAX_DROP_IMAGE_BYTES + 1` bytes asynchronously from `stream` without blocking the GTK main loop.
 pub fn read_stream_capped(
     stream: gio::InputStream,
@@ -493,7 +615,7 @@ fn read_next_chunk<F: FnOnce(Result<Vec<u8>, glib::Error>) + 'static>(
     );
 }
 
-/// Checks whether `raw` fits within the 5 MB raw image drop limit, returning a user-facing refusal sentence if not.
+/// Checks whether `raw` fits within the 25 MB raw image drop limit, returning a user-facing refusal sentence if not.
 pub fn validate_raw_image_bytes(data: &[u8], suggested_name: &str) -> Result<(), String> {
     if data.is_empty() {
         return Err("Not attached: dropped image data is empty".to_string());
@@ -505,7 +627,7 @@ pub fn validate_raw_image_bytes(data: &[u8], suggested_name: &str) -> Result<(),
             suggested_name
         };
         return Err(format!(
-            "Not attached: {name} is {}, the limit is 5 MB",
+            "Not attached: {name} is {}, the limit is 25 MB",
             format_megabytes(data.len())
         ));
     }
@@ -561,11 +683,68 @@ mod tests {
     }
 
     #[test]
-    fn raw_image_size_validation_enforces_five_megabyte_cap() {
+    fn raw_image_size_validation_enforces_twenty_five_megabyte_cap() {
         assert!(validate_raw_image_bytes(&[1, 2, 3], "a.png").is_ok());
+        let six_mb = vec![0x89u8; 6 * 1024 * 1024];
+        assert!(validate_raw_image_bytes(&six_mb, "retina.png").is_ok());
         assert!(validate_raw_image_bytes(&[], "a.png").is_err());
         let oversized = vec![0u8; MAX_DROP_IMAGE_BYTES + 1];
         let err = validate_raw_image_bytes(&oversized, "huge.png").unwrap_err();
-        assert!(err.contains("huge.png") && err.contains("5 MB"));
+        assert!(err.contains("huge.png") && err.contains("25 MB"));
+    }
+
+    #[test]
+    fn texture_dimension_preflight_enforces_empty_dim_and_pixel_limits() {
+        assert!(validate_texture_dimensions(64, 32).is_ok());
+        assert!(validate_texture_dimensions(16_384, 4_096).is_ok());
+        assert!(validate_texture_dimensions(0, 32).is_err());
+        let wide = validate_texture_dimensions(17_000, 64).unwrap_err();
+        assert!(wide.contains("16384px limit"));
+        let huge = validate_texture_dimensions(10_000, 10_000).unwrap_err();
+        assert!(huge.contains("300 MiB safety limit"));
+    }
+
+    #[test]
+    fn composer_is_cua_from_hints_tracks_cua_and_vim_across_completion_popups() {
+        use minga_model::conversation::Chat;
+        use minga_wire::generated::messages::ComposerHint;
+        use minga_wire::hand::gui_agent_chat::{CompletionList, CompletionTrigger};
+
+        let hint = |keys: &[u8], action: &[u8]| ComposerHint {
+            keys: keys.to_vec(),
+            action: action.to_vec(),
+        };
+
+        let mut chat = Chat {
+            visible: true,
+            composer_hints: vec![
+                hint("↩".as_bytes(), b"send"),
+                hint("⌥↩".as_bytes(), b"new line"),
+            ],
+            ..Chat::default()
+        };
+        assert!(composer_is_cua_from_hints(&chat, false));
+
+        // Completion popup replaces hints with esc/close; previous CUA/Vim state is retained.
+        chat.completion = Some(CompletionList {
+            kind: CompletionTrigger::Slash,
+            selected: 0,
+            anchor_line: 0,
+            anchor_col: 0,
+            candidates: Vec::new(),
+            note: Vec::new(),
+        });
+        chat.composer_hints = vec![hint(b"esc", b"close")];
+        assert!(composer_is_cua_from_hints(&chat, true));
+        assert!(!composer_is_cua_from_hints(&chat, false));
+
+        // Vim hints flip back to false.
+        chat.completion = None;
+        chat.composer_hints = vec![hint("↩".as_bytes(), b"send"), hint(b"esc", b"normal")];
+        assert!(!composer_is_cua_from_hints(&chat, true));
+
+        // Hidden chat resets to false.
+        chat.visible = false;
+        assert!(!composer_is_cua_from_hints(&chat, true));
     }
 }

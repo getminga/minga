@@ -408,7 +408,11 @@ defmodule MingaEditor.Agent.Tasks do
   @spec node_state(node_t()) :: Entry.state() | nil
   defp node_state(%{item: %Entry{} = entry}), do: Entry.state(entry)
   defp node_state(%{item: %Starting{} = start}), do: Starting.state(start)
-  defp node_state(%{item: %JobRecord{}}), do: :working
+  defp node_state(%{item: %JobRecord{status: :running}}), do: :working
+  defp node_state(%{item: %JobRecord{status: {:terminal, :completed, _code}}}), do: :done
+  defp node_state(%{item: %JobRecord{status: {:terminal, :cancelled, _code}}}), do: :stopped
+  defp node_state(%{item: %JobRecord{status: {:terminal, _other, _code}}}), do: :failed
+  defp node_state(%{item: %JobRecord{status: {:interrupted, _reason}}}), do: :stopped
 
   @spec root?(Entry.t(), %{pid() => Entry.t()}) :: boolean()
   defp root?(%Entry{parent: nil}, _entries), do: true

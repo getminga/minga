@@ -177,7 +177,7 @@ extension EditorNSView {
            let chars = event.charactersIgnoringModifiers,
            chars == "v"
         {
-            encoder.send(.pasteSystemClipboard)
+            performSystemPaste()
             return
         }
 

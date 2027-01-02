@@ -1667,7 +1667,7 @@ extension CommandDispatcher {
                 promptMode: chat.promptMode, promptVisibleRows: chat.promptVisibleRows,
                 promptCompletion: chat.promptCompletion,
                 draftAttachmentCount: chat.draftAttachmentCount, draftAttachmentOffer: chat.draftAttachmentOffer,
-                question: chat.question, stopTarget: chat.stopTarget,
+                question: chat.question, stopTarget: chat.stopTarget, stopping: chat.stopping,
                 promptPresentation: chat.promptPresentation, queueTarget: chat.queueTarget,
                 lifecycle: chat.lifecycle, composerHints: chat.composerHints,
                 continueTarget: chat.continueTarget, promptFocused: chat.promptFocused
@@ -1716,6 +1716,7 @@ struct AgentChatProjection: Sendable {
     let draftAttachmentOffer: UInt64
     let question: AgentQuestionOffer?
     let stopTarget: AgentStopTarget?
+    let stopping: Bool
     let promptPresentation: UInt64
     let queueTarget: AgentQueueTarget?
     let lifecycle: AgentChatLifecycle
@@ -1752,6 +1753,7 @@ struct AgentChatProjection: Sendable {
             draftAttachmentCount: chat.draftAttachmentCount, draftAttachmentOffer: chat.draftAttachmentOffer,
             question: chat.question.map(AgentQuestionOffer.init),
             stopTarget: chat.stopTarget.map { AgentStopTarget($0, keyHint: chat.stopKeyHint.isEmpty ? nil : chat.stopKeyHint) },
+            stopping: chat.stopping,
             promptPresentation: chat.promptPresentation,
             queueTarget: chat.queueTarget.map { AgentQueueTarget(turn: AgentStopTarget($0), sequence: $0.sequence) },
             lifecycle: AgentChatLifecycle(chat.lifecycle),

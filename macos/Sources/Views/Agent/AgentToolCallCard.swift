@@ -133,7 +133,7 @@ public struct AgentToolCallCard: View {
                     .accessibilityLabel("\(state.word): \(sentence)")
                     .accessibilityActions {
                         if let offer = retainedOutputOffer, let sendAction, let id = UInt32(exactly: messageID), id != 0 {
-                            Button("Read retained output") {
+                            Button(name == "background_job" ? "View output" : "Read retained output") {
                                 sendAction(.readRetainedOutput(messageID: id, offer: offer))
                             }
                         }
@@ -537,7 +537,7 @@ public struct AgentToolCallCard: View {
         .onHover { isRowHovered = $0 }
         .accessibilityActions {
             if let offer = retainedOutputOffer, let sendAction, let id = UInt32(exactly: messageID), id != 0 {
-                Button("Read retained output") {
+                Button(name == "background_job" ? "View output" : "Read retained output") {
                     sendAction(.readRetainedOutput(messageID: id, offer: offer))
                 }
             }
@@ -548,7 +548,25 @@ public struct AgentToolCallCard: View {
     @ViewBuilder
     private var rowTrailing: some View {
         if let offer = retainedOutputOffer, let sendAction, let id = UInt32(exactly: messageID), id != 0 {
-            if !insideRail {
+            if name == "background_job" {
+                Button { sendAction(.readRetainedOutput(messageID: id, offer: offer)) } label: {
+                    HStack(spacing: Spacing.xs) {
+                        Image(systemName: "doc.text.magnifyingglass")
+                            .font(Typography.font(.small))
+                        Text("View output")
+                            .font(Typography.font(.small, weight: .medium))
+                    }
+                    .foregroundStyle(theme.agentSecondaryFg)
+                    .padding(.horizontal, Spacing.sm)
+                    .frame(height: ConversationMetrics.toolActionChipHeight)
+                    .background(RoundedRectangle(cornerRadius: Radius.md).fill(theme.agentTextFg.opacity(0.08)))
+                    .overlay(RoundedRectangle(cornerRadius: Radius.md).strokeBorder(theme.agentTextFg.opacity(0.14), lineWidth: Spacing.pixel))
+                    .contentShape(RoundedRectangle(cornerRadius: Radius.md))
+                }
+                .buttonStyle(.plain)
+                .help("View output")
+                .accessibilityLabel("View output")
+            } else if !insideRail {
                 Button { sendAction(.readRetainedOutput(messageID: id, offer: offer)) } label: {
                     Image(systemName: "doc.text.magnifyingglass")
                         .font(Typography.font(.body))
@@ -562,11 +580,11 @@ public struct AgentToolCallCard: View {
                 .buttonStyle(.plain)
                 .help("Read retained output")
                 .accessibilityLabel("Read retained output")
-            } else if isRowHovered {
+            } else {
                 Button { sendAction(.readRetainedOutput(messageID: id, offer: offer)) } label: {
                     Image(systemName: "doc.text.magnifyingglass")
                         .font(Typography.font(.small))
-                        .foregroundStyle(theme.agentMutedFg)
+                        .foregroundStyle(isRowHovered ? theme.agentSecondaryFg : theme.agentMutedFg)
                         .frame(width: ConversationMetrics.railRowMinHeight, height: ConversationMetrics.toolActionChipHeight)
                         .contentShape(Rectangle())
                 }

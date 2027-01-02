@@ -3,7 +3,7 @@ defmodule Mix.Tasks.Compile.MingaRustHelpers do
   Custom Mix compiler that builds the standalone Rust POSIX helper binaries (`minga-helpers`).
 
   Builds `minga-hook-runner`, `minga-run`, `minga-shell-output-reader`, `minga-lsp-guard`,
-  `minga-atomic-save`, and `minga-read-file` from `rust/minga-helpers` with `cargo build --locked --release -p minga-helpers`, copies them atomically into `priv/`, sets executable permissions, and ad-hoc signs them on macOS.
+  `minga-atomic-save`, `minga-read-file`, and `minga-prepare-image` from `rust/minga-helpers` with `cargo build --locked --release -p minga-helpers`, copies them atomically into `priv/`, sets executable permissions, and ad-hoc signs them on macOS.
   """
 
   use Mix.Task.Compiler
@@ -12,7 +12,7 @@ defmodule Mix.Tasks.Compile.MingaRustHelpers do
   @source_dir "rust/minga-helpers"
   @priv_dir "priv"
   @package_name "minga-helpers"
-  @binary_names ~w(minga-hook-runner minga-run minga-shell-output-reader minga-lsp-guard minga-atomic-save minga-read-file)
+  @binary_names ~w(minga-hook-runner minga-run minga-shell-output-reader minga-lsp-guard minga-atomic-save minga-read-file minga-prepare-image)
   @source_extensions ~w(.rs .toml)
   @build_env Mix.env()
 

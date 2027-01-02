@@ -212,7 +212,7 @@ defmodule MingaEditor.Input.Target do
   @spec paste_buffer(State.t()) :: pid() | nil
   def paste_buffer(state) do
     case FocusOwner.buffer_edit_target(state) do
-      :composer -> state.workspace.agent_ui.panel.prompt_buffer
+      :composer -> MingaEditor.Agent.UIState.Panel.input_buffer(state.workspace.agent_ui.panel)
       :document -> state.workspace.buffers.active
       :none -> nil
     end
@@ -248,6 +248,12 @@ defmodule MingaEditor.Input.Target do
     do: {event, {:pane, pane(state, id)}}
 
   def capture(state, {:paste_event, _} = event), do: {event, {:paste, paste(state)}}
+  def capture(state, {:paste_event, _, _} = event), do: {event, {:paste, paste(state)}}
+
+  def capture(state, {:gui_action, {:witnessed, _witness, action}} = event) do
+    {_inner, stamp} = capture(state, {:gui_action, action})
+    {event, stamp}
+  end
 
   def capture(state, {:gui_action, {:text_commit, _origin, _}} = event),
     do: {event, {:paste, paste(state)}}
@@ -277,7 +283,8 @@ defmodule MingaEditor.Input.Target do
              :input_barrier,
              :resize,
              :application_quit_request,
-             :application_quit_decision
+             :application_quit_decision,
+             :drop_image_prepared
            ],
       do: {event, :unbound}
 

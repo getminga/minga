@@ -786,7 +786,15 @@ defmodule MingaAgent.RemoteAPITest do
     assert {:error, :invalid_image_reference} =
              RemoteAPI.read_image_bytes(id, token, pid, zero_ref)
 
-    oversized_ref = %Reference{image_ref | bytes: ImageInput.max_bytes() + 1}
+    legacy_png =
+      <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A, :binary.copy(<<0x42>>, 4_457_523 - 8)::binary>>
+
+    assert {:ok, legacy_stored_ref, _key} =
+             DraftAttachment.capture_bytes(store, legacy_png, "image/png")
+
+    assert {:ok, ^legacy_png} = RemoteAPI.read_image_bytes(id, token, pid, legacy_stored_ref)
+
+    oversized_ref = %Reference{image_ref | bytes: ImageInput.max_stored_bytes() + 1}
 
     assert {:error, :image_too_large} =
              RemoteAPI.read_image_bytes(id, token, pid, oversized_ref)

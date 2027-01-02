@@ -5,6 +5,7 @@ defmodule MingaAgent.Session.TurnExecution do
   Transitions are pure. They return the next owned value or a domain outcome; `MingaAgent.Session` remains responsible for provider calls, notifications, broadcasts, transcript updates, and persistence.
   """
 
+  alias Minga.Project.ProtectedPaths
   alias MingaAgent.DraftSnapshot
   alias MingaAgent.EditBoundary
   alias MingaAgent.Event
@@ -106,11 +107,15 @@ defmodule MingaAgent.Session.TurnExecution do
   @type approval_decision :: Offer.decision()
 
   @typedoc """
-  How a shell approval is judged against trust rules.
+  How an approval is judged against trust rules and protected-path policy.
 
-  `nil` means rules do not apply (the sandbox is off, approval is `:all`, or a per-tool permission decides), and only tool-name and exact-command trust count, as before rules existed. Otherwise `access` is the normalized access the command runs with and `project_rules` the rules saved for the project.
+  `%{protected?: true}` refuses all session, turn, tool-name, and shell-rule trust so protected files always ask per call. `nil` means rules do not apply (the sandbox is off, approval is `:all`, or a per-tool permission decides), and only tool-name and exact-command trust count, as before rules existed. Otherwise `access` is the normalized access the command runs with and `project_rules` the rules saved for the project.
   """
-  @type rule_context :: %{access: Access.t(), project_rules: [Rule.t()]} | nil
+  @type rule_context ::
+          %{access: Access.t(), project_rules: [Rule.t()]}
+          | %{protected?: boolean()}
+          | %{access: Access.t(), project_rules: [Rule.t()], protected?: boolean()}
+          | nil
 
   @typedoc "Canonical turn execution state."
   @type t :: %__MODULE__{
@@ -609,7 +614,7 @@ defmodule MingaAgent.Session.TurnExecution do
         authored_text
       )
       when kind in [:steering, :follow_up] do
-    queue_prompt(execution, kind, content, [], authored_text)
+    queue_active_prompt(execution, kind, content, authored_text)
   end
 
   def admit_prompt(%__MODULE__{} = execution, kind, _content, _authored_text)
@@ -617,6 +622,21 @@ defmodule MingaAgent.Session.TurnExecution do
     {:ok, next} = begin_turn(execution)
     {:send_now, next}
   end
+
+  @doc "Queues independent input only while a turn is active."
+  @spec queue_active_prompt(t(), prompt_kind(), content(), String.t() | nil) ::
+          {:queued, t()} | {:error, :prompt_queue_full | :turn_not_active}
+  def queue_active_prompt(
+        %__MODULE__{phase: {:active, _, _, _}} = execution,
+        kind,
+        content,
+        authored_text
+      )
+      when kind in [:steering, :follow_up],
+      do: queue_prompt(execution, kind, content, [], authored_text)
+
+  def queue_active_prompt(%__MODULE__{}, _kind, _content, _authored_text),
+    do: {:error, :turn_not_active}
 
   @doc "Recognizes an original admission before checking the current queue fence or turn."
   @spec queued_submission(t(), pos_integer(), String.t()) ::
@@ -1496,26 +1516,52 @@ defmodule MingaAgent.Session.TurnExecution do
   @spec trusted_scope(t(), Event.ToolApproval.t(), rule_context()) :: trust_scope() | nil
   def trusted_scope(execution, event, rule_context \\ nil)
 
-  def trusted_scope(
-        %__MODULE__{trust_levels: trust_levels} = execution,
-        %Event.ToolApproval{name: "shell", args: %{"command" => command}} = event,
-        %{access: %Access{} = access, project_rules: project_rules}
-      )
-      when is_binary(command) do
-    rules = session_rules(execution) ++ project_rules
-
-    cond do
-      scope = shell_tool_scope(trust_levels, event.args) -> scope
-      ShellRules.covered?(command, access, rules) -> :session
-      ShellRules.analyze(command) == :unclassifiable -> exact_scope(trust_levels, event)
-      true -> nil
-    end
-  end
+  def trusted_scope(%__MODULE__{}, %Event.ToolApproval{}, %{protected?: true}), do: nil
 
   def trusted_scope(%__MODULE__{}, %Event.ToolApproval{name: "move_to_project"}, _ctx), do: nil
 
-  def trusted_scope(%__MODULE__{trust_levels: trust_levels}, %Event.ToolApproval{} = event, _ctx),
-    do: exact_scope(trust_levels, event)
+  def trusted_scope(%__MODULE__{} = execution, %Event.ToolApproval{} = event, rule_context) do
+    cond do
+      protected_event?(event, rule_context) ->
+        nil
+
+      match?(
+        %{access: %Access{}, project_rules: _rules},
+        rule_context
+      ) and event.name == "shell" and is_binary(event.args["command"]) ->
+        %{access: access, project_rules: project_rules} = rule_context
+        rules = session_rules(execution) ++ project_rules
+        command = event.args["command"]
+
+        cond do
+          scope = shell_tool_scope(execution.trust_levels, event.args) ->
+            scope
+
+          ShellRules.covered?(command, access, rules) ->
+            :session
+
+          ShellRules.analyze(command) == :unclassifiable ->
+            exact_scope(execution.trust_levels, event)
+
+          true ->
+            nil
+        end
+
+      true ->
+        exact_scope(execution.trust_levels, event)
+    end
+  end
+
+  @spec protected_event?(Event.ToolApproval.t(), rule_context()) :: boolean()
+  defp protected_event?(_event, %{protected?: false}), do: false
+
+  defp protected_event?(%Event.ToolApproval{name: name, args: args, working_directory: wd}, _ctx)
+       when is_binary(wd) and wd != "" do
+    ProtectedPaths.for_tool_call(name, args, project_root: wd) != nil
+  end
+
+  defp protected_event?(%Event.ToolApproval{name: name, args: args}, _ctx),
+    do: ProtectedPaths.for_tool_call(name, args, []) != nil
 
   # Trust for the whole `shell` tool covers only calls that ask for nothing beyond the sandbox's defaults: a call
   # asking for network, extra write paths or to run unconfined needs a grant that names that access.

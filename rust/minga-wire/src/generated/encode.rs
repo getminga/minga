@@ -4622,6 +4622,12 @@ pub fn encode_gui_agent_chat_send_error_recovery(value: &GuiAgentChatSendErrorRe
     Ok(())
 }
 
+/// Encodes one `GuiAgentChatStopping`.
+pub fn encode_gui_agent_chat_stopping(value: &GuiAgentChatStopping, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    out.push(value.pending);
+    Ok(())
+}
+
 /// Encodes one `GuiThemePrefix`.
 pub fn encode_gui_theme_prefix(value: &GuiThemePrefix, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.color_count);

@@ -19,6 +19,144 @@ defmodule MingaAgent.Session.JobNotice do
 
   @origin :job_notice
   @command_bytes 240
+  @max_command_label_graphemes 28
+  @package_verbs MapSet.new([
+                   "add",
+                   "audit",
+                   "ci",
+                   "create",
+                   "dlx",
+                   "exec",
+                   "init",
+                   "install",
+                   "outdated",
+                   "pack",
+                   "publish",
+                   "remove",
+                   "run",
+                   "uninstall",
+                   "update",
+                   "upgrade"
+                 ])
+  @system_package_verbs MapSet.new([
+                          "autoremove",
+                          "info",
+                          "install",
+                          "remove",
+                          "search",
+                          "uninstall",
+                          "update",
+                          "upgrade"
+                        ])
+  @container_verbs MapSet.new([
+                     "build",
+                     "compose",
+                     "exec",
+                     "logs",
+                     "ps",
+                     "pull",
+                     "push",
+                     "rm",
+                     "run",
+                     "stop"
+                   ])
+  @command_verbs %{
+    "apt" => @system_package_verbs,
+    "apt-get" => @system_package_verbs,
+    "brew" => @system_package_verbs,
+    "bun" => @package_verbs,
+    "cargo" =>
+      MapSet.new([
+        "bench",
+        "clean",
+        "doc",
+        "fetch",
+        "install",
+        "publish",
+        "run",
+        "tree",
+        "update",
+        "vendor"
+      ]),
+    "dnf" => @system_package_verbs,
+    "docker" => @container_verbs,
+    "dotnet" => MapSet.new(["clean", "pack", "publish", "restore", "run", "watch"]),
+    "gh" => MapSet.new(["api", "auth", "issue", "pr", "release", "repo", "run", "workflow"]),
+    "git" =>
+      MapSet.new([
+        "am",
+        "apply",
+        "bisect",
+        "branch",
+        "checkout",
+        "cherry-pick",
+        "clone",
+        "commit",
+        "diff",
+        "fetch",
+        "log",
+        "merge",
+        "pull",
+        "push",
+        "rebase",
+        "reset",
+        "stash",
+        "status",
+        "switch",
+        "tag",
+        "worktree"
+      ]),
+    "go" => MapSet.new(["doc", "fmt", "generate", "get", "install", "list", "mod", "run", "vet"]),
+    "helm" =>
+      MapSet.new([
+        "install",
+        "lint",
+        "package",
+        "pull",
+        "push",
+        "template",
+        "uninstall",
+        "upgrade"
+      ]),
+    "kubectl" => MapSet.new(["apply", "delete", "describe", "exec", "get", "logs", "rollout"]),
+    "mix" =>
+      MapSet.new([
+        "archive.install",
+        "deps.compile",
+        "deps.get",
+        "deps.update",
+        "ecto.migrate",
+        "ecto.reset",
+        "ecto.rollback",
+        "ecto.setup",
+        "escript.build",
+        "phx.routes",
+        "phx.server",
+        "release"
+      ]),
+    "npm" => @package_verbs,
+    "pacman" => @system_package_verbs,
+    "pip" => MapSet.new(["download", "freeze", "install", "list", "show", "uninstall"]),
+    "pip3" => MapSet.new(["download", "freeze", "install", "list", "show", "uninstall"]),
+    "pnpm" => @package_verbs,
+    "podman" => @container_verbs,
+    "rustup" =>
+      MapSet.new([
+        "component",
+        "default",
+        "install",
+        "override",
+        "show",
+        "target",
+        "toolchain",
+        "update"
+      ]),
+    "swift" => MapSet.new(["package", "run"]),
+    "terraform" => MapSet.new(["apply", "destroy", "fmt", "init", "output", "plan", "validate"]),
+    "tofu" => MapSet.new(["apply", "destroy", "fmt", "init", "output", "plan", "validate"]),
+    "uv" => MapSet.new(["add", "init", "lock", "pip", "remove", "run", "sync", "tool", "venv"]),
+    "yarn" => @package_verbs
+  }
   @header "Host notice (not from the user): background work you started has ended."
   @max_output_bytes 500_000
   @max_output_lines 5_000
@@ -44,9 +182,90 @@ defmodule MingaAgent.Session.JobNotice do
     }
   end
 
+  alias MingaAgent.Tool.Output
+  alias MingaAgent.Tool.Output.Range
+  alias MingaAgent.ToolApproval.Preview
+  alias MingaAgent.ToolCall
+
   @doc "Renders the display transcript text for the given ended background jobs and child agents."
   @spec display_text([entry(), ...]) :: String.t()
   def display_text([_ | _] = records), do: Enum.map_join(records, "\n", &display_line/1)
+
+  @doc "Renders the compact display label and outcome for one ended background job or child agent."
+  @spec display_line(entry()) :: String.t()
+  def display_line(%ChildRecord{} = record),
+    do:
+      "Agent #{record.id} (#{record.agent}#{remote_tag(record)}: #{ChildRecord.title(record)}) #{child_outcome(record)}"
+
+  def display_line(%Record{} = record) do
+    case record.output_ref do
+      nil -> "#{summary(record)} · output unavailable"
+      _ref -> summary(record)
+    end
+  end
+
+  @doc "Returns a short recognizable label and outcome for an ended shell job without exposing the full command or tool metadata."
+  @spec summary(Record.t()) :: String.t()
+  def summary(%Record{} = record) do
+    label = command_label(record)
+    outcome_text = compact_outcome(record, label)
+    "#{label} #{outcome_text}"
+  end
+
+  @doc "Builds or updates a compact transcript tool call entry for an ended background shell job."
+  @spec tool_call(Record.t(), ToolCall.t() | nil) :: ToolCall.t()
+  def tool_call(%Record{} = record, existing \\ nil) do
+    base_summary = summary(record)
+    visible_summary = display_line(record)
+    {status, is_error} = tool_call_status(record)
+    output = tool_call_output(record)
+    result = tool_call_result(record)
+    preview = Preview.new(:command, base_summary, ["$ #{record.command}"])
+    duration_ms = tool_call_duration_ms(record)
+
+    base_args =
+      case existing do
+        %ToolCall{args: args} when is_map(args) -> args
+        _other -> %{}
+      end
+
+    args =
+      base_args
+      |> Map.put("command", record.command)
+      |> Map.put("job_id", record.id)
+      |> Map.put("summary", visible_summary)
+      |> Map.put("label", base_summary)
+
+    case existing do
+      %ToolCall{} = tc ->
+        %{
+          tc
+          | name: "background_job",
+            args: args,
+            status: status,
+            is_error: is_error,
+            result: result,
+            output: output,
+            preview: preview,
+            collapsed: status == :complete,
+            duration_ms: duration_ms
+        }
+
+      nil ->
+        %ToolCall{
+          id: "job:#{record.id}",
+          name: "background_job",
+          args: args,
+          status: status,
+          is_error: is_error,
+          result: result,
+          output: output,
+          preview: preview,
+          collapsed: status == :complete,
+          duration_ms: duration_ms
+        }
+    end
+  end
 
   @doc "Returns true when the message carries job-notice origin metadata, valid or not."
   @spec notice?(term()) :: boolean()
@@ -74,12 +293,207 @@ defmodule MingaAgent.Session.JobNotice do
 
   def validate(_message), do: {:error, :invalid_job_notice}
 
-  @spec display_line(entry()) :: String.t()
-  defp display_line(%ChildRecord{} = record),
-    do:
-      "Agent #{record.id} (#{record.agent}#{remote_tag(record)}: #{ChildRecord.title(record)}) #{child_outcome(record)}"
+  @spec command_label(Record.t()) :: String.t()
+  defp command_label(%Record{name: name}) when is_binary(name) and name != "",
+    do: "Service #{name}"
 
-  defp display_line(%Record{} = record), do: line(record)
+  defp command_label(%Record{command: command}), do: classify_command(command)
+
+  @spec classify_command(String.t()) :: String.t()
+  defp classify_command(command) when is_binary(command) do
+    stripped =
+      command
+      |> String.trim()
+      |> strip_leading_cd_and_env()
+
+    normalized = String.downcase(stripped)
+
+    cond do
+      test_command?(normalized) -> "Tests"
+      check_command?(normalized) -> "Checks"
+      build_command?(normalized) -> "Build"
+      true -> short_command_label(stripped)
+    end
+  end
+
+  @spec short_command_label(String.t()) :: String.t()
+  defp short_command_label(stripped) do
+    stripped
+    |> String.split(~r/\R/, parts: 2)
+    |> hd()
+    |> String.split(~r/\s*(?:&&|\|\||[;|><])/, parts: 2)
+    |> hd()
+    |> String.trim()
+    |> String.split(~r/\s+/, trim: true)
+    |> format_command_tokens()
+  end
+
+  @spec format_command_tokens([String.t()]) :: String.t()
+  defp format_command_tokens([]), do: "Command"
+
+  defp format_command_tokens([raw_exe | rest]) do
+    exe = raw_exe |> strip_wrapping_quotes() |> Path.basename()
+
+    if exe in ["", ".", ".."] do
+      "Command"
+    else
+      exe
+      |> maybe_append_subcommand(rest)
+      |> bound_command_label()
+    end
+  end
+
+  @spec maybe_append_subcommand(String.t(), [String.t()]) :: String.t()
+  defp maybe_append_subcommand(exe, []), do: exe
+
+  defp maybe_append_subcommand(exe, [sub | _]) do
+    sub_clean = strip_wrapping_quotes(sub)
+
+    case Map.fetch(@command_verbs, String.downcase(exe)) do
+      {:ok, verbs} ->
+        if MapSet.member?(verbs, String.downcase(sub_clean)),
+          do: "#{exe} #{sub_clean}",
+          else: exe
+
+      :error ->
+        exe
+    end
+  end
+
+  @spec strip_wrapping_quotes(String.t()) :: String.t()
+  defp strip_wrapping_quotes(token),
+    do: token |> String.trim("\"") |> String.trim("'")
+
+  @spec bound_command_label(String.t()) :: String.t()
+  defp bound_command_label(label) do
+    if String.length(label) <= @max_command_label_graphemes do
+      label
+    else
+      String.slice(label, 0, @max_command_label_graphemes - 3) <> "..."
+    end
+  end
+
+  @spec strip_leading_cd_and_env(String.t()) :: String.t()
+  defp strip_leading_cd_and_env(cmd) do
+    # Drop common `cd ... && ` or `ENV=val ` prefixes so the real executable is classified.
+    cmd =
+      case Regex.run(~r/\A(?:cd\s+[^;&|]+&&\s*)+(.+)\z/s, cmd) do
+        [_, rest] -> String.trim_leading(rest)
+        _other -> cmd
+      end
+
+    cmd
+    |> String.replace(~r/\A(?:env\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S*)\s+)+/, "")
+    |> String.trim_leading()
+  end
+
+  @spec test_command?(String.t()) :: boolean()
+  defp test_command?(cmd) do
+    Regex.match?(
+      ~r/\A(?:(?:bundle\s+exec\s+)?(?:rspec|pytest|jest|vitest|exunit)|(?:mix\s+test|make\s+test|cargo\s+(?:nextest|test)|go\s+test|swift\s+test|xcodebuild\s+test|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test|ctest|python(?:\d+(?:\.\d+)*)?\s+-m\s+(?:pytest|unittest)))\b/,
+      cmd
+    )
+  end
+
+  @spec check_command?(String.t()) :: boolean()
+  defp check_command?(cmd) do
+    Regex.match?(
+      ~r/\A(?:mix\s+(?:credo|dialyzer|format|lint)|cargo\s+(?:clippy|check|fmt)|make\s+(?:lint|pre-pr|check)|(?:\.\/)?scripts\/lint|eslint|ruff|mypy|pyright|prettier|rubocop|golangci-lint)\b/,
+      cmd
+    )
+  end
+
+  @spec build_command?(String.t()) :: boolean()
+  defp build_command?(cmd) do
+    Regex.match?(
+      ~r/\A(?:mix\s+(?:compile|release|native\.build)|cargo\s+build|go\s+build|swift\s+build|xcodebuild\s+build|make\s+build|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?build|tsc|cmake)\b/,
+      cmd
+    )
+  end
+
+  @spec compact_outcome(Record.t(), String.t()) :: String.t()
+  defp compact_outcome(%Record{status: {:terminal, :completed, _exit_code}}, label) do
+    case label do
+      "Build" -> "succeeded"
+      "Tests" -> "passed"
+      "Checks" -> "passed"
+      _other -> "finished"
+    end
+  end
+
+  defp compact_outcome(%Record{status: {:terminal, :failed, nil}}, _label), do: "failed"
+
+  defp compact_outcome(%Record{status: {:terminal, :failed, exit_code}}, _label),
+    do: "failed · exit #{exit_code}"
+
+  defp compact_outcome(%Record{status: {:terminal, :timeout, _exit_code}}, _label),
+    do: "timed out"
+
+  defp compact_outcome(%Record{status: {:terminal, :cancelled, _exit_code}}, _label),
+    do: "stopped"
+
+  defp compact_outcome(%Record{status: {:terminal, :crashed, nil}}, _label), do: "crashed"
+
+  defp compact_outcome(%Record{status: {:terminal, :crashed, exit_code}}, _label),
+    do: "crashed · exit #{exit_code}"
+
+  defp compact_outcome(%Record{status: {:interrupted, _reason}}, _label), do: "interrupted"
+  defp compact_outcome(%Record{status: :running}, _label), do: "running"
+
+  @spec tool_call_status(Record.t()) :: {ToolCall.status(), boolean()}
+  defp tool_call_status(%Record{status: {:terminal, :completed, _exit_code}}),
+    do: {:complete, false}
+
+  defp tool_call_status(%Record{status: :running}), do: {:running, false}
+  defp tool_call_status(%Record{}), do: {:error, true}
+
+  @spec tool_call_output(Record.t()) :: Output.t() | nil
+  defp tool_call_output(%Record{output_ref: nil}), do: nil
+
+  defp tool_call_output(%Record{output_ref: ref, preview: preview}) do
+    preview_text = preview || ""
+    returned = min(byte_size(preview_text), ref.bytes)
+
+    presentation =
+      if ref.bytes > returned,
+        do: {:truncated, ref.bytes - returned},
+        else: :complete
+
+    with {:ok, range} <- Range.new(:requested, :bytes, 0, returned, ref.bytes),
+         {:ok, output} <-
+           Output.new(preview_text, :complete, range,
+             reference: ref,
+             presentation: presentation
+           ) do
+      output
+    else
+      _invalid -> nil
+    end
+  end
+
+  @spec tool_call_result(Record.t()) :: String.t()
+  defp tool_call_result(%Record{output_ref: nil, preview: preview}) do
+    case preview do
+      text when is_binary(text) and text != "" -> text <> "\n\nOutput unavailable."
+      _other -> "Output unavailable."
+    end
+  end
+
+  defp tool_call_result(%Record{preview: preview}) do
+    case preview do
+      text when is_binary(text) and text != "" -> text
+      _other -> ""
+    end
+  end
+
+  @spec tool_call_duration_ms(Record.t()) :: non_neg_integer() | nil
+  defp tool_call_duration_ms(%Record{
+         started_at: %DateTime{} = started,
+         finished_at: %DateTime{} = finished
+       }),
+       do: max(0, DateTime.diff(finished, started, :millisecond))
+
+  defp tool_call_duration_ms(%Record{}), do: nil
 
   @spec line(entry()) :: String.t()
   defp line(%ChildRecord{} = record) do

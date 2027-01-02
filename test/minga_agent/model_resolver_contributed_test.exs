@@ -1,6 +1,8 @@
 defmodule MingaAgent.ModelResolverContributedTest do
   use ExUnit.Case, async: true
 
+  alias Minga.Extension.InvocationContext
+  alias Minga.Extension.ModelRoutes
   alias MingaAgent.Config
   alias MingaAgent.Credentials.Snapshot
   alias MingaAgent.InferenceRouteRegistry
@@ -249,6 +251,56 @@ defmodule MingaAgent.ModelResolverContributedTest do
 
     assert {:error, {:selection_correction_required, message}} =
              ModelResolver.restore(saved, opts)
+
+    assert message =~ "model declaration changed"
+  end
+
+  test "restoring a pre-change saved Claude Bridge selection without stall_handling succeeds and adopts :route",
+       %{registry: registry, opts: opts} do
+    models = [FixtureInferenceRoute.model(id: "claude-sonnet", display_name: "Claude Sonnet")]
+
+    {:ok, bridge_reporter} =
+      InvocationContext.with_source({:extension, :claude_bridge}, fn ->
+        InvocationContext.with_extension_version("0.2.2", fn ->
+          ModelRoutes.register(
+            [
+              id: "claude_bridge",
+              module: FixtureInferenceRoute,
+              display_name: "Claude (subscription)",
+              short_name: "Claude",
+              setup_action: %{
+                label: "Use Claude subscription (Claude Code)",
+                description: "Sign in with the Claude Code CLI. Minga never sees your login."
+              },
+              config: [models: models]
+            ],
+            registry: registry
+          )
+        end)
+      end)
+
+    report(bridge_reporter, registry, {:ready, "me@example.com"})
+    {:ok, selection} = ModelResolver.resolve("claude_bridge:claude-sonnet", opts)
+
+    # Simulate a persisted selection written before the policy carried `stall_handling`.
+    pre_change_saved =
+      selection
+      |> round_trip()
+      |> Map.update!("policy", &Map.delete(&1, "stall_handling"))
+
+    assert {:ok, stored} = ModelSelection.decode(pre_change_saved)
+    assert stored.policy.stall_handling == nil
+    refute Map.has_key?(ModelSelection.encode(stored)["policy"], "stall_handling")
+
+    assert {:ok, restored} = ModelResolver.restore(pre_change_saved, opts)
+    assert restored.policy.stall_handling == :route
+    assert ModelSelection.id(restored) == ModelSelection.id(selection)
+
+    # Explicitly conflicting stall_handling is still rejected as a declaration change.
+    conflicting = put_in(pre_change_saved, ["policy", "stall_handling"], "host")
+
+    assert {:error, {:selection_correction_required, message}} =
+             ModelResolver.restore(conflicting, opts)
 
     assert message =~ "model declaration changed"
   end

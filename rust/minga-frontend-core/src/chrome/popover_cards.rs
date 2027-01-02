@@ -170,6 +170,8 @@ pub(super) fn stage_popover_card(
             let open = chrome.extension_open();
             chrome.open.insert(SurfaceKind::Extension, open);
         }
+        #[allow(unreachable_patterns)]
+        _ => {}
     }
     Ok(())
 }

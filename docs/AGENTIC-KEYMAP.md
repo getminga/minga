@@ -151,7 +151,7 @@ When an extension sidebar or panel has keyboard focus, Which-key shows its decla
 | `SPC a n` | New agent: a new, empty agent with the composer focused. It always fills the window; a file behind it shows again when you close it. With no file in front, `SPC a v` does the same |
 | `SPC a t` | New background agent: start beside what you are doing, with any Visual selection captured as context |
 | `SPC a ]` / `SPC a [` | Next or previous agent, in the order they were opened. With none on screen, either brings back the last one |
-| `SPC a s` | Stop the agent's current turn; queued messages stay queued. It works from any buffer: with a file in front it stops the agent shown last (the one the modeline speaks for), or the only one working. With several working and none shown last it stops nothing and says so. On macOS, `⌘.` does the same from a file too |
+| `SPC a s` | Stop the agent's current turn; queued messages stay queued. It works from any buffer: with a file in front it stops the agent shown last (the one the modeline speaks for), or the only one working. With several working and none shown last it stops nothing and says so. On macOS, `⌘.` does the same from a file too; with desktop shortcuts on Linux and in terminals, `⌥.` stops the active turn |
 | `SPC a ?` | Ask about the current line or the selection, inline |
 | `SPC a e` | Rewrite the selection, inline |
 | `SPC a r` | Open the connected agent's [review buffer](#in-the-agent-review) beside the file |
@@ -312,6 +312,10 @@ The menu opens as you type in Insert mode.
 | `Tab` or `↩` | Accept the suggestion |
 | `esc` | Close the menu |
 
+### Earlier prompts in the agent composer
+
+Up and Down move within the draft, then step through earlier prompts at the first or last line. Down past the newest prompt returns to the unsent draft. In Vim Insert, `⌃P` and `⌃N` also move up and down.
+
 ### While a list is open in the agent composer
 
 Typing `/` at the start of the draft lists commands, `/thinking` and a space lists thinking levels, `/model` and a space lists models, and `@` lists files. The composer's border names these keys while the list is open.
@@ -346,6 +350,7 @@ With `set :editing_model, :cua`, letters type text in a file at all times, as in
 | `⌘O` | | Open… (macOS only) |
 | `⌘B` | `⌃B` | Toggle File Tree |
 | `⇧⌘R` | `⌃⇧R` | Review Minga's edits |
+| `⌘.` | `⌥.` | Stop the active agent turn |
 
 ## In the agent review
 
@@ -406,6 +411,7 @@ These apply while the composer is not focused.
 | `y` | Copy the focused code block (or first block of a focused reply) |
 | `Y` | Copy the focused message |
 | `gf` | Choose a verified completed edit step and open its exact local file |
+| `go` | Open the retained output of the focused step, or choose a completed run from the output picker (**View output** on a card opens that run directly) |
 | `ga` | Apply the focused code block to its file |
 | `gp` | Pin or unpin the focused message |
 | `gd` | Go to definition |
@@ -414,7 +420,7 @@ These apply while the composer is not focused.
 | `i`, `a`, `A` | Focus the composer |
 | `s` | Sessions |
 | `Tab` | Open the agent's review |
-| `⌘.` | Stop the agent's turn on macOS; the queue is kept (`SPC a s` everywhere) |
+| `⌘.` | Stop the agent's turn on macOS; the queue is kept (`SPC a s` in Vim, `⌥.` with desktop shortcuts on Linux and in terminals) |
 | `r` | Retry or set up a provider, when the agent failed to start |
 | `?` | Show or hide Help |
 | `q` | Close the conversation and return to the pane that opened it |
@@ -506,6 +512,8 @@ Use the card's buttons directly, or leave the composer to use the keys. While th
 
 Trust applies to the named tool, not to every tool the agent might use. Turn trust ends before your next message. A key held with a modifier, such as `⌃A`, is never an approval decision.
 
+Writes, edits, deletes, or renames touching protected files that Minga, the Agent, or Git later load as code or instructions (your active user configuration, `.minga.exs`, `.minga/mcp.json`, `.minga/plugins/`, root or directory `AGENTS.md`, `.agents/skills/`, `.minga/AGENTS.md`, `.minga/skills/`, and `.git/hooks/`) always ask per call regardless of `:agent_tool_approval`, per-tool `"allow"` rules, or earlier session/turn trust. Their card explains what the file does and when changes take effect, and offers only **Allow once** (`y` or `↩`) and **Deny** (`n`).
+
 With the [agent command sandbox](AGENT-COMMAND-SANDBOX.md) on, a shell command that stays inside the sandbox runs without a card. A command that needs more, such as network access or a write outside the project, asks with a card that names what it needs and why. When Minga can tell what kind of command it is, the card offers a trust rule instead of the session and turn keys:
 
 | Keys | Action |
@@ -522,7 +530,7 @@ Each card belongs to one request in one conversation. A stale or duplicate activ
 
 While a tool waits for a decision, the conversation shows **Awaiting approval**, and Stop remains available. Denied, Cancelled and Expired are separate outcomes, not tool errors. Stopping a tool that has already started may leave its outcome unknown: Minga keeps the output it captured and does not claim that Stop undid anything. The Stop button applies only to the turn shown in the workspace.
 
-A running tool row on macOS shows its elapsed time and the Stop shortcut for the turn. Completed edit rows and edit approvals show how many lines were added and removed.
+A running tool row on macOS shows its elapsed time and the Stop shortcut for the turn; on Linux GTK with desktop shortcuts, a running tool row shows `⌥. stop`. Completed edit rows and edit approvals show how many lines were added and removed.
 
 While Help is open, `esc` or `?` closes Help before anything else, and typing, Enter and paste cannot edit or send the draft underneath.
 
@@ -594,11 +602,12 @@ You are here after `SPC a l`. The left sidebar lists live and saved sessions, Ne
 | `l` | Trust the offered shell rule for the session |
 | `=` | Open the diff preview for the selected Needs you approval |
 | `n` | Deny the selected Needs you approval |
+| `x` | Stop the selected running or save-waiting session, after asking |
 | `⌃.` / `g.` | Open the neutral Actions menu for the selected session |
 | `esc` | Clear the filter, then close the sidebar |
 | `q` | Close the sidebar |
 
-Click a row to preview it (or open its project group chevron to expand or collapse it), click **Open in split…** to choose **Open side by side** or **Open below** for the selected session, or click an offered action button on a selected Needs you row. Cross-project rows show a read-only peek banner with a button to switch to that project and continue the session. An answer in the sidebar and an answer in the session view are the same answer: whichever comes second says "Already answered in Minga".
+Click a row to preview it (or open its project group chevron to expand or collapse it), right-click a row (or press `⌃.` / `g.`) to open its actions menu with **Open side by side** and **Open below**, or click an offered action button on a selected Needs you row. Cross-project rows show a read-only peek banner with a button to switch to that project and continue the session. An answer in the sidebar and an answer in the session view are the same answer: whichever comes second says "Already answered in Minga".
 
 The filter keeps matching subagents beneath their parent agent. Press `esc` or click Clear filter to restore the full tree, or open Filter again to edit the query. While the prompt is open, letters type into it, not into the drawer's actions.
 
@@ -798,7 +807,7 @@ In Normal mode:
 | `q` | Record a macro, as in any buffer |
 | `esc` | Leave the composer for the conversation, where `q` closes the view |
 
-To attach an image, paste its file path (or drop the file on a terminal window, which pastes the path). In the macOS app, drag image files or the screenshot thumbnail onto the conversation: they land where you drop them in the composer, or at its cursor if you drop them on the transcript. It becomes a numbered marker such as `[Image 1]`, and the model sees the image at that point in the message. In Normal mode a marker is one character: `h` and `l` step over it, `x`, `d`, `c` and Visual remove it whole, `u` brings it back with its image, and `y` then `p` moves it. PNG, JPEG, GIF and WebP files up to 5 MB attach; anything else is refused with a notice, and `*Messages*` records every attempt. Click a marker to open the image in your default image app, click its × (macOS) to remove it, right-click for the Act menu, or drag it to move it.
+To attach an image, paste its file path (or drop the file on a terminal window, which pastes the path). In the macOS app, drag image files or the screenshot thumbnail onto the conversation: they land where you drop them in the composer, or at its cursor if you drop them on the transcript. It becomes a numbered marker such as `[Image 1]`, and the model sees the image at that point in the message. In Normal mode a marker is one character: `h` and `l` step over it, `x`, `d`, `c` and Visual remove it whole, `u` brings it back with its image, and `y` then `p` moves it. PNG, JPEG, GIF and WebP files up to 25 MB raw attach (images over 1568 px on the long edge or 3.5 MB are downscaled locally to fit within 3.5 MB); anything else is refused with a notice, and `*Messages*` records every attempt. Click a marker to open the image in your default image app, click its × (macOS) to remove it, right-click for the Act menu, or drag it to move it.
 
 If you would rather `↩` start a new line while you type, add `set :chat_enter_sends, false` to your [configuration](CONFIGURATION.md). Then `↩` in Insert mode starts a new line, `⌥↩` queues, and you send with `↩` in Normal mode or `⌘↩`, which send now while the agent is working.
 

@@ -34,6 +34,9 @@ defmodule Minga.RenderModel.UI.AgentChat.ToolStep do
     "multi_edit_file" => {"Editing", "Edited", "edit"},
     "apply_diff" => {"Applying a diff to", "Applied a diff to", "apply a diff to"},
     "delete_file" => {"Deleting", "Deleted", "delete"},
+    "rename" => {"Renaming in", "Renamed in", "rename in"},
+    "code_actions" =>
+      {"Applying code actions to", "Applied code actions to", "apply code actions to"},
     "list_directory" => {"Listing", "Listed", "list"},
     "find" => {"Finding", "Found", "find"},
     "grep" => {"Searching for", "Searched for", "search for"},

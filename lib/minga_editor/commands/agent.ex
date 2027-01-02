@@ -23,6 +23,7 @@ defmodule MingaEditor.Commands.Agent do
   alias MingaEditor.Agent.ProjectMove
   alias MingaEditor.Agent.PromptBuffer
   alias MingaEditor.Agent.ProvenanceJump
+  alias MingaEditor.Agent.RetainedOutputTarget
   alias MingaEditor.Agent.SlashCommand
   alias MingaEditor.Agent.StatusEventWorkflow
   alias MingaEditor.Agent.Tasks
@@ -39,6 +40,7 @@ defmodule MingaEditor.Commands.Agent do
   alias MingaEditor.Commands.AgentSubStates
 
   alias MingaEditor.PickerUI
+  alias MingaEditor.UI.Picker.AgentRetainedOutputListSource
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.Agent.DraftSave
   alias MingaEditor.Agent.DraftWorkflow
@@ -348,6 +350,12 @@ defmodule MingaEditor.Commands.Agent do
   A caller that must judge what a send would run, such as the MCP command gate, reads this rather than the whole composer.
   """
   @spec pressed_text(state()) :: String.t()
+  def pressed_text(%{
+        workspace: %{agent_ui: %UIState{panel: %Panel{history_preview: preview}} = ui}
+      })
+      when is_pid(preview),
+      do: PromptBuffer.input_text(ui)
+
   def pressed_text(%{workspace: %{agent_ui: %UIState{panel: %Panel{prompt_buffer: pid}} = ui}})
       when is_pid(pid),
       do: ui |> DraftWorkflow.pressed() |> elem(0)
@@ -385,19 +393,51 @@ defmodule MingaEditor.Commands.Agent do
         AgentSubStates.open_model_completion(state)
 
       SlashCommand.known_command?(text) ->
-        state = clear_submitted_slash_input(state, text)
-        execute_slash_command(state, text)
+        execute_selected_slash_command(
+          state,
+          text,
+          state.workspace.agent_ui.panel.history_preview
+        )
 
       true ->
         report_unknown_slash_command(state, text)
     end
   end
 
+  @spec execute_selected_slash_command(state(), String.t(), pid() | nil) :: state()
+  defp execute_selected_slash_command(state, text, preview) when is_pid(preview) do
+    case SlashCommand.execute(state, text) do
+      {:ok, updated} -> close_executed_preview(updated, preview)
+      {:error, msg} -> NoticeWorkflow.publish(state, msg)
+    end
+  end
+
+  defp execute_selected_slash_command(state, text, nil) do
+    state
+    |> clear_submitted_slash_input(text)
+    |> execute_slash_command(text)
+  end
+
+  @spec close_executed_preview(state(), pid()) :: state()
+  defp close_executed_preview(
+         %{workspace: %{agent_ui: %UIState{panel: %Panel{history_preview: preview}}}} = state,
+         preview
+       ),
+       do: update_agent_ui(state, &PromptBuffer.return_to_draft/1)
+
+  defp close_executed_preview(state, _preview), do: state
+
   @spec reject_indented_credential_command(state()) :: state()
   defp reject_indented_credential_command(state) do
-    state
-    |> clear_submitted_slash_input_for_sensitivity(true)
-    |> NoticeWorkflow.publish("Credential commands must start at the beginning of the prompt.")
+    state =
+      if is_pid(state.workspace.agent_ui.panel.history_preview),
+        do: state,
+        else: clear_submitted_slash_input_for_sensitivity(state, true)
+
+    NoticeWorkflow.publish(
+      state,
+      "Credential commands must start at the beginning of the prompt."
+    )
   end
 
   @spec clear_submitted_slash_input(state(), String.t()) :: state()
@@ -501,9 +541,36 @@ defmodule MingaEditor.Commands.Agent do
         ) ::
           state()
   defp resolve_off_editor(state, kind, text, expected) do
-    case DraftWorkflow.resolve_then_deliver(state, delivery_kind(state, kind), text, expected) do
+    selection = state.workspace.agent_ui.panel.history_selection
+
+    cond do
+      is_reference(selection) ->
+        resolve_history_mentions(state, kind, text, expected, selection)
+
+      expected != :current and not DraftWorkflow.queue_offer?(state, expected) ->
+        stale_queue_notice(state)
+
+      true ->
+        resolve_draft_mentions(state, kind, text, expected)
+    end
+  end
+
+  @spec resolve_draft_mentions(
+          state(),
+          :steering | :follow_up,
+          String.t(),
+          Session.queue_target() | :current
+        ) ::
+          state()
+  defp resolve_draft_mentions(state, kind, text, expected) do
+    delivery = if expected == :current, do: delivery_kind(state, kind), else: kind
+
+    case DraftWorkflow.resolve_then_deliver(state, delivery, text, expected) do
       {:held, held} ->
         held
+
+      :not_held when expected != :current ->
+        stale_queue_notice(state)
 
       :not_held ->
         # A composer without a saved draft has no line to wait in; a worker still
@@ -528,16 +595,55 @@ defmodule MingaEditor.Commands.Agent do
     end
   end
 
-  @typedoc "A press from a composer without a saved draft, whose mentioned files a worker is reading."
-  @type read_press :: %{
-          kind: :steering | :follow_up,
-          owner: Conversation.id() | nil,
-          session: pid() | nil,
-          raw: String.t()
+  @spec resolve_history_mentions(
+          state(),
+          :steering | :follow_up,
+          String.t(),
+          Session.queue_target() | :current,
+          reference()
+        ) :: state()
+  defp resolve_history_mentions(state, kind, text, expected, selection) do
+    case recall_delivery(state, kind, expected) do
+      {:ok, delivery} ->
+        pressed = %{
+          owner: DraftWorkflow.front_owner(state),
+          session: Conversations.session(state),
+          selection: selection,
+          delivery: delivery
         }
 
+        :ok =
+          DraftWorkflow.read_mentions_off_editor(
+            state,
+            text,
+            state.workspace.agent_ui,
+            &{:composer_mentions_read, pressed, &1}
+          )
+
+        state
+
+      :stale ->
+        stale_queue_notice(state)
+    end
+  end
+
+  @typedoc "A press whose file read needs to confirm it still has its original input."
+  @type read_press ::
+          %{
+            kind: :steering | :follow_up,
+            owner: Conversation.id() | nil,
+            session: pid() | nil,
+            raw: String.t()
+          }
+          | %{
+              owner: Conversation.id() | nil,
+              session: pid() | nil,
+              selection: reference(),
+              delivery: TurnRequest.recall_delivery()
+            }
+
   @doc """
-  Delivers a message from a composer without a saved draft once a worker has read the files it names. It goes only to the conversation it was pressed in, while that conversation is in front and its composer still holds exactly the pressed text; otherwise the text stays and one line says why.
+  Delivers a message once a worker has read the files it names. The conversation and original input must still be in front.
   """
   @spec deliver_read_mentions(
           state(),
@@ -553,18 +659,55 @@ defmodule MingaEditor.Commands.Agent do
 
   def deliver_read_mentions(
         state,
+        %{owner: owner, session: session, selection: selection, delivery: delivery},
+        {:ok, resolved}
+      ) do
+    if DraftWorkflow.front_owner(state) == owner and Conversations.session(state) == session and
+         state.workspace.agent_ui.panel.history_selection == selection do
+      case prompt_submit_status(state) do
+        :ready -> deliver_history(state, delivery, resolved)
+        {:blocked, message} -> NoticeWorkflow.publish(state, message)
+      end
+    else
+      changed_mention_notice(state)
+    end
+  end
+
+  def deliver_read_mentions(
+        state,
         %{kind: kind, owner: owner, session: session, raw: raw},
         {:ok, resolved}
       ) do
     if DraftWorkflow.front_owner(state) == owner and
          MingaEditor.State.Conversations.session(state) == session and
          DraftWorkflow.only_pressed_text?(state, raw),
-       do: deliver_composer(state, resolved, kind),
-       else:
-         NoticeWorkflow.publish(
-           state,
-           "Not sent: the message or its conversation changed while its files were read. Press send again."
-         )
+       do: deliver_draft_mentions(state, owner, kind, resolved),
+       else: changed_mention_notice(state)
+  end
+
+  @spec deliver_draft_mentions(
+          state(),
+          Conversation.id(),
+          :steering | :follow_up,
+          MingaAgent.Session.TurnExecution.content()
+        ) :: state()
+  defp deliver_draft_mentions(state, owner, kind, resolved) do
+    ui = state.workspace.agent_ui
+
+    if is_pid(ui.panel.history_preview) do
+      press = DraftWorkflow.pressed(ui)
+      deliver_held_send(state, owner, {delivery_kind(state, kind), resolved, press})
+    else
+      deliver_composer(state, resolved, kind)
+    end
+  end
+
+  @spec changed_mention_notice(state()) :: state()
+  defp changed_mention_notice(state) do
+    NoticeWorkflow.publish(
+      state,
+      "Not sent: the message or its conversation changed while its files were read. Press send again."
+    )
   end
 
   # Sends the resolved content to the LLM. The Session's answer arrives later
@@ -613,6 +756,12 @@ defmodule MingaEditor.Commands.Agent do
 
   def settle_turn_request(state, %TurnRequest{work: {:stop, _target}}, _unanswered),
     do: NoticeWorkflow.publish(state, "Could not confirm the Agent stop request.")
+
+  def settle_turn_request(state, %TurnRequest{work: {:stop_child, child_id}}, :ok),
+    do: NoticeWorkflow.publish(state, "Stopping #{child_id}...")
+
+  def settle_turn_request(state, %TurnRequest{work: {:stop_child, _child_id}}, _reason),
+    do: NoticeWorkflow.publish(state, "That agent is no longer running")
 
   def settle_turn_request(state, %TurnRequest{work: {:continue, _target}}, :ok), do: state
 
@@ -668,6 +817,48 @@ defmodule MingaEditor.Commands.Agent do
 
   def settle_turn_request(
         state,
+        %TurnRequest{work: {:recall, _delivery, _content, text, selection}} = request,
+        {:sent, _target} = answer
+      ) do
+    state
+    |> show_started_turn(request.session, answer)
+    |> DraftWorkflow.recall_answered(request.conversation, request.session, selection, text)
+  end
+
+  def settle_turn_request(
+        state,
+        %TurnRequest{work: {:recall, _delivery, _content, text, selection}} = request,
+        {:queued, _kind}
+      ),
+      do:
+        DraftWorkflow.recall_answered(
+          state,
+          request.conversation,
+          request.session,
+          selection,
+          text
+        )
+
+  def settle_turn_request(state, %TurnRequest{work: {:recall, _, _, _, _}}, {:error, reason})
+      when reason in [:queue_submission_stale, :stale_request, :turn_not_active, :stale_target],
+      do: stale_queue_notice(state)
+
+  def settle_turn_request(state, %TurnRequest{work: {:recall, _, _, _, _}}, {:error, reason}),
+    do: NoticeWorkflow.publish(state, prompt_refusal(reason))
+
+  def settle_turn_request(
+        state,
+        %TurnRequest{work: {:recall, _, _, _, _}, transport: :unsent},
+        :session_down
+      ),
+      do: NoticeWorkflow.publish(state, "Agent session unavailable. Your draft was kept.")
+
+  def settle_turn_request(state, %TurnRequest{work: {:recall, _, _, _, _}}, _unconfirmed),
+    do:
+      NoticeWorkflow.publish(state, "Could not confirm the recalled prompt. Your draft was kept.")
+
+  def settle_turn_request(
+        state,
         %TurnRequest{work: {:send, send, _content, raw}} = request,
         answer
       ) do
@@ -679,7 +870,13 @@ defmodule MingaEditor.Commands.Agent do
     state
     |> show_started_turn(request.session, answer)
     |> maybe_clear_restored_home_draft_error(request.conversation, request.session, outcome)
-    |> DraftWorkflow.send_answered(request.conversation, request.token, raw, outcome)
+    |> DraftWorkflow.send_answered(
+      request.conversation,
+      request.token,
+      raw,
+      outcome,
+      request.draft_adoption
+    )
     |> publish_send_notice(notice)
     |> MingaEditor.Commands.BufferManagement.continue_quit_draft_save(request.conversation)
   end
@@ -899,15 +1096,11 @@ defmodule MingaEditor.Commands.Agent do
          false <-
            SlashCommand.slash_command?(text) or SlashCommand.indented_credential_command?(text),
          :ready <- prompt_submit_status(state),
-         {:ok, resolved} <- resolve_prompt_for_session(state, text, panel.model_name),
-         {:saved, updated} <- DraftWorkflow.queue(state, kind, resolved, target) do
-      updated
+         {:ok, resolved} <- resolve_prompt_for_session(state, text, panel.model_name) do
+      deliver_displayed_queue(state, kind, resolved, target)
     else
       true ->
         NoticeWorkflow.publish(state, "Type a message to queue. Use Send for slash commands.")
-
-      :ordinary ->
-        NoticeWorkflow.publish(state, "That Agent turn is no longer active. Your draft was kept.")
 
       :read_files ->
         resolve_off_editor(state, kind, text, target)
@@ -921,6 +1114,32 @@ defmodule MingaEditor.Commands.Agent do
   catch
     :exit, _ -> NoticeWorkflow.publish(state, "Agent session unavailable. Your draft was kept.")
   end
+
+  @spec deliver_displayed_queue(
+          state(),
+          :steering | :follow_up,
+          MingaAgent.Session.TurnExecution.content(),
+          Session.queue_target()
+        ) :: state()
+  defp deliver_displayed_queue(
+         %{workspace: %{agent_ui: %{panel: %{history_selection: selection}}}} = state,
+         kind,
+         resolved,
+         target
+       )
+       when is_reference(selection),
+       do: deliver_history(state, {:queue, target, kind}, resolved)
+
+  defp deliver_displayed_queue(state, kind, resolved, target) do
+    case DraftWorkflow.queue(state, kind, resolved, target) do
+      {:saved, updated} -> updated
+      :ordinary -> stale_queue_notice(state)
+    end
+  end
+
+  @spec stale_queue_notice(state()) :: state()
+  defp stale_queue_notice(state),
+    do: NoticeWorkflow.publish(state, "That Agent turn is no longer active. Your draft was kept.")
 
   @spec resolve_and_deliver_follow_up(state(), String.t(), String.t()) :: state()
   defp resolve_and_deliver_follow_up(state, text, model) do
@@ -942,6 +1161,18 @@ defmodule MingaEditor.Commands.Agent do
           :steering | :follow_up
         ) ::
           state()
+  defp deliver_composer(
+         %{workspace: %{agent_ui: %{panel: %{history_selection: selection}}}} = state,
+         resolved,
+         kind
+       )
+       when is_reference(selection) do
+    case recall_delivery(state, kind, :current) do
+      {:ok, delivery} -> deliver_history(state, delivery, resolved)
+      :stale -> stale_queue_notice(state)
+    end
+  end
+
   defp deliver_composer(state, resolved, kind) do
     case DraftWorkflow.submission(state) do
       {:error, message} ->
@@ -960,6 +1191,40 @@ defmodule MingaEditor.Commands.Agent do
           else: deliver_composer_input(state, kind, resolved, submission)
     end
   end
+
+  @spec recall_delivery(state(), :steering | :follow_up, Session.queue_target() | :current) ::
+          {:ok, TurnRequest.recall_delivery()} | :stale
+  defp recall_delivery(state, kind, :current) do
+    if delivery_kind(state, kind) != :send_now and working?(state) do
+      case MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state).queue_target do
+        {_session, {_, _, _} = target} -> recall_delivery(state, kind, target)
+        _other -> :stale
+      end
+    else
+      {:ok, {:send, DraftWorkflow.front_owner(state)}}
+    end
+  end
+
+  defp recall_delivery(state, kind, {_, _, _} = target) do
+    if DraftWorkflow.queue_offer?(state, target),
+      do: {:ok, {:queue, target, kind}},
+      else: :stale
+  end
+
+  @spec deliver_history(
+          state(),
+          TurnRequest.recall_delivery(),
+          MingaAgent.Session.TurnExecution.content()
+        ) ::
+          state()
+  defp deliver_history(state, {:queue, target, _kind} = delivery, content) do
+    if DraftWorkflow.queue_offer?(state, target),
+      do: TurnRequest.recall(state, Conversations.session(state), delivery, content),
+      else: stale_queue_notice(state)
+  end
+
+  defp deliver_history(state, {:send, _record} = delivery, content),
+    do: TurnRequest.recall(state, Conversations.session(state), delivery, content)
 
   # A press made while the draft's own bookkeeping is busy (loading, or answering
   # an earlier queue) waits for it (#4260); every other refusal is reported.
@@ -1405,6 +1670,10 @@ defmodule MingaEditor.Commands.Agent do
   end
 
   @spec has_sendable_mentions?(UIState.t(), String.t()) :: boolean()
+  defp has_sendable_mentions?(%UIState{panel: %Panel{history_preview: preview}}, text)
+       when is_pid(preview),
+       do: FileMention.extract_mentions(text) != []
+
   defp has_sendable_mentions?(%UIState{panel: panel}, text) do
     if is_pid(panel.prompt_buffer) do
       raw = PromptBuffer.input_text(panel)
@@ -1513,9 +1782,16 @@ defmodule MingaEditor.Commands.Agent do
   @spec do_abort_agent(state()) :: state()
   defp do_abort_agent(state) do
     case turn_to_stop(state) do
-      {session, target} -> TurnRequest.stop(state, session, target)
-      :several -> NoticeWorkflow.publish(state, several_working_status())
-      nil -> state
+      {session, target} ->
+        if TurnRequest.stopping?(state, session, target),
+          do: state,
+          else: TurnRequest.stop(state, session, target)
+
+      :several ->
+        NoticeWorkflow.publish(state, several_working_status())
+
+      nil ->
+        state
     end
   end
 
@@ -1574,7 +1850,9 @@ defmodule MingaEditor.Commands.Agent do
 
     with {session, ^target} <- agent.stop_target,
          ^session <- MingaEditor.State.Conversations.session(state) do
-      TurnRequest.stop(state, session, target)
+      if TurnRequest.stopping?(state, session, target),
+        do: state,
+        else: TurnRequest.stop(state, session, target)
     else
       _ -> NoticeWorkflow.publish(state, "That Agent turn is no longer active.")
     end
@@ -2076,7 +2354,7 @@ defmodule MingaEditor.Commands.Agent do
         text = Message.text(msg)
 
         if line_type == :code do
-          blocks = Markdown.extract_code_blocks(text)
+          blocks = Markdown.extract_rendered_code_blocks(text)
           content = code_block_for_scroll(msg, offset, blocks)
           copy_to_clipboard(state, content, "code block")
         else
@@ -2131,7 +2409,7 @@ defmodule MingaEditor.Commands.Agent do
 
       {_id, msg, offset, :code} ->
         text = Message.text(msg)
-        blocks = Markdown.extract_code_blocks(text)
+        blocks = Markdown.extract_rendered_code_blocks(text)
         block = Enum.at(blocks, code_block_index_for_scroll(msg, offset, blocks))
 
         if block,
@@ -2147,6 +2425,45 @@ defmodule MingaEditor.Commands.Agent do
   @spec scope_open_transcript_source(state()) :: state()
   def scope_open_transcript_source(state),
     do: MingaEditor.UI.Picker.AgentTranscriptSource.open(state)
+
+  @doc "Opens retained output for the focused step or activity rail, or picks from retained outputs in the focused rail or transcript."
+  @spec scope_open_retained_output(state()) :: state()
+  def scope_open_retained_output(state) do
+    case focused_transcript_target(state) do
+      {entry_id, _block_index} = target when is_integer(entry_id) and entry_id > 0 ->
+        if AgentRetainedOutputListSource.rail_target?(state, target) do
+          AgentRetainedOutputListSource.open_for_focus(state, entry_id)
+        else
+          open_step_or_focus_retained_output(state, entry_id)
+        end
+
+      nil ->
+        AgentRetainedOutputListSource.open(state)
+    end
+  end
+
+  @spec open_step_or_focus_retained_output(state(), pos_integer()) :: state()
+  defp open_step_or_focus_retained_output(state, entry_id) do
+    case AgentRetainedOutputListSource.target_for_message(state, entry_id) do
+      %RetainedOutputTarget{} = target ->
+        RetainedOutputTarget.open(state, target)
+
+      nil ->
+        AgentRetainedOutputListSource.open_for_focus(state, entry_id)
+    end
+  end
+
+  @spec focused_transcript_target(state()) :: {pos_integer(), integer()} | nil
+  defp focused_transcript_target(state) do
+    case state.workspace.agent_ui.panel.focused_transcript_item do
+      {entry_id, block_index}
+      when is_integer(entry_id) and entry_id > 0 and is_integer(block_index) ->
+        {entry_id, block_index}
+
+      _other ->
+        nil
+    end
+  end
 
   # ── Apply code block ───────────────────────────────────────────────────────
 
@@ -2180,7 +2497,7 @@ defmodule MingaEditor.Commands.Agent do
   defp focused_code_block(panel, entry_id, block_index) do
     case TranscriptNav.resolve_entry(panel.transcript, entry_id) do
       {^entry_id, {:assistant, text} = msg} when is_binary(text) ->
-        blocks = Markdown.extract_code_blocks(text)
+        blocks = Markdown.extract_rendered_code_blocks(text)
         idx = if block_index >= 0, do: block_index, else: 0
 
         case Enum.at(blocks, idx) do
@@ -2201,7 +2518,7 @@ defmodule MingaEditor.Commands.Agent do
 
       {_id, msg, offset, :code} ->
         text = Message.text(msg)
-        blocks = Markdown.extract_code_blocks(text)
+        blocks = Markdown.extract_rendered_code_blocks(text)
         block_index = code_block_index_for_scroll(msg, offset, blocks)
         block = Enum.at(blocks, block_index)
 
@@ -2405,6 +2722,85 @@ defmodule MingaEditor.Commands.Agent do
     case TranscriptProjection.start_line(ui.panel.transcript, entry_id) do
       line when is_integer(line) and line > 0 -> UIState.set_scroll(ui, line)
       _top -> UIState.scroll_to_top(ui)
+    end
+  end
+
+  @doc "Focuses the next fenced code block in the transcript, wrapping cleanly."
+  @spec scope_next_code_block(state()) :: state()
+  def scope_next_code_block(state), do: step_code_block(state, :next)
+
+  @doc "Focuses the previous fenced code block in the transcript, wrapping cleanly."
+  @spec scope_prev_code_block(state()) :: state()
+  def scope_prev_code_block(state), do: step_code_block(state, :prev)
+
+  @spec step_code_block(state(), :next | :prev) :: state()
+  defp step_code_block(state, direction) do
+    ui = state.workspace.agent_ui
+    items = TranscriptNav.items(ui.panel.transcript)
+
+    seed =
+      cond do
+        ui.panel.focused_transcript_item != nil ->
+          ui.panel.focused_transcript_item
+
+        ui.panel.scroll.pinned ->
+          nil
+
+        ui.panel.viewport_anchor != nil ->
+          TranscriptNav.resolve_anchor(items, ui.panel.transcript, ui.panel.viewport_anchor)
+
+        true ->
+          TranscriptNav.item_at_scroll(ui.panel.transcript, items, ui.panel.scroll)
+      end
+
+    case TranscriptNav.step_code_block(items, seed, direction) do
+      {nil, _wrapped?} ->
+        NoticeWorkflow.publish(state, "No code blocks in conversation")
+
+      {{entry_id, _block_idx} = target, wrapped?} ->
+        state
+        |> update_agent_ui(fn agent_ui ->
+          agent_ui
+          |> UIState.focus_transcript_item(target)
+          |> sync_scroll_to_transcript_entry(entry_id)
+        end)
+        |> unpin_agent_chat_window()
+        |> maybe_publish_code_block_wrap(direction, wrapped?)
+    end
+  end
+
+  @spec maybe_publish_code_block_wrap(state(), :next | :prev, boolean()) :: state()
+  defp maybe_publish_code_block_wrap(state, _direction, false), do: state
+
+  defp maybe_publish_code_block_wrap(state, :next, true),
+    do: NoticeWorkflow.publish(state, "Wrapped to first code block")
+
+  defp maybe_publish_code_block_wrap(state, :prev, true),
+    do: NoticeWorkflow.publish(state, "Wrapped to last code block")
+
+  @spec sync_scroll_to_transcript_entry(UIState.t(), pos_integer()) :: UIState.t()
+  defp sync_scroll_to_transcript_entry(ui, entry_id) do
+    case TranscriptProjection.start_line(ui.panel.transcript, entry_id) do
+      line when is_integer(line) -> UIState.set_scroll(ui, line)
+      nil -> ui
+    end
+  end
+
+  @spec unpin_agent_chat_window(state()) :: state()
+  defp unpin_agent_chat_window(state) do
+    case MingaEditor.State.Windows.active_struct(state.workspace.windows) do
+      %{id: win_id, content: {:agent_chat, _id}} ->
+        %{
+          state
+          | workspace:
+              MingaEditor.Session.State.set_windows(
+                state.workspace,
+                MingaEditor.State.Windows.set_pinned(state.workspace.windows, win_id, false)
+              )
+        }
+
+      _other ->
+        state
     end
   end
 
@@ -2810,7 +3206,20 @@ defmodule MingaEditor.Commands.Agent do
           non_neg_integer()
   defp code_block_index_for_scroll(_message, _offset, []), do: 0
 
-  defp code_block_index_for_scroll(message, offset, blocks) do
+  defp code_block_index_for_scroll({:assistant, text} = message, offset, blocks)
+       when is_binary(text) do
+    case Markdown.code_block_index_at_line(text, offset) do
+      idx when idx >= 0 -> min(idx, length(blocks) - 1)
+      -1 -> code_block_index_from_profile(message, offset, blocks)
+    end
+  end
+
+  defp code_block_index_for_scroll(message, offset, blocks),
+    do: code_block_index_from_profile(message, offset, blocks)
+
+  @spec code_block_index_from_profile(Message.t(), non_neg_integer(), [Markdown.code_block()]) ::
+          non_neg_integer()
+  defp code_block_index_from_profile(message, offset, blocks) do
     profile = Transcript.line_profile(message)
 
     {block, _in_code?} =
@@ -2886,6 +3295,8 @@ defmodule MingaEditor.Commands.Agent do
   # longer need internal guards.
   @scoped_agent_commands [
     {:agent_nav_top, "Focus first transcript item", :scope_focus_first_item},
+    {:agent_next_code_block, "Focus next code block", :scope_next_code_block},
+    {:agent_prev_code_block, "Focus previous code block", :scope_prev_code_block},
     {:agent_toggle_focused_rail, "Toggle focused activity rail", :scope_toggle_focused_rail},
     {:agent_activate_focused, "Activate focused item or focus input", :scope_activate_focused},
     {:agent_toggle_all_collapse, "Toggle all collapsible agent blocks",
@@ -2895,6 +3306,7 @@ defmodule MingaEditor.Commands.Agent do
     {:agent_open_code_block, "Open code block", :scope_open_code_block},
     {:agent_open_transcript_source, "Open source from completed step",
      :scope_open_transcript_source},
+    {:agent_open_retained_output, "View output from completed step", :scope_open_retained_output},
     {:agent_apply_code_block, "Apply code block to file", :scope_apply_code_block},
     {:agent_pin_message, "Pin/unpin message at cursor", :scope_pin_message},
     {:agent_focus_input, "Focus agent input", :scope_focus_input},

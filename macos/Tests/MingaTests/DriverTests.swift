@@ -908,6 +908,174 @@ struct DriverHandlerTests {
         let focus = try #require(summary["focus"] as? [String: Any])
         #expect((focus["control"] as? [String: String])?["identifier"] == "test-focus-field")
     }
+
+    @Test("driver accessibility tree exports selection, visible range, and insertion line on editor pane elements")
+    func editorPaneAccessibilityExport() throws {
+        let mounted = try mount()
+        defer { mounted.window.close() }
+        let dispatcher = mounted.editor.dispatcher
+        let base = try content(anchorTop: 50)
+
+        func windowedContent(
+            selection: GUISelectionOverlay?,
+            cursor: GUIAccessibilityCursor?,
+            ranges: [GUIAccessibilityRange]
+        ) -> GUIWindowContent {
+            GUIWindowContent(
+                windowId: 1, fullRefresh: true, contentEpoch: 2, cursorRow: 0, cursorCol: 2, cursorShape: .block,
+                scrollLeft: 0, rowStoreMode: .windowed, rows: Array(base.rows[50..<70]),
+                selection: selection, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
+                paneGeometry: base.paneGeometry, scrollPresentation: nil,
+                accessibilityLabel: "sample.ex", accessibilityGeneration: 2,
+                accessibilityCursor: cursor, accessibilitySelectionRanges: ranges
+            )
+        }
+
+        dispatcher.deliver(.beginFrame(frameSeq: 2, baseFrameSeq: 0, generation: 1))
+        dispatcher.guiState.replaceTheme(slots: CommandDispatcher.requiredThemeSlots.map { ($0, $0, $0, $0) })
+        dispatcher.deliver(.guiWindowContent(data: windowedContent(
+            selection: nil,
+            cursor: GUIAccessibilityCursor(row: 0, utf16: 2),
+            ranges: []
+        )))
+        dispatcher.deliver(.commitFrame(frameSeq: 2, seq: 0))
+        #expect(dispatcher.lastCommittedFrameSeq == 2)
+        dispatcher.promoteVisibleEditorSnapshot(try #require(dispatcher.committedEditorSnapshot))
+
+        let insertionTree = DriverAccessibility.tree(of: DriverWindows.layers(of: mounted.window), editor: mounted.window)
+        let insertionExported = DriverCapture.elements(insertionTree.nodes)
+        let insertionPane = try #require(insertionExported.first { $0["role"] as? String == "AXTextArea" })
+        #expect((insertionPane["identifier"] as? String)?.hasPrefix("minga.editor.") == true)
+        #expect((insertionPane["visibleCharacterRange"] as? [Int])?.first == 0)
+        #expect(((insertionPane["visibleCharacterRange"] as? [Int])?.last ?? 0) > 0)
+        #expect(insertionPane["selectedTextRange"] as? [Int] == [2, 0])
+        #expect(insertionPane["insertionPointLineNumber"] as? Int == 0)
+        #expect(insertionPane["selectedText"] == nil)
+
+        dispatcher.deliver(.beginFrame(frameSeq: 3, baseFrameSeq: 0, generation: 1))
+        dispatcher.guiState.replaceTheme(slots: CommandDispatcher.requiredThemeSlots.map { ($0, $0, $0, $0) })
+        dispatcher.deliver(.guiWindowContent(data: windowedContent(
+            selection: GUISelectionOverlay(type: .char, startRow: 0, startCol: 0, endRow: 0, endCol: 4),
+            cursor: nil,
+            ranges: [GUIAccessibilityRange(row: 0, startUTF16: 0, endUTF16: 4)]
+        )))
+        dispatcher.deliver(.commitFrame(frameSeq: 3, seq: 0))
+        #expect(dispatcher.lastCommittedFrameSeq == 3)
+        dispatcher.promoteVisibleEditorSnapshot(try #require(dispatcher.committedEditorSnapshot))
+
+        let selectionTree = DriverAccessibility.tree(of: DriverWindows.layers(of: mounted.window), editor: mounted.window)
+        let selectionExported = DriverCapture.elements(selectionTree.nodes)
+        let selectionPane = try #require(selectionExported.first { $0["role"] as? String == "AXTextArea" })
+        #expect(selectionPane["selectedText"] as? String == "line")
+        #expect(selectionPane["selectedTextRange"] as? [Int] == [0, 4])
+        #expect(selectionPane["insertionPointLineNumber"] == nil)
+    }
+
+    @Test("driver accessibility tree restores fresh connection elements and excludes retired connection after reconnect")
+    func driverAccessibilityRestoresAfterReconnect() throws {
+        let mounted = try mount()
+        defer { mounted.window.close() }
+        let dispatcher = mounted.editor.dispatcher
+
+        func makeWindowedContent(
+            text: String,
+            contentEpoch: UInt32,
+            accessibilityGeneration: UInt64,
+            selection: GUISelectionOverlay?,
+            cursor: GUIAccessibilityCursor?,
+            ranges: [GUIAccessibilityRange]
+        ) -> GUIWindowContent {
+            let row = GUIVisualRow(kind: .normal, rowId: 1, bufLine: 0, contentHash: 1, text: text, spans: [])
+            let pane = GUICellRect(row: 0, col: 0, width: Self.cols, height: Self.rows)
+            let geometry = GUIPaneGeometry(
+                windowId: 1, totalRect: pane, contentRect: pane, textRect: pane,
+                gutterRect: GUICellRect(row: 0, col: 0, width: 0, height: Self.rows), clipRect: pane,
+                viewport: GUIViewportSummary(
+                    top: 0, left: 0, rows: Self.rows, cols: Self.cols,
+                    totalLines: 1, visualRowOffset: 0, totalVisualRows: 1
+                ),
+                gutterMetrics: GUIGutterMetrics(lineNumberWidth: 0, signColWidth: 0),
+                hitRegions: []
+            )
+            return GUIWindowContent(
+                windowId: 1, fullRefresh: true, contentEpoch: contentEpoch, cursorRow: 0, cursorCol: 0, cursorShape: .block,
+                scrollLeft: 0, rowStoreMode: .windowed, rows: [row],
+                selection: selection, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
+                paneGeometry: geometry, scrollPresentation: nil,
+                accessibilityLabel: "reconnect.ex", accessibilityGeneration: accessibilityGeneration,
+                accessibilityCursor: cursor, accessibilitySelectionRanges: ranges
+            )
+        }
+
+        dispatcher.replaceConnection(with: 1)
+        dispatcher.deliver(.beginFrame(frameSeq: 90, baseFrameSeq: 0, generation: 40))
+        dispatcher.guiState.replaceTheme(slots: CommandDispatcher.requiredThemeSlots.map { ($0, $0, $0, $0) })
+        dispatcher.deliver(.guiWindowContent(data: makeWindowedContent(
+            text: "old connection",
+            contentEpoch: 10,
+            accessibilityGeneration: 10,
+            selection: nil,
+            cursor: GUIAccessibilityCursor(row: 0, utf16: 3),
+            ranges: []
+        )))
+        dispatcher.deliver(.commitFrame(frameSeq: 90, seq: 0))
+        dispatcher.promoteVisibleEditorPresentation(
+            snapshot: try #require(dispatcher.committedEditorSnapshot),
+            localTransform: nil,
+            connectionID: 1
+        )
+
+        let oldTree = DriverAccessibility.tree(of: DriverWindows.layers(of: mounted.window), editor: mounted.window)
+        let oldExported = DriverCapture.elements(oldTree.nodes)
+        let oldPane = try #require(oldExported.first { $0["role"] as? String == "AXTextArea" })
+        #expect(oldPane["identifier"] as? String == "minga.editor.1.1.10")
+        #expect(oldPane["selectedTextRange"] as? [Int] == [3, 0])
+
+        mounted.editor.invalidateConnection()
+        dispatcher.replaceConnection(with: 2)
+        let replacementEncoder = SpyEncoder()
+        mounted.editor.installConnectionEncoder(replacementEncoder)
+
+        let disconnectedTree = DriverAccessibility.tree(of: DriverWindows.layers(of: mounted.window), editor: mounted.window)
+        #expect(DriverCapture.elements(disconnectedTree.nodes).allSatisfy { $0["role"] as? String != "AXTextArea" })
+
+        dispatcher.deliver(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        dispatcher.guiState.replaceTheme(slots: CommandDispatcher.requiredThemeSlots.map { ($0, $0, $0, $0) })
+        dispatcher.deliver(.guiWindowContent(data: makeWindowedContent(
+            text: "fresh connection",
+            contentEpoch: 1,
+            accessibilityGeneration: 1,
+            selection: GUISelectionOverlay(type: .char, startRow: 0, startCol: 0, endRow: 0, endCol: 5),
+            cursor: nil,
+            ranges: [GUIAccessibilityRange(row: 0, startUTF16: 0, endUTF16: 5)]
+        )))
+        dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
+        #expect(dispatcher.lastCommittedFrameSeq == 1)
+
+        // Before visible promotion, the committed connection-2 frame must not appear in DriverAccessibility.
+        let unpromotedTree = DriverAccessibility.tree(of: DriverWindows.layers(of: mounted.window), editor: mounted.window)
+        #expect(DriverCapture.elements(unpromotedTree.nodes).allSatisfy { $0["role"] as? String != "AXTextArea" })
+
+        dispatcher.promoteVisibleEditorPresentation(
+            snapshot: try #require(dispatcher.committedEditorSnapshot),
+            localTransform: nil,
+            connectionID: 2
+        )
+
+        let restoredTree = DriverAccessibility.tree(of: DriverWindows.layers(of: mounted.window), editor: mounted.window)
+        let restoredExported = DriverCapture.elements(restoredTree.nodes)
+        let textAreas = restoredExported.filter { $0["role"] as? String == "AXTextArea" }
+        #expect(textAreas.count == 1)
+        let restoredPane = try #require(textAreas.first)
+        #expect(restoredPane["identifier"] as? String == "minga.editor.2.1.1")
+        #expect(restoredPane["label"] as? String == "reconnect.ex, pane 1")
+        #expect(restoredPane["value"] as? String == "fresh connection")
+        #expect(restoredPane["selectedText"] as? String == "fresh")
+        #expect(restoredPane["selectedTextRange"] as? [Int] == [0, 5])
+        #expect(restoredPane["visibleCharacterRange"] as? [Int] == [0, 16])
+        #expect(restoredPane["insertionPointLineNumber"] == nil)
+        #expect(restoredExported.allSatisfy { !($0["identifier"] as? String ?? "").hasPrefix("minga.editor.1.") })
+    }
 }
 
 /// A child window whose class name marks it as a popover, which records the events sent to it instead of handling them, so a test sees exactly what the driver sent.

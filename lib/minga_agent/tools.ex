@@ -43,6 +43,7 @@ defmodule MingaAgent.Tools do
   alias MingaAgent.ProjectView
   alias MingaAgent.Session.JobLedger.Record, as: JobRecord
   alias MingaAgent.Tool.Context
+  alias MingaAgent.Tool.Invocation
   alias MingaAgent.Tool.Output
   alias MingaAgent.Tool.Output.Codec, as: OutputCodec
   alias MingaAgent.Tool.Spec
@@ -605,7 +606,8 @@ defmodule MingaAgent.Tools do
              Minga.Project.WriteTarget.require_writable(context.project_root, [
                requested,
                canonical
-             ]) do
+             ]),
+           :ok <- require_approved_if_protected(context, [requested, canonical]) do
         ToolRouter.conditional_mutate(
           context.router_context,
           requested,
@@ -632,6 +634,22 @@ defmodule MingaAgent.Tools do
 
       {:error, reason} ->
         {:error, mutation_refusal(fallback_path, shown, operation, reason)}
+    end
+  end
+
+  @spec require_approved_if_protected(Context.t(), [String.t()]) ::
+          :ok | {:error, {:protected_path, String.t()}}
+  defp require_approved_if_protected(context, paths) do
+    if Map.get(context.metadata, :unapproved_file_mutation?, false) do
+      extra_opts = Map.get(context.metadata, :protected_path_opts, [])
+      opts = [{:project_root, context.project_root} | extra_opts]
+
+      case Enum.find_value(paths, &Minga.Project.ProtectedPaths.classify(&1, opts)) do
+        nil -> :ok
+        %{effect: effect} -> {:error, {:protected_path, effect}}
+      end
+    else
+      :ok
     end
   end
 
@@ -699,6 +717,9 @@ defmodule MingaAgent.Tools do
 
   defp mutation_refusal(path, _shown, _operation, :git_metadata),
     do: "Git metadata cannot be modified by file tools: #{path}"
+
+  defp mutation_refusal(path, _shown, _operation, {:protected_path, effect}),
+    do: "Did not mutate #{path}: protected path requires per-call approval (#{effect})."
 
   defp mutation_refusal(path, _shown, _operation, :write_target_changed),
     do:
@@ -1065,7 +1086,8 @@ defmodule MingaAgent.Tools do
                   command: args["command"],
                   cwd: shell_root,
                   background?: background?,
-                  timeout_secs: timeout_secs
+                  timeout_secs: timeout_secs,
+                  tool_call_key: session_tool_call_key(context)
                 },
                 service
               )
@@ -1270,6 +1292,14 @@ defmodule MingaAgent.Tools do
     do: session
 
   defp job_session(%Context{}), do: nil
+
+  @spec session_tool_call_key(Context.t()) :: Invocation.key() | nil
+  defp session_tool_call_key(%Context{
+         session_invocation: {_session, %Invocation{} = invocation}
+       }),
+       do: Invocation.key(invocation)
+
+  defp session_tool_call_key(%Context{}), do: nil
 
   # Every shell command is a job admitted by the owning Session and run by its JobOwner:
   # background returns the job's handle, foreground waits for the same job's outcome.

@@ -315,6 +315,8 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
 
     assert Enum.map(needs_row.actions, &{&1.label, &1.key, &1.tone}) == [
              {"Allow once", "y", :success},
+             {"Always", "a", :none},
+             {"This turn", "t", :none},
              {"Diff", "=", :none},
              {"Deny", "n", :error}
            ]
@@ -1005,8 +1007,9 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
   end
 
   @tag :state_only
-  test "building Sessions ignores JobRecord children under a running task" do
+  test "building Sessions projects JobRecord children under a running task" do
     now = System.os_time(:millisecond)
+    started_at = DateTime.from_unix!(now - 1_000, :millisecond)
     p_parent = spawn(fn -> Process.sleep(:infinity) end)
     on_exit(fn -> Process.exit(p_parent, :kill) end)
 
@@ -1017,7 +1020,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
       cwd: "/tmp",
       background?: true,
       timeout_secs: :infinity,
-      started_at: now - 1_000,
+      started_at: started_at,
       status: :running
     }
 
@@ -1035,7 +1038,12 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
 
     state = SessionsSidebarWorkflow.open(state, now: now, saved_sessions: [])
     list = SessionsSidebarBuilder.build_for_editor(state, true, now: now, saved_sessions: [])
-    assert Enum.map(list.rows, & &1.title) == ["Task with shell job"]
+    assert [parent_row, job_row] = list.rows
+    assert parent_row.title == "Task with shell job"
+    assert job_row.title == "mix test --watch"
+    assert job_row.parent_id == parent_row.id
+    assert job_row.subtitle == "Job · job-1"
+    assert Enum.map(job_row.actions, & &1.action_id) == ["stop_job"]
   end
 
   @tag :state_only
@@ -5290,7 +5298,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
                {:command, :split_horizontal, "Horizontal split"}
     end
 
-    test "renders Open in split… footer control, compact single-Return Act Menu lead, and v/s actions",
+    test "omits the footer button and dropdown, keeps compact single-Return Act Menu lead and v/s actions",
          ctx do
       now = 1_700_000_000_000
       saved = [%{id: "split-1", title: "Split target", last_message_at: now, archived?: false}]
@@ -5308,15 +5316,15 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
           now: now
         )
 
+      assert empty_list.footer_caption == ""
+      refute Enum.any?(empty_list.controls, &(&1.kind == :footer))
       refute Enum.any?(empty_list.controls, &(&1.action_id == "open_split_menu"))
 
       opened = SessionsSidebarWorkflow.open(base, opts)
       list = SessionsSidebarBuilder.build_for_editor(opened, true, opts)
-      split_btn = Enum.find(list.controls, &(&1.action_id == "open_split_menu"))
-      assert split_btn != nil
-      assert split_btn.kind == :footer
-      assert split_btn.label == "Open in split…"
-      assert band(split_btn.flags, StructuredList.control_disabled()) == 0
+      assert list.footer_caption == ""
+      refute Enum.any?(list.controls, &(&1.kind == :footer))
+      refute Enum.any?(list.controls, &(&1.action_id == "open_split_menu"))
 
       # Row Act Menu has one Return hint on lead, v/s split rows, and descriptive Delete….
       menu_state = SessionsSidebarWorkflow.open_act_menu(opened, "session:split-1", opts)
@@ -5338,7 +5346,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
       assert {%{key: "D", detail: "Removes saved transcript", destructive?: true},
               {:sessions_sidebar, :delete}} = row_map["Delete…"]
 
-      # Clicking Open in split… opens a neutral orientation menu for the selected row.
+      # The removed footer action no longer opens a split dropdown.
       split_menu_state =
         SessionsSidebarWorkflow.handle_surface_action(
           opened,
@@ -5349,13 +5357,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
         )
 
       %TraditionalState{act_menu: split_menu} = Runtime.state(split_menu_state.shell_runtime)
-      assert split_menu.role == :neutral
-      assert split_menu.lead == []
-
-      assert Enum.map(split_menu.rows, fn {row, action} -> {row.key, row.label, action} end) == [
-               {"v", "Open side by side", {:sessions_sidebar, :open_split_vertical}},
-               {"s", "Open below", {:sessions_sidebar, :open_split_horizontal}}
-             ]
+      assert split_menu == nil
     end
 
     test "opens vertical and horizontal splits without replacing the original pane, preserves cross-project read-only, and refuses a second chat pane",
@@ -5677,9 +5679,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
       list = SessionsSidebarBuilder.build_for_editor(stale_state, true, opts)
       selected_row = Enum.find(list.rows, &(&1.id == list.selected_id))
       assert selected_row.title == "First session"
-
-      split_btn = Enum.find(list.controls, &(&1.action_id == "open_split_menu"))
-      assert band(split_btn.flags, StructuredList.control_disabled()) == 0
+      refute Enum.any?(list.controls, &(&1.kind == :footer))
 
       unarmed_ms = System.monotonic_time(:millisecond) + 1_000
 
@@ -6739,5 +6739,1884 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     :sys.resume(project_server)
     assert Minga.Project.root(project_server) == nil
     assert Minga.Project.cached_root(project_server) == nil
+  end
+
+  describe "open_alert/3" do
+    @tag :state_only
+    test "focuses the exact session for an active posted alert with the arming guard" do
+      now = 1_700_000_000_000
+      alert_id = <<101::128>>
+      p_other = spawn(fn -> receive do: (:stop -> :ok) end)
+      p_target = spawn(fn -> receive do: (:stop -> :ok) end)
+
+      on_exit(fn ->
+        send(p_other, :stop)
+        send(p_target, :stop)
+      end)
+
+      state =
+        sidebar_state()
+        |> put_fake_entry(p_other, %Entry{
+          pid: p_other,
+          seq: 1,
+          task_id: "t-other-posted",
+          title: "First needs-you task",
+          started_at: now - 5_000,
+          changed_at: now - 500,
+          status: :tool_executing,
+          approval: fake_approval(p_other, "mix test")
+        })
+        |> put_fake_entry(p_target, %Entry{
+          pid: p_target,
+          seq: 2,
+          task_id: "t-target-posted",
+          title: "Alerted posted task",
+          started_at: now - 10_000,
+          changed_at: now - 2_000,
+          status: :tool_executing,
+          approval: fake_approval(p_target, "mix format"),
+          alert: {:posted, alert_id}
+        })
+
+      opened =
+        SessionsSidebarWorkflow.open_alert(state, alert_id,
+          now: now,
+          saved_sessions: [],
+          now_ms: 1_000
+        )
+
+      sidebar = SessionsSidebarWorkflow.state(opened)
+      assert SessionsSidebarWorkflow.focused?(opened)
+      assert sidebar.selected_key == "session:t-target-posted"
+      assert SessionsSidebar.armed?(sidebar, 1_100)
+      refute SessionsSidebar.armed?(sidebar, 1_400)
+
+      # Bare approve shortcut is ignored during the 300 ms arming window.
+      assert SessionsSidebarWorkflow.run(opened, :sessions_approve,
+               now: now,
+               saved_sessions: [],
+               now_ms: 1_100
+             ) == opened
+    end
+
+    @tag :state_only
+    test "still navigates to the exact originating session after its alert is withdrawn" do
+      alias MingaEditor.Agent.Tasks
+
+      now = 1_700_000_000_000
+      alert_id = <<102::128>>
+      test_pid = self()
+
+      p_distractor =
+        spawn_link(fn ->
+          receive do
+            {:"$gen_call", from, {:respond_to_approval, target, decision}} ->
+              send(test_pid, {:unexpected_approval, target, decision})
+              GenServer.reply(from, :ok)
+
+            :stop ->
+              :ok
+          end
+        end)
+
+      p_target = spawn(fn -> receive do: (:stop -> :ok) end)
+
+      on_exit(fn ->
+        send(p_distractor, :stop)
+        send(p_target, :stop)
+      end)
+
+      approval = fake_approval(p_target, "mix test")
+
+      tasks =
+        Tasks.new()
+        |> Tasks.follow(p_distractor, now - 5_000,
+          session_id: "t-distractor",
+          title: "Unrelated waiting task"
+        )
+        |> Tasks.observe(
+          p_distractor,
+          {:approval_pending, fake_approval(p_distractor, "rm -rf").approval},
+          now - 1_000
+        )
+        |> Tasks.follow(p_target, now - 10_000,
+          session_id: "t-withdrawn",
+          title: "Already resolved task"
+        )
+        |> Tasks.observe(p_target, {:approval_pending, approval.approval}, now - 4_000)
+        |> Tasks.post_alert(p_target, alert_id)
+        |> Tasks.resolve_approval(p_target, approval.approval.target)
+        |> Tasks.withdraw_alert(p_target)
+        |> Tasks.observe(p_target, {:status_changed, :idle}, now - 2_000)
+
+      state = %{
+        sidebar_state()
+        | agent_connection: %MingaEditor.State.AgentConnection{tasks: tasks}
+      }
+
+      opened =
+        SessionsSidebarWorkflow.open_alert(state, alert_id,
+          now: now,
+          saved_sessions: [],
+          now_ms: 2_000
+        )
+
+      sidebar = SessionsSidebarWorkflow.state(opened)
+      assert SessionsSidebarWorkflow.focused?(opened)
+      assert sidebar.selected_key == "session:t-withdrawn"
+      assert SessionsSidebar.armed?(sidebar, 2_100)
+      refute_received {:unexpected_approval, _target, _decision}
+    end
+
+    @tag :state_only
+    test "reveals an archived live session when its withdrawn alert is clicked late" do
+      alias MingaEditor.Agent.Tasks
+
+      now = 1_700_000_000_000
+      alert_id = <<103::128>>
+      p_other = spawn(fn -> receive do: (:stop -> :ok) end)
+      p_archived = spawn(fn -> receive do: (:stop -> :ok) end)
+
+      on_exit(fn ->
+        send(p_other, :stop)
+        send(p_archived, :stop)
+      end)
+
+      approval = fake_approval(p_archived, "mix test")
+
+      tasks =
+        Tasks.new()
+        |> Tasks.follow(p_other, now - 5_000,
+          session_id: "t-active-other",
+          title: "Other active task"
+        )
+        |> Tasks.observe(
+          p_other,
+          {:approval_pending, fake_approval(p_other, "mix format").approval},
+          now - 1_000
+        )
+        |> Tasks.follow(p_archived, now - 10_000,
+          session_id: "t-archived-withdrawn",
+          title: "Archived resolved task"
+        )
+        |> Tasks.observe(p_archived, {:approval_pending, approval.approval}, now - 4_000)
+        |> Tasks.post_alert(p_archived, alert_id)
+        |> Tasks.resolve_approval(p_archived, approval.approval.target)
+        |> Tasks.withdraw_alert(p_archived)
+        |> Tasks.observe(p_archived, {:status_changed, :idle}, now - 2_000)
+
+      saved = [
+        %{
+          id: "t-archived-withdrawn",
+          title: "Archived resolved task",
+          archived?: true,
+          last_message_at: now - 60_000
+        }
+      ]
+
+      state = %{
+        sidebar_state()
+        | agent_connection: %MingaEditor.State.AgentConnection{tasks: tasks}
+      }
+
+      opened =
+        SessionsSidebarWorkflow.open_alert(state, alert_id,
+          now: now,
+          saved_sessions: saved,
+          now_ms: 3_000
+        )
+
+      sidebar = SessionsSidebarWorkflow.state(opened)
+      assert SessionsSidebarWorkflow.focused?(opened)
+      assert sidebar.scope == :archived
+      assert sidebar.selected_key == "session:t-archived-withdrawn"
+
+      list =
+        SessionsSidebarBuilder.build_for_editor(opened, true, now: now, saved_sessions: saved)
+
+      selected_row = Enum.find(list.rows, &(&1.id == list.selected_id))
+      assert selected_row.title == "Archived resolved task"
+    end
+
+    @tag :state_only
+    test "unknown or stale alert IDs open safely without acting on any other session" do
+      now = 1_700_000_000_000
+      test_pid = self()
+
+      p_waiting =
+        spawn_link(fn ->
+          receive do
+            {:"$gen_call", from, {:respond_to_approval, target, decision}} ->
+              send(test_pid, {:unexpected_approval, target, decision})
+              GenServer.reply(from, :ok)
+
+            :stop ->
+              :ok
+          end
+        end)
+
+      on_exit(fn -> send(p_waiting, :stop) end)
+
+      waiting_approval = fake_approval(p_waiting, "mix test")
+
+      state =
+        sidebar_state()
+        |> put_fake_entry(p_waiting, %Entry{
+          pid: p_waiting,
+          seq: 1,
+          task_id: "t-waiting",
+          title: "Waiting task",
+          started_at: now - 5_000,
+          changed_at: now - 1_000,
+          status: :tool_executing,
+          approval: waiting_approval,
+          alert: {:posted, <<200::128>>}
+        })
+
+      for stale_id <- [<<201::128>>, "stale-non-16-byte-id"] do
+        opened =
+          SessionsSidebarWorkflow.open_alert(state, stale_id,
+            now: now,
+            saved_sessions: [],
+            now_ms: 5_000
+          )
+
+        sidebar = SessionsSidebarWorkflow.state(opened)
+        assert SessionsSidebarWorkflow.focused?(opened)
+        assert SessionsSidebar.armed?(sidebar, 5_100)
+        refute SessionsSidebar.armed?(sidebar, 5_400)
+
+        # Bare approve shortcut is suppressed during the 300 ms arming guard even if fallback selected p_waiting.
+        assert SessionsSidebarWorkflow.run(opened, :sessions_approve,
+                 now: now,
+                 saved_sessions: [],
+                 now_ms: 5_100
+               ) == opened
+
+        assert opened.agent_connection.tasks.entries[p_waiting].approval == waiting_approval
+        refute_received {:unexpected_approval, _target, _decision}
+      end
+    end
+
+    @tag :state_only
+    test "reveals a subagent of an archived parent session when its withdrawn alert is clicked late" do
+      alias MingaEditor.Agent.Tasks
+
+      now = 1_700_000_000_000
+      alert_id = <<105::128>>
+      p_other = spawn(fn -> receive do: (:stop -> :ok) end)
+      p_parent = spawn(fn -> receive do: (:stop -> :ok) end)
+      p_child = spawn(fn -> receive do: (:stop -> :ok) end)
+
+      on_exit(fn ->
+        send(p_other, :stop)
+        send(p_parent, :stop)
+        send(p_child, :stop)
+      end)
+
+      approval = fake_approval(p_child, "mix test")
+
+      tasks =
+        Tasks.new()
+        |> Tasks.follow(p_other, now - 5_000,
+          session_id: "t-active-other-sub",
+          title: "Other active task"
+        )
+        |> Tasks.observe(
+          p_other,
+          {:approval_pending, fake_approval(p_other, "mix format").approval},
+          now - 1_000
+        )
+        |> Tasks.follow(p_parent, now - 10_000,
+          session_id: "arch-parent-withdrawn",
+          title: "Archived parent"
+        )
+        |> Tasks.follow(p_child, now - 8_000,
+          session_id: "arch-child-withdrawn",
+          title: "Archived child resolved",
+          parent: p_parent
+        )
+        |> Tasks.observe(p_child, {:approval_pending, approval.approval}, now - 4_000)
+        |> Tasks.post_alert(p_child, alert_id)
+        |> Tasks.resolve_approval(p_child, approval.approval.target)
+        |> Tasks.withdraw_alert(p_child)
+        |> Tasks.observe(p_child, {:status_changed, :idle}, now - 2_000)
+
+      saved = [
+        %{
+          id: "arch-parent-withdrawn",
+          title: "Archived parent",
+          archived?: true,
+          last_message_at: now - 60_000
+        }
+      ]
+
+      state = %{
+        sidebar_state()
+        | agent_connection: %MingaEditor.State.AgentConnection{tasks: tasks}
+      }
+
+      opened =
+        SessionsSidebarWorkflow.open_alert(state, alert_id,
+          now: now,
+          saved_sessions: saved,
+          now_ms: 6_000
+        )
+
+      sidebar = SessionsSidebarWorkflow.state(opened)
+      assert SessionsSidebarWorkflow.focused?(opened)
+      assert sidebar.scope == :archived
+      assert sidebar.selected_key == "subagent:session:arch-parent-withdrawn:arch-child-withdrawn"
+
+      list =
+        SessionsSidebarBuilder.build_for_editor(opened, true, now: now, saved_sessions: saved)
+
+      selected_row = Enum.find(list.rows, &(&1.id == list.selected_id))
+      assert selected_row.title == "Archived child resolved"
+    end
+
+    @tag :tmp_dir
+    @tag :state_only
+    test "archived live session with an unresolved wait stays counted and is surfaced by open_alert/3",
+         %{tmp_dir: dir} do
+      alias MingaEditor.Agent.WorkspaceStatus
+
+      now = 1_700_000_000_000
+      alert_id = <<104::128>>
+      current_project = Path.join(dir, "minga")
+      other_project = Path.join(dir, "dfiles")
+      File.mkdir_p!(current_project)
+      File.mkdir_p!(other_project)
+      {:ok, canonical_other} = Minga.Project.Root.directory(other_project)
+
+      p_arch = spawn(fn -> receive do: (:stop -> :ok) end)
+      on_exit(fn -> send(p_arch, :stop) end)
+
+      arch_conv =
+        "arch-live-wait"
+        |> MingaEditor.State.Conversation.new(MingaEditor.Agent.UIState.new())
+        |> MingaEditor.State.Conversation.attach(p_arch)
+        |> MingaEditor.State.Conversation.in_project(canonical_other.path)
+
+      saved = [
+        %{
+          id: "arch-live-wait",
+          title: "Archived cross-project wait",
+          project_path: canonical_other.path,
+          archived?: true,
+          last_message_at: now - 60_000
+        }
+      ]
+
+      base = sidebar_state()
+      ft = %{base.workspace.file_tree | project_root: current_project}
+
+      hidden_sidebar =
+        SessionsSidebarWorkflow.state(base)
+        |> SessionsSidebar.set_project_scope(:current)
+        |> SessionsSidebar.set_query("no-match")
+
+      shell = TraditionalState.put_sessions_sidebar(base.shell_runtime.state, hidden_sidebar)
+
+      state =
+        %{
+          base
+          | conversations: %{"arch-live-wait" => arch_conv},
+            workspace: %{base.workspace | file_tree: ft},
+            shell_runtime: Runtime.install_traditional_state(base.shell_runtime, shell)
+        }
+        |> put_fake_entry(p_arch, %Entry{
+          pid: p_arch,
+          seq: 1,
+          task_id: "arch-live-wait",
+          title: "Archived cross-project wait",
+          started_at: now - 5_000,
+          changed_at: now - 1_000,
+          status: :tool_executing,
+          approval: fake_approval(p_arch, "mix test"),
+          alert: {:posted, alert_id}
+        })
+
+      assert WorkspaceStatus.needs_you_count(state) == 1
+      assert SessionsSidebarBuilder.needs_you_count(state) == 1
+
+      opened =
+        SessionsSidebarWorkflow.open_alert(state, alert_id,
+          now: now,
+          saved_sessions: saved,
+          now_ms: 4_000
+        )
+
+      sidebar = SessionsSidebarWorkflow.state(opened)
+      assert SessionsSidebarWorkflow.focused?(opened)
+      assert sidebar.scope == :archived
+      assert sidebar.query == ""
+      assert sidebar.project_scope == :all
+      assert sidebar.selected_key == "session:arch-live-wait"
+      assert SessionsSidebar.armed?(sidebar, 4_100)
+      refute SessionsSidebar.armed?(sidebar, 4_400)
+
+      list =
+        SessionsSidebarBuilder.build_for_editor(opened, true, now: now, saved_sessions: saved)
+
+      assert list.status == :waiting
+
+      assert %{value: "1", tone: :warning} =
+               Enum.find(list.controls, &(&1.action_id == "scope_active"))
+
+      selected_row = Enum.find(list.rows, &(&1.id == list.selected_id))
+      assert selected_row.title == "Archived cross-project wait"
+      assert selected_row.glyph == :waiting
+      assert Enum.any?(selected_row.actions, &(&1.action_id == "approve_once"))
+    end
+
+    @tag :state_only
+    test "archived waiting session notification opens in :archived and keeps the same row selected after resolution" do
+      alias MingaEditor.Agent.Tasks
+
+      now = 1_700_000_000_000
+      alert_id = <<106::128>>
+      p_other = spawn(fn -> receive do: (:stop -> :ok) end)
+      p_archived = spawn(fn -> receive do: (:stop -> :ok) end)
+
+      on_exit(fn ->
+        send(p_other, :stop)
+        send(p_archived, :stop)
+      end)
+
+      archived_approval = fake_approval(p_archived, "mix test")
+
+      tasks =
+        Tasks.new()
+        |> Tasks.follow(p_other, now - 5_000,
+          session_id: "t-other-waiting",
+          title: "Other waiting session"
+        )
+        |> Tasks.observe(
+          p_other,
+          {:approval_pending, fake_approval(p_other, "mix format").approval},
+          now - 500
+        )
+        |> Tasks.follow(p_archived, now - 10_000,
+          session_id: "t-arch-waiting",
+          title: "Archived waiting target"
+        )
+        |> Tasks.observe(p_archived, {:approval_pending, archived_approval.approval}, now - 1_000)
+        |> Tasks.post_alert(p_archived, alert_id)
+
+      saved =
+        [
+          %{
+            id: "t-arch-waiting",
+            title: "Archived waiting target",
+            archived?: true,
+            last_message_at: now - 300_000_000
+          }
+        ] ++
+          for i <- 1..6 do
+            %{
+              id: "earlier-arch-#{i}",
+              title: "Older archived #{i}",
+              archived?: true,
+              last_message_at: now - (350_000_000 + i * 1_000)
+            }
+          end
+
+      base = sidebar_state()
+
+      collapsed_sidebar =
+        SessionsSidebarWorkflow.state(base)
+        |> SessionsSidebar.toggle_section("section:earlier", false)
+
+      shell = TraditionalState.put_sessions_sidebar(base.shell_runtime.state, collapsed_sidebar)
+
+      state = %{
+        base
+        | agent_connection: %MingaEditor.State.AgentConnection{tasks: tasks},
+          shell_runtime: Runtime.install_traditional_state(base.shell_runtime, shell)
+      }
+
+      opened =
+        SessionsSidebarWorkflow.open_alert(state, alert_id,
+          now: now,
+          saved_sessions: saved,
+          now_ms: 4_000
+        )
+
+      sidebar = SessionsSidebarWorkflow.state(opened)
+      assert sidebar.scope == :archived
+      assert sidebar.selected_key == "session:t-arch-waiting"
+
+      # Attention item still appears in :all and :active when explicitly viewing those scopes.
+      for attention_scope <- [:all, :active] do
+        idx =
+          SessionsSidebarBuilder.index(
+            opened,
+            %{sidebar | scope: attention_scope},
+            now,
+            saved
+          )
+
+        assert Enum.any?(idx.entries, &(&1.session_id == "t-arch-waiting"))
+      end
+
+      # Resolve the wait; the archived target remains selected in :archived instead of jumping to p_other.
+      resolved_tasks =
+        opened.agent_connection.tasks
+        |> Tasks.resolve_approval(p_archived, archived_approval.approval.target)
+        |> Tasks.withdraw_alert(p_archived)
+        |> Tasks.observe(p_archived, {:status_changed, :idle}, now)
+
+      resolved_state = %{
+        opened
+        | agent_connection: %MingaEditor.State.AgentConnection{tasks: resolved_tasks}
+      }
+
+      list =
+        SessionsSidebarBuilder.build_for_editor(resolved_state, true,
+          now: now,
+          saved_sessions: saved
+        )
+
+      earlier_header = Enum.find(list.rows, &(&1.title == "Earlier"))
+      refute is_nil(earlier_header)
+      assert band(earlier_header.flags, StructuredList.row_expanded()) != 0
+
+      selected_row = Enum.find(list.rows, &(&1.id == list.selected_id))
+      assert selected_row.title == "Archived waiting target"
+      refute Enum.any?(list.rows, &(&1.title == "Other waiting session"))
+    end
+
+    @tag :state_only
+    test "waiting subagent of an archived parent opens in :archived and stays selected after resolution" do
+      alias MingaEditor.Agent.Tasks
+
+      now = 1_700_000_000_000
+      alert_id = <<107::128>>
+      p_other = spawn(fn -> receive do: (:stop -> :ok) end)
+      p_parent = spawn(fn -> receive do: (:stop -> :ok) end)
+      p_child = spawn(fn -> receive do: (:stop -> :ok) end)
+
+      on_exit(fn ->
+        send(p_other, :stop)
+        send(p_parent, :stop)
+        send(p_child, :stop)
+      end)
+
+      child_approval = fake_approval(p_child, "mix test")
+
+      tasks =
+        Tasks.new()
+        |> Tasks.follow(p_other, now - 5_000,
+          session_id: "t-other-wait-sub",
+          title: "Other waiting session"
+        )
+        |> Tasks.observe(
+          p_other,
+          {:approval_pending, fake_approval(p_other, "mix format").approval},
+          now - 500
+        )
+        |> Tasks.follow(p_parent, now - 10_000,
+          session_id: "t-arch-parent-wait",
+          title: "Archived parent"
+        )
+        |> Tasks.follow(p_child, now - 8_000,
+          session_id: "t-arch-child-wait",
+          title: "Archived child waiter",
+          parent: p_parent
+        )
+        |> Tasks.observe(p_child, {:approval_pending, child_approval.approval}, now - 1_000)
+        |> Tasks.post_alert(p_child, alert_id)
+
+      saved = [
+        %{
+          id: "t-arch-parent-wait",
+          title: "Archived parent",
+          archived?: true,
+          last_message_at: now - 300_000_000
+        }
+      ]
+
+      base = sidebar_state()
+
+      collapsed_sidebar =
+        SessionsSidebarWorkflow.state(base)
+        |> SessionsSidebar.toggle_section("section:earlier", false)
+
+      shell = TraditionalState.put_sessions_sidebar(base.shell_runtime.state, collapsed_sidebar)
+
+      state = %{
+        base
+        | agent_connection: %MingaEditor.State.AgentConnection{tasks: tasks},
+          shell_runtime: Runtime.install_traditional_state(base.shell_runtime, shell)
+      }
+
+      opened =
+        SessionsSidebarWorkflow.open_alert(state, alert_id,
+          now: now,
+          saved_sessions: saved,
+          now_ms: 4_000
+        )
+
+      sidebar = SessionsSidebarWorkflow.state(opened)
+      assert sidebar.scope == :archived
+      assert sidebar.selected_key == "subagent:session:t-arch-parent-wait:t-arch-child-wait"
+
+      resolved_tasks =
+        opened.agent_connection.tasks
+        |> Tasks.resolve_approval(p_child, child_approval.approval.target)
+        |> Tasks.withdraw_alert(p_child)
+        |> Tasks.observe(p_child, {:status_changed, :idle}, now)
+
+      resolved_state = %{
+        opened
+        | agent_connection: %MingaEditor.State.AgentConnection{tasks: resolved_tasks}
+      }
+
+      list =
+        SessionsSidebarBuilder.build_for_editor(resolved_state, true,
+          now: now,
+          saved_sessions: saved
+        )
+
+      selected_row = Enum.find(list.rows, &(&1.id == list.selected_id))
+      assert selected_row.title == "Archived child waiter"
+      refute Enum.any?(list.rows, &(&1.title == "Other waiting session"))
+    end
+  end
+
+  @tag :tmp_dir
+  test "subagent under an archived parent omits restore actions and never mutates the child record on archive/restore attempts",
+       %{tmp_dir: dir} = ctx do
+    alias MingaAgent.SessionStore
+    alias MingaEditor.Agent.Tasks
+
+    now = System.os_time(:millisecond)
+    project_root = Path.join(dir, "minga")
+    File.mkdir_p!(project_root)
+    {:ok, canonical_root} = Minga.Project.Root.directory(project_root)
+
+    parent_id = "arch-sub-parent-save"
+    child_id = "arch-sub-child-save"
+
+    assert :ok =
+             SessionStore.save(
+               %{
+                 id: parent_id,
+                 timestamp: "2026-11-01T12:00:00Z",
+                 custom_title: "Archived parent",
+                 model_name: "test:test-model",
+                 working_folder: {:project, canonical_root.path},
+                 messages: [{:user, "parent prompt"}],
+                 usage: MingaAgent.TurnUsage.new(),
+                 continuation: MingaAgent.Session.Continuation.new()
+               },
+               dir
+             )
+
+    assert :ok = SessionStore.set_archived(parent_id, true, dir, [])
+
+    assert :ok =
+             SessionStore.save(
+               %{
+                 id: child_id,
+                 timestamp: "2026-11-01T12:01:00Z",
+                 custom_title: "Child subagent",
+                 model_name: "test:test-model",
+                 working_folder: {:project, canonical_root.path},
+                 messages: [{:user, "child prompt"}],
+                 usage: MingaAgent.TurnUsage.new(),
+                 continuation: MingaAgent.Session.Continuation.new()
+               },
+               dir
+             )
+
+    p_parent = spawn(fn -> receive do: (:stop -> :ok) end)
+    p_child = spawn(fn -> receive do: (:stop -> :ok) end)
+
+    on_exit(fn ->
+      send(p_parent, :stop)
+      send(p_child, :stop)
+    end)
+
+    tasks =
+      Tasks.new()
+      |> Tasks.follow(p_parent, now - 10_000, session_id: parent_id, title: "Archived parent")
+      |> Tasks.follow(p_child, now - 5_000,
+        session_id: child_id,
+        title: "Child subagent",
+        parent: p_parent
+      )
+
+    base = editor_state(ctx)
+    ft = %{base.workspace.file_tree | project_root: canonical_root.path}
+
+    state0 =
+      %{
+        base
+        | agent_connection: %{base.agent_connection | tasks: tasks},
+          workspace: %{base.workspace | file_tree: ft}
+      }
+      |> SessionsSidebarWorkflow.open(now: now, config_dir: dir)
+      |> SessionsSidebarWorkflow.run(:sessions_prev_scope, now: now, config_dir: dir)
+
+    assert SessionsSidebarWorkflow.state(state0).scope == :archived
+
+    list0 = SessionsSidebarBuilder.build_for_editor(state0, true, now: now, config_dir: dir)
+    parent_row = Enum.find(list0.rows, &(&1.title == "Archived parent"))
+    assert Enum.any?(parent_row.actions, &(&1.action_id == "restore"))
+
+    expanded =
+      SessionsSidebarWorkflow.handle_surface_action(
+        state0,
+        list0.offer,
+        "toggle_expand",
+        parent_row.id,
+        now: now,
+        config_dir: dir
+      )
+
+    list1 = SessionsSidebarBuilder.build_for_editor(expanded, true, now: now, config_dir: dir)
+    child_row = Enum.find(list1.rows, &(&1.title == "Child subagent"))
+    refute is_nil(child_row)
+    refute Enum.any?(child_row.actions, &(&1.action_id in ["restore", "archive"]))
+
+    # Act Menu and shared session_action_entries omit Restore/Archive on the subagent row.
+    child_key = "subagent:session:#{parent_id}:#{child_id}"
+
+    idx1 =
+      SessionsSidebarBuilder.index(
+        expanded,
+        SessionsSidebarWorkflow.state(expanded),
+        now,
+        SessionsSidebarWorkflow.reconcile_saved_sessions(config_dir: dir)
+      )
+
+    child_entry = Map.fetch!(idx1.by_key, child_key)
+
+    refute Enum.any?(
+             SessionsSidebarWorkflow.session_action_entries(child_entry),
+             &(elem(&1, 1) in [:restore, :archive])
+           )
+
+    act_menu_editor =
+      SessionsSidebarWorkflow.open_act_menu(expanded, child_key, now: now, config_dir: dir)
+
+    %TraditionalState{act_menu: menu} = Runtime.state(act_menu_editor.shell_runtime)
+
+    refute Enum.any?(menu.rows, fn {_row, action} ->
+             action in [{:sessions_sidebar, :restore}, {:sessions_sidebar, :archive}]
+           end)
+
+    # Selecting the child and invoking restore (surface action or key A) does not touch child's saved record.
+    selected_child =
+      SessionsSidebarWorkflow.run(expanded, :sessions_next, now: now, config_dir: dir)
+
+    assert SessionsSidebarWorkflow.state(selected_child).selected_key == child_key
+
+    after_key_archive =
+      SessionsSidebarWorkflow.run(selected_child, :sessions_toggle_archive,
+        now: now,
+        config_dir: dir
+      )
+
+    assert after_key_archive.shell_runtime.state.notice.message ==
+             "Restore the parent session instead."
+
+    after_surface_restore =
+      SessionsSidebarWorkflow.handle_surface_action(
+        selected_child,
+        SessionsSidebarWorkflow.state(selected_child).offer,
+        "restore",
+        child_row.id,
+        now: now,
+        config_dir: dir
+      )
+
+    assert after_surface_restore.shell_runtime.state.notice.message ==
+             "Restore the parent session instead."
+
+    saved_after =
+      Map.new(SessionStore.list_recoverable(dir), fn {:conversation, meta} -> {meta.id, meta} end)
+
+    assert saved_after[parent_id].archived? == true
+    assert saved_after[child_id].archived? == false
+
+    # Restoring the parent row updates the parent's record and moves both out of :archived.
+    restored_parent =
+      SessionsSidebarWorkflow.handle_surface_action(
+        expanded,
+        list1.offer,
+        "restore",
+        parent_row.id,
+        now: now,
+        config_dir: dir
+      )
+
+    assert restored_parent.shell_runtime.state.notice.message == "Restored session."
+
+    saved_restored =
+      Map.new(SessionStore.list_recoverable(dir), fn {:conversation, meta} -> {meta.id, meta} end)
+
+    assert saved_restored[parent_id].archived? == false
+    assert saved_restored[child_id].archived? == false
+
+    archived_after =
+      SessionsSidebarBuilder.build_for_editor(restored_parent, true, now: now, config_dir: dir)
+
+    refute Enum.any?(archived_after.rows, &(&1.title in ["Archived parent", "Child subagent"]))
+  end
+
+  describe "approval offers, non-approval actions, stop confirmation, and countdown ticks (#6749)" do
+    test "keyboard a/t/l and surface actions approve_session/approve_turn/approve_rule honor the row offer",
+         ctx do
+      now = System.os_time(:millisecond)
+      test_pid = self()
+
+      start_stub = fn ->
+        pid =
+          spawn_link(fn ->
+            loop = fn loop ->
+              receive do
+                {:"$gen_call", from, {:respond_to_approval, target, decision}} ->
+                  send(test_pid, {:approval_decision, target, decision})
+                  GenServer.reply(from, :ok)
+                  loop.(loop)
+
+                :stop ->
+                  :ok
+              end
+            end
+
+            loop.(loop)
+          end)
+
+        on_exit(fn -> send(pid, :stop) end)
+        pid
+      end
+
+      pid_std = start_stub.()
+      pid_rule = start_stub.()
+      pid_single = start_stub.()
+
+      access = %MingaAgent.Tools.SandboxPolicy.Access{network: true}
+      {:ok, rules} = MingaAgent.ShellRules.rules_for("gh pr view 6749", access)
+
+      rule_offer =
+        Offer.shell(
+          access: access,
+          reason: "read the PR",
+          rules: {:ok, rules},
+          project_root: "repo"
+        )
+
+      mk_approval = fn pid, cmd, offer ->
+        n = System.unique_integer([:positive])
+        target = Target.new("s-#{n}", "tc-#{n}", "req-#{n}")
+        preview = Preview.new(:command, cmd, [cmd])
+        public = Public.new(target, "shell", %{"command" => cmd}, preview, offer)
+        MingaEditor.Agent.PendingApproval.new(pid, public)
+      end
+
+      app_std = mk_approval.(pid_std, "mix test", %Offer{})
+      app_rule = mk_approval.(pid_rule, "gh pr view 6749", rule_offer)
+      app_single = mk_approval.(pid_single, "git push", Offer.single_request())
+
+      base =
+        editor_state(ctx)
+        |> put_fake_entry(pid_std, %Entry{
+          pid: pid_std,
+          seq: 1,
+          task_id: "t-std",
+          title: "Standard card",
+          started_at: now - 10_000,
+          changed_at: now - 1_000,
+          status: :tool_executing,
+          approval: app_std
+        })
+        |> put_fake_entry(pid_rule, %Entry{
+          pid: pid_rule,
+          seq: 2,
+          task_id: "t-rule",
+          title: "Rule card",
+          started_at: now - 10_000,
+          changed_at: now - 2_000,
+          status: :tool_executing,
+          approval: app_rule
+        })
+        |> put_fake_entry(pid_single, %Entry{
+          pid: pid_single,
+          seq: 3,
+          task_id: "t-single",
+          title: "Single card",
+          started_at: now - 10_000,
+          changed_at: now - 3_000,
+          status: :tool_executing,
+          approval: app_single
+        })
+        |> SessionsSidebarWorkflow.open(now: now, saved_sessions: [])
+
+      list = SessionsSidebarBuilder.build_for_editor(base, true, now: now, saved_sessions: [])
+      std_row = Enum.find(list.rows, &(&1.title == "Standard card"))
+      rule_row = Enum.find(list.rows, &(&1.title == "Rule card"))
+
+      # Standard card is selected first: `t` approves turn, `a` approves session.
+      _ = SessionsSidebarWorkflow.run(base, :sessions_approve_turn, now: now, saved_sessions: [])
+      std_target = app_std.approval.target
+      assert_receive {:approval_decision, ^std_target, :approve_turn}
+
+      _ =
+        SessionsSidebarWorkflow.handle_surface_action(
+          base,
+          list.offer,
+          "approve_session",
+          std_row.id,
+          now: now,
+          saved_sessions: []
+        )
+
+      assert_receive {:approval_decision, ^std_target, :approve_session}
+
+      # Select rule card: `l` grants :approve_rule_session, surface approve_session grants :approve_rule_project.
+      on_rule = SessionsSidebarWorkflow.run(base, :sessions_next, now: now, saved_sessions: [])
+      assert SessionsSidebarWorkflow.state(on_rule).selected_key == "session:t-rule"
+
+      _ =
+        SessionsSidebarWorkflow.run(on_rule, :sessions_approve_rule, now: now, saved_sessions: [])
+
+      rule_target = app_rule.approval.target
+      assert_receive {:approval_decision, ^rule_target, :approve_rule_session}
+
+      _ =
+        SessionsSidebarWorkflow.handle_surface_action(
+          on_rule,
+          list.offer,
+          "approve_session",
+          rule_row.id,
+          now: now,
+          saved_sessions: []
+        )
+
+      assert_receive {:approval_decision, ^rule_target, :approve_rule_project}
+
+      # Select single-request card: `a` and `l` are not offered, so they do not answer.
+      on_single =
+        SessionsSidebarWorkflow.run(on_rule, :sessions_next, now: now, saved_sessions: [])
+
+      assert SessionsSidebarWorkflow.state(on_single).selected_key == "session:t-single"
+
+      _ =
+        SessionsSidebarWorkflow.run(on_single, :sessions_approve_session,
+          now: now,
+          saved_sessions: []
+        )
+
+      refute_received {:approval_decision, _, _}
+    end
+
+    @tag rendering: :enabled
+    test "x stops a working session after confirmation, n cancels, and Act Menu includes Stop",
+         ctx do
+      fake =
+        Minga.Test.FakeTaskSession.start(ctx.editor, "Refactor sidebar", :working,
+          observer: self()
+        )
+
+      await_task_synced(ctx, fake)
+      _ = StoryboardSession.press(session(ctx), "SPC a l")
+      await_sessions_ack(ctx)
+
+      state_open = editor_state(ctx)
+      list = SessionsSidebarBuilder.build_for_editor(state_open, true)
+      work_row = Enum.find(list.rows, &(&1.title == "Refactor sidebar"))
+      assert work_row != nil
+
+      # Act Menu exposes destructive Stop with key "x".
+      menu_state =
+        SessionsSidebarWorkflow.open_act_menu(state_open, live_row_key(state_open, fake))
+
+      %TraditionalState{act_menu: menu} = Runtime.state(menu_state.shell_runtime)
+
+      assert Enum.any?(menu.rows, fn {row, action} ->
+               row.label == "Stop" and row.key == "x" and row.destructive? == true and
+                 action == {:sessions_sidebar, :stop}
+             end)
+
+      # Press x -> confirmation prompt opens; n cancels without stopping.
+      _ = StoryboardSession.press(session(ctx), "x")
+
+      assert %{
+               modal:
+                 {:prompt,
+                  %{
+                    prompt_ui: %{
+                      handler: MingaEditor.UI.Prompt.AgentSessionStopConfirm,
+                      label: stop_label
+                    }
+                  }}
+             } = Runtime.state(editor_state(ctx).shell_runtime)
+
+      assert stop_label =~ "Stop"
+
+      _ = StoryboardSession.press(session(ctx), "n")
+      assert %{modal: :none} = Runtime.state(editor_state(ctx).shell_runtime)
+      assert editor_state(ctx).shell_runtime.state.notice.message =~ "Kept"
+      refute_received {:fake_task_stopped, ^fake, _}
+
+      # Press x again -> y confirms and stops the exact target.
+      _ = StoryboardSession.press(session(ctx), "x")
+      _ = StoryboardSession.press(session(ctx), "y")
+      assert_receive {:fake_task_stopped, ^fake, {"fake", "request-1"}}
+    end
+
+    @tag rendering: :enabled
+    test "waiting_for_save row offers Open session and Stop (no approval buttons) and x stops it",
+         ctx do
+      fake =
+        Minga.Test.FakeTaskSession.start(ctx.editor, "Save ledger edits", :waiting_for_save,
+          observer: self()
+        )
+
+      await_task_synced(ctx, fake)
+
+      :sys.replace_state(ctx.editor, fn st ->
+        entry = Map.fetch!(st.agent_connection.tasks.entries, fake)
+        put_fake_entry(st, fake, %{entry | task_id: "save-wait-1"})
+      end)
+
+      _ = StoryboardSession.press(session(ctx), "SPC a l")
+      await_sessions_ack(ctx)
+
+      list = sessions_model(ctx)
+      row = Enum.find(list.rows, &(&1.title == "Save ledger edits"))
+      assert row != nil
+      assert row.id == list.selected_id
+      assert row.badge == "Waiting for you to save lib/ledger.ex"
+
+      assert Enum.map(row.actions, &{&1.label, &1.key, &1.action_id}) == [
+               {"Open session", "↩", "open_session"},
+               {"Stop", "x", "stop_session"}
+             ]
+
+      # Clicking Stop button triggers confirmation; y stops the waiting edit.
+      send_gui_action_sync(ctx, {:surface_action, 7, list.offer, "stop_session", row.id})
+
+      assert %{modal: {:prompt, %{prompt_ui: %{label: stop_label}}}} =
+               Runtime.state(editor_state(ctx).shell_runtime)
+
+      assert stop_label =~ "Stop"
+
+      _ = StoryboardSession.press(session(ctx), "y")
+      assert_receive {:fake_task_stopped, ^fake, {"fake", "request-1"}}
+    end
+
+    @tag rendering: :enabled
+    test "confirm_stop refuses stale stop targets without calling Session.stop_turn", ctx do
+      fake =
+        Minga.Test.FakeTaskSession.start(ctx.editor, "Stale check", :working, observer: self())
+
+      await_task_synced(ctx, fake)
+      _ = StoryboardSession.press(session(ctx), "SPC a l")
+      await_sessions_ack(ctx)
+
+      # Open confirm prompt while target is {"fake", "request-1"}.
+      _ = StoryboardSession.press(session(ctx), "x")
+      assert %{modal: {:prompt, _}} = Runtime.state(editor_state(ctx).shell_runtime)
+
+      # Mutate stop_target underneath before confirming.
+      :sys.replace_state(ctx.editor, fn st ->
+        entry = Map.fetch!(st.agent_connection.tasks.entries, fake)
+        updated = %{entry | stop_target: {"fake", "request-2"}}
+        put_fake_entry(st, fake, updated)
+      end)
+
+      _ = StoryboardSession.press(session(ctx), "y")
+      refute_received {:fake_task_stopped, ^fake, _}
+
+      assert editor_state(ctx).shell_runtime.state.notice.message ==
+               "That agent is no longer running"
+    end
+
+    test "FrameIntent.sessions_sidebar_slice invalidates per second only when a retry countdown is active",
+         ctx do
+      now = 1_700_000_000_000
+      pid = start_sidebar_session()
+
+      idle_state =
+        editor_state(ctx)
+        |> put_fake_entry(pid, %Entry{
+          pid: pid,
+          seq: 1,
+          task_id: "idle-1",
+          title: "Idle session",
+          started_at: now - 5_000,
+          changed_at: now - 1_000,
+          status: :idle,
+          worked?: true
+        })
+        |> SessionsSidebarWorkflow.open(now: now, saved_sessions: [])
+
+      idle_slice = FrameIntent.from_editor_state(idle_state, nil, now).sessions_sidebar_slice
+      assert idle_slice.second_bucket == nil
+
+      waiting_state =
+        put_fake_entry(idle_state, pid, %Entry{
+          pid: pid,
+          seq: 1,
+          task_id: "wait-1",
+          title: "Rate limited",
+          started_at: now - 5_000,
+          changed_at: now - 1_000,
+          status: :thinking,
+          waiting: {:retry, now + 40_000, "rate limited"}
+        })
+
+      slice_t0 = FrameIntent.from_editor_state(waiting_state, nil, now).sessions_sidebar_slice
+
+      slice_t1 =
+        FrameIntent.from_editor_state(waiting_state, nil, now + 1_000).sessions_sidebar_slice
+
+      assert is_integer(slice_t0.second_bucket)
+      assert slice_t1.second_bucket == slice_t0.second_bucket + 1
+
+      assert SessionsSidebarBuilder.slice_dep_key(slice_t0) !=
+               SessionsSidebarBuilder.slice_dep_key(slice_t1)
+    end
+
+    test "subagent Stop sends Session.stop_child after confirmation", ctx do
+      parent =
+        Minga.Test.FakeTaskSession.start(
+          ctx.editor,
+          "Parent coordinator",
+          {:working, subagents: ["Child researcher"]},
+          observer: self()
+        )
+
+      wait_until(ctx, fn st ->
+        Enum.any?(
+          Map.values(st.agent_connection.tasks.entries),
+          &(&1.title == "Child researcher")
+        )
+      end)
+
+      state0 = editor_state(ctx)
+
+      child_entry =
+        state0.agent_connection.tasks.entries
+        |> Map.values()
+        |> Enum.find(&(&1.title == "Child researcher"))
+
+      assert child_entry != nil
+
+      opened = SessionsSidebarWorkflow.open(state0, saved_sessions: [])
+      parent_key = live_row_key(opened, parent)
+      child_key = "subagent:#{parent_key}:#{child_entry.task_id || inspect(child_entry.pid)}"
+
+      sidebar =
+        opened
+        |> SessionsSidebarWorkflow.state()
+        |> SessionsSidebar.toggle_subagents(parent_key)
+        |> SessionsSidebar.select(child_key)
+
+      shell = TraditionalState.put_sessions_sidebar(Runtime.state(opened.shell_runtime), sidebar)
+
+      selected_child = %{
+        opened
+        | shell_runtime: Runtime.install_traditional_state(opened.shell_runtime, shell)
+      }
+
+      asked = SessionsSidebarWorkflow.run(selected_child, :sessions_stop)
+
+      assert %{modal: {:prompt, %{prompt_ui: %{label: stop_label, context: stop_ctx}}}} =
+               Runtime.state(asked.shell_runtime)
+
+      assert stop_label =~ "Child researcher"
+
+      # Local subagent with its own stop_target stops its running turn directly.
+      stopped = MingaEditor.UI.Prompt.AgentSessionStopConfirm.on_submit("", asked, stop_ctx)
+      child_pid = child_entry.pid
+      assert_receive {:fake_task_stopped, ^child_pid, {"fake", "request-1"}}
+
+      assert_receive msg
+      assert {:handled, _settled} = MingaEditor.Agent.TurnRequest.response(stopped, msg)
+
+      # A parent-managed child without a local stop_target stops via Session.stop_child on the parent.
+      parent_managed =
+        put_fake_entry(selected_child, child_pid, %{child_entry | stop_target: nil})
+
+      asked_child = SessionsSidebarWorkflow.run(parent_managed, :sessions_stop)
+
+      assert %{modal: {:prompt, %{prompt_ui: %{context: child_stop_ctx}}}} =
+               Runtime.state(asked_child.shell_runtime)
+
+      confirmed =
+        MingaEditor.UI.Prompt.AgentSessionStopConfirm.on_submit("", asked_child, child_stop_ctx)
+
+      child_id = child_entry.spawn.child_id
+      assert_receive {:fake_child_stopped, ^parent, ^child_id}
+
+      assert_receive reply_msg
+      assert {:handled, settled} = MingaEditor.Agent.TurnRequest.response(confirmed, reply_msg)
+      assert settled.shell_runtime.state.notice.message == "Stopping #{child_id}..."
+    end
+
+    @tag rendering: :enabled
+    test "background retry countdown ticks once per second while foreground is idle with no input",
+         ctx do
+      fake =
+        Minga.Test.FakeTaskSession.start(ctx.editor, "Background retry", :waiting,
+          observer: self()
+        )
+
+      wait_until(ctx, fn st ->
+        case Map.get(st.agent_connection.tasks.entries, fake) do
+          %Entry{waiting: {:retry, _, _}} -> true
+          _ -> false
+        end
+      end)
+
+      _ = StoryboardSession.press(session(ctx), "SPC a l")
+      await_sessions_ack(ctx)
+
+      open_state = editor_state(ctx)
+      assert SessionsSidebarWorkflow.state(open_state).retry_countdown_timer != nil
+
+      initial_row = Enum.find(sessions_model(ctx).rows, &(&1.title == "Background retry"))
+      assert initial_row != nil
+      assert initial_row.subtitle =~ "Waiting · retry in "
+      initial_subtitle = initial_row.subtitle
+
+      # With zero user input and an idle foreground, the 1-second timer advances the committed frontend frame.
+      wait_until(
+        ctx,
+        fn _st ->
+          case Enum.find(sessions_model(ctx).rows, &(&1.title == "Background retry")) do
+            %{subtitle: sub} ->
+              sub =~ "Waiting · retry in " and sub != initial_subtitle
+
+            _ ->
+              false
+          end
+        end,
+        timeout: 3_000
+      )
+
+      # Stopping the row cancels the retry timer and clears second_bucket even if Entry retains waiting metadata.
+      :sys.replace_state(ctx.editor, fn st ->
+        entry = Map.fetch!(st.agent_connection.tasks.entries, fake)
+        assert match?({:retry, _, _}, entry.waiting)
+        stopped_entry = %{entry | status: :stopped, stop_target: nil}
+
+        st
+        |> put_fake_entry(fake, stopped_entry)
+        |> SessionsSidebarWorkflow.sync_retry_countdown()
+      end)
+
+      after_stop = editor_state(ctx)
+      assert Entry.retrying?(Map.fetch!(after_stop.agent_connection.tasks.entries, fake)) == false
+      assert SessionsSidebarWorkflow.state(after_stop).retry_countdown_timer == nil
+
+      stopped_slice =
+        FrameIntent.from_editor_state(after_stop, nil, System.os_time(:millisecond)).sessions_sidebar_slice
+
+      assert stopped_slice.second_bucket == nil
+
+      # Verify closing when no retry is active also leaves timer nil.
+      _ = StoryboardSession.press(session(ctx), "q")
+      assert SessionsSidebarWorkflow.state(editor_state(ctx)).retry_countdown_timer == nil
+    end
+
+    @tag rendering: :enabled
+    test "x stops a previewed cross-project running local session in All projects without hitting Chat's read-only guard",
+         ctx do
+      fake =
+        Minga.Test.FakeTaskSession.start(ctx.editor, "Cross-project live task", :working,
+          observer: self()
+        )
+
+      await_task_synced(ctx, fake)
+
+      id = "cross-live-#{System.unique_integer([:positive])}"
+
+      :sys.replace_state(ctx.editor, fn st ->
+        entry = Map.fetch!(st.agent_connection.tasks.entries, fake)
+
+        conv =
+          id
+          |> MingaEditor.State.Conversation.new(
+            MingaEditor.Agent.UIState.new(),
+            "/other/project"
+          )
+          |> MingaEditor.State.Conversation.attach(fake)
+          |> Map.put(:read_only_peek, "/other/project")
+
+        st
+        |> put_fake_entry(fake, %{entry | task_id: id})
+        |> Conversations.open(conv)
+        |> Conversations.remember(id)
+        |> put_in(
+          [Access.key!(:workspace), Access.key!(:file_tree), Access.key!(:project_root)],
+          "/code/minga"
+        )
+      end)
+
+      _ = StoryboardSession.press(session(ctx), "SPC a l")
+      await_sessions_ack(ctx)
+      _ = StoryboardSession.press(session(ctx), "F")
+
+      wait_until(ctx, fn st ->
+        SessionsSidebarWorkflow.state(st).project_scope == :all
+      end)
+
+      wait_until(ctx, fn _st ->
+        case sessions_model(ctx) do
+          %{rows: rows} -> Enum.any?(rows, &(&1.title == "Cross-project live task"))
+          _ -> false
+        end
+      end)
+
+      list = sessions_model(ctx)
+      row = Enum.find(list.rows, &(&1.title == "Cross-project live task"))
+      assert row != nil
+
+      # Click/select the cross-project row explicitly so concurrent SessionStore entries never shift selection.
+      send_gui_action_sync(ctx, {:surface_action, 7, list.offer, "visit", row.id})
+
+      preview_state = editor_state(ctx)
+      assert Conversations.session(preview_state) == fake
+      assert Map.fetch!(preview_state.conversations, id).read_only_peek != nil
+      assert SessionsSidebarWorkflow.state(preview_state).selected_key == "session:#{id}"
+
+      # Confirm Stop from Sessions sidebar succeeds cleanly instead of hitting Chat's read-only guard.
+      _ = StoryboardSession.press(session(ctx), "x")
+      assert %{modal: {:prompt, _}} = Runtime.state(editor_state(ctx).shell_runtime)
+      _ = StoryboardSession.press(session(ctx), "y")
+
+      assert_receive {:fake_task_stopped, ^fake, {"fake", "request-1"}}
+
+      assert_until_ready = fn ->
+        wait_until(ctx, fn st -> st.agent_connection.turn_requests == %{} end)
+      end
+
+      assert_until_ready.()
+    end
+
+    @tag rendering: :enabled
+    test "confirm_stop sends background turn and child stop requests asynchronously without blocking the Editor",
+         ctx do
+      test_pid = self()
+
+      slow_turn_pid =
+        spawn_link(fn ->
+          receive do
+            {:"$gen_call", from, {:stop_turn, target}} ->
+              send(test_pid, {:stop_turn_held, self(), target})
+
+              receive do
+                :release_stop -> GenServer.reply(from, :ok)
+              end
+          end
+        end)
+
+      on_exit(fn -> if Process.alive?(slow_turn_pid), do: Process.exit(slow_turn_pid, :kill) end)
+
+      :sys.replace_state(ctx.editor, fn st ->
+        put_fake_entry(st, slow_turn_pid, %Entry{
+          pid: slow_turn_pid,
+          seq: 9,
+          task_id: "slow-turn-task",
+          title: "Slow background turn",
+          started_at: System.os_time(:millisecond) - 2_000,
+          changed_at: System.os_time(:millisecond) - 1_000,
+          status: :thinking,
+          stop_target: {"slow", "req-turn"}
+        })
+      end)
+
+      _ = StoryboardSession.press(session(ctx), "SPC a l")
+      await_sessions_ack(ctx)
+
+      _ = StoryboardSession.press(session(ctx), "x")
+      mid_state = send_key_sync(ctx, ?y)
+
+      assert_receive {:stop_turn_held, ^slow_turn_pid, {"slow", "req-turn"}}
+
+      # Editor responds immediately even though the background Session has not replied yet.
+      assert %{modal: :none} = Runtime.state(mid_state.shell_runtime)
+      assert map_size(mid_state.agent_connection.turn_requests) == 1
+
+      send(slow_turn_pid, :release_stop)
+
+      wait_until(ctx, fn st ->
+        st.agent_connection.turn_requests == %{} and
+          st.shell_runtime.state.notice.message == "Stopped: Slow background turn"
+      end)
+
+      # Now verify parent-managed child stop is likewise nonblocking.
+      slow_parent =
+        spawn_link(fn ->
+          receive do
+            {:"$gen_call", from, {:stop_child, child_id}} ->
+              send(test_pid, {:stop_child_held, self(), child_id})
+
+              receive do
+                :release_child_stop -> GenServer.reply(from, :ok)
+              end
+          end
+        end)
+
+      child_pid = start_sidebar_session()
+      on_exit(fn -> if Process.alive?(slow_parent), do: Process.exit(slow_parent, :kill) end)
+
+      :sys.replace_state(ctx.editor, fn st ->
+        st
+        |> put_fake_entry(slow_parent, %Entry{
+          pid: slow_parent,
+          seq: 10,
+          task_id: "slow-parent",
+          title: "Slow parent",
+          started_at: System.os_time(:millisecond) - 2_000,
+          changed_at: System.os_time(:millisecond) - 1_000,
+          status: :thinking
+        })
+        |> put_fake_entry(child_pid, %Entry{
+          pid: child_pid,
+          parent: slow_parent,
+          spawn: %{child_id: "child-async-1", call: nil, session_id: "s-child", brief: "Sub"},
+          seq: 11,
+          task_id: "slow-child",
+          title: "Slow child",
+          started_at: System.os_time(:millisecond) - 1_500,
+          changed_at: System.os_time(:millisecond) - 500,
+          status: :thinking
+        })
+      end)
+
+      opened = editor_state(ctx)
+
+      asked_child =
+        SessionsSidebarWorkflow.confirm_stop(opened, %{
+          key: "subagent:session:slow-parent:slow-child",
+          title: "Slow child",
+          target: {:child, child_pid, slow_parent, "child-async-1"}
+        })
+
+      assert map_size(asked_child.agent_connection.turn_requests) == 1
+      assert_receive {:stop_child_held, ^slow_parent, "child-async-1"}
+
+      send(slow_parent, :release_child_stop)
+
+      assert_receive child_reply_msg
+
+      assert {:handled, settled_child} =
+               MingaEditor.Agent.TurnRequest.response(asked_child, child_reply_msg)
+
+      assert settled_child.agent_connection.turn_requests == %{}
+      assert settled_child.shell_runtime.state.notice.message == "Stopping child-async-1..."
+    end
+
+    test "stops and opens retained output for job rows correlated to exact session, job, and epoch",
+         ctx do
+      now = System.os_time(:millisecond)
+      dt = DateTime.from_unix!(div(now, 1_000))
+      test_pid = self()
+
+      fake_session =
+        spawn(fn ->
+          loop = fn self_fn ->
+            receive do
+              {:"$gen_call", from, {:cancel_job, session_id, job_id, epoch}} ->
+                send(test_pid, {:cancel_job_called, session_id, job_id, epoch})
+                GenServer.reply(from, :ok)
+                self_fn.(self_fn)
+            end
+          end
+
+          loop.(loop)
+        end)
+
+      on_exit(fn -> if Process.alive?(fake_session), do: Process.exit(fake_session, :kill) end)
+
+      {:ok, token} = MingaAgent.Tool.Output.Reference.token("job-sess", String.duplicate("d", 32))
+
+      {:ok, ref} =
+        MingaAgent.Tool.Output.Reference.new(
+          token: token,
+          media_type: "text/plain",
+          bytes: 8,
+          sha256: MingaAgent.Tool.Output.Reference.digest("ok\nline\n")
+        )
+
+      running_job =
+        MingaAgent.Session.JobLedger.Record.admit(
+          "job-1",
+          3,
+          %{command: "mix test", cwd: ".", background?: true, timeout_secs: 60},
+          dt
+        )
+
+      ended_job =
+        MingaAgent.Session.JobLedger.Record.admit(
+          "job-2",
+          3,
+          %{command: "mix dialyzer", cwd: ".", background?: true, timeout_secs: 60},
+          dt
+        )
+        |> MingaAgent.Session.JobLedger.Record.settle(
+          :failed,
+          2,
+          %{reference: ref, preview: "dialyzer failed"},
+          dt
+        )
+
+      base_state = editor_state(ctx)
+
+      entry = %Entry{
+        pid: fake_session,
+        seq: 1,
+        task_id: "job-sess",
+        title: "Job owner session",
+        started_at: now - 10_000,
+        changed_at: now - 1_000,
+        status: :thinking,
+        jobs: [running_job, ended_job]
+      }
+
+      tasks = %{
+        base_state.agent_connection.tasks
+        | entries: Map.put(base_state.agent_connection.tasks.entries, fake_session, entry)
+      }
+
+      state = %{
+        base_state
+        | agent_connection: %{base_state.agent_connection | tasks: tasks}
+      }
+
+      opened = SessionsSidebarWorkflow.open(state, now: now, saved_sessions: [])
+      list = SessionsSidebarBuilder.build_for_editor(opened, true, now: now, saved_sessions: [])
+      [_parent, j1, j2] = list.rows
+      offer = SessionsSidebarWorkflow.state(opened).offer
+
+      stopped =
+        SessionsSidebarWorkflow.handle_surface_action(opened, offer, "stop_job", j1.id,
+          now: now,
+          saved_sessions: []
+        )
+
+      assert_receive {:cancel_job_called, "job-sess", "job-1", 3}
+      assert stopped.shell_runtime.state.notice.message == "Stopped job-1"
+
+      output_opened =
+        SessionsSidebarWorkflow.handle_surface_action(opened, offer, "open_job_output", j2.id,
+          now: now,
+          saved_sessions: []
+        )
+
+      assert {:picker,
+              %{
+                picker_ui: %{
+                  source: MingaEditor.UI.Picker.AgentRetainedOutputSource,
+                  context: context
+                }
+              }} = output_opened.shell_runtime.state.modal
+
+      assert context.origin == {:job, fake_session, "job-sess", "job-2", 3}
+      assert context.reference == ref
+
+      # TAB collapses and re-expands job rows under the session.
+      collapsed =
+        SessionsSidebarWorkflow.run(opened, :sessions_toggle_expand,
+          now: now,
+          saved_sessions: []
+        )
+
+      collapsed_list =
+        SessionsSidebarBuilder.build_for_editor(collapsed, true, now: now, saved_sessions: [])
+
+      assert Enum.map(collapsed_list.rows, & &1.title) == ["Job owner session"]
+
+      reexpanded =
+        SessionsSidebarWorkflow.run(collapsed, :sessions_toggle_expand,
+          now: now,
+          saved_sessions: []
+        )
+
+      reexpanded_list =
+        SessionsSidebarBuilder.build_for_editor(reexpanded, true, now: now, saved_sessions: [])
+
+      assert Enum.map(reexpanded_list.rows, & &1.title) == [
+               "Job owner session",
+               "mix test",
+               "mix dialyzer"
+             ]
+
+      # Preview fallback reuses the existing *job-output:<id>* buffer without switching away from the conversation.
+      preview_job =
+        MingaAgent.Session.JobLedger.Record.admit(
+          "job-preview",
+          3,
+          %{command: "echo hi", cwd: ".", background?: true, timeout_secs: 60},
+          dt
+        )
+        |> MingaAgent.Session.JobLedger.Record.settle(
+          :completed,
+          0,
+          %{reference: nil, preview: "hello preview"},
+          dt
+        )
+
+      remote_node = ~c"other@example.invalid"
+      remote_bin = List.to_string(remote_node)
+
+      remote_pid =
+        <<131, 88, 100, byte_size(remote_bin)::16, remote_bin::binary, 1::32, 0::32, 1::32>>
+        |> :erlang.binary_to_term()
+
+      remote_job =
+        MingaAgent.Session.JobLedger.Record.admit(
+          "job-remote",
+          2,
+          %{command: "sleep 60", cwd: ".", background?: true, timeout_secs: 60},
+          dt
+        )
+
+      child_pid = spawn(fn -> Process.sleep(:infinity) end)
+      on_exit(fn -> if Process.alive?(child_pid), do: Process.exit(child_pid, :kill) end)
+
+      combo_tasks = %{
+        state.agent_connection.tasks
+        | entries:
+            state.agent_connection.tasks.entries
+            |> Map.put(fake_session, %{
+              entry
+              | jobs: [running_job, preview_job]
+            })
+            |> Map.put(child_pid, %Entry{
+              pid: child_pid,
+              parent: fake_session,
+              seq: 2,
+              task_id: "sub-combo",
+              title: "Combo subagent",
+              started_at: now - 5_000,
+              changed_at: now - 1_000,
+              status: :thinking
+            })
+            |> Map.put(remote_pid, %Entry{
+              pid: remote_pid,
+              seq: 3,
+              task_id: "remote-sess",
+              title: "Remote job owner",
+              started_at: now - 5_000,
+              changed_at: now - 1_000,
+              status: :thinking,
+              jobs: [remote_job]
+            })
+      }
+
+      combo_state =
+        %{state | agent_connection: %{state.agent_connection | tasks: combo_tasks}}
+        |> SessionsSidebarWorkflow.open(now: now, saved_sessions: [])
+
+      combo_list =
+        SessionsSidebarBuilder.build_for_editor(combo_state, true, now: now, saved_sessions: [])
+
+      preview_row = Enum.find(combo_list.rows, &(&1.subtitle =~ "job-preview"))
+      remote_row = Enum.find(combo_list.rows, &(&1.subtitle =~ "job-remote"))
+      combo_offer = SessionsSidebarWorkflow.state(combo_state).offer
+
+      first_preview =
+        SessionsSidebarWorkflow.handle_surface_action(
+          combo_state,
+          combo_offer,
+          "open_job_output",
+          preview_row.id,
+          now: now,
+          saved_sessions: []
+        )
+
+      second_preview =
+        SessionsSidebarWorkflow.handle_surface_action(
+          first_preview,
+          combo_offer,
+          "open_job_output",
+          preview_row.id,
+          now: now,
+          saved_sessions: []
+        )
+
+      preview_buffers =
+        Enum.filter(second_preview.workspace.buffers.list, fn buf ->
+          Minga.Buffer.buffer_name(buf) == "*job-output:job-sess:job-preview:3*"
+        end)
+
+      assert length(preview_buffers) == 1
+
+      assert second_preview.shell_runtime.state.notice.message ==
+               "Showing preview for job-preview."
+
+      # Preview-only jobs with the same job_id under different sessions use separate buffers.
+      other_session = spawn(fn -> Process.sleep(:infinity) end)
+      on_exit(fn -> if Process.alive?(other_session), do: Process.exit(other_session, :kill) end)
+
+      other_preview_job =
+        MingaAgent.Session.JobLedger.Record.admit(
+          "job-preview",
+          3,
+          %{command: "echo other", cwd: ".", background?: true, timeout_secs: 60},
+          dt
+        )
+        |> MingaAgent.Session.JobLedger.Record.settle(
+          :completed,
+          0,
+          %{reference: nil, preview: "other session preview"},
+          dt
+        )
+
+      two_session_tasks = %{
+        second_preview.agent_connection.tasks
+        | entries:
+            Map.put(second_preview.agent_connection.tasks.entries, other_session, %Entry{
+              pid: other_session,
+              seq: 4,
+              task_id: "other-job-sess",
+              title: "Other job owner",
+              started_at: now - 4_000,
+              changed_at: now - 1_000,
+              status: :idle,
+              turns: 1,
+              jobs: [other_preview_job]
+            })
+      }
+
+      two_session_state =
+        %{
+          second_preview
+          | agent_connection: %{second_preview.agent_connection | tasks: two_session_tasks}
+        }
+        |> SessionsSidebarWorkflow.open(now: now, saved_sessions: [])
+
+      two_session_list =
+        SessionsSidebarBuilder.build_for_editor(two_session_state, true,
+          now: now,
+          saved_sessions: []
+        )
+
+      other_preview_row =
+        Enum.find(
+          two_session_list.rows,
+          &(&1.title == "echo other" and &1.subtitle =~ "job-preview")
+        )
+
+      two_session_offer = SessionsSidebarWorkflow.state(two_session_state).offer
+
+      other_preview_opened =
+        SessionsSidebarWorkflow.handle_surface_action(
+          two_session_state,
+          two_session_offer,
+          "open_job_output",
+          other_preview_row.id,
+          now: now,
+          saved_sessions: []
+        )
+
+      other_buf =
+        Enum.find(other_preview_opened.workspace.buffers.list, fn buf ->
+          Minga.Buffer.buffer_name(buf) == "*job-output:other-job-sess:job-preview:3*"
+        end)
+
+      assert is_pid(other_buf)
+      assert Minga.Buffer.content(other_buf) == "other session preview"
+
+      first_buf = hd(preview_buffers)
+      assert Minga.Buffer.content(first_buf) == "hello preview"
+
+      # Moving through job rows with j/k does not open the retained output picker modal.
+      moved_to_job =
+        SessionsSidebarWorkflow.run(opened, :sessions_next, now: now, saved_sessions: [])
+        |> SessionsSidebarWorkflow.run(:sessions_next, now: now, saved_sessions: [])
+
+      assert SessionsSidebarWorkflow.state(moved_to_job).selected_key ==
+               "job:session:job-sess:job-2:3"
+
+      refute match?(
+               {:picker,
+                %{picker_ui: %{source: MingaEditor.UI.Picker.AgentRetainedOutputSource}}},
+               moved_to_job.shell_runtime.state.modal
+             )
+
+      # Explicit `o` (peek) still opens the retained output picker for the selected job row.
+      explicit_opened =
+        SessionsSidebarWorkflow.run(moved_to_job, :sessions_peek, now: now, saved_sessions: [])
+
+      assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentRetainedOutputSource}}} =
+               explicit_opened.shell_runtime.state.modal
+
+      remote_stopped =
+        SessionsSidebarWorkflow.handle_surface_action(
+          combo_state,
+          combo_offer,
+          "stop_job",
+          remote_row.id,
+          now: now,
+          saved_sessions: []
+        )
+
+      assert remote_stopped.shell_runtime.state.notice.message ==
+               "Stop a remote job from its own session."
+
+      # TAB collapses both jobs and subagents together, then re-expands both together.
+      combo_selected =
+        SessionsSidebarWorkflow.open(
+          %{state | agent_connection: %{state.agent_connection | tasks: combo_tasks}},
+          selected_key: "session:job-sess",
+          now: now,
+          saved_sessions: []
+        )
+
+      combo_collapsed =
+        SessionsSidebarWorkflow.run(combo_selected, :sessions_toggle_expand,
+          now: now,
+          saved_sessions: []
+        )
+
+      combo_collapsed_list =
+        SessionsSidebarBuilder.build_for_editor(combo_collapsed, true,
+          now: now,
+          saved_sessions: []
+        )
+
+      refute Enum.any?(combo_collapsed_list.rows, &(&1.title in ["Combo subagent", "echo hi"]))
+
+      combo_reexpanded =
+        SessionsSidebarWorkflow.run(combo_collapsed, :sessions_toggle_expand,
+          now: now,
+          saved_sessions: []
+        )
+
+      combo_reexpanded_list =
+        SessionsSidebarBuilder.build_for_editor(combo_reexpanded, true,
+          now: now,
+          saved_sessions: []
+        )
+
+      assert Enum.any?(combo_reexpanded_list.rows, &(&1.title == "Combo subagent"))
+      assert Enum.any?(combo_reexpanded_list.rows, &(&1.title == "echo hi"))
+    end
+  end
+
+  defp live_row_key(state, pid) do
+    case Map.fetch!(state.agent_connection.tasks.entries, pid).task_id do
+      id when is_binary(id) -> "session:#{id}"
+      _ -> "live:#{inspect(pid)}"
+    end
+  end
+
+  defp await_task_synced(ctx, pid) do
+    wait_until(ctx, fn state ->
+      case Map.get(state.agent_connection.tasks.entries, pid) do
+        %Entry{stop_target: {_, _}} -> true
+        _ -> false
+      end
+    end)
   end
 end

@@ -3246,6 +3246,16 @@ defmodule Minga.Protocol.Encode do
     ]
   end
 
+  @spec encode_gui_agent_chat_stopping(map()) :: iodata()
+  def encode_gui_agent_chat_stopping(model), do: encode_gui_agent_chat_stopping(model, :gui_agent_chat, [:stopping])
+
+  @spec encode_gui_agent_chat_stopping(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_gui_agent_chat_stopping(model, command, path) do
+    [
+      (fn value -> validate_uint!(command, [:pending | path], value, 255); <<value::8>> end).(Map.fetch!(model, :pending)),
+    ]
+  end
+
   @spec encode_gui_theme(map()) :: iodata()
   def encode_gui_theme(model), do: encode_gui_theme(model, :gui_theme, [])
 

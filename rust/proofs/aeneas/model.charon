@@ -34,6 +34,9 @@
 --include minga_wire::hand::gui_resident_semantics::CURSOR_ELIGIBLE
 --include {impl core::cmp::PartialEq<_> for minga_wire::generated::enums::FrameRejectionReason}
 
+# Import the packed runtime type when Command carries it; standalone model proofs do not import Wire.Types.
+--include minga_wire::hand::gui_overlay_collection::GuiOverlayCollection
+
 # Formatting impls of the two crates. Nothing translated calls them, and their Lean would be functions with no theorem.
 # The pattern must not reach other crates: archery's `SharedPointerKind` has `Debug` as a supertrait, and Aeneas fails
 # without that impl.

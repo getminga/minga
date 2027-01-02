@@ -253,9 +253,9 @@ defmodule MingaEditor.MinibufferData do
     }
   end
 
-  def from_state(%{workspace: %{editing: %{mode: :search, mode_state: ms}}}) do
+  def from_state(%{workspace: %{editing: %{mode: :search, mode_state: ms}}} = state) do
     {mode, prefix} = search_mode_and_prefix(ms.direction)
-    context = format_search_context(ms)
+    context = format_search_context(state, ms)
 
     %__MODULE__{
       visible: true,
@@ -496,10 +496,36 @@ defmodule MingaEditor.MinibufferData do
   defp search_mode_and_prefix(:forward), do: {@mode_search_forward, "/"}
   defp search_mode_and_prefix(:backward), do: {@mode_search_backward, "?"}
 
-  @spec format_search_context(map()) :: String.t()
-  defp format_search_context(%{no_match?: true}), do: "no matches in this buffer"
+  @spec format_search_context(map(), map()) :: String.t()
+  defp format_search_context(
+         %{
+           workspace: %{
+             keymap_scope: :agent,
+             agent_ui: %{panel: %{input_focused: false, search: search}}
+           }
+         },
+         %{no_match?: true}
+       )
+       when is_map(search) or is_nil(search),
+       do: "no matches in this conversation"
 
-  defp format_search_context(ms) do
+  defp format_search_context(
+         %{
+           workspace: %{
+             keymap_scope: :agent,
+             agent_ui: %{
+               panel: %{input_focused: false, search: %{matches: [_ | _] = matches, current: idx}}
+             }
+           }
+         },
+         _ms
+       ) do
+    "#{idx + 1} of #{length(matches)}"
+  end
+
+  defp format_search_context(_state, %{no_match?: true}), do: "no matches in this buffer"
+
+  defp format_search_context(_state, ms) do
     case Map.get(ms, :match_count) do
       nil -> ""
       0 -> "no matches"

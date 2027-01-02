@@ -64,6 +64,7 @@ runs:
           priv/minga-shell-output-reader
           priv/minga-atomic-save
           priv/minga-read-file
+          priv/minga-prepare-image
         key: swift-rust-helpers-v1-${{ runner.arch }}-${{ inputs.macos-build }}-${{ inputs.xcode-build }}-${{ hashFiles('mix/compilers/minga_rust_helpers.ex', 'rust/minga-helpers/**', 'rust/Cargo.toml', 'rust/Cargo.lock', 'rust/rust-toolchain.toml') }}
 
     - name: Install the pinned Rust toolchain for helpers
@@ -93,6 +94,7 @@ runs:
           priv/minga-shell-output-reader
           priv/minga-atomic-save
           priv/minga-read-file
+          priv/minga-prepare-image
         key: ${{ steps.rust-helpers.outputs.cache-primary-key }}
 
     # The fixtures use separate temporary roots and supervise only their own processes.

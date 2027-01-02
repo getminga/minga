@@ -1673,6 +1673,12 @@ pub struct GuiAgentChatSendErrorRecovery {
     pub pending: u8,
 }
 
+/// Section 30 (`stopping`) of `gui_agent_chat`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiAgentChatStopping {
+    pub pending: u8,
+}
+
 /// The leading fields of the `gui_theme` command; the rest is decoded by hand in `crate::hand::gui_theme`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiThemePrefix {

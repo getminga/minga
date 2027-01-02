@@ -934,4 +934,68 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilderTest do
 
     assert TaskOutput.valid_location?(entry_a2, conv_a, {"edited.ex", file, 2, "updated line"})
   end
+
+  test "formats terminal and interrupted jobs truthfully and omits Stop on non-running jobs" do
+    now = DateTime.from_unix!(1_700_000_000)
+
+    admit = fn id, opts ->
+      MingaAgent.Session.JobLedger.Record.admit(
+        id,
+        1,
+        Map.merge(
+          %{command: "mix test", cwd: ".", background?: true, timeout_secs: 60},
+          Map.new(opts)
+        ),
+        now
+      )
+    end
+
+    running = admit.("job-1", [])
+
+    ready =
+      admit.("job-2", name: "web", ready: %{pattern: "up", port: nil})
+      |> MingaAgent.Session.JobLedger.Record.readiness(:ready)
+
+    timed_out_svc =
+      admit.("job-3", name: "api", ready: %{pattern: "up", port: nil})
+      |> MingaAgent.Session.JobLedger.Record.readiness(:timed_out)
+
+    failed =
+      admit.("job-4", []) |> MingaAgent.Session.JobLedger.Record.settle(:failed, 2, %{}, now)
+
+    completed =
+      admit.("job-5", []) |> MingaAgent.Session.JobLedger.Record.settle(:completed, 0, %{}, now)
+
+    cancelled =
+      admit.("job-6", []) |> MingaAgent.Session.JobLedger.Record.settle(:cancelled, nil, %{}, now)
+
+    interrupted =
+      admit.("job-7", []) |> MingaAgent.Session.JobLedger.Record.interrupt(:restart, now)
+
+    assert TasksDrawerBuilder.job_words(running) == "Job · job-1"
+    assert TasksDrawerBuilder.job_words(ready) == "Service · ready · job-2"
+    assert TasksDrawerBuilder.job_words(timed_out_svc) == "Service · not ready · job-3"
+    assert TasksDrawerBuilder.job_words(failed) == "Job · failed (exit 2) · job-4"
+    assert TasksDrawerBuilder.job_words(completed) == "Job · completed (exit 0) · job-5"
+    assert TasksDrawerBuilder.job_words(cancelled) == "Job · stopped · job-6"
+    assert TasksDrawerBuilder.job_words(interrupted) == "Job · interrupted (restart) · job-7"
+
+    tasks =
+      Tasks.new()
+      |> Tasks.follow(self(), 0, title: "Verify build")
+      |> Tasks.observe(self(), {:status_changed, :idle}, 1)
+      |> Tasks.observe(self(), {:jobs_changed, [running, failed, interrupted]}, 2)
+
+    {drawers, _} = Drawers.open(%Drawers{}, :tasks)
+
+    model =
+      TasksDrawerBuilder.build(tasks, drawers, DateTime.to_unix(now, :millisecond), true, nil)
+
+    assert [_parent, running_row, failed_row, interrupted_row] = model.rows
+    assert running_row.actions == [{"x", "Stop"}]
+    assert failed_row.actions == []
+    assert failed_row.state == :failed
+    assert interrupted_row.actions == []
+    assert interrupted_row.state == :stopped
+  end
 end

@@ -47,6 +47,7 @@ defmodule MingaAgent.FileMention do
   @type code_range :: {non_neg_integer(), non_neg_integer()}
 
   alias Minga.Project.Root
+  alias MingaAgent.ImageInput
   alias MingaAgent.ModelSelection
   alias MingaAgent.Tools.DirectoryListing
   alias ReqLLM.Message.ContentPart
@@ -642,7 +643,7 @@ defmodule MingaAgent.FileMention do
 
   @doc "Returns true if the path has an image file extension."
   @spec image_path?(String.t()) :: boolean()
-  def image_path?(path), do: MingaAgent.ImageInput.image_path?(path)
+  def image_path?(path), do: ImageInput.image_path?(path)
 
   @spec resolve_all([mention()], String.t(), Root.t()) ::
           {:ok, String.t()} | {:ok, [ContentPart.t()]} | {:error, String.t()}
@@ -697,7 +698,7 @@ defmodule MingaAgent.FileMention do
   defp read_mention(path, abs_path) do
     cond do
       File.dir?(abs_path) -> list_folder(abs_path)
-      image_path?(path) -> read_image_safe(abs_path)
+      image_path?(path) -> read_image_safe(path, abs_path)
       true -> read_file_safe(abs_path)
     end
   end
@@ -799,16 +800,27 @@ defmodule MingaAgent.FileMention do
     "Contents of #{path}:\n```#{ext}\n#{content}\n```"
   end
 
-  @spec read_image_safe(String.t()) ::
+  @spec read_image_safe(String.t(), String.t()) ::
           {:ok, {:image, binary(), String.t(), non_neg_integer()}} | {:error, String.t()}
-  defp read_image_safe(path) do
-    case MingaAgent.ImageInput.read(path) do
+  defp read_image_safe(mention_path, abs_path) do
+    case ImageInput.read(abs_path) do
       {:ok, image} ->
+        if Map.get(image, :resized?, false) do
+          Minga.Log.message(
+            :info,
+            :agent,
+            "Attached @#{mention_path} · #{ImageInput.attachment_details(image)}"
+          )
+        end
+
         {:ok, {:image, image.bytes, image.media_type, image.byte_size}}
 
       {:error, {:too_large, size}} ->
-        max = MingaAgent.ImageInput.max_bytes()
+        max = ImageInput.max_raw_bytes()
         {:error, "image too large (#{div(size, 1024)}KB, max #{div(max, 1024)}KB)"}
+
+      {:error, {:too_large, size, limit}} ->
+        {:error, "image too large (#{div(size, 1024)}KB, max #{div(limit, 1024)}KB)"}
 
       {:error, :unsupported} ->
         {:error, "not a PNG, JPEG, GIF or WebP image"}

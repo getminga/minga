@@ -966,6 +966,8 @@ defmodule MingaEditor.Commands.BufferManagement do
     state
   end
 
+  def execute(state, {:execute_ex_command, {:open_config, []}}), do: execute(state, :open_config)
+
   # ── Open config file ─────────────────────────────────────────────────────
 
   def execute(

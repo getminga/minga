@@ -5316,7 +5316,10 @@ defmodule MingaAgent.SessionPersistenceTest do
     # The surviving job still completes cleanly under the original JobOwner and wakes idle notice delivery.
     send(job_task, :release)
     assert_receive {:DOWN, ^job_task_ref, :process, ^job_task, :normal}
-    assert_receive {:agent_event, ^session, {:jobs_changed, []}}
+
+    assert_receive {:agent_event, ^session,
+                    {:jobs_changed, [%JobRecord{id: ^job_id, status: {:terminal, :completed, 0}}]}}
+
     assert {:ok, %JobRecord{status: {:terminal, :completed, 0}}} = Session.job(session, job_id)
     assert_receive {:continuation_request, notice_req}
 

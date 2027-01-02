@@ -45,8 +45,9 @@ defmodule MingaEditor.Input.Scoped do
   @tab 9
   @space 32
   @native_stop {?., @cmd}
+  @cua_stop Minga.Keymap.Scope.Agent.cua_stop_key()
 
-  @doc "Names Stop only when the focused native Talk surface routes the platform chord to it."
+  @doc "Names Stop only when the focused native surface routes its stop chord to it."
   @spec agent_stop_key_hint(EditorState.t(), Minga.RenderModel.UI.FocusOwner.t()) ::
           String.t() | nil
   def agent_stop_key_hint(
@@ -76,6 +77,30 @@ defmodule MingaEditor.Input.Scoped do
     end
   end
 
+  def agent_stop_key_hint(
+        %{frontend: %{capabilities: %{platform: :gtk4}}, workspace: %{keymap_scope: :agent}} =
+          state,
+        %{surface: :agent, responder: :editor_view}
+      ) do
+    if cua_active?(state) and agent_shortcut(state, @cua_stop) == {:command, :agent_abort},
+      do: Minga.Keymap.Scope.Agent.cua_stop_hint()
+  end
+
+  def agent_stop_key_hint(
+        %{frontend: %{capabilities: %{platform: :gtk4}}, workspace: %{keymap_scope: :editor}} =
+          state,
+        %{surface: :editor, responder: :editor_view}
+      ) do
+    if cua_active?(state) do
+      case Keymap.resolve_scoped_key(:editor, :cua, @cua_stop,
+             keymap_server: state.interaction.keymap_server
+           ) do
+        {:command, :agent_abort} -> Minga.Keymap.Scope.Agent.cua_stop_hint()
+        _not_routed -> nil
+      end
+    end
+  end
+
   def agent_stop_key_hint(_state, _owner), do: nil
 
   @spec agent_shortcut(EditorState.t(), {non_neg_integer(), non_neg_integer()}) ::
@@ -100,11 +125,33 @@ defmodule MingaEditor.Input.Scoped do
   defp agent_scope_binding(state, vim_state, key) do
     case pending_agent_binding(state, key) do
       :not_found ->
-        Keymap.resolve_scoped_key(:agent, vim_state, key, AgentPanel.keymap_context(state))
+        resolve_agent_binding(state, vim_state, key)
 
       bound ->
         bound
     end
+  end
+
+  @spec resolve_agent_binding(EditorState.t(), Scope.vim_state(), Keymap.Bindings.key()) ::
+          {:command, atom()} | {:prefix, Keymap.Bindings.node_t()} | :not_found
+  defp resolve_agent_binding(state, vim_state, key) do
+    context = AgentPanel.keymap_context(state)
+
+    case Keymap.resolve_scoped_key(:agent, vim_state, key, context) do
+      :not_found when key == {??, 0} ->
+        if cua_transcript_help?(state, context),
+          do: {:command, :agent_toggle_help},
+          else: :not_found
+
+      result ->
+        result
+    end
+  end
+
+  @spec cua_transcript_help?(EditorState.t(), Scope.context()) :: boolean()
+  defp cua_transcript_help?(state, context) do
+    cua_active?(state) and not state.workspace.agent_ui.panel.input_focused and
+      not Keyword.get(context, :disconnected_chat, false)
   end
 
   @spec pending_agent_binding(EditorState.t(), {non_neg_integer(), non_neg_integer()}) ::
@@ -170,9 +217,9 @@ defmodule MingaEditor.Input.Scoped do
   end
 
   def command_chords(%{workspace: %{keymap_scope: :agent}} = state) do
-    chord_paths(
-      Scope.keymap_node(:agent, agent_binding_state(state), AgentPanel.keymap_context(state))
-    )
+    context = AgentPanel.keymap_context(state)
+    chords = chord_paths(Scope.keymap_node(:agent, agent_binding_state(state), context))
+    if cua_transcript_help?(state, context), do: [[{??, 0}] | chords], else: chords
   end
 
   def command_chords(_state), do: []
@@ -416,8 +463,8 @@ defmodule MingaEditor.Input.Scoped do
           non_neg_integer()
         ) ::
           MingaEditor.Input.Handler.result()
-  defp resolve_scope_key(state, scope_name, vim_state, key, cp, mods) do
-    case Keymap.resolve_scoped_key(scope_name, vim_state, key, AgentPanel.keymap_context(state)) do
+  defp resolve_scope_key(state, :agent, vim_state, key, cp, mods) do
+    case resolve_agent_binding(state, vim_state, key) do
       {:command, command} ->
         {:handled, Commands.execute(state, command)}
 

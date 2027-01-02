@@ -800,7 +800,7 @@ surfaces = ["title_bar", "editor", "gutter", "modeline"]
 states = ["working", "needs_you", "failed"]
 frontends = ["macos"]
 status = "designed"
-boards = { macos = "V41Edit.dc.html" }
+boards = { macos = "V41Edit.dc.html", reference = "Chrome_Header_And_Modeline.dc.html" }
 home = true
 reached_by = "editing a pending Minga change with a plan, another task needing you, diagnostics, Git changes and a config failure"
 exits = [
@@ -2110,7 +2110,7 @@ exits = [
   { key = "esc esc SPC m t", click = "mode pill › Agent › Thinking level (macOS: also the menu bar)", to = "minga.thinking_picker" },
   { key = "esc esc SPC m k", click = "mode pill › Agent › Minga's checklist (macOS: also the menu bar)", to = "minga.checklist" },
   { key = "esc esc SPC m h", click = "mode pill › Agent › Retained messages (macOS: also the menu bar)", to = "minga.retained_history" },
-  { key = "⌘. or SPC a s", click = "Stop", to = "minga.conversation.stopped" },
+  { key = "⌘. or SPC a s", click = "Stop", to = "minga.conversation.stopping" },
   { key = "⌃C", click = "Stop", to = "minga.conversation.stopped" },
   { key = "esc SPC a v (after Continue)", click = "close split", to = "edit.working", note = "Continue leaves the composer in Normal mode, so one Escape returns focus to the transcript." },
   { key = "esc esc SPC a r", click = "2 files changed · review", to = "minga.review.buffer" },
@@ -2179,7 +2179,7 @@ title = "A draft with an attached image and a collapsed paste, Insert mode"
 surfaces = ["split:conversation", "composer", "modeline"]
 states = ["idle"]
 frontends = ["macos", "tui"]
-reached_by = "pasting three or more lines of text into the composer"
+reached_by = "recalling an earlier prompt with Up from the first line, then pressing Down to return to the draft"
 status = "designed"
 boards = { macos = "Composer_Image.dc.html", tui = "Composer_Image.dc.html" }
 exits = [
@@ -2737,6 +2737,38 @@ exits = [
 notes = "The real conditional edit is still waiting for approval. Its header shows the target filename and the exact number of lines added and removed, independently of how many lines the preview shows. The approval card stands on its own without a duplicate footer strip."
 
 [[scenario]]
+id = "minga.conversation.background_job"
+journey = "minga"
+title = "Completed background shell jobs show compact outcomes and View output"
+surfaces = ["editor", "split:conversation", "composer", "modeline"]
+states = ["done"]
+frontends = ["macos", "gtk"]
+status = "designed"
+boards = { macos = "V41Talk.dc.html", gtk = "V41Talk.dc.html" }
+reached_by = "Background shell commands finish in the conversation"
+exits = [
+  { key = "g o", to = "minga.conversation.background_job.output_picker" },
+  { key = "q", click = "close split", to = "edit.plain" },
+]
+notes = "Successful background jobs stay quiet inside the activity rail while a failed background job stays expanded with its short outcome label (Tests failed · exit 1), full command in expanded details, and a visible View output button (clicking View output opens that run's retained output directly). Visible chat never exposes raw fetch_output JSON, checksums, tokens, or job_output instructions."
+
+[[scenario]]
+id = "minga.conversation.background_job.output_picker"
+journey = "minga"
+title = "Retained output picker lists finished background job runs"
+surfaces = ["editor", "split:conversation", "picker", "modeline"]
+states = ["ready"]
+frontends = ["macos", "gtk"]
+status = "designed"
+boards = { macos = "V41Talk.dc.html", gtk = "V41Talk.dc.html" }
+transient = true
+reached_by = "Pressing g o in transcript Normal mode"
+exits = [
+  { key = "esc", click = "click outside picker", to = "minga.conversation.background_job", back = true },
+]
+notes = "Populated picker opened with g o from the background job conversation, showing each finished run by its compact outcome label and command details."
+
+[[scenario]]
 id = "minga.queue"
 journey = "minga"
 title = "*minga-queue* with two queued messages"
@@ -3057,6 +3089,24 @@ exits = [
 notes = "Names the exact task by its readable title and counts both files; the fixture includes a saved human edit that survives rejection."
 
 [[scenario]]
+id = "minga.conversation.stopping"
+journey = "minga"
+title = "Conversation while Stop is in flight"
+surfaces = ["split:conversation", "composer", "modeline"]
+states = ["working"]
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "Batch1_minga_conversation_stopped.dc.html", tui = "Batch1_minga_conversation_stopped.dc.html" }
+exits = [
+  { key = "↩ (Normal) or ⌘↩", click = "Send", to = "minga.conversation.stopping" },
+  { key = "esc esc SPC m q", click = "Queue", to = "minga.queue" },
+  { key = "esc esc SPC a r", click = "Review", to = "minga.review.buffer" },
+  { key = "esc esc SPC a v", click = "close split", to = "edit.working" },
+  { key = "q (Normal mode, outside the composer)", click = "", to = "edit.working" },
+]
+notes = "While an in-flight stop request is awaiting the session's reply, the stop control renders a disabled Stopping... pill in un-faded muted ink so repeat clicks/keys do not send duplicate stop requests and Send/Queue stays interactive. Both macOS and GTK4 decode section 0x1E from the committed frame and clear Stopping... when the turn settles."
+
+[[scenario]]
 id = "minga.conversation.stopped"
 journey = "minga"
 title = "Conversation after Stop"
@@ -3333,8 +3383,8 @@ exits = [
   { key = "j k", click = "", to = "minga.session_resume" },
   { key = "o", click = "session row", to = "minga.session_resume", note = "A single click shows the transcript and keeps focus in Sessions." },
   { key = "↩", click = "right-click the row › Open session", to = "minga.conversation" },
-  { key = "v", click = "Open in split… › Open side by side", to = "minga.conversation" },
-  { key = "s", click = "Open in split… › Open below", to = "minga.conversation" },
+  { key = "v", click = "right-click the row › Open side by side", to = "minga.conversation" },
+  { key = "s", click = "right-click the row › Open below", to = "minga.conversation" },
   { key = "F", click = "All projects button", to = "minga.sessions_sidebar_all_projects" },
   { key = "⌃. / g.", click = "row actions / right-click", to = "minga.act_menu" },
   { key = "q", click = "header close", to = "edit.plain" },
@@ -3346,7 +3396,7 @@ id = "minga.sessions_sidebar_needs_you"
 journey = "minga"
 title = "SPC a l: Sessions sidebar with Needs you expanded"
 surfaces = ["sessions_sidebar"]
-states = ["needs_you", "working", "failed"]
+states = ["needs_you", "working", "waiting", "failed"]
 frontends = ["macos"]
 status = "designed"
 boards = { macos = "Chrome_Sessions_Sidebar.dc.html" }
@@ -3752,7 +3802,7 @@ journey = "files"
 title = "File tree"
 surfaces = ["sidebar:file_tree"]
 states = []
-frontends = ["macos", "tui"]
+frontends = ["macos", "gtk", "tui"]
 status = "existing-only"
 list = true
 empty_state = "files.tree.empty"
@@ -3768,9 +3818,9 @@ journey = "files"
 title = "File tree for an empty folder"
 surfaces = ["drawer:file_tree"]
 states = []
-frontends = ["macos", "tui"]
+frontends = ["macos", "gtk", "tui"]
 status = "designed"
-boards = { macos = "Batch4_files_empty.dc.html", tui = "Batch4_files_empty.dc.html" }
+boards = { macos = "Batch4_files_empty.dc.html", gtk = "Batch4_files_empty.dc.html", tui = "Batch4_files_empty.dc.html" }
 exits = [
   { key = "a", click = "New file row", to = "files.tree", note = "new file prompt (dired convention)" },
   { key = "A", click = "New folder row", to = "files.tree", note = "new folder prompt" },
@@ -3976,7 +4026,7 @@ title = "Settings window"
 surfaces = ["settings_window"]
 states = []
 frontends = ["macos"]
-platform_only_reason = "Native Settings window; the TUI edits the config file (SPC f p)."
+platform_only_reason = "Native Settings window on macOS. GTK and the TUI open the config file with :settings or SPC f p."
 status = "existing-only"
 exits = [
   { key = "⌘W", click = "close", to = "edit.plain", back = true },

@@ -160,8 +160,8 @@ impl TextPosition {
     }
 }
 
-/// Maximum raw image payload size accepted by frontends and the BEAM (5 MiB).
-pub const MAX_DROP_IMAGE_BYTES: usize = 5 * 1024 * 1024;
+/// Maximum raw image payload size accepted by frontends and the BEAM (25 MiB).
+pub const MAX_DROP_IMAGE_BYTES: usize = 25 * 1024 * 1024;
 
 /// Where dropped files or raw image data landed.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -61,7 +61,7 @@ enum PreviewRegistry {
             promptCursorLine: state.promptCursorLine, promptCursorCol: state.promptCursorCol,
             promptMode: state.promptMode, promptVisibleRows: state.promptVisibleRows,
             promptCompletion: state.promptCompletion, stopTarget: state.stopTarget,
-            promptFocused: state.promptFocused
+            stopping: state.stopping, promptFocused: state.promptFocused
         )
         chat.setModelPill(state.modelPill)
         chat.setWorkingFolder(state.workingFolder)
@@ -231,6 +231,12 @@ enum PreviewRegistry {
             agentChatRunningCommandsNarrowPreview(themeSlots: catppuccinLatteSlots())
         case "AgentChatWorkingPlaceholderAstroDark":
             agentChatWorkingPlaceholderPreview(themeSlots: astroDarkSlots())
+        case "AgentChatStoppingAstroDark":
+            agentChatStoppingPreview(themeSlots: astroDarkSlots())
+        case "AgentChatStoppingFrappe":
+            agentChatStoppingPreview(themeSlots: catppuccinFrappeSlots())
+        case "AgentChatStoppingLatte":
+            agentChatStoppingPreview(themeSlots: catppuccinLatteSlots())
         case "PickerOverlay":
             pickerPreview()
         case "PickerCommands":
@@ -619,7 +625,7 @@ enum PreviewRegistry {
             prompt: state.prompt, promptLineCount: 1, promptCursorLine: 0,
             promptCursorCol: state.promptCursorCol, promptMode: state.promptMode, promptVisibleRows: 1,
             promptCompletion: state.promptCompletion, stopTarget: state.stopTarget,
-            promptFocused: state.promptFocused
+            stopping: state.stopping, promptFocused: state.promptFocused
         )
         state.setTitle("")
         state.setContextUsage(nil)

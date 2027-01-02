@@ -1024,7 +1024,11 @@ fn child() {
     let send_pill = find_descendant::<gtk::Button>(&q_widget, |b| {
         has_css_class(b, "minga-agent-queue-send-pill")
     })
-    .expect("selected row shows 24 px Send pill");
+    .expect("selected row shows 24 px Send now pill");
+    assert!(
+        find_descendant::<gtk::Label>(send_pill.upcast_ref(), |l| l.text() == "Send now").is_some(),
+        "selected expanded queue row pill must be labeled Send now"
+    );
     send_pill.emit_clicked();
 
     let mut hint_btns = Vec::new();

@@ -1,3 +1,4 @@
+import MingaCore
 import MingaProtocol
 @testable import MingaUI
 import SwiftUI
@@ -108,6 +109,157 @@ extension AgentPromptPresentationTests {
         #expect(try !stopOnly[0].isDisabled())
         try stopOnly[0].tap()
         #expect(actions == [.abort(target), .abort(target)])
+    }
+
+    @Test("In-flight stopping renders Stopping... and disables duplicate Stop while keeping Send/Queue intact")
+    func stoppingStateDisablesDuplicateStop() throws {
+        let target = AgentStopTarget(sessionID: "displayed-session", requestID: "active-request")
+        let queue = AgentQueueTarget(turn: target, sequence: 7)
+        let state = AgentChatState(status: .thinking, prompt: "follow up", promptMode: .insert, promptVisibleRows: 1)
+        state.update(
+            visible: true, status: .thinking, model: "", thinkingLevel: "",
+            prompt: "follow up", promptLineCount: 1, promptCursorLine: 0, promptCursorCol: 9,
+            promptMode: .insert, promptVisibleRows: 1, promptCompletion: nil,
+            stopTarget: target, stopping: true, promptPresentation: 42, queueTarget: queue
+        )
+        var actions: [AgentPromptView.Action] = []
+        let control = AgentPromptActionButtons(state: state, sendAction: { actions.append($0) })
+            .environment(\.themeColors, ThemeColors())
+
+        let buttons = try control.inspect().findAll(ViewType.Button.self)
+        #expect(try buttons.map { try $0.accessibilityLabel().string() } == ["Send", "Stopping..."])
+        #expect(try buttons.map { try $0.isDisabled() } == [false, true])
+        #expect(try buttons[1].find(ViewType.Text.self).string() == "Stopping...")
+        #expect(throws: (any Error).self) { try buttons[1].tap() }
+        #expect(actions.isEmpty)
+
+        // Settling clears stopping back to normal Stop (or idle Send when turn ends).
+        state.update(
+            visible: true, status: .thinking, model: "", thinkingLevel: "",
+            prompt: "", promptLineCount: 1, promptCursorLine: 0, promptCursorCol: 0,
+            promptMode: .insert, promptVisibleRows: 1, promptCompletion: nil,
+            stopTarget: target, stopping: false, promptPresentation: 42, queueTarget: queue
+        )
+        let resumed = try control.inspect().findAll(ViewType.Button.self)
+        #expect(try resumed.map { try $0.accessibilityLabel().string() } == ["Stop"])
+        #expect(try !resumed[0].isDisabled())
+        try resumed[0].tap()
+        #expect(actions == [.abort(target)])
+    }
+
+    @Test("Committed 0x1E frame carries stopping into AgentPromptView and clears when settled")
+    @MainActor func committedFrameCarriesStoppingIntoComposer() throws {
+        func string16(_ text: String) -> Data {
+            let utf8 = Data(text.utf8)
+            var out = Data()
+            CoreFrameHarness.appendU16(UInt16(utf8.count), to: &out)
+            out.append(utf8)
+            return out
+        }
+        let gui = GUIState()
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
+        let stopTargetPayload = string16("session-1") + string16("request-1")
+
+        let control = AgentPromptActionButtons(state: gui.agentChatState, sendAction: { _ in })
+            .environment(\.themeColors, ThemeColors())
+
+        harness.send(
+            CoreFrameHarness.keyframe(frameSeq: 1),
+            to: dispatcher,
+            coreOnly: CoreFrameHarness.agentChat(
+                visible: true,
+                status: .thinking,
+                extraSections: [(0x0C, stopTargetPayload), (0x1E, Data([1]))]
+            )
+        )
+        #expect(gui.agentChatState.stopping)
+        let stoppingButtons = try control.inspect().findAll(ViewType.Button.self)
+        #expect(try stoppingButtons.map { try $0.accessibilityLabel().string() } == ["Stopping..."])
+        #expect(try stoppingButtons.map { try $0.isDisabled() } == [true])
+        #expect(try stoppingButtons[0].find(ViewType.Text.self).string() == "Stopping...")
+
+        harness.send(
+            CoreFrameHarness.delta(frameSeq: 2, base: 1),
+            to: dispatcher,
+            coreOnly: CoreFrameHarness.agentChat(
+                visible: true,
+                status: .thinking,
+                extraSections: [(0x0C, stopTargetPayload)]
+            )
+        )
+        #expect(!gui.agentChatState.stopping)
+        let activeButtons = try control.inspect().findAll(ViewType.Button.self)
+        #expect(try activeButtons.map { try $0.accessibilityLabel().string() } == ["Stop"])
+        #expect(try activeButtons.map { try $0.isDisabled() } == [false])
+    }
+
+    @Test("Default Send, Newline, and Normal hints are hidden below the prompt while state retains them")
+    func hidesPersistentDefaultComposerHints() throws {
+        let defaultHints = [
+            AgentComposerHint(keys: "↩", action: "send"),
+            AgentComposerHint(keys: "⌥↩", action: "new line"),
+            AgentComposerHint(keys: "esc", action: "normal")
+        ]
+        let state = AgentChatState(prompt: "", promptMode: .insert, promptVisibleRows: 1)
+        state.update(
+            visible: true,
+            status: .idle,
+            model: "",
+            thinkingLevel: "",
+            prompt: "",
+            promptLineCount: 1,
+            promptCursorLine: 0,
+            promptCursorCol: 0,
+            promptMode: .insert,
+            promptVisibleRows: 1,
+            promptCompletion: nil,
+            composerHints: defaultHints,
+            promptFocused: true
+        )
+
+        let view = AgentPromptView(state: state, isInsertMode: true, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+        #expect(try view.inspect().findAll(AgentComposerHints.self).isEmpty)
+        #expect(state.composerHints == defaultHints)
+        #expect(state.lastFocusedComposerIsVim == true)
+    }
+
+    @Test("Contextual active-turn hints stay visible when default hints are filtered out")
+    func keepsContextualComposerHints() throws {
+        let hints = [
+            AgentComposerHint(keys: "⌘.", action: "stop"),
+            AgentComposerHint(keys: "↩", action: "queue"),
+            AgentComposerHint(keys: "⌃↩", action: "send now"),
+            AgentComposerHint(keys: "⌥↩", action: "new line"),
+            AgentComposerHint(keys: "esc", action: "normal")
+        ]
+        let state = AgentChatState(prompt: "", promptMode: .insert, promptVisibleRows: 1)
+        state.update(
+            visible: true,
+            status: .thinking,
+            model: "",
+            thinkingLevel: "",
+            prompt: "",
+            promptLineCount: 1,
+            promptCursorLine: 0,
+            promptCursorCol: 0,
+            promptMode: .insert,
+            promptVisibleRows: 1,
+            promptCompletion: nil,
+            composerHints: hints,
+            promptFocused: true
+        )
+
+        let view = AgentPromptView(state: state, isInsertMode: true, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+        let rendered = try #require(try view.inspect().findAll(AgentComposerHints.self).first)
+        let renderedHints = try rendered.actualView().hints
+        #expect(renderedHints == [
+            AgentComposerHint(keys: "⌘.", action: "stop"),
+            AgentComposerHint(keys: "↩", action: "queue"),
+            AgentComposerHint(keys: "⌃↩", action: "send now")
+        ])
     }
 
 }

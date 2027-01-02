@@ -7,11 +7,14 @@ defmodule MingaEditor.Agent.TranscriptNav do
   - `{:usage, _}` entries flush any open activity rail and are skipped, matching macOS `AgentChatView.swift` and GTK `rust/minga-gtk/src/surface/agent/transcript.rs`.
   - Consecutive `{:thinking, ...}` and `{:tool_call, _}` (or `{:styled_tool_call, _, _}`) entries collapse into a single `:rail` item anchored at the first entry's stable id.
   - `{:user, ...}` entries become standalone `:user` items.
-  - `{:assistant, text}` entries become a `:reply` item followed by one `:code_block` item per fenced code block returned by `MingaAgent.Markdown.extract_code_blocks/1` (0-based `block_index`).
+  - `{:assistant, text}` entries become a `:reply` item followed by one `:code_block` item per code block returned by `MingaAgent.Markdown.parse_blocks/1` (0-based `block_index`, counting both indented and fenced blocks).
   - Synthetic `{:system, _, _}` notices/dividers and any other non-navigable entries flush any open rail and are skipped.
   """
 
   alias MingaAgent.Markdown
+  alias MingaAgent.Tool.Output
+  alias MingaAgent.Tool.Output.Reference
+  alias MingaAgent.ToolCall
   alias MingaEditor.Agent.UIState.TranscriptProjection
 
   @typedoc "Navigable transcript item kind."
@@ -78,6 +81,68 @@ defmodule MingaEditor.Agent.TranscriptNav do
 
         {id, block, _kind} = Enum.at(items, next_idx)
         {id, block}
+    end
+  end
+
+  @doc """
+  Steps focus to the next or previous `:code_block` item in `items`, wrapping cleanly at the ends.
+
+  Returns `{target, wrapped?}` where `target` is nil if the transcript has no fenced code blocks.
+  """
+  @spec step_code_block([item()], target() | nil, :next | :prev) :: {target() | nil, boolean()}
+  def step_code_block(items, current, direction) when direction in [:next, :prev] do
+    blocks =
+      items
+      |> Enum.with_index()
+      |> Enum.filter(fn {{_id, _blk, kind}, _idx} -> kind == :code_block end)
+
+    case blocks do
+      [] ->
+        {nil, false}
+
+      [{{first_id, first_blk, :code_block}, _} | _] ->
+        first_target = {first_id, first_blk}
+        last_target = last_code_block(blocks)
+        current_pos = find_item_position(items, current)
+
+        pick_code_block(blocks, current_pos, direction, first_target, last_target)
+    end
+  end
+
+  @spec last_code_block([{item(), non_neg_integer()}]) :: target()
+  defp last_code_block([{{id, blk, :code_block}, _}]), do: {id, blk}
+  defp last_code_block([_ | rest]), do: last_code_block(rest)
+
+  @spec find_item_position([item()], target() | nil) :: non_neg_integer() | nil
+  defp find_item_position(_items, nil), do: nil
+
+  defp find_item_position(items, {target_id, target_block}) do
+    Enum.find_index(items, fn {id, block, _kind} ->
+      id == target_id and block == target_block
+    end)
+  end
+
+  @spec pick_code_block(
+          [{item(), non_neg_integer()}],
+          non_neg_integer() | nil,
+          :next | :prev,
+          target(),
+          target()
+        ) :: {target(), boolean()}
+  defp pick_code_block(_blocks, nil, :next, first_target, _last_target), do: {first_target, false}
+  defp pick_code_block(_blocks, nil, :prev, _first_target, last_target), do: {last_target, false}
+
+  defp pick_code_block(blocks, current_pos, :next, first_target, _last_target) do
+    case Enum.find(blocks, fn {_item, idx} -> idx > current_pos end) do
+      {{id, blk, :code_block}, _idx} -> {{id, blk}, false}
+      nil -> {first_target, true}
+    end
+  end
+
+  defp pick_code_block(blocks, current_pos, :prev, _first_target, last_target) do
+    case blocks |> Enum.reverse() |> Enum.find(fn {_item, idx} -> idx < current_pos end) do
+      {{id, blk, :code_block}, _idx} -> {{id, blk}, false}
+      nil -> {last_target, true}
     end
   end
 
@@ -171,27 +236,14 @@ defmodule MingaEditor.Agent.TranscriptNav do
 
   @spec code_block_index_at_offset(String.t(), non_neg_integer()) :: non_neg_integer()
   defp code_block_index_at_offset(text, offset) do
-    text
-    |> :binary.split("\n", [:global])
-    |> Enum.take(offset + 1)
-    |> walk_code_block_fences(0, false)
-  end
+    case Markdown.code_block_index_at_line(text, offset) do
+      idx when idx >= 0 ->
+        idx
 
-  @spec walk_code_block_fences([String.t()], non_neg_integer(), boolean()) :: non_neg_integer()
-  defp walk_code_block_fences([], block_idx, _open?), do: block_idx
-
-  defp walk_code_block_fences([line], block_idx, _open?) do
-    _ = line
-    block_idx
-  end
-
-  defp walk_code_block_fences([line | rest], block_idx, open?) do
-    if String.starts_with?(String.trim_leading(line), "```") do
-      if open?,
-        do: walk_code_block_fences(rest, block_idx + 1, false),
-        else: walk_code_block_fences(rest, block_idx, true)
-    else
-      walk_code_block_fences(rest, block_idx, open?)
+      -1 ->
+        text
+        |> Markdown.code_block_line_ranges()
+        |> Enum.count(fn {_start_line, end_line, _idx} -> end_line < offset end)
     end
   end
 
@@ -257,6 +309,93 @@ defmodule MingaEditor.Agent.TranscriptNav do
     end)
   end
 
+  @doc "Returns the ordered entry ids belonging to the activity rail containing `entry_id`, or `[]` when `entry_id` is not in a rail."
+  @spec rail_entry_ids(TranscriptProjection.t() | [raw_entry()], pos_integer()) :: [pos_integer()]
+  def rail_entry_ids(%TranscriptProjection{} = projection, entry_id)
+      when is_integer(entry_id) and entry_id > 0 do
+    projection |> TranscriptProjection.presentation() |> rail_entry_ids(entry_id)
+  end
+
+  def rail_entry_ids(entries, entry_id)
+      when is_list(entries) and is_integer(entry_id) and entry_id > 0 do
+    entries
+    |> collect_rail_groups([], [])
+    |> Enum.find([], &(entry_id in &1))
+  end
+
+  @doc "Collects completed tool calls with retained output for the focused rail, or across the transcript when not focused on a rail."
+  @spec retained_outputs(TranscriptProjection.t() | [raw_entry()], target() | nil) ::
+          {:rail | :transcript, [{pos_integer(), ToolCall.t()}]}
+  def retained_outputs(%TranscriptProjection{} = projection, target) do
+    projection |> TranscriptProjection.presentation() |> retained_outputs(target)
+  end
+
+  def retained_outputs(entries, {entry_id, _block_index})
+      when is_list(entries) and is_integer(entry_id) and entry_id > 0 do
+    case rail_entry_ids(entries, entry_id) do
+      [] -> {:transcript, collect_retained_outputs(entries, nil)}
+      rail_ids -> {:rail, collect_retained_outputs(entries, MapSet.new(rail_ids))}
+    end
+  end
+
+  def retained_outputs(entries, _target) when is_list(entries) do
+    {:transcript, collect_retained_outputs(entries, nil)}
+  end
+
+  @spec collect_rail_groups([raw_entry()], [pos_integer()], [[pos_integer()]]) :: [
+          [pos_integer()]
+        ]
+  defp collect_rail_groups([], current, groups) do
+    groups = if current == [], do: groups, else: [Enum.reverse(current) | groups]
+    Enum.reverse(groups)
+  end
+
+  defp collect_rail_groups([entry | rest], current, groups) do
+    {id, msg} = unwrap_entry(entry)
+
+    if rail_activity?(msg) do
+      collect_rail_groups(rest, [id | current], groups)
+    else
+      groups = if current == [], do: groups, else: [Enum.reverse(current) | groups]
+      collect_rail_groups(rest, [], groups)
+    end
+  end
+
+  @spec collect_retained_outputs([raw_entry()], MapSet.t(pos_integer()) | nil) ::
+          [{pos_integer(), ToolCall.t()}]
+  defp collect_retained_outputs(entries, allowed_ids) do
+    Enum.flat_map(entries, fn entry ->
+      {id, msg} = unwrap_entry(entry)
+      maybe_retained_tool_pair(id, msg, allowed_ids)
+    end)
+  end
+
+  @spec maybe_retained_tool_pair(pos_integer(), term(), MapSet.t(pos_integer()) | nil) ::
+          [{pos_integer(), ToolCall.t()}]
+  defp maybe_retained_tool_pair(id, msg, nil), do: retained_tool_pair(id, msg)
+
+  defp maybe_retained_tool_pair(id, msg, allowed_ids) do
+    if MapSet.member?(allowed_ids, id), do: retained_tool_pair(id, msg), else: []
+  end
+
+  @spec retained_tool_pair(pos_integer(), term()) :: [{pos_integer(), ToolCall.t()}]
+  defp retained_tool_pair(
+         id,
+         {:tool_call, %ToolCall{status: status, output: %Output{reference: %Reference{}}} = tool}
+       )
+       when status != :running,
+       do: [{id, tool}]
+
+  defp retained_tool_pair(
+         id,
+         {:styled_tool_call,
+          %ToolCall{status: status, output: %Output{reference: %Reference{}}} = tool, _lines}
+       )
+       when status != :running,
+       do: [{id, tool}]
+
+  defp retained_tool_pair(_id, _msg), do: []
+
   @spec unwrap_entry(raw_entry()) :: {pos_integer(), term()}
   defp unwrap_entry({id, msg, _style}), do: {id, msg}
   defp unwrap_entry({id, msg}), do: {id, msg}
@@ -310,7 +449,8 @@ defmodule MingaEditor.Agent.TranscriptNav do
   @spec code_block_items(pos_integer(), String.t()) :: [item()]
   defp code_block_items(entry_id, text) do
     text
-    |> Markdown.extract_code_blocks()
+    |> Markdown.parse_blocks()
+    |> Enum.filter(&match?(%{kind: :code_block}, &1))
     |> Enum.with_index(fn _block, idx -> {entry_id, idx, :code_block} end)
   end
 end

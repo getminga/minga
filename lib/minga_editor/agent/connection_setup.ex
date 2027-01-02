@@ -3,6 +3,7 @@ defmodule MingaEditor.Agent.ConnectionSetup do
 
   @behaviour MingaEditor.Effect
 
+  alias Minga.Distribution.ConnectionManager
   alias MingaAgent.Credentials
   alias MingaAgent.OAuth.Flow
   alias MingaAgent.Credentials.Secret
@@ -11,11 +12,14 @@ defmodule MingaEditor.Agent.ConnectionSetup do
   alias MingaEditor.Agent.{ConnectionAction, ConnectionInput, ConnectionPrompt, UIState}
   alias MingaEditor.Effect.{Outcome, Policy, Request}
   alias MingaEditor.EffectScheduler
+  alias MingaEditor.PickerUI
   alias MingaEditor.PromptUI
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.{Conversation, Conversations}
   alias MingaEditor.State.Prompt
+  alias MingaEditor.UI.Picker.RemoteOAuthSource
+  alias MingaEditor.UI.Prompt.RemoteOAuthConfirm
   @typep setup_method :: Connection.method()
   @typep intent ::
            {:begin, setup_method(), pid(), pid()}
@@ -308,11 +312,52 @@ defmodule MingaEditor.Agent.ConnectionSetup do
     saved_result(state, target, "Gateway connected. Reopen /model to choose a model.")
   end
 
-  @doc "Projects the post-commit OpenAI result to its original conversation."
+  @doc "Projects the post-commit OpenAI result to its original conversation and offers OpenAI sign-in for currently connected remote servers."
   @spec oauth_saved(EditorState.t(), ConnectionTarget.t()) :: EditorState.t()
   def oauth_saved(state, target) do
-    saved_result(state, target, "OpenAI sign-in saved.")
+    case ConnectionAction.owner(state, target) do
+      {:ok, %{connection: %{operation: :idle}}} ->
+        reported = ConnectionAction.report_result(state, target, "OpenAI sign-in saved.", :info)
+
+        if local_attachment?(reported, target),
+          do: maybe_offer_remote_oauth(reported),
+          else: reported
+
+      _stale ->
+        state
+    end
   end
+
+  @spec maybe_offer_remote_oauth(EditorState.t()) :: EditorState.t()
+  defp maybe_offer_remote_oauth(
+         %EditorState{
+           session: %{pending_quit: nil},
+           shell_runtime: %{state: %{modal: :none}}
+         } = state
+       ) do
+    connected =
+      state.remote.manager
+      |> ConnectionManager.destinations()
+      |> Enum.filter(&(&1.status == :connected))
+      |> Enum.sort_by(& &1.name)
+
+    case connected do
+      [] ->
+        state
+
+      [single] ->
+        PromptUI.open(state, RemoteOAuthConfirm,
+          kind: :review_confirm,
+          label: RemoteOAuthConfirm.label(single),
+          context: %{destination: single}
+        )
+
+      many ->
+        PickerUI.open(state, RemoteOAuthSource, %{destinations: many})
+    end
+  end
+
+  defp maybe_offer_remote_oauth(state), do: state
 
   @spec saved_result(EditorState.t(), ConnectionTarget.t(), String.t()) :: EditorState.t()
   defp saved_result(state, target, message) do

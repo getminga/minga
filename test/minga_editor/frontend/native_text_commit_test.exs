@@ -38,6 +38,15 @@ defmodule MingaEditor.Frontend.NativeTextCommitTest do
     assert Buffer.Process.last_undo_source(ctx.buffer) == nil
   end
 
+  test "an :unowned-witnessed marked commit retains the exact displayed presentation check", %{
+    tmp_dir: dir
+  } do
+    ctx = selected_file(dir)
+    {:document, window_id, presentation_id} = displayed_document(ctx)
+    send_gui_action(ctx, {:text_commit, {:document, window_id, presentation_id, :unowned}, "日本"})
+    assert buffer_content(ctx) == "日本"
+  end
+
   test "a marked commit inserts an entire string at an unselected CUA caret", %{tmp_dir: dir} do
     ctx = selected_file(dir)
     send_key_sync(ctx, 27)

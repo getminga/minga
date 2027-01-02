@@ -23,6 +23,7 @@ defmodule MingaAgent.Session do
   use GenServer
 
   alias Minga.Config.Options
+  alias Minga.Project.ProtectedPaths
   alias MingaAgent.Branch
   alias MingaAgent.Checklist
   alias Minga.Extension.CodeLease
@@ -32,6 +33,7 @@ defmodule MingaAgent.Session do
   alias MingaAgent.Credentials.Snapshot, as: CredentialSnapshot
   alias MingaAgent.Credentials.Secret
   alias MingaAgent.DraftAttachment
+  alias MingaAgent.DraftFileMentions
   alias MingaAgent.DraftImages
   alias MingaAgent.DraftSnapshot
   alias MingaAgent.Event
@@ -68,6 +70,7 @@ defmodule MingaAgent.Session do
   alias MingaAgent.Provider.StatusChangedEvent, as: ProviderStatusChangedEvent
   alias MingaAgent.ProviderRegistry
   alias MingaAgent.ProviderResolver
+  alias MingaAgent.ProjectView
   alias MingaAgent.Question
   alias MingaAgent.Question.Pending, as: PendingQuestion
   alias MingaAgent.Question.Target, as: QuestionTarget
@@ -122,6 +125,7 @@ defmodule MingaAgent.Session do
   alias MingaAgent.ToolApproval.Public, as: PublicApproval
   alias MingaAgent.ToolApproval.Target, as: ApprovalTarget
   alias MingaAgent.ToolCall
+  alias MingaAgent.Tool.Context, as: ToolContext
   alias MingaAgent.TranscriptEntry
   alias MingaAgent.Tool.Output
   alias MingaAgent.Tool.Output.Codec, as: OutputCodec
@@ -131,6 +135,7 @@ defmodule MingaAgent.Session do
   alias MingaAgent.Tool.Registry, as: ToolRegistry
   alias MingaAgent.Tool.Spec, as: ToolSpec
   alias MingaAgent.WorkingFolder
+  alias MingaAgent.WorktreeScope
   alias MingaAgent.Session.ChildLedger.Record, as: ChildRecord
   alias MingaAgent.Session.Children
   alias MingaAgent.Session.JobLedger
@@ -497,7 +502,7 @@ defmodule MingaAgent.Session do
   @doc """
   Starts a composer send without blocking the caller.
 
-  `send` names the send: `{:idle, record_id}` sends only while no turn is active, `:prompt` sends or steers, `:follow_up` queues, and `{:attached, record_id, shown}` sends a draft with attachments. The reply is the answer of the matching synchronous send, except that a prompt that started a turn answers `{:sent, queue_target}` instead of `:ok`, so the caller knows the turn's queue target without waiting for its event.
+  `send` names the send: `{:idle, record_id}` and `{:recalled, record_id}` send only while no turn is active, `:prompt` sends or steers, `:follow_up` queues, and `{:attached, record_id, shown}` sends a draft with attachments. A recalled prompt is separate from the saved draft and cannot reference its attachments. The reply is the answer of the matching synchronous send, except that a prompt that started a turn answers `{:sent, queue_target}` instead of `:ok`, so the caller knows the turn's queue target without waiting for its event.
 
   The Session never waits for the provider's prefix on this path. A send whose prefix is still being counted is admitted when the count ends, and the reply arrives then; meanwhile the Session reports the turn as working, and Stop ends the admission. The request monitors the Session, so a Session that exits answers with its exit.
 
@@ -739,7 +744,7 @@ defmodule MingaAgent.Session do
 
   @doc "Records the ordered file plan before any file is applied."
   @spec plan_workspace_edit(GenServer.server(), Invocation.t(), [String.t()]) ::
-          :ok | {:error, :stale_invocation}
+          :ok | {:error, :stale_invocation | {:protected_path, String.t(), String.t()}}
   def plan_workspace_edit(session, %Invocation{} = invocation, paths) do
     GenServer.call(session, {:plan_workspace_edit, invocation, paths}, :infinity)
   end
@@ -798,6 +803,7 @@ defmodule MingaAgent.Session do
           optional(:conversation_title) => String.t() | nil,
           optional(:working_folder) => MingaAgent.WorkingFolder.t() | nil,
           optional(:child_activity) => Children.activity(),
+          optional(:jobs) => [JobRecord.t()],
           created_at: DateTime.t() | nil,
           status: status(),
           display_status: TurnExecution.display_status(),
@@ -928,6 +934,9 @@ defmodule MingaAgent.Session do
           | {:inspect_attachment, DraftAttachment.identity()}
           | {:submit, SessionStore.draft_revision(), String.t(), [DraftAttachment.identity()],
              String.t() | [ReqLLM.Message.ContentPart.t()]}
+          | {:send_recalled, String.t(), String.t() | nil}
+          | {:queue_recalled, queue_target(), TurnExecution.prompt_kind(), String.t(),
+             String.t() | nil}
           | {:reconcile_submission, SessionStore.draft_revision(), String.t()}
           | {:confirm_queue_receipt, TurnExecution.queue_receipt()}
           | :read_queue
@@ -948,6 +957,8 @@ defmodule MingaAgent.Session do
           | {:ok, queue_contents()}
           | {:ok, String.t()}
           | :ok
+          | {:sent, queue_target() | nil}
+          | {:queued, TurnExecution.prompt_kind()}
           | {:accepted, SessionStore.draft_revision(), term()}
           | {:admitted, SessionStore.draft_revision()}
           | {:not_admitted, SessionStore.draft_revision()}
@@ -970,6 +981,8 @@ defmodule MingaAgent.Session do
   defp remote_composer_timeout({:attach_images, _, _, _}), do: 30_000
   defp remote_composer_timeout({:submit, _, _, _, _}), do: 15_000
   defp remote_composer_timeout({:queue, _, _, _, _}), do: 15_000
+  defp remote_composer_timeout({:send_recalled, _, _}), do: 15_000
+  defp remote_composer_timeout({:queue_recalled, _, _, _, _}), do: 15_000
   defp remote_composer_timeout(_operation), do: 5_000
 
   @type composer_draft_correlation :: reference() | {String.t() | non_neg_integer(), reference()}
@@ -1166,6 +1179,60 @@ defmodule MingaAgent.Session do
   def read_retained_output(_target, _id, _reference, _range),
     do: {:error, :invalid_range}
 
+  @doc "Reads up to 64 KiB of a job record's retained output, correlated to the exact session, job id, epoch, and reference."
+  @spec read_job_output(
+          GenServer.server(),
+          String.t(),
+          JobRecord.id(),
+          JobRecord.epoch(),
+          Reference.t(),
+          Range.t()
+        ) ::
+          {:ok, ArtifactStore.Fetched.t()} | {:error, term()}
+  def read_job_output(
+        session,
+        session_id,
+        job_id,
+        epoch,
+        %Reference{} = reference,
+        %Range{unit: :bytes, start: start, count: count} = range
+      )
+      when is_binary(session_id) and is_binary(job_id) and is_integer(epoch) and epoch > 0 and
+             is_integer(start) and start >= 0 and is_integer(count) and count in 0..65_536 do
+    with {:ok, store} <-
+           GenServer.call(session, {:job_output_store, session_id, job_id, epoch, reference}) do
+      ArtifactStore.fetch(store, reference, range)
+    end
+  end
+
+  def read_job_output(_session, _session_id, _job_id, _epoch, _reference, _range),
+    do: {:error, :invalid_range}
+
+  @doc "Reads up to 64 KiB of a checklist item's retained result output without rerunning the tool."
+  @spec read_checklist_output(
+          ConnectionTarget.t(),
+          String.t(),
+          Reference.t(),
+          Range.t()
+        ) ::
+          {:ok, ArtifactStore.Fetched.t()} | {:error, term()}
+  def read_checklist_output(
+        %ConnectionTarget{session: session} = target,
+        item_id,
+        %Reference{} = reference,
+        %Range{unit: :bytes, start: start, count: count} = range
+      )
+      when is_binary(item_id) and is_integer(start) and start >= 0 and is_integer(count) and
+             count in 0..65_536 do
+    with {:ok, store} <-
+           GenServer.call(session, {:checklist_output_store, target, item_id, reference}) do
+      ArtifactStore.fetch(store, reference, range)
+    end
+  end
+
+  def read_checklist_output(_target, _item_id, _reference, _range),
+    do: {:error, :invalid_range}
+
   @doc "Reads the original and latest retained sides for a file in the targeted session."
   @spec read_cumulative_file_change(ConnectionTarget.t(), String.t()) ::
           {:ok, {binary() | :absent, binary() | :absent}} | {:error, term()}
@@ -1307,6 +1374,14 @@ defmodule MingaAgent.Session do
     GenServer.call(session, {:cancel_job, job_id})
   end
 
+  @doc "Cancels a running job correlated to its exact session id, job id, and JobOwner epoch."
+  @spec cancel_job(GenServer.server(), String.t(), JobRecord.id(), JobRecord.epoch()) ::
+          :ok | {:error, :stale_session | :stale_job | :job_not_found | :already_terminal}
+  def cancel_job(session, session_id, job_id, epoch)
+      when is_binary(session_id) and is_binary(job_id) and is_integer(epoch) and epoch > 0 do
+    GenServer.call(session, {:cancel_job, session_id, job_id, epoch})
+  end
+
   @doc """
   Starts one background child agent per task and returns their records at once.
 
@@ -1382,6 +1457,12 @@ defmodule MingaAgent.Session do
   @spec stop_child(GenServer.server(), ChildRecord.id()) ::
           :ok | {:error, :child_not_found | :already_ended}
   def stop_child(session, id) when is_binary(id), do: GenServer.call(session, {:stop_child, id})
+
+  @doc "Starts `stop_child/2` without blocking the caller; the reply is its answer, or the Session's exit."
+  @spec request_stop_child(pid(), ChildRecord.id()) :: :gen_server.request_id()
+  def request_stop_child(session, id)
+      when is_pid(session) and node(session) == node() and is_binary(id),
+      do: :gen_server.send_request(session, {:stop_child, id})
 
   @doc """
   Loads a previously saved session, replacing the current conversation history.
@@ -2270,6 +2351,7 @@ defmodule MingaAgent.Session do
   @typedoc "Which composer send `request_composer_send/3` starts."
   @type composer_send ::
           {:idle, record_id :: String.t()}
+          | {:recalled, record_id :: String.t()}
           | :prompt
           | :follow_up
           | {:attached, record_id :: String.t(), [DraftAttachment.identity()]}
@@ -2281,8 +2363,23 @@ defmodule MingaAgent.Session do
 
   @doc "Returns the exact active turn and queue fence for a saved composer to display."
   @spec queue_target(GenServer.server(), String.t()) ::
-          {:ok, queue_target()} | {:error, :not_persistent | :stale_target | :turn_not_active}
+          {:ok, queue_target()}
+          | {:error,
+             :not_persistent | :stale_target | :turn_not_active | :effect_reconciliation_required}
   def queue_target(session, record_id), do: GenServer.call(session, {:queue_target, record_id})
+
+  @doc "Requests queueing an independent recalled prompt against the exact displayed target, keeping the saved draft intact."
+  @spec request_queued_recall(
+          pid(),
+          queue_target(),
+          TurnExecution.prompt_kind(),
+          TurnExecution.content(),
+          String.t() | nil
+        ) :: :gen_server.request_id()
+  def request_queued_recall(session, target, kind, content, authored_text)
+      when is_pid(session) and node(session) == node(),
+      do:
+        :gen_server.send_request(session, {:queue_recalled, target, kind, content, authored_text})
 
   @doc "Consumes the exact saved draft only when this displayed turn accepts the queued submission."
   @spec submit_queued_draft(
@@ -2644,10 +2741,18 @@ defmodule MingaAgent.Session do
     hook_registry = Keyword.get(opts, :hook_registry, HookRegistry)
     sandbox_backend = Keyword.get(opts, :sandbox_backend, provider_opts[:sandbox_backend])
 
+    protected_path_opts =
+      Keyword.get(
+        opts,
+        :protected_path_opts,
+        Keyword.get(provider_opts, :protected_path_opts, [])
+      )
+
     native_dependencies = [
       options_server: options_server,
       hook_registry: hook_registry,
-      sandbox_backend: sandbox_backend
+      sandbox_backend: sandbox_backend,
+      protected_path_opts: protected_path_opts
     ]
 
     provider_opts =
@@ -2857,6 +2962,15 @@ defmodule MingaAgent.Session do
         options: options_server,
         registry: Keyword.get(provider_opts, :tool_registry, ToolRegistry),
         read_only?: Keyword.get(provider_opts, :read_only?, false),
+        protected_path_opts:
+          Keyword.get(
+            opts,
+            :protected_path_opts,
+            Keyword.get(provider_opts, :protected_path_opts, [])
+          ),
+        git_backend: Keyword.get(provider_opts, :git_backend, Minga.Git.configured_backend()),
+        initial_project_view: Keyword.get(provider_opts, :project_view),
+        worktree_views: Keyword.get(provider_opts, :worktree_views),
         revision: make_ref(),
         invocations: %{},
         persistence_failure: nil
@@ -2988,23 +3102,16 @@ defmodule MingaAgent.Session do
          {caller, _tag} = from,
          state
        )
-       when node(caller) == node() and (is_binary(content) or is_list(content)) do
-    cond do
-      state.session_id != record_id ->
-        {:reply, {:error, :stale_target}, state}
+       when node(caller) == node() and (is_binary(content) or is_list(content)),
+       do: handle_idle_composer_send(state, record_id, {content, authored_text}, from)
 
-      blocked_effect_state?(state) ->
-        {:reply, {:error, :effect_reconciliation_required}, state}
-
-      TurnExecution.active?(state.turn_execution) ->
-        {:reply, {:error, :queue_target_unavailable}, state}
-
-      true ->
-        {content, authored_text}
-        |> handle_prompt(:steering, state, :preserve, from)
-        |> reply_to_composer_send()
-    end
-  end
+  defp session_call(
+         {:composer_send, {:recalled, record_id}, content, authored_text},
+         {caller, _tag} = from,
+         state
+       )
+       when node(caller) == node(),
+       do: handle_recalled_send(state, record_id, {content, authored_text}, from)
 
   defp session_call({:composer_send, :prompt, content, authored_text}, from, state)
        when is_binary(content) or is_list(content),
@@ -3202,6 +3309,17 @@ defmodule MingaAgent.Session do
   end
 
   defp session_call({:submit_queued_draft, _target, _kind, _draft, _content}, _from, state),
+    do: {:reply, {:error, :stale_target}, state}
+
+  defp session_call(
+         {:queue_recalled, target, kind, content, authored_text},
+         {caller, _tag},
+         state
+       )
+       when node(caller) == node(),
+       do: handle_queued_recall(state, target, kind, {content, authored_text})
+
+  defp session_call({:queue_recalled, _, _, _, _}, _from, state),
     do: {:reply, {:error, :stale_target}, state}
 
   defp session_call({:queue_target, record_id}, {caller, _tag}, state)
@@ -3657,6 +3775,26 @@ defmodule MingaAgent.Session do
     end
   end
 
+  defp session_call({:cancel_job, session_id, job_id, epoch}, _from, state) do
+    if state.session_id != session_id do
+      {:reply, {:error, :stale_session}, state}
+    else
+      case JobLedger.fetch(state.job_ledger, job_id) do
+        {:ok, %JobRecord{epoch: ^epoch, status: :running}} ->
+          {:reply, cancel_owned_job(state, job_id), state}
+
+        {:ok, %JobRecord{epoch: ^epoch}} ->
+          {:reply, {:error, :already_terminal}, state}
+
+        {:ok, %JobRecord{}} ->
+          {:reply, {:error, :stale_job}, state}
+
+        {:error, :job_not_found} = error ->
+          {:reply, error, state}
+      end
+    end
+  end
+
   defp session_call(:enter_plan, _from, state) do
     {:reply, :ok, enter_plan_mode(state)}
   end
@@ -3721,7 +3859,8 @@ defmodule MingaAgent.Session do
   defp session_call(:local_child_context, _from, state) do
     sandbox = [
       options_server: state.tool_authority.options,
-      sandbox_backend: state.sandbox_backend
+      sandbox_backend: state.sandbox_backend,
+      protected_path_opts: state.tool_authority.protected_path_opts
     ]
 
     {:reply, {build_subagent_context(state), sandbox}, state}
@@ -3767,6 +3906,41 @@ defmodule MingaAgent.Session do
       with :ok <- validate_connection_target(state, target),
            {:ok, ^reference} <- Transcript.retained_output(state.transcript, id, reference),
            do: ensure_artifact_store(state)
+
+    {:reply, result, state}
+  end
+
+  defp session_call({:job_output_store, session_id, job_id, epoch, reference}, _from, state) do
+    result =
+      if state.session_id != session_id do
+        {:error, :stale_target}
+      else
+        case JobLedger.fetch(state.job_ledger, job_id) do
+          {:ok, %JobRecord{epoch: ^epoch, output_ref: ^reference}} ->
+            ensure_artifact_store(state)
+
+          {:ok, %JobRecord{}} ->
+            {:error, :output_changed}
+
+          {:error, :job_not_found} ->
+            {:error, :output_unavailable}
+        end
+      end
+
+    {:reply, result, state}
+  end
+
+  defp session_call({:checklist_output_store, target, item_id, reference}, _from, state) do
+    result =
+      with :ok <- validate_connection_target(state, target),
+           {:ok, %MingaAgent.TodoItem{result_ref: ^reference}} <-
+             Checklist.fetch(state.checklist, item_id) do
+        ensure_artifact_store(state)
+      else
+        {:ok, %MingaAgent.TodoItem{}} -> {:error, :output_changed}
+        {:error, :not_found} -> {:error, :output_unavailable}
+        {:error, _reason} = error -> error
+      end
 
     {:reply, result, state}
   end
@@ -4591,8 +4765,9 @@ defmodule MingaAgent.Session do
          {:ok, committed} <-
            persist_session_transition(%{state | tool_worktree: {:selected, path}}) do
       committed =
-        broadcast(
-          committed,
+        committed
+        |> invalidate_session_worktree_views()
+        |> broadcast(
           {:tool_worktree_changed, committed.session_id, effective_working_folder(committed)}
         )
 
@@ -4656,11 +4831,19 @@ defmodule MingaAgent.Session do
          {worker, _tag},
          state
        ) do
+    state = ensure_worktree_views(state)
+
     case live_admitted_invocation(state, invocation, worker) do
       :ok ->
-        id = invocation.call_id
-        effects = LiveEffects.plan(Map.get(state.live_effects, id, %LiveEffects{}), paths)
-        {:reply, :ok, %{state | live_effects: Map.put(state.live_effects, id, effects)}}
+        case unauthorized_protected_workspace_edit(state, invocation, paths) do
+          :ok ->
+            id = invocation.call_id
+            effects = LiveEffects.plan(Map.get(state.live_effects, id, %LiveEffects{}), paths)
+            {:reply, :ok, %{state | live_effects: Map.put(state.live_effects, id, effects)}}
+
+          {:error, _reason} = error ->
+            {:reply, error, state}
+        end
 
       {:error, :stale_invocation} = error ->
         {:reply, error, state}
@@ -4909,8 +5092,9 @@ defmodule MingaAgent.Session do
     case persist_session_transition(%{state | tool_worktree: {:reset, path}}) do
       {:ok, committed} ->
         committed =
-          broadcast(
-            committed,
+          committed
+          |> invalidate_session_worktree_views()
+          |> broadcast(
             {:tool_worktree_changed, committed.session_id, effective_working_folder(committed)}
           )
 
@@ -5991,6 +6175,7 @@ defmodule MingaAgent.Session do
   @spec do_prepare_tool_invocation(state(), Invocation.t(), pid()) :: {:reply, term(), state()}
   defp do_prepare_tool_invocation(state, invocation, worker) do
     key = Invocation.key(invocation)
+    state = ensure_worktree_views(state)
 
     with {:ok, declaration} <- invocation_declaration(state, invocation),
          false <- Map.has_key?(state.tool_authority.invocations, key),
@@ -6075,6 +6260,7 @@ defmodule MingaAgent.Session do
   @spec do_start_tool_invocation(state(), Invocation.t(), pid()) :: {:reply, term(), state()}
   defp do_start_tool_invocation(state, invocation, worker) do
     key = Invocation.key(invocation)
+    state = ensure_worktree_views(state)
 
     with {:ok, declaration} <- invocation_declaration(state, invocation),
          {:ok, entry} <- fetch_prepared_invocation(state, invocation, worker),
@@ -6952,8 +7138,11 @@ defmodule MingaAgent.Session do
       unconfined != nil or
         MingaAgent.Tools.destructive?(spec.name, args, destructive, sandboxed: sandboxed?)
 
+    protected? =
+      classify_session_call(state, spec.name, args, effect: spec.effect) != :clear
+
     with :ok <- unsandboxed_allowed(spec, args, values) do
-      authorize_mode(state, spec, args, permissions, approval, destructive_call?)
+      authorize_mode(state, spec, args, permissions, approval, destructive_call?, protected?)
     end
   end
 
@@ -6971,22 +7160,22 @@ defmodule MingaAgent.Session do
 
   defp unsandboxed_allowed(_spec, _args, _values), do: :ok
 
-  @spec authorize_mode(state(), ToolSpec.t(), map(), map() | nil, atom(), boolean()) ::
+  @spec authorize_mode(state(), ToolSpec.t(), map(), map() | nil, atom(), boolean(), boolean()) ::
           {:ok, :ready | :approval_required} | {:error, term()}
-  defp authorize_mode(state, spec, args, permissions, approval, destructive_call?) do
+  defp authorize_mode(state, spec, args, permissions, approval, destructive_call?, protected?) do
     case {state.tool_authority.read_only?, TurnExecution.mode(state.turn_execution)} do
       {true, _mode} ->
         if MingaAgent.Tools.read_only_name?(spec.name),
-          do: tool_policy(spec, permissions, approval, destructive_call?),
+          do: tool_policy(spec, permissions, approval, destructive_call?, protected?),
           else: {:error, :read_only_session}
 
       {false, :plan} ->
         if MingaAgent.Tool.PlanMode.blocked?(spec.name, args),
           do: {:error, :plan_mode},
-          else: tool_policy(spec, permissions, approval, destructive_call?)
+          else: tool_policy(spec, permissions, approval, destructive_call?, protected?)
 
       {false, :exec} ->
-        tool_policy(spec, permissions, approval, destructive_call?)
+        tool_policy(spec, permissions, approval, destructive_call?, protected?)
     end
   end
 
@@ -7052,7 +7241,31 @@ defmodule MingaAgent.Session do
   # Everything else keeps the standard card and exact-command trust, as before rules existed.
   @spec approval_terms(state(), Event.ToolApproval.t()) ::
           {TurnExecution.rule_context(), Offer.t()}
-  defp approval_terms(
+  defp approval_terms(_state, %Event.ToolApproval{name: "move_to_project"} = event),
+    do: {nil, ToolApproval.move_offer(event.move_binding, event.args)}
+
+  defp approval_terms(state, %Event.ToolApproval{} = event) do
+    classification =
+      classify_session_call(state, event.name, event.args, [], event.working_directory)
+
+    {rule_context, offer} = base_approval_terms(state, event)
+
+    case classification do
+      :clear ->
+        {rule_context, offer}
+
+      {:protected, match} ->
+        lines = ProtectedPaths.approval_lines(match) ++ offer.access_lines
+        {%{protected?: true}, Offer.single_request(lines)}
+
+      {:ambiguous, lines} ->
+        {%{protected?: true}, Offer.single_request(lines ++ offer.access_lines)}
+    end
+  end
+
+  @spec base_approval_terms(state(), Event.ToolApproval.t()) ::
+          {TurnExecution.rule_context(), Offer.t()}
+  defp base_approval_terms(
          state,
          %Event.ToolApproval{name: "shell", args: %{"command" => command} = args} = event
        )
@@ -7067,10 +7280,7 @@ defmodule MingaAgent.Session do
     end
   end
 
-  defp approval_terms(_state, %Event.ToolApproval{name: "move_to_project"} = event),
-    do: {nil, ToolApproval.move_offer(event.move_binding, event.args)}
-
-  defp approval_terms(_state, _event), do: {nil, Offer.standard()}
+  defp base_approval_terms(_state, _event), do: {nil, Offer.standard()}
 
   @spec sandbox_setting(map()) :: :sandboxed | :off
   defp sandbox_setting(%{agent_sandbox_enabled: true}), do: :sandboxed
@@ -7253,13 +7463,29 @@ defmodule MingaAgent.Session do
 
   defp save_project_rules(resolution), do: resolution
 
-  @spec tool_policy(ToolSpec.t(), map() | nil, atom(), boolean()) ::
+  @spec tool_policy(ToolSpec.t(), map() | nil, atom(), boolean(), boolean()) ::
           {:ok, :ready | :approval_required} | {:error, term()}
+  defp tool_policy(spec, permissions, _approval, _destructive_call?, true) do
+    case Map.get(permissions || %{}, spec.name) do
+      permission when permission in [:deny, "deny"] ->
+        {:error, :permission_denied}
+
+      permission when permission in [nil, :allow, "allow", :ask, "ask"] ->
+        if registry_approval(spec) == :deny,
+          do: {:error, :tool_denied},
+          else: {:ok, :approval_required}
+
+      _invalid ->
+        {:error, :invalid_tool_permission}
+    end
+  end
+
   defp tool_policy(
          %ToolSpec{source: :builtin, name: name},
          permissions,
          _approval,
-         _destructive_call?
+         _destructive_call?,
+         false
        )
        when name in ["set_worktree", "move_to_project"] do
     case Map.get(permissions || %{}, name) do
@@ -7274,7 +7500,7 @@ defmodule MingaAgent.Session do
     end
   end
 
-  defp tool_policy(spec, permissions, approval, destructive_call?) do
+  defp tool_policy(spec, permissions, approval, destructive_call?, false) do
     case Map.get(permissions || %{}, spec.name) do
       permission when permission in [:deny, "deny"] -> {:error, :permission_denied}
       permission when permission in [:allow, "allow"] -> {:ok, :ready}
@@ -7283,6 +7509,202 @@ defmodule MingaAgent.Session do
       _invalid -> {:error, :invalid_tool_permission}
     end
   end
+
+  @spec ensure_worktree_views(state()) :: state()
+  defp ensure_worktree_views(%{tool_authority: %{worktree_views: views}} = state)
+       when is_list(views),
+       do: state
+
+  defp ensure_worktree_views(state) do
+    views = discover_session_worktree_views(state)
+    put_in(state, [:tool_authority, :worktree_views], views)
+  end
+
+  @spec invalidate_session_worktree_views(state()) :: state()
+  defp invalidate_session_worktree_views(state),
+    do: put_in(state, [:tool_authority, :worktree_views], nil)
+
+  @spec discover_session_worktree_views(state()) :: WorktreeScope.t()
+  defp discover_session_worktree_views(state) do
+    root = effective_working_root(state) || session_root(state)
+    origin = session_origin_view(state, root)
+
+    case origin do
+      %ProjectView{} = view ->
+        siblings = WorktreeScope.discover(view, state.tool_authority.git_backend)
+
+        [view | siblings]
+        |> Enum.uniq_by(& &1.project_root)
+
+      nil ->
+        []
+    end
+  end
+
+  @spec session_origin_view(state(), String.t() | nil) :: ProjectView.t() | nil
+  defp session_origin_view(
+         %{tool_authority: %{initial_project_view: %ProjectView{} = view}},
+         _root
+       ),
+       do: view
+
+  defp session_origin_view(state, root) when is_binary(root) and root != "" do
+    if MingaAgent.WorkingFolder.project_config_allowed?(state.working_folder) and
+         File.dir?(root) do
+      case ProjectView.direct(root) do
+        {:ok, view} -> view
+        {:error, _reason} -> nil
+      end
+    end
+  end
+
+  defp session_origin_view(_state, _root), do: nil
+
+  @spec effective_working_root(state()) :: String.t() | nil
+  defp effective_working_root(state) do
+    case effective_working_folder(state) do
+      nil -> nil
+      folder -> MingaAgent.WorkingFolder.root(folder)
+    end
+  end
+
+  @spec session_tool_context(state(), String.t() | nil, String.t() | nil) ::
+          ToolContext.t() | nil
+  defp session_tool_context(state, extra_root \\ nil, tool_name \\ nil) do
+    root = effective_working_root(state) || session_root(state) || extra_root
+    views = state.tool_authority.worktree_views || discover_session_worktree_views(state)
+
+    if is_binary(root) and root != "" do
+      active_view =
+        Enum.find(views, &(&1.project_root == root)) ||
+          case ProjectView.direct(root) do
+            {:ok, view} -> view
+            {:error, _reason} -> nil
+          end
+
+      metadata =
+        %{worktree_views: views}
+        |> maybe_attach_session_mcp_cwds(state, tool_name)
+
+      ToolContext.new(
+        project_root: root,
+        project_view: active_view,
+        git_backend: state.tool_authority.git_backend,
+        metadata: metadata
+      )
+    end
+  end
+
+  @spec maybe_attach_session_mcp_cwds(map(), state(), String.t() | nil) :: map()
+  defp maybe_attach_session_mcp_cwds(metadata, state, "call_mcp_tool") do
+    cwds = fetch_session_mcp_cwds(state)
+    if is_map(cwds), do: Map.put(metadata, :mcp_server_cwds, cwds), else: metadata
+  end
+
+  defp maybe_attach_session_mcp_cwds(metadata, _state, _tool_name), do: metadata
+
+  @spec fetch_session_mcp_cwds(state()) :: %{String.t() => String.t() | nil} | nil
+  defp fetch_session_mcp_cwds(state) do
+    case ProviderLifecycle.pid(state.provider) do
+      pid when is_pid(pid) ->
+        try do
+          GenServer.call(pid, :mcp_server_cwds)
+        catch
+          :exit, _reason -> nil
+        end
+
+      _not_running ->
+        nil
+    end
+  end
+
+  @spec classify_session_call(
+          state(),
+          String.t(),
+          map(),
+          [ProtectedPaths.option()],
+          String.t() | nil
+        ) :: {:protected, ProtectedPaths.match()} | {:ambiguous, [String.t()]} | :clear
+  defp classify_session_call(state, tool_name, args, extra_opts, extra_root \\ nil) do
+    opts = Keyword.merge(protected_path_context(state, extra_root), extra_opts)
+
+    case session_tool_context(state, extra_root, tool_name) do
+      %ToolContext{} = ctx ->
+        ToolContext.classify_call(ctx, tool_name, args, opts)
+
+      nil ->
+        case ProtectedPaths.for_tool_call(tool_name, args, opts) do
+          %{} = match -> {:protected, match}
+          nil -> :clear
+        end
+    end
+  end
+
+  @spec protected_path_context(state(), String.t() | nil) :: [ProtectedPaths.option()]
+  defp protected_path_context(state, extra_root \\ nil) do
+    views = state.tool_authority.worktree_views || []
+    view_roots = Enum.map(views, & &1.project_root)
+
+    roots =
+      ([effective_working_root(state), session_root(state), extra_root] ++ view_roots)
+      |> Enum.filter(&(is_binary(&1) and &1 != ""))
+      |> Enum.uniq()
+
+    base =
+      case roots do
+        [primary | _] -> [project_root: primary, roots: roots]
+        [] -> [roots: []]
+      end
+
+    Keyword.merge(base, state.tool_authority.protected_path_opts)
+  end
+
+  @spec unauthorized_protected_workspace_edit(state(), Invocation.t(), [String.t()]) ::
+          :ok | {:error, {:protected_path, String.t(), String.t()}}
+  defp unauthorized_protected_workspace_edit(state, invocation, paths) do
+    ctx = protected_path_context(state)
+    tool_ctx = session_tool_context(state)
+    entry = Map.get(state.tool_authority.invocations, Invocation.key(invocation))
+    approved_path = resolve_session_path(tool_ctx, approved_invocation_path(entry))
+
+    Enum.reduce_while(paths, :ok, fn path, :ok ->
+      resolved_path = resolve_session_path(tool_ctx, path)
+      check_workspace_edit_path(resolved_path, approved_path, ctx)
+    end)
+  end
+
+  @spec resolve_session_path(ToolContext.t() | nil, String.t() | nil) :: String.t() | nil
+  defp resolve_session_path(_tool_ctx, nil), do: nil
+  defp resolve_session_path(nil, path), do: path
+
+  defp resolve_session_path(%ToolContext{} = tool_ctx, path) do
+    {_routed, resolved} = ToolContext.for_path(tool_ctx, path)
+    resolved
+  end
+
+  @spec check_workspace_edit_path(String.t(), String.t() | nil, [ProtectedPaths.option()]) ::
+          {:cont, :ok} | {:halt, {:error, {:protected_path, String.t(), String.t()}}}
+  defp check_workspace_edit_path(path, approved_path, ctx) do
+    case ProtectedPaths.classify(path, ctx) do
+      nil ->
+        {:cont, :ok}
+
+      match ->
+        if ProtectedPaths.same_target?(approved_path, path, ctx),
+          do: {:cont, :ok},
+          else: {:halt, {:error, {:protected_path, path, match.effect}}}
+    end
+  end
+
+  @spec approved_invocation_path(map() | nil) :: String.t() | nil
+  defp approved_invocation_path(%{approved: true, invocation: %{arguments: args}})
+       when is_map(args) do
+    args
+    |> Map.new(fn {k, v} -> {to_string(k), v} end)
+    |> Map.get("path")
+  end
+
+  defp approved_invocation_path(_entry), do: nil
 
   @spec default_tool_policy(ToolSpec.t(), atom(), boolean()) ::
           {:ok, :ready | :approval_required} | {:error, term()}
@@ -7293,6 +7715,7 @@ defmodule MingaAgent.Session do
 
       level ->
         default_policy_requirement(
+          spec,
           approval,
           level == :ask or destructive_call?
         )
@@ -7304,11 +7727,19 @@ defmodule MingaAgent.Session do
   defp registry_approval(%ToolSpec{source: {:bundle, _}}), do: nil
   defp registry_approval(%ToolSpec{approval_level: level}), do: level
 
-  @spec default_policy_requirement(atom(), boolean()) :: {:ok, :ready | :approval_required}
-  defp default_policy_requirement(:none, _destructive?), do: {:ok, :ready}
-  defp default_policy_requirement(:all, _destructive?), do: {:ok, :approval_required}
-  defp default_policy_requirement(:destructive, true), do: {:ok, :approval_required}
-  defp default_policy_requirement(:destructive, false), do: {:ok, :ready}
+  @spec default_policy_requirement(ToolSpec.t(), atom(), boolean()) ::
+          {:ok, :ready | :approval_required}
+  defp default_policy_requirement(_spec, :none, _destructive?), do: {:ok, :ready}
+
+  defp default_policy_requirement(spec, :all, false) do
+    if MingaHelp.canonical_read_only?(spec),
+      do: {:ok, :ready},
+      else: {:ok, :approval_required}
+  end
+
+  defp default_policy_requirement(_spec, :all, true), do: {:ok, :approval_required}
+  defp default_policy_requirement(_spec, :destructive, true), do: {:ok, :approval_required}
+  defp default_policy_requirement(_spec, :destructive, false), do: {:ok, :ready}
 
   @spec validate_invocation_approval(map(), atom(), Options.version_stamp()) ::
           :ok | {:error, term()}
@@ -11155,6 +11586,75 @@ defmodule MingaAgent.Session do
   defp prompt_input(content) when is_binary(content), do: {content, content}
   defp prompt_input(parts) when is_list(parts), do: {parts, nil}
 
+  @spec handle_idle_composer_send(state(), String.t(), prompt_input(), prompt_reply()) ::
+          {:reply, term(), state()} | {:noreply, state()}
+  defp handle_idle_composer_send(state, record_id, input, reply_to) do
+    cond do
+      state.session_id != record_id ->
+        {:reply, {:error, :stale_target}, state}
+
+      blocked_effect_state?(state) ->
+        {:reply, {:error, :effect_reconciliation_required}, state}
+
+      TurnExecution.active?(state.turn_execution) ->
+        {:reply, {:error, :queue_target_unavailable}, state}
+
+      true ->
+        input
+        |> handle_prompt(:steering, state, :preserve, reply_to)
+        |> reply_to_composer_send()
+    end
+  end
+
+  @spec handle_recalled_send(state(), String.t(), prompt_input(), prompt_reply()) ::
+          {:reply, term(), state()} | {:noreply, state()}
+  defp handle_recalled_send(state, record_id, input, reply_to) do
+    case validate_recalled_input(input) do
+      :ok -> handle_idle_composer_send(state, record_id, input, reply_to)
+      {:error, _reason} = error -> {:reply, error, state}
+    end
+  end
+
+  @spec validate_recalled_input(prompt_input()) :: :ok | {:error, :invalid_recalled_input}
+  defp validate_recalled_input({content, authored_text}) do
+    if recalled_content?(content) and (is_nil(authored_text) or recalled_text?(authored_text)),
+      do: :ok,
+      else: {:error, :invalid_recalled_input}
+  end
+
+  @spec recalled_content?(term()) :: boolean()
+  defp recalled_content?(parts) when is_list(parts) do
+    Enum.all?(parts, fn
+      %ReqLLM.Message.ContentPart{type: :text, text: text, metadata: metadata}
+      when is_map(metadata) and map_size(metadata) == 0 ->
+        recalled_text?(text)
+
+      %ReqLLM.Message.ContentPart{
+        type: :image,
+        data: data,
+        media_type: "image/" <> _format,
+        metadata: %{filename: filename, size_display: size_display} = metadata
+      }
+      when is_binary(data) and is_binary(filename) and is_binary(size_display) and
+             map_size(metadata) == 2 ->
+        true
+
+      _invalid ->
+        false
+    end)
+  end
+
+  defp recalled_content?(text), do: recalled_text?(text)
+
+  # A recalled prompt has no draft object table. A marker in it must never resolve against the saved draft.
+  @spec recalled_text?(term()) :: boolean()
+  defp recalled_text?(text) when is_binary(text),
+    do:
+      String.valid?(text) and not String.contains?(text, <<0>>) and
+        not DraftImages.markers?(text) and not DraftFileMentions.markers?(text)
+
+  defp recalled_text?(_text), do: false
+
   @spec handle_prompt(
           prompt_input(),
           TurnExecution.prompt_kind(),
@@ -11587,6 +12087,30 @@ defmodule MingaAgent.Session do
   @spec queued_preview(TurnExecution.content()) :: String.t()
   defp queued_preview(content) when is_binary(content), do: content
   defp queued_preview(parts), do: combine_queue_entries_to_text([parts])
+
+  @spec handle_queued_recall(state(), queue_target(), TurnExecution.prompt_kind(), prompt_input()) ::
+          {:reply, {:queued, TurnExecution.prompt_kind()} | {:error, term()}, state()}
+  defp handle_queued_recall(
+         state,
+         {record_id, _, _} = target,
+         kind,
+         {content, authored_text} = input
+       )
+       when is_binary(record_id) and kind in [:steering, :follow_up] do
+    with {:ok, ^target} <- queue_target_for_record(state, record_id),
+         :ok <- validate_recalled_input(input),
+         :ok <- images_accepted(state, resolved_image_count(content)),
+         {:queued, execution} <-
+           TurnExecution.queue_active_prompt(state.turn_execution, kind, content, authored_text) do
+      admit_queued_input(state, execution, kind, authored_text || content)
+    else
+      {:ok, _other_target} -> {:reply, {:error, :queue_submission_stale}, state}
+      {:error, _reason} = error -> {:reply, error, state}
+    end
+  end
+
+  defp handle_queued_recall(state, _target, _kind, _input),
+    do: {:reply, {:error, :invalid_queue_submission}, state}
 
   @spec handle_queued_draft(
           state(),
@@ -12598,6 +13122,7 @@ defmodule MingaAgent.Session do
   defp handle_provider_event(%Event.ToolApproval{} = event, state) do
     case validate_approval_liveness(state, event.tool_call_id) do
       :ok ->
+        state = ensure_worktree_views(state)
         {state, generation} = expire_stale_shell_trust(state, event)
         {rule_context, offer} = approval_terms(state, event)
 
@@ -12794,6 +13319,7 @@ defmodule MingaAgent.Session do
       case TurnExecution.tool_completed(state.turn_execution, settled_event) do
         {:ok, execution} ->
           state
+          |> maybe_invalidate_worktree_views(event.name)
           |> retain_task_tool_result(settled_event)
           |> finish_tool(settled_event, tool)
           |> settle_completed_provider_tool(execution)
@@ -12807,6 +13333,13 @@ defmodule MingaAgent.Session do
   end
 
   defp complete_provider_tool(state, _conflicting_event, _unchanged_tool), do: state
+
+  @spec maybe_invalidate_worktree_views(state(), String.t()) :: state()
+  defp maybe_invalidate_worktree_views(state, name)
+       when name in ["shell", "job_status", "job_cancel", "task_wait"],
+       do: invalidate_session_worktree_views(state)
+
+  defp maybe_invalidate_worktree_views(state, _name), do: state
 
   @spec settle_completed_provider_tool(state(), TurnExecution.t()) :: state()
   defp settle_completed_provider_tool(state, execution) do
@@ -13084,11 +13617,16 @@ defmodule MingaAgent.Session do
         ) :: state()
   defp request_tool_approval(
          event,
-         _offer,
+         {offer, generation},
          %{tool_approval_policy: {:auto_approve, scope}} = state
        )
        when event.name != "move_to_project" do
-    auto_approve_tool(event, state, scope)
+    classification =
+      classify_session_call(state, event.name, event.args, [], event.working_directory)
+
+    if classification == :clear,
+      do: auto_approve_tool(event, state, scope),
+      else: prompt_tool_approval(event, {offer, generation}, state)
   end
 
   defp request_tool_approval(event, _offer, %{tool_approval_policy: {:reject, message}} = state) do
@@ -13096,7 +13634,15 @@ defmodule MingaAgent.Session do
     broadcast(state, {:approval_rejected, event.tool_call_id, event.name, message})
   end
 
-  defp request_tool_approval(event, {offer, generation}, state) do
+  defp request_tool_approval(event, {offer, generation}, state),
+    do: prompt_tool_approval(event, {offer, generation}, state)
+
+  @spec prompt_tool_approval(
+          Event.ToolApproval.t(),
+          {Offer.t(), SandboxPolicy.generation() | nil},
+          state()
+        ) :: state()
+  defp prompt_tool_approval(event, {offer, generation}, state) do
     approval =
       ToolApproval.new(
         tool_call_id: event.tool_call_id,
@@ -13427,10 +13973,10 @@ defmodule MingaAgent.Session do
     publish_jobs(state)
   end
 
-  # Tells subscribers which jobs and services run now, so the tasks drawer can list them with a stop control.
+  # Tells subscribers about running and recent terminal/interrupted jobs and services.
   @spec publish_jobs(state()) :: state()
   defp publish_jobs(state),
-    do: broadcast(state, {:jobs_changed, JobLedger.running(state.job_ledger)})
+    do: broadcast(state, {:jobs_changed, JobLedger.summary(state.job_ledger)})
 
   # The owner never calls the Session, so a Session call into it cannot deadlock; a dead owner means the job is gone.
   @spec owner_call((-> result)) :: result | {:error, :job_not_found} when result: term()
@@ -13700,11 +14246,42 @@ defmodule MingaAgent.Session do
     ids = Enum.map(records, & &1.id)
     ledger = JobLedger.mark_notices_delivered(state.job_ledger, ids)
     children = Children.mark_delivered(state.children, ids)
+    state = %{state | job_ledger: ledger, children: children}
 
-    append_msg(
-      %{state | job_ledger: ledger, children: children},
-      Message.system(JobNotice.display_text(records))
-    )
+    {job_records, child_records} = Enum.split_with(records, &match?(%JobRecord{}, &1))
+
+    {state, standalone_job_payloads} =
+      Enum.reduce(job_records, {state, []}, fn record, {acc_state, acc_payloads} ->
+        case Transcript.update_tool_call_by_key(
+               acc_state.transcript,
+               record.tool_call_key,
+               &JobNotice.tool_call(record, &1)
+             ) do
+          {:ok, transcript} ->
+            {%{acc_state | transcript: transcript}, acc_payloads}
+
+          :not_found ->
+            payload = live_payload({:tool_call, JobNotice.tool_call(record)})
+            {acc_state, [payload | acc_payloads]}
+        end
+      end)
+
+    reversed_payloads =
+      case child_records do
+        [] ->
+          standalone_job_payloads
+
+        _ ->
+          [
+            live_payload(Message.system(JobNotice.display_text(child_records)))
+            | standalone_job_payloads
+          ]
+      end
+
+    case Enum.reverse(reversed_payloads) do
+      [] -> state
+      payloads -> append_msgs(state, payloads)
+    end
   end
 
   @spec publish_job_notices(state(), [JobNotice.entry()]) :: state()
@@ -14110,6 +14687,7 @@ defmodule MingaAgent.Session do
       error: TurnExecution.error(state.turn_execution),
       active_tool_name: active_tool_name,
       active_tools: Enum.reverse(active_tools),
+      jobs: JobLedger.summary(state.job_ledger),
       checklist: state.checklist,
       credentials_configured: state.credentials_configured,
       credential_readiness: state.credential_readiness,
@@ -18512,7 +19090,7 @@ defmodule MingaAgent.Session do
         do: Transcript.partial_answer(state.transcript),
         else: ""
 
-    message = timeout_error_message(mode, checkpoint_safety)
+    message = timeout_error_message(mode, checkpoint_safety, event)
     message = name_timeout_route(state, message)
     state = report_turn_error(state, message)
     error_message_id = Transcript.last_entry_id(state.transcript)
@@ -18601,44 +19179,56 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec timeout_error_message(timeout_mode(), timeout_safety()) :: String.t()
-  defp timeout_error_message(_mode, :opaque_provider),
+  @spec timeout_lead(Event.Error.t()) :: String.t()
+  defp timeout_lead(%Event.Error{
+         message: "The model stream stalled without progress for " <> _rest = message
+       }) do
+    String.trim_trailing(message, ".") <> " and timed out"
+  end
+
+  defp timeout_lead(_event), do: "The model response timed out"
+
+  @spec timeout_error_message(timeout_mode(), timeout_safety(), Event.Error.t()) :: String.t()
+  defp timeout_error_message(mode, safety, event),
+    do: format_timeout_error_message(mode, safety, timeout_lead(event))
+
+  @spec format_timeout_error_message(timeout_mode(), timeout_safety(), String.t()) :: String.t()
+  defp format_timeout_error_message(_mode, :opaque_provider, lead),
     do:
-      "The model response timed out. Minga cannot safely retry because it cannot verify whether this provider ran any tools."
+      "#{lead}. Minga cannot safely retry because it cannot verify whether this provider ran any tools."
 
-  defp timeout_error_message(_mode, :no_continue),
-    do: "The model response timed out, and Continue is unavailable for this provider."
+  defp format_timeout_error_message(_mode, :no_continue, lead),
+    do: "#{lead}, and Continue is unavailable for this provider."
 
-  defp timeout_error_message(_mode, :indeterminate),
+  defp format_timeout_error_message(_mode, :indeterminate, lead),
     do:
-      "The model response timed out, and automatic retry is unavailable because a tool call has an unknown outcome. Review the tool result before sending a follow-up."
+      "#{lead}, and automatic retry is unavailable because a tool call has an unknown outcome. Review the tool result before sending a follow-up."
 
-  defp timeout_error_message(_mode, :incomplete),
+  defp format_timeout_error_message(_mode, :incomplete, lead),
     do:
-      "The model response timed out, and automatic retry is unavailable because a tool call did not finish. Review the tool history before sending a follow-up."
+      "#{lead}, and automatic retry is unavailable because a tool call did not finish. Review the tool history before sending a follow-up."
 
-  defp timeout_error_message(_mode, :tool_activity),
+  defp format_timeout_error_message(_mode, :tool_activity, lead),
+    do: "#{lead}, and automatic retry is unavailable because tool actions may already have run."
+
+  defp format_timeout_error_message(:continue_partial, :safe, lead),
     do:
-      "The model response timed out, and automatic retry is unavailable because tool actions may already have run."
+      "#{lead} after completed tool work. Your partial response and tool history are preserved. Select Continue to ask the model to finish."
 
-  defp timeout_error_message(:continue_partial, :safe),
+  defp format_timeout_error_message(:retry_round, :safe, lead),
     do:
-      "The model response timed out after completed tool work. Your partial response and tool history are preserved. Select Continue to ask the model to finish."
+      "#{lead} after completed tool work. Select Retry to run this model round again without rerunning completed tools."
 
-  defp timeout_error_message(:retry_round, :safe),
-    do:
-      "The model response timed out after completed tool work. Select Retry to run this model round again without rerunning completed tools."
+  defp format_timeout_error_message(:retry_round, :saved_round, lead),
+    do: "#{lead}. Select Retry to try this model round again."
 
-  defp timeout_error_message(:retry_round, :saved_round),
-    do: "The model response timed out. Select Retry to try this model round again."
-
-  defp timeout_error_message(:continue_partial, safety)
+  defp format_timeout_error_message(:continue_partial, safety, lead)
        when safety in [:saved_round, :no_checkpoint],
        do:
-         "The model response timed out. Your partial response is preserved. Select Continue to ask the model to finish."
+         "#{lead}. Your partial response is preserved. Select Continue to ask the model to finish."
 
-  defp timeout_error_message(:retry_round, :no_checkpoint),
-    do: "The model response timed out. Try again when you're ready."
+  defp format_timeout_error_message(:retry_round, :no_checkpoint, lead),
+    do: "#{lead}. Try again when you're ready."
 
   @spec resolve_reported_error_recovery(state()) :: state()
   defp resolve_reported_error_recovery(%{pending_error_recovery: nil} = state),
@@ -18718,8 +19308,35 @@ defmodule MingaAgent.Session do
            }
          },
          message
-       ),
-       do: "#{label || id}: #{message}"
+       ) do
+    if is_binary(label) and label != "" and label != id do
+      "#{label}: #{message} (route: #{id})"
+    else
+      "#{id}: #{message}"
+    end
+  end
+
+  defp name_timeout_route(
+         %{
+           model_selection: %ModelSelection{
+             route: %{id: route_id, model_provider: provider, provider_label: label}
+           }
+         },
+         message
+       ) do
+    prefix = label || provider
+
+    cond do
+      is_binary(prefix) and prefix != "" and prefix != route_id ->
+        "#{prefix}: #{message} (route: #{route_id})"
+
+      is_binary(route_id) and route_id != "" ->
+        "#{route_id}: #{message}"
+
+      true ->
+        message
+    end
+  end
 
   defp name_timeout_route(_state, message), do: message
 
@@ -20435,6 +21052,31 @@ defmodule MingaAgent.Session do
   defp handle_remote_composer(
          state,
          record_id,
+         {:send_recalled, content, authored_text}
+       )
+       when is_binary(content),
+       do: handle_recalled_send(state, record_id, {content, authored_text}, nil)
+
+  defp handle_remote_composer(state, _record_id, {:send_recalled, _, _}),
+    do: {:reply, {:error, :invalid_recalled_input}, state}
+
+  defp handle_remote_composer(
+         state,
+         record_id,
+         {:queue_recalled, {record_id, _, _} = target, kind, content, authored_text}
+       )
+       when is_binary(content),
+       do: handle_queued_recall(state, target, kind, {content, authored_text})
+
+  defp handle_remote_composer(state, record_id, {:queue_recalled, {record_id, _, _}, _, _, _}),
+    do: {:reply, {:error, :invalid_recalled_input}, state}
+
+  defp handle_remote_composer(state, _record_id, {:queue_recalled, _, _, _, _}),
+    do: {:reply, {:error, :stale_target}, state}
+
+  defp handle_remote_composer(
+         state,
+         record_id,
          {:queue, {record_id, _, _} = target, kind, draft, content}
        ),
        do: handle_queued_draft(state, target, kind, draft, content)
@@ -22023,7 +22665,8 @@ defmodule MingaAgent.Session do
     |> Map.replace(:reason, :redacted)
   end
 
-  def format_status(%{message: {:composer_send, _, parts, _}} = status) when is_list(parts) do
+  def format_status(%{message: {:composer_send, intent, content, _}} = status)
+      when is_list(content) or (is_tuple(intent) and elem(intent, 0) == :recalled) do
     status
     |> redact_status_state()
     |> Map.replace(:message, :composer_send)
@@ -22037,8 +22680,9 @@ defmodule MingaAgent.Session do
       %{message: {:commit_gateway_token, _, _, _, _, _}} ->
         status |> Map.replace(:message, :commit_gateway_token) |> Map.replace(:reason, :redacted)
 
-      %{message: {:submit_queued_draft, _, _, _, _}} ->
-        status |> Map.replace(:message, :submit_queued_draft) |> Map.replace(:reason, :redacted)
+      %{message: {operation, _, _, _, _}}
+      when operation in [:submit_queued_draft, :queue_recalled] ->
+        status |> Map.replace(:message, operation) |> Map.replace(:reason, :redacted)
 
       %{message: {:composer_draft, _, _, _, {:queue, _, _, _, _}}} ->
         status |> Map.replace(:message, :submit_queued_draft) |> Map.replace(:reason, :redacted)
@@ -23458,15 +24102,18 @@ defmodule MingaAgent.Session do
   defp turn_start({:send_idle_composer, _record, _content}), do: :immediate
   defp turn_start({:send_prompt_for_id, _id, _content}), do: :immediate
   defp turn_start({:send_attached_prompt, _record, _shown, _content}), do: :immediate
+  defp turn_start({:remote_composer, _, _, {:send_recalled, _, _}}), do: :immediate
   defp turn_start({:send_follow_up, _content}), do: :immediate
   defp turn_start({:continue_stopped_as, _authority, _target}), do: :immediate
   defp turn_start(:continue), do: :immediate
   defp turn_start(_request), do: :other
 
   @spec starts_request?(term()) :: boolean()
+  defp starts_request?({:queue_recalled, _, _, _, _}), do: true
   defp starts_request?({:send_queued_input_now, _, _}), do: true
   defp starts_request?({:remote_composer, _, _, {:submit, _, _, _, _}}), do: true
   defp starts_request?({:remote_composer, _, _, {:queue, _, _, _, _}}), do: true
+  defp starts_request?({:remote_composer, _, _, {:queue_recalled, _, _, _, _}}), do: true
   defp starts_request?({:remote_composer, _, _, {:send_queued_input_now, _}}), do: true
   defp starts_request?(request), do: turn_start(request) != :other
 

@@ -45,6 +45,7 @@ defmodule MingaEditor.Input.MentionCompletion do
 
   @enter 13
   @escape 27
+  @alt 0x04
   @cmd 0x08
 
   # Modified Enter closes the popup and reaches the composer's binding.
@@ -121,7 +122,12 @@ defmodule MingaEditor.Input.MentionCompletion do
        do: {:passthrough, AgentCommands.handle_mention_key(state, @escape, 0)}
 
   # A ⌘ chord is the composer's or the agent's key, never text for the query: ⌘. must still stop the agent.
-  defp complete_or_pass(state, cp, mods) when cp >= 32 and Bitwise.band(mods, @cmd) != 0,
+  defp complete_or_pass(state, cp, mods)
+       when cp >= 32 and Bitwise.band(mods, @cmd) != 0,
+       do: {:passthrough, AgentCommands.handle_mention_key(state, @escape, 0)}
+
+  # ⌥. is the Linux/terminal CUA Stop chord: close completion and pass through to Stop.
+  defp complete_or_pass(state, ?., @alt),
     do: {:passthrough, AgentCommands.handle_mention_key(state, @escape, 0)}
 
   defp complete_or_pass(state, cp, mods),

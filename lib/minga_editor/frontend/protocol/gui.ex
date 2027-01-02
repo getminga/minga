@@ -191,7 +191,7 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   @gui_action_agent_tool_approval Opcodes.gui_action_agent_tool_approval()
   @gui_action_pane_row_fit Opcodes.gui_action_pane_row_fit()
 
-  @max_drop_image_wire_bytes 16 * 1024 * 1024
+  @max_drop_image_wire_bytes 25 * 1024 * 1024
 
   @search_flag_replace_mode 0x01
   @search_flag_case_sensitive 0x02

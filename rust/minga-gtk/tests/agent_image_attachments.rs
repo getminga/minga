@@ -1,7 +1,7 @@
 //! Renders and exercises GTK4 image attachments end-to-end inside a real GTK4 window on a private Xvfb server (#5300).
 //!
 //! Covers:
-//! - Conversation file drops (`drop_files` on composer with live caret and on transcript with static caret), mixed drops, refused drops (releasing does nothing), and raw image data drops (`drop_image_data`, capped at 5 MB).
+//! - Conversation file drops (`drop_files` on composer with live caret and on transcript with static caret), mixed drops, refused drops (releasing does nothing), and raw image data drops (`drop_image_data`, capped at 25 MB).
 //! - Editor pane file drops outside the conversation (`drop_files` target `0`, AC 5) without outlining editor panes during conversation drags.
 //! - `Effect::DropResult` refusal flash (both animated and steady under `gtk-enable-animations = false`) + accessibility announcement.
 //! - Multi-chunk `asset_put` reassembly, off-main-thread decode (PNG, downscale cap `<= 320x240`, never upscaled, EXIF orientation 6 rotation, animated GIF frame 0, decode fallback to `image-x-generic-symbolic` without blocking sending), and `asset_release`.
@@ -1014,7 +1014,7 @@ fn child() {
         }
     }
 
-    // ── Test 2: Raw image data drops (composer, transcript, >5 MB refusal) ──
+    // ── Test 2: Raw image data drops (composer, transcript, 6 MB pass-through, >25 MB refusal) ──
     outbound.borrow_mut().clear();
     let p_raw = chat.preview_drop_raw_image(Some("chart.png"), Some((30.0, 8.0)));
     assert_eq!(p_raw.caption, "Drop to attach chart.png");
@@ -1066,12 +1066,33 @@ fn child() {
         }
     }
 
-    // Oversized (> 5 MB) raw image data is refused locally with flash and zero outbound actions.
+    // Large (~7 MB) raw image data between 5 MB and 25 MB forwards cleanly to the BEAM for local downscaling.
+    outbound.borrow_mut().clear();
+    let seven_mb = vec![0x89u8; 7_081_647];
+    assert!(chat.commit_drop_raw_image("image/png", "retina.png", "Firefox", &seven_mb, None));
+    assert!(matches!(
+        outbound.borrow().last(),
+        Some(Outbound::GuiAction(GuiAction::DropImageData { data, .. })) if data.len() == 7_081_647
+    ));
+
+    // Oversized (> 25 MB) raw image data is refused locally with flash, LogMessage warning, and zero DropImageData.
     outbound.borrow_mut().clear();
     let huge = vec![0x89u8; MAX_DROP_IMAGE_BYTES + 1];
     assert!(!chat.commit_drop_raw_image("image/png", "huge.png", "", &huge, None));
-    assert!(outbound.borrow().is_empty());
     assert!(chat.drop_overlay().is_flashing());
+    assert!(
+        outbound
+            .borrow()
+            .iter()
+            .all(|msg| !matches!(msg, Outbound::GuiAction(GuiAction::DropImageData { .. }))),
+        "oversized raw image must never emit DropImageData"
+    );
+    assert!(matches!(
+        outbound.borrow().last(),
+        Some(Outbound::LogMessage(log))
+            if log.level == 1
+                && String::from_utf8_lossy(&log.message) == "Not attached: huge.png is 25.0 MB, the limit is 25 MB"
+    ));
 
     // ── Test 3: Effect::DropResult refusal flash (normal and gtk-enable-animations = false) ──
     let settings = gtk::Settings::default().expect("gtk settings");
@@ -1079,7 +1100,7 @@ fn child() {
     chat.handle_drop_result(&GuiDropResult {
         drop_id: last_drop_id,
         outcome: DropOutcome::Refused,
-        announcement: b"Not attached: shot.png is 7.2 MB, the limit is 5 MB".to_vec(),
+        announcement: b"Not attached: shot.png is 26.2 MB, the limit is 25 MB".to_vec(),
     });
     assert!(chat.drop_overlay().is_flashing());
     assert!(
@@ -1099,7 +1120,7 @@ fn child() {
     chat.handle_drop_result(&GuiDropResult {
         drop_id: drop_id_rm,
         outcome: DropOutcome::Refused,
-        announcement: b"Not attached: big.png is 8.0 MB, the limit is 5 MB".to_vec(),
+        announcement: b"Not attached: big.png is 28.0 MB, the limit is 25 MB".to_vec(),
     });
     assert!(chat.drop_overlay().is_flashing());
     assert!(
@@ -1964,18 +1985,32 @@ fn child() {
         settle(&window);
 
         let composer_view = chat.composer().editor_view();
-        let cell_w = composer_view
-            .cell_metrics()
-            .expect("composer cell metrics")
-            .cell_w;
+        let metrics = composer_view.cell_metrics().expect("composer cell metrics");
         let left_x = composer_view
             .snapped_cell_at(0.0, 8.0)
             .1
             .expect("column 0 caret")
             .0;
+        let ctx = composer_view.pango_context();
+        let font = minga_gtk::editor::FontSpec {
+            family: minga_gtk::surface::agent_composer::resolve_interface_font_family(&ctx),
+            size_px: f64::from(minga_gtk::style::metrics::TypeStep::Title.px()),
+            ..minga_gtk::editor::FontSpec::default()
+        };
+        let cjk_row = minga_gtk::editor::source::Row {
+            row_id: 1,
+            content_hash: 1,
+            row_type: 0,
+            text: std::borrow::Cow::Borrowed("界x"),
+            spans: Vec::new(),
+            inline_objects: Vec::new(),
+        };
+        let shaped_cjk =
+            minga_gtk::editor::text::shape_row_proportional(&ctx, &font, &metrics, &cjk_row);
+        let wide_end_x = left_x + shaped_cjk.x_at_col(2, metrics.cell_w);
 
-        // Left half of 2-column '界' (x = left_x + 0.6 * cell_w): preview paints at column 0 and release attaches at UTF-16 offset 0.
-        let left_half_x = left_x + 0.6 * cell_w;
+        // Left half of 2-column '界': preview paints at column 0 and release attaches at UTF-16 offset 0.
+        let left_half_x = left_x + (wide_end_x - left_x) * 0.3;
         outbound.borrow_mut().clear();
         let left_preview =
             chat.preview_drop_paths(&[Path::new("/home/user/cjk.png")], Some((left_half_x, 8.0)));
@@ -1998,8 +2033,8 @@ fn child() {
             })) if pos.window_id == PROMPT_WINDOW_ID && pos.utf16_offset == 0
         ));
 
-        // Right half of 2-column '界' (x = left_x + 1.4 * cell_w): preview paints at column 2 and release attaches at UTF-16 offset 1 (after '界').
-        let right_half_x = left_x + 1.4 * cell_w;
+        // Right half of 2-column '界': preview paints at column 2 and release attaches at UTF-16 offset 1 (after '界').
+        let right_half_x = left_x + (wide_end_x - left_x) * 0.7;
         outbound.borrow_mut().clear();
         let right_preview = chat.preview_drop_paths(
             &[Path::new("/home/user/cjk.png")],
@@ -2010,9 +2045,8 @@ fn child() {
             .drop_caret_rect()
             .expect("right-half wide char preview draws caret");
         assert!(
-            (right_caret_x - (left_x + 2.0 * cell_w)).abs() < 0.01,
-            "right half of wide char must snap caret to col 2 ({}), got {right_caret_x}",
-            left_x + 2.0 * cell_w
+            (right_caret_x - wide_end_x).abs() < 0.01,
+            "right half of wide char must snap caret to col 2 ({wide_end_x}), got {right_caret_x}"
         );
         assert!(chat.commit_drop_paths(
             &[Path::new("/home/user/cjk.png")],
@@ -2026,6 +2060,187 @@ fn child() {
             })) if pos.window_id == PROMPT_WINDOW_ID && pos.utf16_offset == 1
         ));
         chat.clear_drop_feedback();
+
+        // Pasting an image captures ConversationDropContext + cursor_text_position and refuses stale target drift.
+        let captured_ctx = chat.drop_context_snapshot();
+        let captured_pos = chat.composer().cursor_text_position();
+        assert!(captured_pos.is_some());
+        outbound.borrow_mut().clear();
+        assert!(chat.commit_pasted_raw_image(
+            &captured_ctx,
+            captured_pos.clone(),
+            "image/png",
+            &png_small
+        ));
+        assert!(matches!(
+            outbound.borrow().last(),
+            Some(Outbound::GuiAction(GuiAction::DropImageData { source_label, .. }))
+                if source_label == b"clipboard"
+        ));
+
+        // Oversized clipboard paste refuses cleanly with warning log and refusal flash without sending DropImageData.
+        outbound.borrow_mut().clear();
+        let oversized = vec![0x89u8; MAX_DROP_IMAGE_BYTES + 1];
+        assert!(!chat.commit_pasted_raw_image(
+            &captured_ctx,
+            captured_pos.clone(),
+            "image/png",
+            &oversized
+        ));
+        assert!(matches!(
+            outbound.borrow().last(),
+            Some(Outbound::LogMessage(log))
+                if log.level == 1 && String::from_utf8_lossy(&log.message).contains("25 MB")
+        ));
+        assert!(chat.drop_overlay().is_flashing());
+
+        // Switching conversations before the async paste callback completes must reject silently without attaching.
+        stage_split_frame_with_epoch(
+            &mut model,
+            &mut chrome,
+            seq,
+            &frappe,
+            "",
+            Vec::new(),
+            0,
+            1,
+            Vec::new(),
+            None,
+            2,
+        );
+        seq += 1;
+        let p_switched = Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        };
+        editor_surface.present(p_switched);
+        agent_surface.present(p_switched);
+        settle(&window);
+        outbound.borrow_mut().clear();
+        assert!(!chat.commit_pasted_raw_image(
+            &captured_ctx,
+            captured_pos,
+            "image/png",
+            &png_small
+        ));
+        assert!(outbound.borrow().is_empty());
+
+        // Real gdk::Clipboard acquisition: PNG offer attaches through acquire_clipboard_paste with source_label "clipboard".
+        let clipboard = display.clipboard();
+        let png_bytes = glib::Bytes::from(&png_small);
+        clipboard
+            .set_content(Some(&gdk::ContentProvider::for_bytes(
+                "image/png",
+                &png_bytes,
+            )))
+            .expect("sets PNG clipboard offer");
+        let fresh_ctx = chat.drop_context_snapshot();
+        let fresh_pos = chat.composer().cursor_text_position();
+        assert!(fresh_pos.is_some());
+        let done = Rc::new(Cell::new(false));
+        let done_img = Rc::clone(&done);
+        let chat_img = chat.clone();
+        outbound.borrow_mut().clear();
+        minga_gtk::surface::agent::drop::acquire_clipboard_paste(
+            &clipboard,
+            |_| panic!("expected image paste, not text"),
+            || true,
+            move |media_type, bytes| {
+                assert!(chat_img.commit_pasted_raw_image(
+                    &fresh_ctx,
+                    fresh_pos.clone(),
+                    media_type,
+                    bytes
+                ));
+                done_img.set(true);
+            },
+            |err| panic!("unexpected refusal: {err}"),
+        );
+        wait_until("real GTK clipboard PNG paste completes", || done.get());
+        assert!(matches!(
+            outbound.borrow().last(),
+            Some(Outbound::GuiAction(GuiAction::DropImageData { media_type, source_label, data, .. }))
+                if media_type == b"image/png" && source_label == b"clipboard" && data == &png_small
+        ));
+
+        // Real gdk::Clipboard plain-text offer falls back to text paste without emitting DropImageData.
+        let text_value = "clipboard plain text".to_value();
+        clipboard
+            .set_content(Some(&gdk::ContentProvider::for_value(&text_value)))
+            .expect("sets text clipboard offer");
+        let pasted_text = Rc::new(RefCell::new(None::<String>));
+        let pasted_text_cb = Rc::clone(&pasted_text);
+        outbound.borrow_mut().clear();
+        minga_gtk::surface::agent::drop::acquire_clipboard_paste(
+            &clipboard,
+            move |text| {
+                *pasted_text_cb.borrow_mut() = Some(text.to_string());
+            },
+            || panic!("text offer must not check image eligibility"),
+            |_, _| panic!("expected text paste, not image"),
+            |err| panic!("unexpected refusal: {err}"),
+        );
+        wait_until("real GTK clipboard text paste completes", || {
+            pasted_text.borrow().is_some()
+        });
+        assert_eq!(
+            pasted_text.borrow().as_deref(),
+            Some("clipboard plain text")
+        );
+        assert!(outbound.borrow().is_empty());
+
+        // AgentHelp open over a focused composer blocks is_composer_paste_target and native image paste acquisition.
+        clipboard
+            .set_content(Some(&gdk::ContentProvider::for_bytes(
+                "image/png",
+                &png_bytes,
+            )))
+            .expect("restores PNG clipboard offer");
+        assert!(minga_gtk::surface::agent::drop::is_composer_paste_target(
+            &chrome,
+            model.committed().conversation().chat(),
+        ));
+        let rf_help = ReferenceFrame::committed(
+            1,
+            seq,
+            seq - 1,
+            vec![Command::GuiAgentHelp(
+                minga_wire::hand::gui_agent_help::GuiAgentHelp::Visible(Vec::new()),
+            )],
+        );
+        seq += 1;
+        let minga_reference::FrameEnd::Commit(commit_help) = rf_help.end() else {
+            unreachable!()
+        };
+        let help_frame = Frame {
+            begin: rf_help.begin(),
+            commands: rf_help.commands(),
+            end: FrameEnd::Commit(commit_help),
+        };
+        let (help_status, help_staged) =
+            model.apply_staged(&help_frame, |next, f| chrome.stage(next, f));
+        assert!(matches!(help_status, Some(minga_model::Status::Applied(_))));
+        chrome = help_staged.expect("help frame staged").chrome;
+        let _ = seq;
+        assert!(!minga_gtk::surface::agent::drop::is_composer_paste_target(
+            &chrome,
+            model.committed().conversation().chat(),
+        ));
+        let help_done = Rc::new(Cell::new(false));
+        let help_checked = Rc::clone(&help_done);
+        outbound.borrow_mut().clear();
+        minga_gtk::surface::agent::drop::acquire_clipboard_paste(
+            &clipboard,
+            |_| panic!("expected no text paste"),
+            move || {
+                help_checked.set(true);
+                false
+            },
+            |_, _| panic!("AgentHelp open must block clipboard image paste"),
+            |err| panic!("unexpected refusal: {err}"),
+        );
+        wait_until("AgentHelp clipboard guard ran", || help_done.get());
+        assert!(outbound.borrow().is_empty());
     }
 
     // ── Visual PNG captures across ALL THREE bundled themes (AstroDark, Catppuccin Frappé, Catppuccin Latte) ──

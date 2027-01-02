@@ -36,13 +36,14 @@ defmodule MingaEditor.Frontend.Manager do
 
   alias Minga.Protocol.Opcodes
   alias Minga.Telemetry
-  alias Minga.Protocol.Opcodes
   alias Minga.Telemetry.StartupTimer
+  alias MingaAgent.ImageInput
   alias MingaEditor.Extension.NativeFocus
   alias MingaEditor.Frontend.Manager.OutputHandler
   alias MingaEditor.Frontend.Manager.OutputPressure
   alias MingaEditor.Frontend.Protocol
   alias MingaEditor.Frontend.TerminalOverrides
+  alias MingaEditor.Input.SnapshotDrawer.KeyBinding
 
   @typedoc "Renderer backend."
   @type backend :: MingaEditor.Frontend.Resolve.backend()
@@ -61,6 +62,7 @@ defmodule MingaEditor.Frontend.Manager do
   # below the default worker shutdown timeout (5 s) so the supervisor never kills
   # the manager while it waits.
   @renderer_exit_timeout_ms 2_000
+  @max_pending_inputs 64
 
   @typedoc "Options for starting the port manager."
   @type start_opt ::
@@ -327,7 +329,11 @@ defmodule MingaEditor.Frontend.Manager do
   def handle_call({:subscribe, pid}, _from, state) do
     Process.monitor(pid)
     subscribers = [pid | state.subscribers] |> Enum.uniq()
-    new_state = %{state | subscribers: subscribers}
+
+    editor_epoch =
+      if state.subscribers == [], do: state.editor_epoch + 1, else: state.editor_epoch
+
+    new_state = %{state | subscribers: subscribers, editor_epoch: editor_epoch}
 
     # Replay the ready event to late subscribers. In connected mode
     # (GUI frontend), the frontend may send the ready event before any
@@ -347,6 +353,8 @@ defmodule MingaEditor.Frontend.Manager do
       _ ->
         :ok
     end
+
+    new_state = replay_pending_inputs(pid, new_state)
 
     {:reply, :ok, new_state}
   end
@@ -461,6 +469,12 @@ defmodule MingaEditor.Frontend.Manager do
   defp port_redaction({:minga_input, {:gui_action, {:drop_image_data, _, _, _}}}),
     do: :redacted_image_data_drop_frame
 
+  defp port_redaction({:drop_image_prepared, _, _}),
+    do: :redacted_image_data_drop_frame
+
+  defp port_redaction({:minga_input, {:drop_image_prepared, _, _}}),
+    do: :redacted_image_data_drop_frame
+
   defp port_redaction(message) do
     if sensitive_port_message?(message), do: :redacted_credential_frame
   end
@@ -568,6 +582,11 @@ defmodule MingaEditor.Frontend.Manager do
     {:noreply, OutputHandler.write_due_reset_probe(state, epoch, generation, frame_seq)}
   end
 
+  def handle_info({:drop_image_prepared, ref, prepared_payload}, state) do
+    broadcast(state.subscribers, {:minga_input, {:drop_image_prepared, ref, prepared_payload}})
+    {:noreply, state}
+  end
+
   def handle_info({:asset_bytes_loaded, _load_ref, sha256, media_type, bytes}, state) do
     handle_info({:asset_bytes_loaded, sha256, media_type, bytes}, state)
   end
@@ -642,8 +661,28 @@ defmodule MingaEditor.Frontend.Manager do
 
   def handle_info({:DOWN, ref, :process, pid, _reason}, state) do
     state = MingaEditor.Frontend.Manager.AgentNotifications.owner_down(state, pid, ref)
+    had_subscriber? = Enum.member?(state.subscribers, pid)
     subscribers = Enum.reject(state.subscribers, &(&1 == pid))
-    {:noreply, %{state | subscribers: subscribers}}
+    dropped_last? = had_subscriber? and subscribers == []
+
+    editor_epoch = if dropped_last?, do: state.editor_epoch + 1, else: state.editor_epoch
+
+    {input_drawer, input_frame, input_drawer_epoch} =
+      if dropped_last? and state.input_drawer == :unowned do
+        {:unknown, nil, nil}
+      else
+        {state.input_drawer, state.input_frame, state.input_drawer_epoch}
+      end
+
+    {:noreply,
+     %{
+       state
+       | subscribers: subscribers,
+         editor_epoch: editor_epoch,
+         input_drawer: input_drawer,
+         input_frame: input_frame,
+         input_drawer_epoch: input_drawer_epoch
+     }}
   end
 
   def handle_info(_msg, state) do
@@ -965,6 +1004,11 @@ defmodule MingaEditor.Frontend.Manager do
   end
 
   @spec log_renderer_message(String.t(), Minga.Log.subsystem(), String.t()) :: :ok
+  # Attachment size refusals from native frontends must always reach *Messages*
+  # even when :log_level_port or :log_level_gui filters ordinary port warnings.
+  defp log_renderer_message("WARN", _subsystem, "Not attached:" <> _ = text),
+    do: Minga.Log.message(:warning, :agent, text)
+
   defp log_renderer_message("ERR", subsystem, text), do: Minga.Log.error(subsystem, text)
   defp log_renderer_message("WARN", subsystem, text), do: Minga.Log.warning(subsystem, text)
   defp log_renderer_message("DEBUG", subsystem, text), do: Minga.Log.debug(subsystem, text)
@@ -977,6 +1021,28 @@ defmodule MingaEditor.Frontend.Manager do
   # does NOT mark it ready. This way the BEAM never streams frames the frontend
   # cannot decode (silent desync); the frontend displays the error and the
   # operator rebuilds it with `mix protocol.gen`.
+  defguardp is_native_editing_action(action)
+            when action in [:cmd_copy, :cmd_cut] or
+                   (is_tuple(action) and tuple_size(action) == 2 and
+                      ((elem(action, 0) == :execute_command and
+                          elem(action, 1) in [
+                            "paste_system_clipboard",
+                            "paste_before",
+                            "paste_after",
+                            "undo",
+                            "redo",
+                            "select_all"
+                          ]) or
+                         elem(action, 0) in [
+                           :search_replace,
+                           :search_replace_all,
+                           :space_leader_gesture
+                         ])) or
+                   (is_tuple(action) and tuple_size(action) == 7 and
+                      elem(action, 0) == :surface_action_payload and elem(action, 1) == 8 and
+                      elem(action, 3) == "set_query" and elem(action, 4) == 0 and
+                      elem(action, 5) == 0)
+
   @spec handle_decoded_event(term(), state()) :: {:noreply, state()}
   defp handle_decoded_event(
          {:ready, width, height, caps, protocol_version, text_inset, event_epoch},
@@ -1067,8 +1133,7 @@ defmodule MingaEditor.Frontend.Manager do
 
   defp handle_decoded_event({:key_press, cp, mods, seq}, %{input_drawer: displayed} = state)
        when displayed != :legacy do
-    broadcast(state.subscribers, {:minga_input, {:key_press, cp, mods, seq, nil, displayed}})
-    {:noreply, state}
+    {:noreply, deliver_or_queue_input(state, {:key_press, cp, mods, seq, nil, displayed})}
   end
 
   defp handle_decoded_event(
@@ -1076,8 +1141,41 @@ defmodule MingaEditor.Frontend.Manager do
          %{input_drawer: displayed} = state
        )
        when displayed != :legacy do
-    broadcast(state.subscribers, {:minga_input, {:key_press, cp, mods, seq, offer, displayed}})
-    {:noreply, state}
+    {:noreply, deliver_or_queue_input(state, {:key_press, cp, mods, seq, offer, displayed})}
+  end
+
+  defp handle_decoded_event({:paste_event, text}, %{input_drawer: displayed} = state)
+       when displayed != :legacy do
+    {:noreply, deliver_or_queue_input(state, {:paste_event, text, displayed})}
+  end
+
+  defp handle_decoded_event(
+         {:gui_action, {:text_commit, :ordered, text}},
+         %{input_drawer: displayed} = state
+       )
+       when displayed != :legacy do
+    {:noreply,
+     deliver_or_queue_input(state, {:gui_action, {:text_commit, {:ordered, displayed}, text}})}
+  end
+
+  defp handle_decoded_event(
+         {:gui_action, {:text_commit, {:document, window_id, presentation_id}, text}},
+         %{input_drawer: displayed} = state
+       )
+       when displayed != :legacy do
+    {:noreply,
+     deliver_or_queue_input(
+       state,
+       {:gui_action, {:text_commit, {:document, window_id, presentation_id, displayed}, text}}
+     )}
+  end
+
+  defp handle_decoded_event(
+         {:gui_action, action},
+         %{input_drawer: displayed} = state
+       )
+       when displayed != :legacy and is_native_editing_action(action) do
+    {:noreply, deliver_or_queue_input(state, {:gui_action, {:witnessed, displayed, action}})}
   end
 
   defp handle_decoded_event(
@@ -1096,9 +1194,59 @@ defmodule MingaEditor.Frontend.Manager do
     {:noreply, state}
   end
 
+  defp handle_decoded_event(
+         {:gui_action, {:drop_image_data, drop_id, target, image_data}},
+         state
+       ) do
+    ref = make_ref()
+    metadata = ImageInput.pending_metadata(ref, image_data)
+
+    broadcast(
+      state.subscribers,
+      {:minga_input, {:gui_action, {:drop_image_data, drop_id, target, metadata}}}
+    )
+
+    start_drop_image_preparer(self(), ref, image_data)
+    {:noreply, state}
+  end
+
   defp handle_decoded_event(event, state) do
     broadcast(state.subscribers, {:minga_input, seal_onboarding_credentials(event)})
     {:noreply, state}
+  end
+
+  @spec start_drop_image_preparer(pid(), reference(), ImageInput.raw_payload()) :: :ok
+  defp start_drop_image_preparer(manager, ref, image_data) do
+    preparer = fn ->
+      prepared = ImageInput.prepare_raw(image_data)
+      send(manager, {:drop_image_prepared, ref, prepared})
+    end
+
+    case Process.whereis(Minga.Eval.TaskSupervisor) do
+      nil ->
+        {:ok, _pid} = Task.start(preparer)
+
+      supervisor ->
+        case Task.Supervisor.start_child(supervisor, preparer) do
+          {:ok, _pid} ->
+            :ok
+
+          {:error, _reason} ->
+            fallback = %{
+              display_name: ImageInput.raw_display_name(image_data),
+              suggested_name: image_data.suggested_name,
+              media_type: image_data.media_type,
+              source_label: image_data.source_label,
+              result: {:error, {:unreadable, "image preparation could not start"}}
+            }
+
+            send(manager, {:drop_image_prepared, ref, fallback})
+        end
+    end
+
+    :ok
+  catch
+    :exit, _reason -> :ok
   end
 
   @spec seal_onboarding_credentials(term()) :: term()
@@ -1218,6 +1366,81 @@ defmodule MingaEditor.Frontend.Manager do
     seq = System.unique_integer([:monotonic, :positive])
     rem(seq - 1, 0xFFFF_FFFF) + 1
   end
+
+  @spec deliver_or_queue_input(state(), term()) :: state()
+  defp deliver_or_queue_input(%{subscribers: [], input_drawer: displayed} = state, payload)
+       when displayed != :legacy do
+    pending = [{:minga_input, payload} | Enum.take(state.pending_inputs, @max_pending_inputs - 1)]
+    %{state | pending_inputs: pending}
+  end
+
+  defp deliver_or_queue_input(state, payload) do
+    msg =
+      transform_input_witness(
+        {:minga_input, payload},
+        &KeyBinding.for_editor_epoch(&1, state.input_drawer_epoch, state.editor_epoch)
+      )
+
+    broadcast(state.subscribers, msg)
+    state
+  end
+
+  @spec replay_pending_inputs(pid(), state()) :: state()
+  defp replay_pending_inputs(_pid, %{pending_inputs: []} = state), do: state
+
+  defp replay_pending_inputs(pid, state) do
+    state.pending_inputs
+    |> Enum.reverse()
+    |> Enum.each(fn msg ->
+      send(
+        pid,
+        transform_input_witness(msg, fn witness ->
+          sanitize_witness(witness, state.input_drawer_epoch, state.editor_epoch)
+        end)
+      )
+    end)
+
+    %{state | pending_inputs: []}
+  end
+
+  @spec transform_input_witness(
+          term(),
+          (KeyBinding.displayed() -> KeyBinding.displayed())
+        ) :: term()
+  defp transform_input_witness({:minga_input, {:key_press, cp, mods, seq, offer, witness}}, fun) do
+    {:minga_input, {:key_press, cp, mods, seq, offer, fun.(witness)}}
+  end
+
+  defp transform_input_witness({:minga_input, {:paste_event, text, witness}}, fun) do
+    {:minga_input, {:paste_event, text, fun.(witness)}}
+  end
+
+  defp transform_input_witness(
+         {:minga_input, {:gui_action, {:text_commit, {:ordered, witness}, text}}},
+         fun
+       ) do
+    {:minga_input, {:gui_action, {:text_commit, {:ordered, fun.(witness)}, text}}}
+  end
+
+  defp transform_input_witness(
+         {:minga_input, {:gui_action, {:text_commit, {:document, w, p, witness}, text}}},
+         fun
+       ) do
+    {:minga_input, {:gui_action, {:text_commit, {:document, w, p, fun.(witness)}, text}}}
+  end
+
+  defp transform_input_witness({:minga_input, {:gui_action, {:witnessed, witness, action}}}, fun) do
+    {:minga_input, {:gui_action, {:witnessed, fun.(witness), action}}}
+  end
+
+  defp transform_input_witness(msg, _fun), do: msg
+
+  @spec sanitize_witness(KeyBinding.displayed(), non_neg_integer() | nil, non_neg_integer()) ::
+          KeyBinding.displayed()
+  defp sanitize_witness(:unowned, _drawer_epoch, _epoch), do: :unknown
+
+  defp sanitize_witness(witness, drawer_epoch, epoch),
+    do: KeyBinding.for_editor_epoch(witness, drawer_epoch, epoch)
 
   @spec broadcast([pid()], term()) :: :ok
   defp broadcast(subscribers, message) do

@@ -8,9 +8,18 @@ defmodule MingaAgent.InferenceRoute.Spec do
   alias MingaAgent.InferenceRoute.SetupAction
 
   @enforce_keys [:source, :id, :module, :display_name]
-  defstruct [:source, :id, :module, :display_name, short_name: nil, setup_action: nil]
+  defstruct [
+    :source,
+    :id,
+    :module,
+    :display_name,
+    short_name: nil,
+    setup_action: nil,
+    stall_handling: :host
+  ]
 
   @type source :: {:extension, atom()} | {:bundle, atom()}
+  @type stall_handling :: :host | :route
 
   @type t :: %__MODULE__{
           source: source(),
@@ -18,6 +27,7 @@ defmodule MingaAgent.InferenceRoute.Spec do
           module: module(),
           display_name: String.t(),
           short_name: String.t() | nil,
-          setup_action: SetupAction.t() | nil
+          setup_action: SetupAction.t() | nil,
+          stall_handling: stall_handling()
         }
 end

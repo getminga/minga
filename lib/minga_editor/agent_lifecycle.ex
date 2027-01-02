@@ -14,6 +14,7 @@ defmodule MingaEditor.AgentLifecycle do
   alias MingaEditor.Agent.EditTimeline
   alias MingaEditor.Agent.QuestionResponse
   alias MingaEditor.Agent.TaskWorkflow
+  alias MingaEditor.Agent.PromptBuffer
   alias MingaEditor.Agent.MarkdownHighlight
   alias MingaEditor.Agent.QueueWorkflow
   alias MingaEditor.Agent.Transcript
@@ -44,20 +45,62 @@ defmodule MingaEditor.AgentLifecycle do
   end
 
   def rebuild_agent_from_session(state, session_pid) when is_pid(session_pid) do
+    case Conversations.id_for_session(state, session_pid) do
+      owner when is_binary(owner) and owner != state.last_conversation ->
+        rebuild_background_conversation(state, owner, session_pid)
+
+      _front_or_unregistered ->
+        case safe_editor_snapshot(session_pid) do
+          nil -> install_unavailable_chat(state)
+          snapshot -> apply_session_snapshot(state, session_pid, snapshot)
+        end
+    end
+  end
+
+  @doc "Rebuilds a background conversation's UI and draft binding without touching the front workspace."
+  @spec rebuild_background_conversation(state(), Conversation.id(), pid()) :: state()
+  def rebuild_background_conversation(state, owner, session)
+      when is_binary(owner) and is_pid(session) and node(session) != node() do
+    MingaEditor.Remote.Operation.session(state, session, __MODULE__, session, fn ->
+      safe_editor_snapshot(session)
+    end)
+  end
+
+  def rebuild_background_conversation(state, owner, session_pid)
+      when is_binary(owner) and is_pid(session_pid) do
     case safe_editor_snapshot(session_pid) do
-      nil -> install_unavailable_chat(state)
-      snapshot -> apply_session_snapshot(state, session_pid, snapshot)
+      nil ->
+        case Conversations.fetch(state, owner) do
+          {:ok, %Conversation{ui: ui}} ->
+            Conversations.put_ui(state, owner, UIState.transition_chat(ui, :unavailable))
+
+          :error ->
+            state
+        end
+
+      snapshot ->
+        apply_background_snapshot(state, owner, session_pid, snapshot)
     end
   end
 
   @behaviour MingaEditor.Remote.Operation
   @impl true
   @spec remote_result(state(), pid(), term()) :: state()
-  def remote_result(state, session, snapshot) do
-    if MingaEditor.State.Conversations.session(state) == session and is_map(snapshot),
-      do: apply_session_snapshot(state, session, snapshot),
-      else: state
+  def remote_result(state, session, snapshot) when is_map(snapshot) do
+    cond do
+      Conversations.session(state) == session ->
+        apply_session_snapshot(state, session, snapshot)
+
+      is_binary(Conversations.id_for_session(state, session)) ->
+        owner = Conversations.id_for_session(state, session)
+        apply_background_snapshot(state, owner, session, snapshot)
+
+      true ->
+        state
+    end
   end
+
+  def remote_result(state, _session, _snapshot), do: state
 
   @spec install_unavailable_chat(state()) :: state()
   defp install_unavailable_chat(state) do
@@ -99,8 +142,41 @@ defmodule MingaEditor.AgentLifecycle do
         Map.get(snapshot, :send_error_recovery)
       )
 
-    ui = state.workspace.agent_ui
+    ui = project_ui_snapshot(state.workspace.agent_ui, session_pid, snapshot)
 
+    state
+    |> MingaEditor.Shell.Traditional.Workflow.install_agent_state(agent)
+    |> MingaEditor.Shell.Traditional.Workflow.install_agent_ui(ui)
+    |> project_working_folder(session_pid, snapshot)
+    |> TaskWorkflow.hydrate(session_pid, snapshot)
+    |> QueueWorkflow.refresh(session_pid)
+  end
+
+  @spec apply_background_snapshot(
+          state(),
+          Conversation.id(),
+          pid(),
+          AgentSession.editor_snapshot()
+        ) :: state()
+  defp apply_background_snapshot(state, owner, session_pid, snapshot) do
+    case Conversations.fetch(state, owner) do
+      {:ok, %Conversation{ui: ui}} ->
+        projected = project_ui_snapshot(ui, session_pid, snapshot)
+
+        state
+        |> Conversations.put_ui(owner, projected)
+        |> MingaEditor.Agent.DraftWorkflow.bind(owner)
+        |> project_working_folder(session_pid, snapshot)
+        |> TaskWorkflow.hydrate(session_pid, snapshot)
+        |> QueueWorkflow.refresh(session_pid)
+
+      :error ->
+        state
+    end
+  end
+
+  @spec project_ui_snapshot(UIState.t(), pid(), AgentSession.editor_snapshot()) :: UIState.t()
+  defp project_ui_snapshot(ui, session_pid, snapshot) do
     panel =
       Panel.set_credential_readiness(
         ui.panel,
@@ -126,12 +202,7 @@ defmodule MingaEditor.AgentLifecycle do
           |> UIState.transition_chat({:conversation, session_pid})
       end
 
-    state
-    |> MingaEditor.Shell.Traditional.Workflow.install_agent_state(agent)
-    |> MingaEditor.Shell.Traditional.Workflow.install_agent_ui(project_checklist(ui, snapshot))
-    |> project_working_folder(session_pid, snapshot)
-    |> TaskWorkflow.hydrate(session_pid, snapshot)
-    |> QueueWorkflow.refresh(session_pid)
+    project_checklist(ui, snapshot)
   end
 
   @spec project_working_folder(state(), pid(), AgentSession.editor_snapshot()) :: state()
@@ -196,7 +267,9 @@ defmodule MingaEditor.AgentLifecycle do
 
   @doc "Installs the active driver's atomic snapshot including its live request boundary."
   @spec install_remote_transcript(state(), AgentSession.editor_transcript_snapshot()) :: state()
-  def install_remote_transcript(state, {live_from, {:replace, _outcome, snapshot, _files}}) do
+  def install_remote_transcript(state, {live_from, {:replace, outcome, snapshot, _files}}) do
+    state = hydrate_prompt_history(state, snapshot, outcome)
+
     projection =
       TranscriptProjection.refresh_remote(
         state.workspace.agent_ui.panel.transcript,
@@ -262,6 +335,8 @@ defmodule MingaEditor.AgentLifecycle do
           pos_integer()
         ) :: state()
   defp install_transcript_snapshot(state, snapshot, outcome, live_from, session_calls) do
+    state = hydrate_prompt_history(state, snapshot, outcome)
+
     projection = state.workspace.agent_ui.panel.transcript
 
     projection =
@@ -387,7 +462,10 @@ defmodule MingaEditor.AgentLifecycle do
   @doc "Installs the remote attachment's atomic snapshot before replaying any catch-up events."
   @spec restore_remote_transcript(state(), AgentSession.editor_transcript_snapshot()) :: state()
   def restore_remote_transcript(state, {live_from, {:replace, :changed, snapshot, files}}) do
-    state = apply_changed_file_counts(state, files)
+    state =
+      state
+      |> apply_changed_file_counts(files)
+      |> install_prompt_history(snapshot)
 
     projection =
       TranscriptProjection.replace(
@@ -400,6 +478,23 @@ defmodule MingaEditor.AgentLifecycle do
       )
 
     install_projection(state, projection, :keep)
+  end
+
+  @spec hydrate_prompt_history(state(), Snapshot.t(), :changed | :reset) :: state()
+  defp hydrate_prompt_history(state, snapshot, outcome) do
+    ui = state.workspace.agent_ui
+
+    if outcome == :reset or ui.panel.transcript.index == nil,
+      do: install_prompt_history(state, snapshot),
+      else: state
+  end
+
+  @spec install_prompt_history(state(), Snapshot.t()) :: state()
+  defp install_prompt_history(state, snapshot) do
+    MingaEditor.Shell.Traditional.Workflow.project_agent_ui(
+      state,
+      PromptBuffer.hydrate_history(state.workspace.agent_ui, snapshot.entries)
+    )
   end
 
   @spec empty_state_for_panel(Panel.t()) :: Transcript.empty_state()

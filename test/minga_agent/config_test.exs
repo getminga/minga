@@ -47,6 +47,7 @@ defmodule MingaAgent.ConfigTest do
       assert config.prompt_cache == true
       assert config.approval_timeout_ms == 300_000
       assert config.subagent_timeout_ms == 300_000
+      assert config.stream_idle_timeout_ms == 300_000
       assert config.shell_debounce_ms == 200
       assert config.max_file_size == 256 * 1024
       assert config.max_image_size == 5 * 1024 * 1024

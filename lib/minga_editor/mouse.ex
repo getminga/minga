@@ -384,12 +384,16 @@ defmodule MingaEditor.Mouse do
 
   defp handle_text_left_press_kind(
          _original,
-         %{frontend: %{capabilities: %Capabilities{frontend_type: :native_gui}}} = state,
+         %{
+           frontend: %{
+             capabilities: %Capabilities{frontend_type: :native_gui, platform: platform}
+           }
+         } = state,
          target,
          mods,
          _click_count
        )
-       when band(mods, @mod_ctrl) != 0,
+       when platform != :gtk4 and band(mods, @mod_ctrl) != 0,
        do: apply_context_press(state, target)
 
   defp handle_text_left_press_kind(original, state, target, mods, _click_count)
@@ -787,11 +791,15 @@ defmodule MingaEditor.Mouse do
   end
 
   defp handle_text_motion_modifiers(
-         %{frontend: %{capabilities: %Capabilities{frontend_type: :native_gui}}} = state,
+         %{
+           frontend: %{
+             capabilities: %Capabilities{frontend_type: :native_gui, platform: platform}
+           }
+         } = state,
          %{mods: mods},
          _target
        )
-       when band(mods, @mod_ctrl) != 0,
+       when platform != :gtk4 and band(mods, @mod_ctrl) != 0,
        do: clear_cmd_hover_link(state)
 
   defp handle_text_motion_modifiers(state, %{mods: mods}, target)
@@ -902,7 +910,7 @@ defmodule MingaEditor.Mouse do
     do:
       state.workspace.keymap_scope == :agent and
         state.workspace.agent_ui.panel.input_focused and
-        state.workspace.agent_ui.panel.prompt_buffer == buffer
+        MingaEditor.Agent.UIState.Panel.input_buffer(state.workspace.agent_ui.panel) == buffer
 
   defp selection_source_matches?(state, target),
     do:
@@ -1349,15 +1357,20 @@ defmodule MingaEditor.Mouse do
     update_cmd_hover_link(state, row, col)
   end
 
-  # Ctrl on native GUI frontends follows platform context-menu semantics, so it
-  # is not a link-preview modifier there; fall through to plain hover.
+  # Ctrl on macOS native GUI follows platform context-menu semantics, so it
+  # is not a link-preview modifier there; fall through to plain hover. On GTK4,
+  # Ctrl previews navigable links like the TUI.
   defp handle_motion(
-         %{frontend: %{capabilities: %Capabilities{frontend_type: :native_gui}}} = state,
+         %{
+           frontend: %{
+             capabilities: %Capabilities{frontend_type: :native_gui, platform: platform}
+           }
+         } = state,
          row,
          col,
          mods
        )
-       when band(mods, @mod_ctrl) != 0 do
+       when platform != :gtk4 and band(mods, @mod_ctrl) != 0 do
     clear_cmd_hover_link_then_hover(state, row, col)
   end
 
@@ -1823,16 +1836,20 @@ defmodule MingaEditor.Mouse do
     handle_goto_definition_click(original, state, row, col)
   end
 
-  # On native GUI frontends, Ctrl-click follows platform context-menu semantics.
+  # On macOS native GUI, Ctrl-click follows platform context-menu semantics.
   defp handle_left_press_modifiers(
          _original,
-         %{frontend: %{capabilities: %Capabilities{frontend_type: :native_gui}}} = state,
+         %{
+           frontend: %{
+             capabilities: %Capabilities{frontend_type: :native_gui, platform: platform}
+           }
+         } = state,
          row,
          col,
          mods,
          _cc
        )
-       when band(mods, @mod_ctrl) != 0 do
+       when platform != :gtk4 and band(mods, @mod_ctrl) != 0 do
     handle_context_click(state, row, col)
   end
 

@@ -324,6 +324,13 @@ defmodule MingaAgent.Tools.WorkspaceEditApplier do
 
       {:error, :stale_invocation} ->
         stopped_result(planned, progress, "No file write started before the task stopped.")
+
+      {:error, {:protected_path, path, effect}} ->
+        stopped_result(
+          planned,
+          progress,
+          "Refused workspace edit touching protected path #{path} without per-call approval (#{effect})."
+        )
     end
   end
 
@@ -337,7 +344,8 @@ defmodule MingaAgent.Tools.WorkspaceEditApplier do
       errors: ["  no editable project view"]
     }
 
-  @spec plan_edit(Context.t(), [planned()]) :: :ok | {:error, :stale_invocation}
+  @spec plan_edit(Context.t(), [planned()]) ::
+          :ok | {:error, :stale_invocation | {:protected_path, String.t(), String.t()}}
   defp plan_edit(%Context{session_invocation: {session, invocation}}, planned) do
     paths = for {path, plan} <- planned, plan != :unchanged, do: path
     Session.plan_workspace_edit(session, invocation, paths)

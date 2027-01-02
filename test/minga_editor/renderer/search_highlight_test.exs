@@ -116,6 +116,61 @@ defmodule MingaEditor.Renderer.SearchHighlightTest do
              [Match.new(0, 0, 7), Match.new(0, 9, 7), Match.new(0, 17, 7), Match.new(1, 0, 7)]
   end
 
+  test "agent transcript incremental search does not highlight matches in a split file buffer" do
+    alias Minga.Mode.SearchState
+    alias MingaEditor.RenderPipeline.WorkspaceIntent
+    alias MingaEditor.State.Search
+
+    lines = ["needle in file buffer"]
+
+    agent_workspace =
+      %SessionState{keymap_scope: :agent}
+      |> SessionState.transition_mode(:search, %SearchState{direction: :forward, input: "needle"})
+
+    intent_state = %{
+      workspace:
+        WorkspaceIntent.from_workspace(
+          agent_workspace,
+          Search.render_snapshot(%Search{}, nil, {0, 0})
+        )
+    }
+
+    assert SearchHighlight.search_matches_for_lines(intent_state, lines, 0) == []
+
+    # If the file buffer already had its own prior search, it stays intact instead of picking up "needle".
+    prior_search = Search.record(%Search{}, "buffer", :forward)
+    with_prior_file_search = SessionState.set_search(agent_workspace, prior_search)
+
+    with_prior_state = %{
+      workspace:
+        WorkspaceIntent.from_workspace(
+          with_prior_file_search,
+          Search.render_snapshot(prior_search, nil, {0, 0})
+        )
+    }
+
+    assert SearchHighlight.search_matches_for_lines(with_prior_state, lines, 0) == [
+             Match.new(0, 15, 6)
+           ]
+
+    # When searching a normal file buffer (:editor scope), :search input highlights as usual.
+    editor_workspace =
+      %SessionState{keymap_scope: :editor}
+      |> SessionState.transition_mode(:search, %SearchState{direction: :forward, input: "needle"})
+
+    editor_state = %{
+      workspace:
+        WorkspaceIntent.from_workspace(
+          editor_workspace,
+          Search.render_snapshot(%Search{}, nil, {0, 0})
+        )
+    }
+
+    assert SearchHighlight.search_matches_for_lines(editor_state, lines, 0) == [
+             Match.new(0, 0, 6)
+           ]
+  end
+
   defp background(decorations, line) do
     [highlight] = Decorations.highlights_for_line(decorations, line)
     highlight.style.bg

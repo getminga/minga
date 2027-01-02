@@ -13,6 +13,7 @@ defmodule MingaEditor.Input.Picker do
   @type state :: MingaEditor.Input.Handler.handler_state()
 
   alias MingaEditor.FocusTree.Node, as: FocusNode
+  alias MingaEditor.UI.Picker.AgentHistorySource
   alias MingaEditor.UI.Picker.AgentRetainedOutputSource
   alias MingaEditor.PickerUI
   alias MingaEditor.State, as: EditorState
@@ -192,6 +193,14 @@ defmodule MingaEditor.Input.Picker do
 
   defp confirm_clicked_item(state, AgentRetainedOutputSource, item, _source),
     do: AgentRetainedOutputSource.on_select(item, state)
+
+  defp confirm_clicked_item(
+         state,
+         AgentHistorySource,
+         %MingaEditor.UI.Picker.Item{meta: %{intent: {:older, _, _}}} = item,
+         _source
+       ),
+       do: AgentHistorySource.on_select(item, state)
 
   defp confirm_clicked_item(
          state,

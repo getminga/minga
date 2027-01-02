@@ -80,6 +80,7 @@ defmodule MingaAgent.Config do
     approval_timeout_ms: 300_000,
     tool_call_timeout_ms: 300_000,
     subagent_timeout_ms: 300_000,
+    stream_idle_timeout_ms: 300_000,
     shell_debounce_ms: 200,
 
     # File mentions
@@ -125,6 +126,7 @@ defmodule MingaAgent.Config do
           approval_timeout_ms: pos_integer(),
           tool_call_timeout_ms: pos_integer(),
           subagent_timeout_ms: pos_integer(),
+          stream_idle_timeout_ms: pos_integer(),
           shell_debounce_ms: pos_integer(),
           max_file_size: pos_integer(),
           max_image_size: pos_integer(),

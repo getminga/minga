@@ -21,15 +21,19 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   alias MingaEditor.Agent.DraftWorkflow
   alias MingaEditor.Agent.SessionFollowUp
   alias MingaEditor.Agent.SessionOrganization
+  alias MingaEditor.Agent.StartFailure
   alias MingaEditor.Agent.Tasks
   alias MingaEditor.Agent.Tasks.Entry
   alias MingaEditor.Agent.TaskWorkflow
+  alias MingaEditor.Agent.TurnRequest
   alias MingaEditor.Agent.UIState
   alias MingaEditor.Agent.UIState.Panel
   alias MingaEditor.Agent.UIState.TranscriptProjection
+  alias MingaEditor.Agent.WorkspaceStatus
   alias MingaEditor.AgentLifecycle
   alias MingaEditor.BufferActivation
   alias MingaEditor.Commands.Agent, as: AgentCommands
+  alias MingaEditor.Commands.AgentSession, as: AgentSessionCommands
   alias MingaEditor.Extension.Sidebar
   alias MingaEditor.Extension.Sidebar.{Dispatch, Offers}
   alias MingaEditor.FileTree.Freshness, as: FileTreeFreshness
@@ -51,7 +55,13 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.{Buffers, Conversation, Conversations, SessionsSidebar, Windows}
-  alias MingaEditor.UI.Prompt.{AgentSessionDeleteConfirm, AgentSessionRename}
+
+  alias MingaEditor.UI.Prompt.{
+    AgentSessionDeleteConfirm,
+    AgentSessionRename,
+    AgentSessionStopConfirm
+  }
+
   alias MingaEditor.Window
   alias MingaEditor.WindowFocus
 
@@ -72,6 +82,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     sessions_new: "new_session",
     sessions_rename: "rename",
     sessions_toggle_archive: "toggle_archive",
+    sessions_stop: "stop_session",
     sessions_review: "review",
     sessions_approve: "approve_once",
     sessions_approve_session: "approve_session",
@@ -86,6 +97,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
   @arming_ms 300
   @max_ephemeral_peeks 5
+  @retry_tick_ms 1_000
 
   @typedoc "A command atom bound in `Minga.Keymap.Scope.SessionsSidebar`."
   @type command ::
@@ -103,6 +115,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
           | :sessions_new
           | :sessions_rename
           | :sessions_toggle_archive
+          | :sessions_stop
           | :sessions_review
           | :sessions_approve
           | :sessions_approve_session
@@ -128,6 +141,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
                               :sessions_new,
                               :sessions_rename,
                               :sessions_toggle_archive,
+                              :sessions_stop,
                               :sessions_review,
                               :sessions_peek,
                               :sessions_open,
@@ -473,6 +487,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
       |> SessionsSidebar.open(open_opts)
       |> record_offer_from_index(idx, catalog_version, bucket)
     end)
+    |> sync_retry_countdown()
     |> sync_registry_only()
     |> Layout.invalidate()
   end
@@ -518,21 +533,35 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   @doc "Opens the Sessions sidebar focused on the task entry owning `alert_id`, or opens normally."
   @spec open_alert(EditorState.t(), binary(), keyword()) :: EditorState.t()
   def open_alert(%EditorState{} = editor, alert_id, opts \\ []) when is_binary(alert_id) do
-    matching_pid =
-      Enum.find_value(editor.agent_connection.tasks.entries, fn {pid, entry} ->
-        if entry.alert == {:posted, alert_id}, do: pid
-      end)
+    now_ms = Keyword.get_lazy(opts, :now_ms, fn -> System.monotonic_time(:millisecond) end)
 
-    opts = Keyword.put(opts, :origin_kind, :notification)
+    opts =
+      opts
+      |> Keyword.put(:origin_kind, :notification)
+      |> Keyword.put_new(:armed_until_ms, now_ms + @arming_ms)
 
-    if is_pid(matching_pid),
-      do: open_on(editor, matching_pid, opts),
-      else: reveal_without_target(editor, opts)
+    case alert_id do
+      <<_::128>> ->
+        case Tasks.alerted_session(editor.agent_connection.tasks, alert_id) do
+          {:ok, matching_pid} -> open_on(editor, matching_pid, opts)
+          :error -> reveal_without_target(editor, opts)
+        end
+
+      _other ->
+        reveal_without_target(editor, opts)
+    end
   end
 
   @spec reveal_without_target(EditorState.t(), keyword()) :: EditorState.t()
   defp reveal_without_target(editor, opts) do
-    context = %{item_id: nil, origin: Keyword.get(opts, :origin_kind, :navigation)}
+    base = %{item_id: nil, origin: Keyword.get(opts, :origin_kind, :navigation)}
+
+    context =
+      case opts[:armed_until_ms] do
+        armed when is_integer(armed) -> Map.put(base, :armed_until_ms, armed)
+        _none -> base
+      end
+
     route_activation(editor, "reveal", context, &do_open(&1, opts))
   end
 
@@ -574,43 +603,113 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
   @spec reveal_task(EditorState.t(), pid(), keyword()) :: {EditorState.t(), String.t() | nil}
   defp reveal_task(editor, session_pid, opts) do
-    idx = current_index(editor, opts)
-
-    case find_pid_key(idx, session_pid) do
-      key when is_binary(key) ->
-        {editor, key}
-
-      nil ->
-        reveal_followed_task(editor, session_pid, opts)
-    end
-  end
-
-  @spec reveal_followed_task(EditorState.t(), pid(), keyword()) ::
-          {EditorState.t(), String.t() | nil}
-  defp reveal_followed_task(editor, session_pid, opts) do
     entries = editor.agent_connection.tasks.entries
 
     case Map.get(entries, session_pid) do
       %Entry{} = task_entry ->
-        editor = reveal_task_filters_and_parent(editor, entries, task_entry)
-        idx_a = current_index(editor, opts)
-
-        case find_pid_key(idx_a, session_pid) do
-          key when is_binary(key) ->
-            {editor, key}
-
-          nil ->
-            reveal_task_project(editor, session_pid, opts)
-        end
+        reveal_entry_task(editor, entries, task_entry, session_pid, opts)
 
       nil ->
         {editor, nil}
     end
   end
 
-  @spec reveal_task_filters_and_parent(EditorState.t(), %{pid() => Entry.t()}, Entry.t()) ::
-          EditorState.t()
-  defp reveal_task_filters_and_parent(editor, entries, %Entry{} = task_entry) do
+  @spec reveal_entry_task(
+          EditorState.t(),
+          %{pid() => Entry.t()},
+          Entry.t(),
+          pid(),
+          keyword()
+        ) :: {EditorState.t(), String.t() | nil}
+  defp reveal_entry_task(editor, entries, task_entry, session_pid, opts) do
+    {_ver, _bucket, now, saved, remote_sessions} = resolve_index_inputs(editor, opts)
+    idx = SessionsSidebarBuilder.index(editor, state(editor), now, saved, remote_sessions)
+    target_entry = Enum.find(idx.sessions, &(&1.pid == session_pid))
+    resting_earlier? = resting_earlier?(entries, task_entry, saved, now)
+    target_project = target_entry && target_entry.project
+    expanded_editor = expand_resting_groups(editor, target_project, resting_earlier?)
+
+    if target_entry != nil and SessionsSidebarBuilder.archived_visibility?(target_entry) do
+      reveal_in_scope(expanded_editor, entries, task_entry, session_pid, :archived, opts)
+    else
+      find_or_reveal_in_all(expanded_editor, entries, task_entry, session_pid, opts)
+    end
+  end
+
+  @spec find_or_reveal_in_all(
+          EditorState.t(),
+          %{pid() => Entry.t()},
+          Entry.t(),
+          pid(),
+          keyword()
+        ) :: {EditorState.t(), String.t() | nil}
+  defp find_or_reveal_in_all(editor, entries, task_entry, session_pid, opts) do
+    idx = current_index(editor, opts)
+
+    case find_pid_key(idx, session_pid) do
+      key when is_binary(key) -> {editor, key}
+      nil -> reveal_in_scope(editor, entries, task_entry, session_pid, :all, opts)
+    end
+  end
+
+  @spec resting_earlier?(%{pid() => Entry.t()}, Entry.t(), [map()], integer()) :: boolean()
+  defp resting_earlier?(entries, %Entry{} = task_entry, saved, now) do
+    root_entry =
+      case task_entry.parent do
+        parent_pid when is_pid(parent_pid) -> Map.get(entries, parent_pid, task_entry)
+        _none -> task_entry
+      end
+
+    saved_meta =
+      if is_binary(root_entry.task_id) do
+        Enum.find(saved, &(Map.get(&1, :id) == root_entry.task_id))
+      end
+
+    SessionsSidebarBuilder.resting_bucket(root_entry, saved_meta, now) == :earlier
+  end
+
+  @spec expand_resting_groups(EditorState.t(), String.t() | nil, boolean()) :: EditorState.t()
+  defp expand_resting_groups(editor, project, resting_earlier?) do
+    update(editor, fn sidebar ->
+      sidebar =
+        if resting_earlier?,
+          do: SessionsSidebar.expand_section(sidebar, "section:earlier"),
+          else: sidebar
+
+      if is_binary(project) and project != "",
+        do: SessionsSidebar.expand_project(sidebar, "project:#{project}"),
+        else: sidebar
+    end)
+  end
+
+  @spec reveal_in_scope(
+          EditorState.t(),
+          %{pid() => Entry.t()},
+          Entry.t(),
+          pid(),
+          SessionsSidebar.scope(),
+          keyword()
+        ) :: {EditorState.t(), String.t() | nil}
+  defp reveal_in_scope(editor, entries, task_entry, session_pid, scope, opts) do
+    scoped_editor = reveal_task_filters_and_parent(editor, entries, task_entry, scope)
+    idx = current_index(scoped_editor, opts)
+
+    case find_pid_key(idx, session_pid) do
+      key when is_binary(key) ->
+        {scoped_editor, key}
+
+      nil ->
+        reveal_task_project(scoped_editor, session_pid, opts)
+    end
+  end
+
+  @spec reveal_task_filters_and_parent(
+          EditorState.t(),
+          %{pid() => Entry.t()},
+          Entry.t(),
+          SessionsSidebar.scope()
+        ) :: EditorState.t()
+  defp reveal_task_filters_and_parent(editor, entries, %Entry{} = task_entry, scope) do
     update(editor, fn sidebar ->
       sidebar =
         if sidebar.query != "" or sidebar.filter_open?,
@@ -618,8 +717,8 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
           else: sidebar
 
       sidebar =
-        if sidebar.scope != :all,
-          do: SessionsSidebar.set_scope(sidebar, :all),
+        if sidebar.scope != scope,
+          do: SessionsSidebar.set_scope(sidebar, scope),
           else: sidebar
 
       expand_parent_subagents(sidebar, entries, task_entry.parent)
@@ -649,15 +748,10 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
           {EditorState.t(), String.t() | nil}
   defp reveal_task_project(editor, session_pid, opts) do
     editor = update(editor, &SessionsSidebar.set_project_scope(&1, :all))
-    now = Keyword.get_lazy(opts, :now, fn -> TaskWorkflow.task_time(editor) end)
-
-    saved =
-      Keyword.get_lazy(opts, :saved_sessions, fn ->
-        SessionsSidebarBuilder.load_saved_sessions(opts)
-      end)
+    {_ver, _bucket, now, saved, remote_sessions} = resolve_index_inputs(editor, opts)
 
     probe_sidebar = SessionsSidebar.expand_all_projects(state(editor))
-    probe_idx = SessionsSidebarBuilder.index(editor, probe_sidebar, now, saved)
+    probe_idx = SessionsSidebarBuilder.index(editor, probe_sidebar, now, saved, remote_sessions)
 
     editor =
       case Enum.find(probe_idx.entries, &(&1.pid == session_pid)) do
@@ -668,7 +762,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
           editor
       end
 
-    idx_b = SessionsSidebarBuilder.index(editor, state(editor), now, saved)
+    idx_b = SessionsSidebarBuilder.index(editor, state(editor), now, saved, remote_sessions)
     {editor, find_pid_key(idx_b, session_pid)}
   end
 
@@ -704,8 +798,72 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     editor
     |> release_selection()
     |> update(&SessionsSidebar.close/1)
+    |> sync_retry_countdown()
     |> sync_registry_only()
     |> Layout.invalidate()
+  end
+
+  @doc "Ensures a 1-second render tick is armed if and only if the Sessions sidebar is visible with an active retry wait."
+  @spec sync_retry_countdown(EditorState.t()) :: EditorState.t()
+  def sync_retry_countdown(
+        %EditorState{shell_runtime: %Runtime{state: %TraditionalState{}}} = editor
+      ) do
+    sidebar = state(editor)
+    should_tick? = sidebar.visible? and active_retry?(editor)
+
+    case {should_tick?, sidebar.retry_countdown_timer} do
+      {true, nil} ->
+        token = make_ref()
+
+        timer =
+          Process.send_after(self(), {:sessions_retry_countdown_tick, token}, @retry_tick_ms)
+
+        update(editor, &SessionsSidebar.set_retry_countdown_timer(&1, {timer, token}))
+
+      {true, {_timer, _token}} ->
+        editor
+
+      {false, {timer, _token}} ->
+        _ = Process.cancel_timer(timer)
+        update(editor, &SessionsSidebar.set_retry_countdown_timer(&1, nil))
+
+      {false, nil} ->
+        editor
+    end
+  end
+
+  def sync_retry_countdown(%EditorState{} = editor), do: editor
+
+  @doc "Handles a 1-second retry countdown tick, re-arming the next tick and requesting a render when current."
+  @spec handle_retry_countdown_tick(EditorState.t(), reference()) ::
+          {:render, EditorState.t()} | {:stale, EditorState.t()}
+  def handle_retry_countdown_tick(
+        %EditorState{shell_runtime: %Runtime{state: %TraditionalState{}}} = editor,
+        token
+      )
+      when is_reference(token) do
+    case state(editor).retry_countdown_timer do
+      {_timer, ^token} ->
+        next =
+          editor
+          |> update(&SessionsSidebar.set_retry_countdown_timer(&1, nil))
+          |> sync_retry_countdown()
+
+        if state(next).visible? and active_retry?(next),
+          do: {:render, next},
+          else: {:stale, next}
+
+      _other ->
+        {:stale, editor}
+    end
+  end
+
+  def handle_retry_countdown_tick(%EditorState{} = editor, _token), do: {:stale, editor}
+
+  @spec active_retry?(EditorState.t()) :: boolean()
+  defp active_retry?(%EditorState{} = editor) do
+    tasks = WorkspaceStatus.tasks_for_drawer(editor)
+    Enum.any?(tasks.entries, fn {_pid, entry} -> Entry.retrying?(entry) end)
   end
 
   @doc "Releases keyboard focus from the sidebar without closing it."
@@ -1220,14 +1378,21 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     project = Map.get(entry, :project, "project")
     unreviewed? = Map.get(entry, :unreviewed?, false)
     archived? = Map.get(entry, :archived?, false)
+    subagent? = Map.get(entry, :kind) == :subagent
 
     lead = if cross?, do: {"Peek read-only", :peek}, else: {"Open session", :open}
     splits = [{"Open side by side", :open_split_vertical}, {"Open below", :open_split_horizontal}]
     cross = if cross?, do: [{"Switch to #{project}", :switch_project}], else: []
     review = if unreviewed? and not cross?, do: [{"Review changes", :review}], else: []
-    archive = if archived?, do: {"Restore", :restore}, else: {"Archive", :archive}
 
-    [lead] ++ splits ++ cross ++ review ++ [{"Rename", :rename}, archive]
+    archive =
+      cond do
+        subagent? -> []
+        archived? -> [{"Restore", :restore}]
+        true -> [{"Archive", :archive}]
+      end
+
+    [lead] ++ splits ++ cross ++ review ++ [{"Rename", :rename}] ++ archive
   end
 
   @doc "Builds `{lead, choices}` for a session Act Menu from a session metadata map."
@@ -1276,6 +1441,9 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
   defp dispatch_session_action(editor, entry, :delete, opts),
     do: start_delete(editor, entry, opts)
+
+  defp dispatch_session_action(editor, entry, :stop, opts),
+    do: ask_stop(editor, entry, opts)
 
   defp dispatch_session_action(editor, entry, :switch_project, opts),
     do: switch_project_for_entry(editor, entry, opts)
@@ -1347,7 +1515,10 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     do: with_selected(editor, sidebar, opts, &start_rename(&1, &2, opts))
 
   defp dispatch_command(editor, sidebar, :sessions_toggle_archive, opts),
-    do: with_selected(editor, sidebar, opts, &set_archived(&1, &2, not &2.archived?, opts))
+    do: with_selected(editor, sidebar, opts, &toggle_archive_entry(&1, &2, opts))
+
+  defp dispatch_command(editor, sidebar, :sessions_stop, opts),
+    do: with_selected(editor, sidebar, opts, &ask_stop(&1, &2, opts))
 
   defp dispatch_command(editor, sidebar, :sessions_act_menu, opts),
     do: open_act_menu(editor, resolved_selected_key(sidebar, current_index(editor, opts)), opts)
@@ -1434,6 +1605,9 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
       entry.kind in [:project_header, :section_header] ->
         toggle_expand(editor, entry, opts)
 
+      entry.kind == :job ->
+        open_job_output(editor, entry)
+
       Map.get(entry, :remote_unattached?, false) or Map.get(entry, :legacy_import?, false) ->
         commit_entry(editor, entry, opts)
 
@@ -1460,12 +1634,6 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
   defp dispatch_surface_action(editor, _sidebar, "act_menu", %{} = entry, _idx, opts),
     do: open_act_menu(editor, entry.key, opts)
-
-  defp dispatch_surface_action(editor, _sidebar, "open_split_menu", %{} = entry, _idx, opts),
-    do: open_split_menu(editor, entry.key, opts)
-
-  defp dispatch_surface_action(editor, sidebar, "open_split_menu", nil, idx, opts),
-    do: open_split_menu(editor, resolved_selected_key(sidebar, idx), opts)
 
   defp dispatch_surface_action(editor, _sidebar, "open_split_vertical", %{} = entry, _idx, opts),
     do: open_in_split(editor, entry, :vertical, opts)
@@ -1499,8 +1667,32 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   defp dispatch_surface_action(editor, _sidebar, "approve_once", %{} = entry, _idx, _opts),
     do: answer_approval(editor, entry, "y")
 
+  defp dispatch_surface_action(editor, _sidebar, "approve_session", %{} = entry, _idx, _opts),
+    do: answer_approval(editor, entry, "a")
+
+  defp dispatch_surface_action(editor, _sidebar, "approve_turn", %{} = entry, _idx, _opts),
+    do: answer_approval(editor, entry, "t")
+
+  defp dispatch_surface_action(editor, _sidebar, "approve_rule", %{} = entry, _idx, _opts),
+    do: answer_approval(editor, entry, "l")
+
   defp dispatch_surface_action(editor, _sidebar, "deny_once", %{} = entry, _idx, _opts),
     do: answer_approval(editor, entry, "n")
+
+  defp dispatch_surface_action(editor, _sidebar, "open_session", %{} = entry, _idx, opts),
+    do: commit_entry(editor, entry, opts)
+
+  defp dispatch_surface_action(editor, _sidebar, "stop_session", %{} = entry, _idx, opts),
+    do: ask_stop(editor, entry, opts)
+
+  defp dispatch_surface_action(editor, _sidebar, "open_job_output", %{} = entry, _idx, _opts),
+    do: open_job_output(editor, entry)
+
+  defp dispatch_surface_action(editor, _sidebar, "stop_job", %{} = entry, _idx, _opts),
+    do: stop_job(editor, entry)
+
+  defp dispatch_surface_action(editor, _sidebar, "retry", %{} = entry, _idx, opts),
+    do: retry_entry(editor, entry, opts)
 
   defp dispatch_surface_action(editor, _sidebar, _unknown, _entry, _idx, _opts), do: editor
 
@@ -1575,6 +1767,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
           SessionsSidebarBuilder.row_entry() | nil,
           keyword()
         ) :: EditorState.t()
+  defp maybe_follow_peek_entry(editor, %{kind: :job}, _opts), do: editor
   defp maybe_follow_peek_entry(editor, %{} = entry, opts), do: peek_entry(editor, entry, opts)
   defp maybe_follow_peek_entry(editor, _entry, _opts), do: editor
 
@@ -1597,10 +1790,33 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
          |> update(&SessionsSidebar.toggle_section(&1, key, detail == "collapsed"))
          |> sync_registry(opts)
 
-  defp toggle_expand(editor, %{key: key, child_count: count}, opts) when count > 0,
-    do: editor |> update(&SessionsSidebar.toggle_subagents(&1, key)) |> sync_registry(opts)
+  defp toggle_expand(editor, %{key: key, child_count: count} = entry, opts) when count > 0 do
+    has_jobs? = Map.get(entry, :has_jobs?, false)
+    has_subagents? = Map.get(entry, :has_subagents?, false)
+
+    editor
+    |> update(&toggle_parent_children(&1, key, has_jobs?, has_subagents?))
+    |> sync_registry(opts)
+  end
 
   defp toggle_expand(editor, _entry, _opts), do: editor
+
+  @spec toggle_parent_children(SessionsSidebar.t(), String.t(), boolean(), boolean()) ::
+          SessionsSidebar.t()
+  defp toggle_parent_children(sidebar, key, true, false),
+    do: SessionsSidebar.toggle_jobs(sidebar, key)
+
+  defp toggle_parent_children(sidebar, key, true, true) do
+    if MapSet.member?(sidebar.expanded_subagents, key) or
+         not MapSet.member?(sidebar.collapsed_jobs, key) do
+      sidebar |> collapse_subagents(key) |> collapse_jobs(key)
+    else
+      sidebar |> SessionsSidebar.expand_subagents(key) |> expand_jobs(key)
+    end
+  end
+
+  defp toggle_parent_children(sidebar, key, false, _has_subagents?),
+    do: SessionsSidebar.toggle_subagents(sidebar, key)
 
   @spec answer_approval(EditorState.t(), SessionsSidebarBuilder.row_entry(), String.t()) ::
           EditorState.t()
@@ -1629,6 +1845,8 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
   def peek_entry(editor, %{kind: kind}, _opts) when kind in [:project_header, :section_header],
     do: editor
+
+  def peek_entry(editor, %{kind: :job} = entry, _opts), do: open_job_output(editor, entry)
 
   def peek_entry(editor, %{legacy_import?: true, session_id: id} = entry, _opts)
       when is_binary(id) do
@@ -1823,6 +2041,8 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   @spec commit_entry(EditorState.t(), SessionsSidebarBuilder.row_entry(), keyword()) ::
           EditorState.t()
   def commit_entry(editor, entry, opts \\ [])
+
+  def commit_entry(editor, %{kind: :job} = entry, _opts), do: open_job_output(editor, entry)
 
   def commit_entry(editor, %{legacy_import?: true, session_id: source}, opts)
       when is_binary(source) do
@@ -2243,45 +2463,6 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     end
   catch
     :exit, _ -> editor
-  end
-
-  @spec open_split_menu(EditorState.t(), String.t() | nil, keyword()) :: EditorState.t()
-  defp open_split_menu(editor, nil, _opts),
-    do: NoticeWorkflow.publish(editor, "Select a session to open it in a split.")
-
-  defp open_split_menu(editor, target_key, opts) do
-    idx = current_index(editor, opts)
-
-    case Map.get(idx.by_key, target_key) do
-      %{} = entry ->
-        case validate_split_target(entry) do
-          :ok ->
-            choices = [
-              {"Open in split", "v", "Open side by side", "", "", false,
-               {:sessions_sidebar, :open_split_vertical}},
-              {"Open in split", "s", "Open below", "", "", false,
-               {:sessions_sidebar, :open_split_horizontal}}
-            ]
-
-            menu =
-              ActMenu.new(
-                entry.title,
-                :neutral,
-                nil,
-                {:sessions_sidebar, entry.key, entry_meta(entry)},
-                [],
-                choices
-              )
-
-            ActMenuWorkflow.replace(editor, menu)
-
-          {:error, message} ->
-            NoticeWorkflow.publish(editor, message)
-        end
-
-      nil ->
-        NoticeWorkflow.publish(editor, "Select a session to open it in a split.")
-    end
   end
 
   @doc "Opens the given session in a vertical or horizontal split without replacing the original pane or creating a new conversation."
@@ -2900,8 +3081,21 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   defp start_rename(editor, entry, _opts),
     do: NoticeWorkflow.publish(editor, "Open a saved local session to rename \"#{entry.title}\".")
 
+  @spec toggle_archive_entry(EditorState.t(), SessionsSidebarBuilder.row_entry(), keyword()) ::
+          EditorState.t()
+  defp toggle_archive_entry(editor, %{kind: :subagent} = entry, opts),
+    do: set_archived(editor, entry, false, opts)
+
+  defp toggle_archive_entry(editor, entry, opts),
+    do: set_archived(editor, entry, not entry.archived?, opts)
+
   @spec set_archived(EditorState.t(), SessionsSidebarBuilder.row_entry(), boolean(), keyword()) ::
           EditorState.t()
+  defp set_archived(editor, %{kind: :subagent} = entry, _archived?, _opts) do
+    verb = if Map.get(entry, :parent_archived?, false), do: "Restore", else: "Archive"
+    NoticeWorkflow.publish(editor, "#{verb} the parent session instead.")
+  end
+
   defp set_archived(editor, %{session_id: id} = entry, archived?, opts) when is_binary(id) do
     case live_organization_origin(editor, entry) do
       %{target: _} = origin ->
@@ -2938,6 +3132,130 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
   defp start_delete(editor, _entry, _opts),
     do: NoticeWorkflow.publish(editor, "Open a saved session to delete it.")
+
+  @spec ask_stop(EditorState.t(), SessionsSidebarBuilder.row_entry(), keyword()) ::
+          EditorState.t()
+  defp ask_stop(editor, %{kind: :job} = entry, _opts), do: stop_job(editor, entry)
+
+  defp ask_stop(editor, %{pid: pid, key: key, title: title} = entry, _opts) when is_pid(pid) do
+    case Tasks.fetch(editor.agent_connection.tasks, pid) do
+      {:ok, %Entry{stop_target: {_, _} = target} = task_entry} when node(pid) == node() ->
+        if is_nil(entry.session_id) or entry.session_id == task_entry.task_id do
+          PromptUI.open(editor, AgentSessionStopConfirm,
+            kind: :confirm,
+            label: AgentSessionStopConfirm.label(title),
+            context: %{
+              key: key,
+              title: title,
+              target: {:turn, pid, task_entry.task_id, target}
+            }
+          )
+        else
+          NoticeWorkflow.publish(editor, "That agent is no longer running")
+        end
+
+      {:ok, %Entry{parent: parent, spawn: %{child_id: child_id}} = task_entry}
+      when is_pid(parent) and node(parent) == node() and is_binary(child_id) ->
+        if Entry.state(task_entry) in [:working, :needs_you, :waiting] do
+          PromptUI.open(editor, AgentSessionStopConfirm,
+            kind: :confirm,
+            label: AgentSessionStopConfirm.label(title),
+            context: %{
+              key: key,
+              title: title,
+              target: {:child, pid, parent, child_id}
+            }
+          )
+        else
+          NoticeWorkflow.publish(editor, "This agent is not running")
+        end
+
+      {:ok, %Entry{}} when node(pid) != node() ->
+        NoticeWorkflow.publish(editor, "Stop a remote agent from its own view")
+
+      _not_running ->
+        NoticeWorkflow.publish(editor, "This agent is not running")
+    end
+  end
+
+  defp ask_stop(editor, _entry, _opts),
+    do: NoticeWorkflow.publish(editor, "This agent is not running")
+
+  @doc "Stops the exact session turn or child subagent captured when the stop prompt opened."
+  @spec confirm_stop(EditorState.t(), AgentSessionStopConfirm.context()) :: EditorState.t()
+  def confirm_stop(%EditorState{} = editor, %{target: {:turn, pid, task_id, target}})
+      when is_pid(pid) do
+    case Tasks.fetch(editor.agent_connection.tasks, pid) do
+      {:ok, %Entry{task_id: ^task_id, stop_target: ^target}} when node(pid) == node() ->
+        stop_verified_turn(editor, pid, target)
+
+      _stale_or_gone ->
+        NoticeWorkflow.publish(editor, "That agent is no longer running")
+    end
+  end
+
+  def confirm_stop(%EditorState{} = editor, %{target: {:child, pid, parent, child_id}})
+      when is_pid(pid) and is_pid(parent) do
+    case Tasks.fetch(editor.agent_connection.tasks, pid) do
+      {:ok, %Entry{parent: ^parent, spawn: %{child_id: ^child_id}} = task_entry}
+      when node(parent) == node() ->
+        if Entry.state(task_entry) in [:working, :needs_you, :waiting] do
+          stop_verified_child(editor, parent, child_id)
+        else
+          NoticeWorkflow.publish(editor, "That agent is no longer running")
+        end
+
+      _stale_or_gone ->
+        NoticeWorkflow.publish(editor, "That agent is no longer running")
+    end
+  end
+
+  def confirm_stop(%EditorState{} = editor, _context),
+    do: NoticeWorkflow.publish(editor, "That agent is no longer running")
+
+  @spec stop_verified_turn(EditorState.t(), pid(), {String.t(), String.t()}) :: EditorState.t()
+  defp stop_verified_turn(editor, pid, target), do: TurnRequest.stop(editor, pid, target)
+
+  @spec stop_verified_child(EditorState.t(), pid(), String.t()) :: EditorState.t()
+  defp stop_verified_child(editor, parent, child_id) do
+    TurnRequest.stop_child(editor, parent, child_id)
+  end
+
+  @spec retry_entry(EditorState.t(), SessionsSidebarBuilder.row_entry(), keyword()) ::
+          EditorState.t()
+  defp retry_entry(editor, %{pid: pid, session_id: id} = entry, opts)
+       when is_pid(pid) and node(pid) == node() do
+    case SessionFollowUp.retry_attached_task(editor, pid, id) do
+      {:handled, retried} -> retried
+      :unrelated -> retry_failed_conversation(editor, entry, opts)
+    end
+  end
+
+  defp retry_entry(editor, entry, opts), do: retry_failed_conversation(editor, entry, opts)
+
+  @spec retry_failed_conversation(
+          EditorState.t(),
+          SessionsSidebarBuilder.row_entry(),
+          keyword()
+        ) :: EditorState.t()
+  defp retry_failed_conversation(editor, %{session_id: id}, opts) when is_binary(id) do
+    case Conversations.fetch(editor, id) do
+      {:ok, %Conversation{ui: %UIState{chat_lifecycle: {:failed, %StartFailure{}}} = ui}} ->
+        if UIState.start_remedy(ui) == :retry do
+          editor
+          |> AgentCommands.open_session(id)
+          |> do_release(opts)
+          |> AgentSessionCommands.retry_start()
+        else
+          editor
+        end
+
+      _not_retryable ->
+        editor
+    end
+  end
+
+  defp retry_failed_conversation(editor, _entry, _opts), do: editor
 
   @doc """
   Deletes a saved conversation after confirmation.
@@ -3203,8 +3521,9 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   end
 
   defp act_menu_choices(entry, action_tag, editor) do
-    lead_action = if entry.cross_project?, do: :peek, else: :open
-    lead_label = if entry.cross_project?, do: "Peek read-only", else: "Open session"
+    {lead_action, lead_label} =
+      if entry.cross_project?, do: {:peek, "Peek read-only"}, else: {:open, "Open session"}
+
     lead = [{"This session", "↩", lead_label, "", "", false, {action_tag, lead_action}}]
 
     splits = [
@@ -3223,48 +3542,88 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
     review =
       if entry.unreviewed? and not entry.cross_project?,
-        do: [
-          {"This session", "R", "Review changes", "R", "", false, {action_tag, :review}}
-        ],
+        do: [{"This session", "R", "Review changes", "R", "", false, {action_tag, :review}}],
         else: []
-
-    archive_choice =
-      if entry.archived?,
-        do: {"This session", "A", "Restore", "A", "", false, {action_tag, :restore}},
-        else: {"This session", "A", "Archive", "A", "", false, {action_tag, :archive}}
-
-    remote? =
-      Map.get(entry, :remote?, false) or
-        (not is_nil(editor) and remote_conversation?(editor, entry.session_id, entry.pid))
-
-    delete_choice =
-      if remote?,
-        do: [],
-        else: [
-          {"This session", "D", "Delete…", "D", "Removes saved transcript", true,
-           {action_tag, :delete}}
-        ]
 
     choices =
       splits ++
         cross ++
         review ++
-        [
-          {"This session", "r", "Rename", "r", "", false, {action_tag, :rename}},
-          archive_choice
-        ] ++ delete_choice
+        [{"This session", "r", "Rename", "r", "", false, {action_tag, :rename}}] ++
+        archive_act_menu_choices(entry, action_tag) ++
+        trailing_act_menu_choices(entry, action_tag, editor)
 
     {lead, choices}
   end
 
+  @spec archive_act_menu_choices(SessionsSidebarBuilder.row_entry(), atom()) :: [ActMenu.choice()]
+  defp archive_act_menu_choices(%{kind: :subagent}, _action_tag), do: []
+
+  defp archive_act_menu_choices(%{archived?: true}, action_tag),
+    do: [{"This session", "A", "Restore", "A", "", false, {action_tag, :restore}}]
+
+  defp archive_act_menu_choices(_entry, action_tag),
+    do: [{"This session", "A", "Archive", "A", "", false, {action_tag, :archive}}]
+
+  @spec trailing_act_menu_choices(
+          SessionsSidebarBuilder.row_entry(),
+          atom(),
+          EditorState.t() | nil
+        ) :: [ActMenu.choice()]
+  defp trailing_act_menu_choices(entry, action_tag, editor) do
+    remote? =
+      Map.get(entry, :remote?, false) or
+        (not is_nil(editor) and remote_conversation?(editor, entry.session_id, entry.pid))
+
+    if remote? do
+      []
+    else
+      stop_choice =
+        if stoppable_for_menu?(editor, entry),
+          do: [
+            {"This session", "x", "Stop", "x", "Stops the running turn", true,
+             {action_tag, :stop}}
+          ],
+          else: []
+
+      delete_choice = [
+        {"This session", "D", "Delete…", "D", "Removes saved transcript", true,
+         {action_tag, :delete}}
+      ]
+
+      stop_choice ++ delete_choice
+    end
+  end
+
+  @spec stoppable_for_menu?(EditorState.t() | nil, SessionsSidebarBuilder.row_entry()) ::
+          boolean()
+  defp stoppable_for_menu?(%EditorState{} = editor, %{pid: pid}) when is_pid(pid) do
+    case Tasks.fetch(editor.agent_connection.tasks, pid) do
+      {:ok, %Entry{stop_target: {_, _}}} when node(pid) == node() ->
+        true
+
+      {:ok, %Entry{parent: parent, spawn: %{child_id: child_id}} = task_entry}
+      when is_pid(parent) and node(parent) == node() and is_binary(child_id) ->
+        Entry.state(task_entry) in [:working, :needs_you, :waiting]
+
+      _not_stoppable ->
+        false
+    end
+  end
+
+  defp stoppable_for_menu?(_editor, entry), do: Map.get(entry, :stoppable?, false)
+
   @spec entry_meta(SessionsSidebarBuilder.row_entry()) :: map()
   defp entry_meta(entry) do
     Map.take(entry, [
+      :kind,
       :title,
       :project,
       :project_path,
       :cross_project?,
       :archived?,
+      :parent_archived?,
+      :parent_key,
       :session_id,
       :pid,
       :legacy_import?,
@@ -3278,7 +3637,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   defp meta_to_entry(meta, key) do
     %{
       key: key,
-      kind: :session,
+      kind: Map.get(meta, :kind, :session),
       row_id: 1,
       title: Map.get(meta, :title, "Session"),
       project: Map.get(meta, :project, "minga"),
@@ -3286,6 +3645,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
       cross_project?: Map.get(meta, :cross_project?, false),
       read_only?: Map.get(meta, :cross_project?, false),
       archived?: Map.get(meta, :archived?, false),
+      parent_archived?: Map.get(meta, :parent_archived?, false),
       legacy_import?: Map.get(meta, :legacy_import?, false),
       remote_unattached?: Map.get(meta, :remote_unattached?, false),
       remote_server: Map.get(meta, :remote_server),
@@ -3297,7 +3657,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
       approval_offer: 0,
       unreviewed?: Map.get(meta, :unreviewed?, false),
       child_count: 0,
-      parent_key: nil,
+      parent_key: Map.get(meta, :parent_key),
       depth: 0,
       subtitle: "",
       detail: "",
@@ -3340,6 +3700,16 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
           {SessionCatalog.version() | nil | :unchanged, non_neg_integer(),
            SessionsSidebarBuilder.index()}
   defp current_snapshot_index(editor, opts) do
+    {ver, bucket, now, saved, remote_sessions} = resolve_index_inputs(editor, opts)
+
+    {ver, bucket,
+     SessionsSidebarBuilder.index(editor, state(editor), now, saved, remote_sessions)}
+  end
+
+  @spec resolve_index_inputs(EditorState.t(), keyword()) ::
+          {SessionCatalog.version() | nil | :unchanged, non_neg_integer(), integer(), [map()],
+           [map()]}
+  defp resolve_index_inputs(editor, opts) do
     sidebar = state(editor)
     config_dir = Keyword.get(opts, :config_dir) || sidebar.config_dir
     bucket = offer_minute_bucket(editor, opts)
@@ -3354,8 +3724,14 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
           {v, recoverable} = SessionCatalog.recoverable_snapshot(config_dir)
           {v, Enum.map(recoverable, &SessionsSidebarBuilder.recoverable_to_meta/1)}
 
+        is_list(sidebar.saved_sessions_cache) ->
+          {:unchanged, sidebar.saved_sessions_cache}
+
+        is_binary(config_dir) ->
+          {:unchanged, reconcile_saved_sessions(config_dir: config_dir)}
+
         true ->
-          {:unchanged, sidebar.saved_sessions_cache || []}
+          {:unchanged, []}
       end
 
     remote_sessions =
@@ -3363,7 +3739,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
         sidebar.remote_sessions_cache || []
       end)
 
-    {ver, bucket, SessionsSidebarBuilder.index(editor, sidebar, now, saved, remote_sessions)}
+    {ver, bucket, now, saved, remote_sessions}
   end
 
   @spec resolved_selected_key(SessionsSidebar.t(), SessionsSidebarBuilder.index()) ::
@@ -3414,6 +3790,161 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   # Check the inputs to grouping, not just the relative order of live tasks:
   # even one live row can cross a section or move past a saved row.
   @spec live_row_signature(Tasks.t()) :: {%{pid() => tuple()}, map()}
+  @spec collapse_subagents(SessionsSidebar.t(), String.t()) :: SessionsSidebar.t()
+  defp collapse_subagents(sidebar, key) do
+    if MapSet.member?(sidebar.expanded_subagents, key),
+      do: SessionsSidebar.toggle_subagents(sidebar, key),
+      else: sidebar
+  end
+
+  @spec collapse_jobs(SessionsSidebar.t(), String.t()) :: SessionsSidebar.t()
+  defp collapse_jobs(sidebar, key) do
+    if MapSet.member?(sidebar.collapsed_jobs, key),
+      do: sidebar,
+      else: SessionsSidebar.toggle_jobs(sidebar, key)
+  end
+
+  @spec expand_jobs(SessionsSidebar.t(), String.t()) :: SessionsSidebar.t()
+  defp expand_jobs(sidebar, key) do
+    if MapSet.member?(sidebar.collapsed_jobs, key),
+      do: SessionsSidebar.toggle_jobs(sidebar, key),
+      else: sidebar
+  end
+
+  @spec stop_job(EditorState.t(), SessionsSidebarBuilder.row_entry()) :: EditorState.t()
+  defp stop_job(
+         editor,
+         %{
+           kind: :job,
+           pid: pid,
+           session_id: session_id,
+           job_id: job_id,
+           job_epoch: job_epoch,
+           title: title
+         } = entry
+       )
+       when is_pid(pid) and is_binary(session_id) and is_binary(job_id) and
+              is_integer(job_epoch) and job_epoch > 0 do
+    label = if Map.get(entry, :job_is_service?, false), do: "service #{title}", else: job_id
+
+    if node(pid) != node() do
+      NoticeWorkflow.publish(editor, "Stop a remote job from its own session.")
+    else
+      case Session.cancel_job(pid, session_id, job_id, job_epoch) do
+        :ok ->
+          NoticeWorkflow.publish(editor, "Stopped #{label}")
+
+        {:error, :already_terminal} ->
+          NoticeWorkflow.publish(editor, "#{String.capitalize(label)} already ended")
+
+        {:error, reason} when reason in [:stale_session, :stale_job, :job_not_found] ->
+          NoticeWorkflow.publish(editor, "#{String.capitalize(label)} is no longer running")
+      end
+    end
+  catch
+    :exit, _reason -> NoticeWorkflow.publish(editor, "That agent's session is not running")
+  end
+
+  defp stop_job(editor, _entry),
+    do: NoticeWorkflow.publish(editor, "This job is no longer running")
+
+  @spec open_job_output(EditorState.t(), SessionsSidebarBuilder.row_entry()) :: EditorState.t()
+  defp open_job_output(
+         editor,
+         %{
+           kind: :job,
+           pid: pid,
+           session_id: session_id,
+           job_id: job_id,
+           job_epoch: job_epoch,
+           job_output_ref: %MingaAgent.Tool.Output.Reference{} = ref
+         }
+       )
+       when is_pid(pid) and is_binary(session_id) and is_binary(job_id) and
+              is_integer(job_epoch) and job_epoch > 0 do
+    MingaEditor.UI.Picker.AgentRetainedOutputSource.open_job(
+      editor,
+      pid,
+      session_id,
+      job_id,
+      job_epoch,
+      ref
+    )
+  end
+
+  defp open_job_output(
+         editor,
+         %{
+           kind: :job,
+           session_id: session_id,
+           job_id: job_id,
+           job_epoch: job_epoch,
+           job_preview: preview
+         }
+       )
+       when is_binary(preview) and preview != "" do
+    buffer_name = job_preview_buffer_name(session_id, job_id, job_epoch)
+
+    case find_job_output_buffer(editor, buffer_name) do
+      buf_pid when is_pid(buf_pid) ->
+        editor
+        |> MingaEditor.Handlers.BufferRegistry.add_buffer(buf_pid, stay_in_conversation: true)
+        |> NoticeWorkflow.publish("Showing preview for #{job_id}.")
+
+      nil ->
+        open_new_job_preview_buffer(editor, job_id, buffer_name, preview)
+    end
+  end
+
+  defp open_job_output(editor, %{kind: :job, job_id: job_id}) do
+    NoticeWorkflow.publish(editor, "No retained output available for #{job_id}.")
+  end
+
+  defp open_job_output(editor, _entry), do: editor
+
+  @spec job_preview_buffer_name(String.t() | nil, String.t(), pos_integer() | nil) :: String.t()
+  defp job_preview_buffer_name(session_id, job_id, job_epoch)
+       when is_binary(session_id) and is_integer(job_epoch),
+       do: "*job-output:#{session_id}:#{job_id}:#{job_epoch}*"
+
+  defp job_preview_buffer_name(_session_id, job_id, job_epoch) when is_integer(job_epoch),
+    do: "*job-output:#{job_id}:#{job_epoch}*"
+
+  defp job_preview_buffer_name(_session_id, job_id, _job_epoch), do: "*job-output:#{job_id}*"
+
+  @spec find_job_output_buffer(EditorState.t(), String.t()) :: pid() | nil
+  defp find_job_output_buffer(editor, buffer_name) do
+    Enum.find(editor.workspace.buffers.list, fn buf_pid ->
+      Process.alive?(buf_pid) and
+        safe_buffer_name(buf_pid) == buffer_name
+    end)
+  end
+
+  @spec safe_buffer_name(pid()) :: String.t() | nil
+  defp safe_buffer_name(buf_pid) do
+    Minga.Buffer.buffer_name(buf_pid)
+  catch
+    :exit, _reason -> nil
+  end
+
+  @spec open_new_job_preview_buffer(EditorState.t(), String.t(), String.t(), String.t()) ::
+          EditorState.t()
+  defp open_new_job_preview_buffer(editor, job_id, buffer_name, preview) do
+    case Minga.Buffer.start_link(
+           content: preview,
+           buffer_name: buffer_name,
+           read_only: true
+         ) do
+      {:ok, buf_pid} ->
+        editor
+        |> MingaEditor.Handlers.BufferRegistry.add_buffer(buf_pid, stay_in_conversation: true)
+        |> NoticeWorkflow.publish("Opened preview for #{job_id}.")
+
+      {:error, _reason} ->
+        NoticeWorkflow.publish(editor, "Could not open output for #{job_id}.")
+    end
+  end
+
   defp live_row_signature(%Tasks{entries: entries, starting: starting}) do
     rows =
       Map.new(entries, fn {pid, %Entry{} = entry} ->
@@ -3423,9 +3954,15 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
             _other -> 0
           end
 
+        jobs_sig =
+          Enum.map(entry.jobs, fn job ->
+            {job.id, job.epoch, job.status, job.readiness, job.output_ref != nil}
+          end)
+
         {pid,
          {entry.task_id, entry.seq, entry.parent, Entry.goal?(entry), Entry.state(entry),
-          approval_offer, entry.changed_at, entry.last_message_at}}
+          Entry.outcome(entry), entry.check_failed?, jobs_sig, approval_offer, entry.changed_at,
+          entry.last_message_at}}
       end)
 
     {rows, starting}
@@ -3487,7 +4024,16 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   defp resolve_offered_entry(_sidebar, idx, row_id), do: Map.get(idx.by_id, row_id)
 
   @spec approval_action?(String.t()) :: boolean()
-  defp approval_action?(action_id), do: action_id in ["approve_once", "deny_once", "view_diff"]
+  defp approval_action?(action_id) do
+    action_id in [
+      "approve_once",
+      "approve_session",
+      "approve_turn",
+      "approve_rule",
+      "deny_once",
+      "view_diff"
+    ]
+  end
 
   @spec offered_approval_matches?(
           SessionsSidebar.t(),

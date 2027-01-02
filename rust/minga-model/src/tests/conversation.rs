@@ -952,3 +952,29 @@ fn a_peek_transcript_takes_its_details_companion() {
     assert_eq!(held, vec![Some(detail(8, b"a.ex", b""))]);
     assert_eq!(held_details(&model), vec![None, None]);
 }
+
+#[test]
+fn stopping_stores_section_0x1e_and_clears_when_omitted() {
+    use minga_wire::generated::messages::GuiAgentChatStopping;
+
+    let mut model = model_with_transcript();
+    assert!(!model.committed().conversation().chat().stopping);
+
+    applied(apply(
+        &mut model,
+        &delta(
+            2,
+            vec![chat_command(vec![
+                visible_header(1),
+                AgentChatSection::Stopping(GuiAgentChatStopping { pending: 1 }),
+            ])],
+        ),
+    ));
+    assert!(model.committed().conversation().chat().stopping);
+
+    applied(apply(
+        &mut model,
+        &delta(3, vec![chat_command(vec![visible_header(1)])]),
+    ));
+    assert!(!model.committed().conversation().chat().stopping);
+}

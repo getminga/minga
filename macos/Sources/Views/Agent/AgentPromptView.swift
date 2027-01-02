@@ -111,6 +111,18 @@ public struct AgentPromptView: View {
         return "Ask Minga"
     }
 
+    /// Persistent default shortcuts omitted below the macOS composer.
+    /// `state.composerHints` keeps the full BEAM payload because drop focus recovery still inspects it.
+    private static let hiddenDefaultHints: [AgentComposerHint] = [
+        AgentComposerHint(keys: "↩", action: "send"),
+        AgentComposerHint(keys: "⌥↩", action: "new line"),
+        AgentComposerHint(keys: "esc", action: "normal")
+    ]
+
+    private var visibleComposerHints: [AgentComposerHint] {
+        state.composerHints.filter { !Self.hiddenDefaultHints.contains($0) }
+    }
+
     @ViewBuilder
     private var promptArea: some View {
         VStack(alignment: .leading, spacing: Spacing.xs) {
@@ -125,8 +137,9 @@ public struct AgentPromptView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityLabel(note)
             }
-            if !state.composerHints.isEmpty {
-                AgentComposerHints(hints: state.composerHints)
+            let hints = visibleComposerHints
+            if !hints.isEmpty {
+                AgentComposerHints(hints: hints)
             }
         }
         .conversationColumn()
@@ -249,7 +262,7 @@ public struct AgentPromptView: View {
     }
 }
 
-/// The focused composer's key hints, exactly as the BEAM sends them: the keys, then what they do ("⌘↩ send  ⌥↩ queue  esc normal"). They show only while the composer has focus.
+/// The focused composer's visible key hints: the keys, then what they do. They show only while the composer has focus.
 struct AgentComposerHints: View {
     let hints: [AgentComposerHint]
     @Environment(\.themeColors) private var theme
@@ -312,13 +325,40 @@ struct AgentPromptActionButtons: View {
                 circleButton("Continue", icon: "play.fill", help: "Continue the stopped reply (↩)", fill: theme.agentInputBorder, foreground: theme.editorBg, action: .resume(resume))
             } else if !active || hasDraft {
                 let fill = submitAction == nil ? theme.agentTextFg.opacity(0.06) : theme.agentInputBorder
-                let fg = submitAction == nil ? theme.agentMutedFg.opacity(0.55) : theme.editorBg
+                let fg = submitAction == nil ? theme.roleColor(.textMuted) : theme.editorBg
                 circleButton("Send", icon: "arrow.up", help: sendHelp, fill: fill, foreground: fg, action: submitAction)
             }
             if resume == nil && state.status.spineState != .stopped && active {
-                circleButton("Stop", icon: "stop.fill", iconSize: Typography.Step.caption.rawValue, help: "Stop (⌘.)", fill: theme.agentTextFg.opacity(0.10), foreground: theme.roleColor(.failure), action: stop.map(AgentPromptView.Action.abort))
+                if state.stopping {
+                    stoppingButton
+                } else {
+                    circleButton("Stop", icon: "stop.fill", iconSize: Typography.Step.caption.rawValue, help: "Stop (⌘.)", fill: theme.agentTextFg.opacity(0.10), foreground: theme.roleColor(.failure), action: stop.map(AgentPromptView.Action.abort))
+                }
             }
         }
+    }
+
+    private var stoppingButton: some View {
+        Button {} label: {
+            HStack(spacing: Spacing.xs) {
+                Image(systemName: "stop.fill")
+                    .font(Typography.relative(to: Typography.Step.caption.rawValue, weight: .semibold))
+                    .foregroundStyle(theme.roleColor(.textMuted))
+                Text("Stopping...")
+                    .font(Typography.font(.small, weight: .medium))
+                    .foregroundStyle(theme.roleColor(.textMuted))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .padding(.horizontal, Spacing.sm)
+            .frame(height: ConversationMetrics.sendButtonSize)
+            .background(Capsule().fill(theme.agentTextFg.opacity(0.06)))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(AgentComposerButtonStyle())
+        .disabled(true)
+        .accessibilityLabel("Stopping...")
+        .help("Stopping...")
     }
 
     // Icon buttons: the tooltip names the action and its key, and VoiceOver reads the action.
@@ -333,10 +373,17 @@ struct AgentPromptActionButtons: View {
                 .background(Circle().fill(fill))
                 .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AgentComposerButtonStyle())
         .disabled(action == nil)
         .accessibilityLabel(label)
         .help(help)
+    }
+}
+
+/// Preserves explicit foreground and fill contrast on disabled composer buttons instead of applying SwiftUI's extra plain-button disabled alpha multiplier.
+private struct AgentComposerButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
     }
 }
 

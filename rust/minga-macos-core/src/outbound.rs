@@ -1073,7 +1073,7 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
             },
             paths: s.list(),
         },
-        // drop_image_data: u32s[2] drop id; kind 0 a text position, 1 the transcript, 2 the Home offer (u64s[0]); bytes[0] media type, bytes[1] suggested name, bytes[2] source label, bytes[3] raw image bytes (1..=5 MiB).
+        // drop_image_data: u32s[2] drop id; kind 0 a text position, 1 the transcript, 2 the Home offer (u64s[0]); bytes[0] media type, bytes[1] suggested name, bytes[2] source label, bytes[3] raw image bytes (1..=25 MiB).
         op::GUI_ACTION_DROP_IMAGE_DATA => {
             let media_type = s.bytes(0);
             let suggested_name = s.bytes(1);
@@ -1581,6 +1581,13 @@ mod tests {
             ..transcript_slots.clone()
         };
         assert!(build(&empty_data).is_none());
+
+        let six_mb = vec![0x55u8; 6 * 1024 * 1024];
+        let large_ok = OutboundSlots {
+            bytes: [b"image/png", b"retina.png", b"Preview", &six_mb],
+            ..transcript_slots.clone()
+        };
+        assert!(build(&large_ok).is_some());
 
         let oversized = vec![0u8; MAX_DROP_IMAGE_BYTES + 1];
         let too_big = OutboundSlots {

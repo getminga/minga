@@ -171,6 +171,43 @@ defmodule MingaEditor.State do
   def put_quickfix(%__MODULE__{} = state, list),
     do: %{state | interaction: Interaction.put_quickfix(state.interaction, list)}
 
+  @doc "Records an in-flight composer raw image drop attempt keyed by preparation `ref`."
+  @spec put_pending_data_drop(t(), reference(), MingaEditor.Agent.ImageAttach.attempt()) :: t()
+  def put_pending_data_drop(%__MODULE__{} = state, ref, attempt),
+    do: %{state | interaction: Interaction.put_pending_data_drop(state.interaction, ref, attempt)}
+
+  @doc "Takes the pending composer raw image drop attempt for `ref` once preparation completes."
+  @spec take_pending_data_drop(t(), reference()) ::
+          {:ok, MingaEditor.Agent.ImageAttach.attempt(), t()} | :none
+  def take_pending_data_drop(%__MODULE__{} = state, ref) do
+    case Interaction.take_pending_data_drop(state.interaction, ref) do
+      {:ok, attempt, interaction} -> {:ok, attempt, %{state | interaction: interaction}}
+      :none -> :none
+    end
+  end
+
+  @doc "Records an in-flight Home composer raw image drop entry keyed by preparation `ref`."
+  @spec put_pending_home_drop(
+          t(),
+          reference(),
+          {non_neg_integer(), non_neg_integer(), MingaEditor.Effects.HomeImageDrop.provenance()}
+        ) :: t()
+  def put_pending_home_drop(%__MODULE__{} = state, ref, entry),
+    do: %{state | interaction: Interaction.put_pending_home_drop(state.interaction, ref, entry)}
+
+  @doc "Takes the pending Home composer raw image drop entry for `ref` once preparation completes."
+  @spec take_pending_home_drop(t(), reference()) ::
+          {:ok,
+           {non_neg_integer(), non_neg_integer(), MingaEditor.Effects.HomeImageDrop.provenance()},
+           t()}
+          | :none
+  def take_pending_home_drop(%__MODULE__{} = state, ref) do
+    case Interaction.take_pending_home_drop(state.interaction, ref) do
+      {:ok, entry, interaction} -> {:ok, entry, %{state | interaction: interaction}}
+      :none -> :none
+    end
+  end
+
   @doc "Records or clears the input command that can publish to Quickfix."
   @spec put_command_findings(t(), Interaction.command_findings_request() | nil) :: t()
   def put_command_findings(%__MODULE__{} = state, request),
@@ -1960,6 +1997,20 @@ defmodule MingaEditor.State do
     workspace = SessionState.restore_tab_context(state.workspace, context)
     workspace = activate_file_tab_buffer(workspace, runtime)
     %{state | workspace: workspace, shell_runtime: runtime}
+  end
+
+  @doc "Updates a background tab's stored context without activating it or changing the front workspace."
+  @spec install_background_tab_context(t(), Tab.id(), Tab.context()) :: t()
+  def install_background_tab_context(%__MODULE__{} = state, tab_id, %Tab.Context{} = context)
+      when is_integer(tab_id) do
+    case traditional_tab_bar(state.shell_runtime) do
+      %TabBar{active_id: active_id} = tab_bar when active_id != tab_id ->
+        updated_bar = TabBar.update_context(tab_bar, tab_id, context)
+        %{state | shell_runtime: install_tab_bar(state.shell_runtime, updated_bar)}
+
+      _active_or_absent ->
+        state
+    end
   end
 
   @doc "Purely switches tab-owned root values and returns the selected tab."

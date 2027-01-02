@@ -656,6 +656,178 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     refute Enum.any?(failures, &String.contains?(&1, "callback-sentinel"))
   end
 
+  test "host-level and session-level remote OAuth verbs validate ports and owner pid", %{
+    server: server
+  } do
+    # 1. Host-level begin_host_oauth accepts registered ports (1455 and 1457) and rejects others.
+    assert {:error, :invalid_oauth_port} =
+             SessionClient.begin_host_oauth(server, self(), port: 9999)
+
+    assert {:ok, url_1457, ref_1457} =
+             SessionClient.begin_host_oauth(server, self(), port: 1457)
+
+    params = url_1457 |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
+    assert params["redirect_uri"] == "http://localhost:1457/auth/callback"
+    assert is_binary(params["state"]) and params["state"] != ""
+
+    # A different client PID cannot consume this host-level flow.
+    other_pid =
+      spawn(fn ->
+        receive do
+          _ -> :ok
+        end
+      end)
+
+    try do
+      assert {:error, :wrong_owner} =
+               SessionClient.complete_host_oauth(
+                 server,
+                 ref_1457,
+                 "http://localhost:1457/auth/callback?code=c&state=#{params["state"]}",
+                 other_pid
+               )
+    after
+      Process.exit(other_pid, :kill)
+    end
+
+    # 2. Session-level {:begin_oauth, 1457} routes the requested port through Attachment -> RemoteAPI,
+    # and {:complete_oauth, ...} returns typed atom errors over the daemon RPC (no raw provider text).
+    {:ok, %{session_id: id, token: token, pid: session}} =
+      SessionClient.start_session(server, provider: @stub)
+
+    driver = attach_editor(id, session, token)
+    assert {:ok, session_url, session_ref} = SessionClient.drive(driver, {:begin_oauth, 1457})
+    session_params = session_url |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
+    assert session_params["redirect_uri"] == "http://localhost:1457/auth/callback"
+
+    denied_callback =
+      "http://localhost:1457/auth/callback?error=access_denied&error_description=rpc-secret-sentinel&state=#{session_params["state"]}"
+
+    assert {:error, :authorization_denied} =
+             SessionClient.drive(driver, {:complete_oauth, session_ref, denied_callback})
+
+    assert {:error, :unknown_flow} =
+             SessionClient.drive(driver, {:complete_oauth, session_ref, "code#state"})
+  end
+
+  test "remote /login browser helper delivers success, verifies typed completion replies, and falls back to manual instructions when ports are busy",
+       %{server: server} do
+    {:ok, %{session_id: id, token: token, pid: session}} =
+      SessionClient.start_session(server, provider: @stub)
+
+    driver = attach_editor(id, session, token)
+
+    # 1. Attached-session completion reply over the real daemon RPC returns typed atom errors.
+    assert :ok =
+             SlashCommand.run_remote_browser_oauth(driver,
+               flow_fun: fn begin_fun, complete_fun, _opts ->
+                 assert {:ok, url, ref} = begin_fun.(1455)
+                 assert url =~ "https://auth.openai.com/oauth/authorize?"
+                 assert {:error, :state_mismatch} = complete_fun.(ref, "code#wrong-state")
+                 {:error, {:complete_failed, :state_mismatch}}
+               end
+             )
+
+    assert_receive {:remote_agent_event, _, ^session, :messages_changed}
+
+    assert Enum.any?(Session.messages(session), fn
+             {:system, text, :error} ->
+               String.contains?(text, "Could not complete remote ChatGPT sign-in")
+
+             _other ->
+               false
+           end)
+
+    # 2. Success path reports connected without printing manual paste instructions.
+    assert :ok =
+             SlashCommand.run_remote_browser_oauth(driver,
+               flow_fun: fn begin_fun, _complete_fun, _opts ->
+                 assert {:ok, url, _ref} = begin_fun.(1455)
+                 assert url =~ "https://auth.openai.com/oauth/authorize?"
+                 {:ok, :openai}
+               end
+             )
+
+    assert_receive {:remote_agent_event, _, ^session, :messages_changed}
+
+    assert Enum.any?(Session.messages(session), fn
+             {:system, "ChatGPT subscription connected.", :info} -> true
+             _other -> false
+           end)
+
+    # 3. Busy ports fall back cleanly to manual URL + /login --complete instructions.
+    assert :ok =
+             SlashCommand.run_remote_browser_oauth(driver,
+               flow_fun: fn _begin_fun, _complete_fun, _opts -> {:error, :ports_unavailable} end
+             )
+
+    assert_receive {:remote_agent_event, _, ^session, :messages_changed}
+
+    assert Enum.any?(Session.messages(session), fn
+             {:system, text, :info} ->
+               String.contains?(text, "falling back to manual sign-in") and
+                 String.contains?(text, "https://auth.openai.com/oauth/authorize?") and
+                 String.contains?(text, "/login --complete")
+
+             _other ->
+               false
+           end)
+  end
+
+  test "remote /login command guards missing driver and admits Work.child with an OAuth-sized timeout",
+       %{server: server} do
+    {:ok, %{session_id: id, token: token, pid: session}} =
+      SessionClient.start_session(server, provider: @stub)
+
+    # 1. Remote session without an active driver publishes an error notice rather than "Opening browser...".
+    unattached =
+      id
+      |> state_with_remote(session, UIState.new(), nil)
+      |> Conversations.remember(id)
+      |> Conversations.open_in_split(id)
+
+    assert {:ok, after_no_driver} = SlashCommand.execute(unattached, "/login")
+    assert after_no_driver.shell_runtime.state.notice.message =~ "not attached as a driver"
+
+    # 2. Live driver admitted through Work.child gets an OAuth-sized timeout (> 120s, not the 17s default).
+    driver = attach_editor(id, session, token)
+
+    attached =
+      id
+      |> state_with_remote(session, UIState.new(), driver)
+      |> Conversations.remember(id)
+      |> Conversations.open_in_split(id)
+
+    parent = self()
+
+    after_start =
+      SlashCommand.execute_remote_browser_login(attached,
+        flow_fun: fn begin_fun, _complete_fun, _opts ->
+          assert {:ok, _url, _ref} = begin_fun.(1455)
+          send(parent, {:work_started, self()})
+
+          receive do
+            :finish -> {:ok, :openai}
+          end
+        end
+      )
+
+    assert after_start.shell_runtime.state.notice.message =~ "Opening browser"
+    assert_receive {:work_started, worker_pid}
+
+    %{^worker_pid => %{timer: timer}} = Call.state(Minga.Distribution.Work)
+    remaining = Process.read_timer(timer)
+    assert is_integer(remaining) and remaining > 120_000
+
+    send(worker_pid, :finish)
+    assert_receive {:remote_agent_event, _, ^session, :messages_changed}
+
+    assert Enum.any?(Session.messages(session), fn
+             {:system, "ChatGPT subscription connected.", :info} -> true
+             _other -> false
+           end)
+  end
+
   test "remote parent session delivers /context and /compact error events through the attachment driver",
        %{server: server} do
     {:ok, %{session_id: id, token: token, pid: session}} =
@@ -4943,19 +5115,28 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       assert Buffer.content(restored_buffer) =~ DraftImages.marker(oid3)
       assert {:ok, @webp_bytes} = SessionClient.read_image_bytes(session, img3.reference, driver)
 
-      # 4. Large ~4.5 MB payload uploads cleanly without hitting a 5-second RPC or GenServer timeout.
-      large_png =
-        <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A>> <> :binary.copy(<<0xAB>>, 4_500_000)
+      # 4. >5 MB Retina PNG enters via drop_image_data wire frame, shrinks to <= 3.5 MB, and uploads remotely.
+      retina_png = retina_noisy_png(1600, 1200)
+      assert byte_size(retina_png) > 5 * 1024 * 1024
 
-      large_payload = %{
-        media_type: "image/png",
-        suggested_name: "large_4_5mb.png",
-        source_label: "Preview",
-        data: large_png
-      }
+      wire_frame =
+        <<Minga.Protocol.Opcodes.gui_action(),
+          Minga.Protocol.Opcodes.gui_action_drop_image_data(), 103::32, 1, 9::16, "image/png",
+          16::16, "large_retina.png", 7::16, "Preview", byte_size(retina_png)::32,
+          retina_png::binary>>
 
-      state = ImageAttach.drop_data(state, 103, large_payload, :cursor)
+      assert {:ok, {:gui_action, {:drop_image_data, 103, :transcript, _} = gui_action}} =
+               MingaEditor.Frontend.Protocol.decode_event(wire_frame)
+
+      state = MingaEditor.Handlers.GuiActionHandler.dispatch(state, gui_action)
       assert_receive {:composer_images_read, attempt4, results4}
+      assert [{_, {:ok, prepared4}}] = results4
+      assert prepared4.resized?
+      assert prepared4.byte_size <= MingaAgent.ImageInput.max_bytes()
+      assert prepared4.byte_size < byte_size(retina_png)
+      assert prepared4.original_byte_size == byte_size(retina_png)
+      assert prepared4.original_dimensions == {1600, 1200}
+      assert prepared4.prepared_dimensions == {1568, 1176}
       state = ImageAttach.read(state, attempt4, results4)
 
       {attach4_ref, {:ok, 5, {:images, [{_oid4, img4}]}} = attach4_reply} =
@@ -4964,10 +5145,14 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       state =
         DraftWorkflow.handle_result(state, session, record, record, attach4_ref, attach4_reply)
 
-      assert img4.byte_size == byte_size(large_png)
-      assert {:ok, ^large_png} = SessionClient.read_image_bytes(session, img4.reference, driver)
+      assert img4.byte_size == prepared4.byte_size
+      expected_bytes = prepared4.bytes
+
+      assert {:ok, ^expected_bytes} =
+               SessionClient.read_image_bytes(session, img4.reference, driver)
+
       assert_receive {:frontend_commands, ^frontend_port, [<<^op_drop_result, _::binary>> = res4]}
-      assert res4 =~ "Attached large_4_5mb.png as Image 4"
+      assert res4 =~ "Attached large_retina.png as Image 4"
 
       # 5. Disconnecting while a drop is held flushes and answers it once, and later drops refuse immediately.
       pre_bind_ui = UIState.project_draft_save(state.workspace.agent_ui, nil)
@@ -5640,7 +5825,26 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
                :erpc.call(server, RemoteAPI, :read_image_bytes, [record, token, session, text_ref])
 
       %Reference{} = image_ref = image.reference
-      oversized = %Reference{image_ref | bytes: ImageInput.max_bytes() + 1}
+
+      legacy_png =
+        <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A, :binary.copy(<<0x42>>, 4_457_523 - 8)::binary>>
+
+      {:ok, legacy_stored, _key} =
+        :erpc.call(server, DraftAttachment, :capture_bytes, [
+          remote_store,
+          legacy_png,
+          "image/png"
+        ])
+
+      assert {:ok, ^legacy_png} =
+               :erpc.call(server, RemoteAPI, :read_image_bytes, [
+                 record,
+                 token,
+                 session,
+                 legacy_stored
+               ])
+
+      oversized = %Reference{image_ref | bytes: ImageInput.max_stored_bytes() + 1}
 
       assert {:error, :image_too_large} =
                :erpc.call(server, RemoteAPI, :read_image_bytes, [
@@ -6034,5 +6238,27 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       assert Call.state(pid).ready
       {pid, port}
     end
+  end
+
+  defp retina_noisy_png(width, height) do
+    row_bytes = width * 3
+
+    scanlines =
+      for _y <- 0..(height - 1), into: <<>> do
+        <<0, :crypto.strong_rand_bytes(row_bytes)::binary>>
+      end
+
+    ihdr = <<width::32, height::32, 8, 2, 0, 0, 0>>
+    idat = :zlib.compress(scanlines)
+
+    <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A>> <>
+      png_chunk("IHDR", ihdr) <>
+      png_chunk("IDAT", idat) <>
+      png_chunk("IEND", <<>>)
+  end
+
+  defp png_chunk(type, data) do
+    crc = :erlang.crc32([type, data])
+    <<byte_size(data)::32, type::binary-size(4), data::binary, crc::32>>
   end
 end

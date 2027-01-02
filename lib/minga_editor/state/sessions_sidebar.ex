@@ -58,12 +58,14 @@ defmodule MingaEditor.State.SessionsSidebar do
             pos_integer() => {pid(), MingaAgent.ToolApproval.Target.t(), non_neg_integer()}
           },
           expanded_subagents: MapSet.t(String.t()),
+          collapsed_jobs: MapSet.t(String.t()),
           collapsed_projects: MapSet.t(String.t()),
           section_overrides: %{String.t() => :expanded | :collapsed},
           renaming_key: String.t() | nil,
           pending_review_session_id: String.t() | nil,
           awaited_key: Bindings.node_t() | nil,
-          armed_until_ms: integer() | nil
+          armed_until_ms: integer() | nil,
+          retry_countdown_timer: {reference(), reference()} | nil
         }
 
   defstruct visible?: false,
@@ -94,12 +96,14 @@ defmodule MingaEditor.State.SessionsSidebar do
             offered_rows: %{},
             offered_approvals: %{},
             expanded_subagents: MapSet.new(),
+            collapsed_jobs: MapSet.new(),
             collapsed_projects: MapSet.new(),
             section_overrides: %{},
             renaming_key: nil,
             pending_review_session_id: nil,
             awaited_key: nil,
-            armed_until_ms: nil
+            armed_until_ms: nil,
+            retry_countdown_timer: nil
 
   @scopes [:all, :active, :archived]
 
@@ -441,6 +445,24 @@ defmodule MingaEditor.State.SessionsSidebar do
   def expand_all_projects(%__MODULE__{} = state),
     do: %{state | collapsed_projects: MapSet.new()}
 
+  @doc "Ensures a time-bucket section header is expanded."
+  @spec expand_section(t(), String.t()) :: t()
+  def expand_section(%__MODULE__{section_overrides: overrides} = state, section_key)
+      when is_binary(section_key) do
+    if Map.get(overrides, section_key) == :expanded do
+      state
+    else
+      {offer, offer_seq} = bump_if_visible(state)
+
+      %{
+        state
+        | section_overrides: Map.put(overrides, section_key, :expanded),
+          offer: offer,
+          offer_seq: offer_seq
+      }
+    end
+  end
+
   @doc "Toggles expanded state for a parent session's subagents."
   @spec toggle_subagents(t(), String.t()) :: t()
   def toggle_subagents(%__MODULE__{expanded_subagents: set} = state, parent_key)
@@ -452,6 +474,19 @@ defmodule MingaEditor.State.SessionsSidebar do
 
     {offer, offer_seq} = bump_if_visible(state)
     %{state | expanded_subagents: next, offer: offer, offer_seq: offer_seq}
+  end
+
+  @doc "Toggles collapsed state for a parent session's background job rows."
+  @spec toggle_jobs(t(), String.t()) :: t()
+  def toggle_jobs(%__MODULE__{collapsed_jobs: set} = state, parent_key)
+      when is_binary(parent_key) do
+    next =
+      if MapSet.member?(set, parent_key),
+        do: MapSet.delete(set, parent_key),
+        else: MapSet.put(set, parent_key)
+
+    {offer, offer_seq} = bump_if_visible(state)
+    %{state | collapsed_jobs: next, offer: offer, offer_seq: offer_seq}
   end
 
   @doc "Toggles collapsed state for a project group header."
@@ -607,6 +642,11 @@ defmodule MingaEditor.State.SessionsSidebar do
       }
     end
   end
+
+  @doc "Stores or clears the correlated 1-second retry countdown timer."
+  @spec set_retry_countdown_timer(t(), {reference(), reference()} | nil) :: t()
+  def set_retry_countdown_timer(%__MODULE__{} = state, timer),
+    do: %{state | retry_countdown_timer: timer}
 
   @spec next_offer(t()) :: pos_integer()
   defp next_offer(%__MODULE__{offer: current, offer_seq: seq}) do

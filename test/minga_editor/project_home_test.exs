@@ -870,6 +870,170 @@ defmodule MingaEditor.ProjectHomeTest do
            ]
 
     assert [_, _] = editor_state(editor).workspace.launchpad.composer_images
+
+    # Rejected file drop on Home (e.g. >25 MB) also writes a *Messages* warning.
+    huge_file = Path.join(ctx.root, "huge-home.png")
+
+    File.write!(
+      huge_file,
+      <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A, :binary.copy(<<0>>, 25 * 1024 * 1024)::binary>>
+    )
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:drop_files, 14, {:home, offer}, [huge_file]}}}
+    )
+
+    assert_home_logged(:warning, "Not attached: the dropped file is")
+  end
+
+  test "Home refuses an oversized PNG file drop with a *Messages* warning while preserving typed prompt",
+       ctx do
+    Minga.Events.subscribe(:log_message)
+    on_exit(fn -> Minga.Events.unsubscribe(:log_message) end)
+
+    editor =
+      open_home(ctx,
+        editing_model: :cua,
+        capabilities: MingaEditor.Frontend.Capabilities.for_backend(:gtk),
+        record_packets: true
+      )
+
+    send(
+      editor.editor,
+      {:minga_input,
+       {:gui_action, {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Keep my prompt"}}}
+    )
+
+    wait_until(editor, fn state ->
+      state.workspace.launchpad.composer_text == "Keep my prompt"
+    end)
+
+    dir = Minga.Test.TempDir.create!()
+    huge_path = Path.join(dir, "huge.png")
+    huge_png = <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A>> <> :binary.copy(<<0>>, 26 * 1024 * 1024)
+    File.write!(huge_path, huge_png)
+
+    offer = editor_state(editor).workspace.launchpad.composer_image_offer
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:drop_files, 41, {:home, offer}, [huge_path]}}}
+    )
+
+    wait_until(editor, fn _state ->
+      Enum.any?(home_drop_results(editor.port), fn
+        {41, :refused, msg} -> String.contains?(msg, "the limit is 25 MB")
+        _ -> false
+      end)
+    end)
+
+    assert_home_logged(:warning, "Not attached: the dropped file is 26.1 MB, the limit is 25 MB")
+    assert editor_state(editor).workspace.launchpad.composer_text == "Keep my prompt"
+    assert editor_state(editor).workspace.launchpad.composer_images == []
+  end
+
+  test "Home holds Send while a GTK drop promise is in flight and delivers prompt + image once it settles",
+       ctx do
+    provider_opts =
+      Minga.Test.ScriptedProvider.script([
+        {:event, %MingaAgent.Event.AgentStart{}},
+        {:event, %MingaAgent.Event.TextDelta{delta: "I see the screenshot"}},
+        {:event, %MingaAgent.Event.AgentEnd{}}
+      ])
+
+    session_manager = MingaAgent.ArtifactRuntimeCase.start_session_manager()
+    owner = self()
+    start_proxy = start_supervised!({Task, fn -> home_start_manager(owner) end}, id: make_ref())
+
+    editor =
+      open_home(ctx,
+        editing_model: :cua,
+        capabilities: MingaEditor.Frontend.Capabilities.for_backend(:gtk),
+        agent_session_manager: start_proxy,
+        agent_provider_opts: [observe_requests?: true] ++ provider_opts
+      )
+
+    send(
+      editor.editor,
+      {:minga_input,
+       {:gui_action,
+        {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Inspect this screenshot"}}}
+    )
+
+    wait_until(editor, fn state ->
+      state.workspace.launchpad.composer_text == "Inspect this screenshot"
+    end)
+
+    offer = editor_state(editor).workspace.launchpad.composer_image_offer
+    drop_id = Bitwise.bor(0x4000_0000, 1)
+
+    send(
+      editor.editor,
+      {:minga_input,
+       {:gui_action,
+        {:surface_action_payload, 192, 1, "composer_image_promise", drop_id, offer, ""}}}
+    )
+
+    wait_until(editor, fn state ->
+      state.workspace.launchpad.composer_image_promise == drop_id
+    end)
+
+    # Pressing Send while GTK is still reading the drop must not start a text-only conversation.
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+    )
+
+    wait_until(editor, fn state ->
+      NoticeWorkflow.message(state) == "Wait for the images to attach before sending."
+    end)
+
+    refute_receive {:home_start_requested, _, _}, 50
+    assert editor_state(editor).workspace.launchpad.composer_text == "Inspect this screenshot"
+
+    # Once GTK finishes reading and sends DropImageData with the same drop_id, Send delivers both.
+    png = <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A, "held-gtk-bytes">>
+
+    send(
+      editor.editor,
+      {:minga_input,
+       {:gui_action,
+        {:drop_image_data, drop_id, {:home, offer},
+         %{media_type: "image/png", suggested_name: "shot.png", source_label: "", data: png}}}}
+    )
+
+    wait_until(editor, fn state ->
+      state.workspace.launchpad.composer_image_promise == nil and
+        match?([{_, %{path: "shot.png", bytes: ^png}}], state.workspace.launchpad.composer_images)
+    end)
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+    )
+
+    assert_receive {:home_start_requested, from, start_opts}
+
+    assert {:ok, _id, _session} =
+             started =
+             MingaAgent.SessionManager.start_session(
+               session_manager,
+               Keyword.put(start_opts, :provider_capabilities, [:images])
+             )
+
+    send(start_proxy, {:reply, from, started})
+
+    assert_receive {:scripted_provider_request, request}
+
+    assert [
+             %{
+               content: [
+                 %ReqLLM.Message.ContentPart{type: :text, text: "Inspect this screenshot"},
+                 %ReqLLM.Message.ContentPart{type: :image, media_type: "image/png", data: ^png}
+               ]
+             }
+           ] = Enum.filter(request.messages, &(&1.role == :user))
   end
 
   test "Home raw image drop against a stale offer logs only the stale refusal, not a validation error" do
@@ -3631,7 +3795,7 @@ defmodule MingaEditor.ProjectHomeTest do
     end
 
     defp with_linux_gtk(state) do
-      caps = %Capabilities{frontend_type: :native_gui, platform: :linux, semantic_ui: true}
+      caps = Capabilities.for_backend(:gtk)
       %{state | frontend: %{state.frontend | capabilities: caps}}
     end
 
@@ -3642,7 +3806,7 @@ defmodule MingaEditor.ProjectHomeTest do
       {model, model.lead ++ model.rows}
     end
 
-    test "g. and Ctrl+. open the Project Act Menu on a focused recent project row, gating macOS file-location actions",
+    test "g. and Ctrl+. open the Project Act Menu on a focused recent project row, offering platform file-location actions on macOS and Linux GTK4",
          %{root: root} do
       second_project = Path.join(Minga.Test.TempDir.create!(), "second-proj")
       File.mkdir_p!(second_project)
@@ -3661,7 +3825,7 @@ defmodule MingaEditor.ProjectHomeTest do
       assert model.title == Path.basename(root)
       assert hd(model.lead).label == "Open project"
       assert "Copy path" in labels
-      assert MingaEditor.UI.Picker.ProjectSource.reveal_label() in labels
+      assert "Reveal in Finder" in labels
       assert "Open in Terminal" in labels
       last_row = Enum.at(rows, -1)
       assert last_row.label == "Remove from known projects"
@@ -3673,7 +3837,7 @@ defmodule MingaEditor.ProjectHomeTest do
       {ctrl_model, _ctrl_rows} = menu_rows(via_ctrl_dot)
       assert ctrl_model.title == Path.basename(root)
 
-      # Linux GTK omits macOS-only FileLocation actions
+      # Linux GTK offers Reveal in File Manager and Open in Terminal
       linux_state =
         base
         |> with_linux_gtk()
@@ -3683,10 +3847,10 @@ defmodule MingaEditor.ProjectHomeTest do
       linux_labels = Enum.map(linux_rows, & &1.label)
       assert "Open project" in linux_labels
       assert "Copy path" in linux_labels
+      assert "Reveal in File Manager" in linux_labels
+      assert "Open in Terminal" in linux_labels
       assert "Remove from known projects" in linux_labels
       refute "Reveal in Finder" in linux_labels
-      refute "Reveal in File Manager" in linux_labels
-      refute "Open in Terminal" in linux_labels
     end
 
     test "right-clicking a project row via surface_action_payload focuses it and confirming removal refreshes *home* live",
@@ -3767,7 +3931,7 @@ defmodule MingaEditor.ProjectHomeTest do
       assert "Pin" in labels
       assert "Copy path" in labels
       assert "Copy relative path" in labels
-      assert MingaEditor.UI.Picker.ProjectSource.reveal_label() in labels
+      assert "Reveal in Finder" in labels
 
       # Pinning toggles to Unpin on reopen
       pin_row = Enum.find(rows, &(&1.label == "Pin"))
@@ -3789,10 +3953,12 @@ defmodule MingaEditor.ProjectHomeTest do
 
       assert copied.shell_runtime.state.notice.message == "Copied lib/a.ex"
 
-      # Linux GTK omits Reveal
+      # Linux GTK offers Reveal in File Manager
       linux_opened = state |> with_linux_gtk() |> decoded_keys(~c"g.")
       {_lm, linux_rows} = menu_rows(linux_opened)
-      refute Enum.any?(linux_rows, &String.starts_with?(&1.label, "Reveal"))
+      linux_labels = Enum.map(linux_rows, & &1.label)
+      assert "Reveal in File Manager" in linux_labels
+      refute "Reveal in Finder" in linux_labels
 
       # Open in split creates a split and opens the file
       split_row = Enum.find(rows, &(&1.label == "Open in split"))

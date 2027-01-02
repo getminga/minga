@@ -104,8 +104,8 @@ pub fn draw_capsule(
         fill,
         1.0,
     );
-    let slot_x = capsule.x + metrics.cell_w;
-    let slot_w = 2.0 * metrics.cell_w;
+    let slot_x = capsule.icon_x;
+    let slot_w = capsule.icon_width;
     match icon {
         CapsuleIcon::Symbolic(paintable, icon_size) => {
             snapshot.save();

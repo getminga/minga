@@ -82,7 +82,8 @@ defmodule Minga.Test.ProtocolGolden do
       surface_layout_fixtures() ++
       theme_fixtures() ++
       working_folder_fixtures() ++
-      send_error_recovery_fixtures()
+      send_error_recovery_fixtures() ++
+      stopping_fixtures()
   end
 
   @doc """
@@ -1130,6 +1131,33 @@ defmodule Minga.Test.ProtocolGolden do
   defp send_error_recovery_payload(model) do
     model
     |> Encode.encode_gui_agent_chat_send_error_recovery()
+    |> IO.iodata_to_binary()
+  end
+
+  # ── Fixtures: gui_agent_chat stopping (GuiAgentChatStopping) ─────────
+
+  @spec stopping_fixtures() :: [fixture()]
+  defp stopping_fixtures do
+    [
+      %{
+        name: "gui_agent_chat_stopping.idle",
+        decoder: "GuiAgentChatStopping",
+        payload: stopping_payload(%{pending: 0}),
+        expected: %{pending: 0}
+      },
+      %{
+        name: "gui_agent_chat_stopping.pending",
+        decoder: "GuiAgentChatStopping",
+        payload: stopping_payload(%{pending: 1}),
+        expected: %{pending: 1}
+      }
+    ]
+  end
+
+  @spec stopping_payload(map()) :: binary()
+  defp stopping_payload(model) do
+    model
+    |> Encode.encode_gui_agent_chat_stopping()
     |> IO.iodata_to_binary()
   end
 

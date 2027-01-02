@@ -26,6 +26,7 @@ defmodule MingaEditor.State.Conversation do
           read_only_peek: String.t() | nil,
           launch_folder: WorkingFolder.launch_selection(),
           pending_catchup_events: [EventRecord.t()],
+          arrival_pending?: boolean(),
           command_help_origin: MingaEditor.Agent.CommandHelp.origin() | nil,
           command_help_grant: MingaAgent.CommandHelp.t() | nil
         }
@@ -50,6 +51,7 @@ defmodule MingaEditor.State.Conversation do
     :command_help_grant,
     opened_order: 0,
     status: :idle,
+    arrival_pending?: false,
     launch_folder: {{:unavailable, :not_recorded}, nil},
     pending_catchup_events: []
   ]
@@ -57,6 +59,11 @@ defmodule MingaEditor.State.Conversation do
   @spec new(id(), UIState.t(), String.t() | nil) :: t()
   def new(id, %UIState{} = ui, project_root \\ nil) when is_binary(id),
     do: %__MODULE__{id: id, ui: ui, project_root: project_root}
+
+  @doc "Marks whether a background-restored conversation still owes ordered arrival when focused."
+  @spec mark_arrival_pending(t(), boolean()) :: t()
+  def mark_arrival_pending(%__MODULE__{} = conversation, pending?) when is_boolean(pending?),
+    do: %{conversation | arrival_pending?: pending?}
 
   @doc false
   @spec attach_command_help(
@@ -231,5 +238,5 @@ defmodule MingaEditor.State.Conversation do
 
   @spec retire_prompt_buffer(t(), pid()) :: t()
   def retire_prompt_buffer(%__MODULE__{ui: ui} = conversation, pid),
-    do: set_ui(conversation, UIState.retire_prompt_buffer(ui, pid))
+    do: set_ui(conversation, MingaEditor.Agent.PromptBuffer.retire(ui, pid))
 end

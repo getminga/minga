@@ -165,6 +165,8 @@ impl SurfaceKind {
                 minga_wire::generated::enums::PopoverCardSurface::ExtensionPanel => {
                     (K::Extension, None)
                 }
+                #[allow(unreachable_patterns)]
+                _ => return None,
             },
             Command::GuiTasksDrawer(d) => (K::TasksDrawer, open(d.visible)),
             Command::GuiAgentChat(chat) => (K::AgentChat, Some(!chat.sections.is_empty())),

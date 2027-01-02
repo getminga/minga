@@ -15,6 +15,7 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
   alias MingaEditor.Agent.ImageOpen
   alias MingaEditor.Agent.PromptBuffer
   alias MingaEditor.Agent.PromptInput
+  alias MingaEditor.Agent.UIState
   alias MingaEditor.Agent.View.PromptFrame
   alias MingaEditor.Agent.View.PromptProjection
   alias MingaEditor.Agent.View.PromptRenderWindow
@@ -61,6 +62,36 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
   end
 
   describe "dropping files" do
+    test "refusing an invalid image while browsing history preserves the draft and its caret",
+         %{editor_ctx: ctx, dir: dir} do
+      send_keys_sync(ctx, "Unsent draft")
+      send_key_sync(ctx, 0xF702, 0)
+      send_key_sync(ctx, 0xF702, 0)
+
+      Call.replace_state(ctx.editor, fn state ->
+        Workflow.install_agent_ui(
+          state,
+          UIState.remember_prompt(state.workspace.agent_ui, "Earlier prompt")
+        )
+      end)
+
+      send_key_sync(ctx, 0xF700, 0)
+      assert prompt(ctx) == "Earlier prompt"
+      invalid = Path.join(dir, "invalid.png")
+      File.write!(invalid, "not an image")
+
+      drop(ctx, 40, :transcript, [invalid])
+
+      wait_until(ctx, fn _state ->
+        Enum.any?(drop_results(ctx), &match?({40, :refused, _}, &1))
+      end)
+
+      assert prompt(ctx) == "Earlier prompt"
+      send_key_sync(ctx, 0xF701, 0)
+      assert prompt(ctx) == "Unsent draft"
+      assert prompt_cursor(ctx) == {0, 10}
+    end
+
     @tag :rendered
     test "on the composer, the images land at the drop point in drop order as one undo step", %{
       editor_ctx: ctx,
@@ -527,6 +558,65 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
     end
   end
 
+  test "a missing image path pastes into the recalled text as an edit",
+       %{editor_ctx: ctx, dir: dir} do
+    send_keys_sync(ctx, "Unsent draft")
+
+    Call.replace_state(ctx.editor, fn state ->
+      Workflow.install_agent_ui(
+        state,
+        UIState.remember_prompt(state.workspace.agent_ui, "Earlier prompt")
+      )
+    end)
+
+    send_key_sync(ctx, 0xF700, 0)
+    send_key_sync(ctx, 0xF703, 0)
+    assert prompt(ctx) == "Earlier prompt"
+
+    missing = Path.join(dir, "missing.png")
+    send(ctx.editor, {:minga_input, {:paste_event, missing}})
+    expected = "E" <> missing <> "arlier prompt"
+
+    wait_until(ctx, fn
+      %{workspace: %{agent_ui: %{panel: %{history_preview: nil}} = ui}} ->
+        PromptBuffer.draft_input_text(ui) == expected
+
+      _browsing ->
+        false
+    end)
+
+    send_key_sync(ctx, 0xF701, 0)
+    assert prompt(ctx) == expected
+    assert prompt_cursor(ctx) == {0, 1 + byte_size(missing)}
+    assert DraftImages.empty?(draft_images(ctx))
+  end
+
+  test "pasting an existing image during recall attaches it to the draft at its caret",
+       %{editor_ctx: ctx, dir: dir} do
+    send_keys_sync(ctx, "Unsent draft")
+    send_key_sync(ctx, 0xF702, 0)
+
+    Call.replace_state(ctx.editor, fn state ->
+      Workflow.install_agent_ui(
+        state,
+        UIState.remember_prompt(state.workspace.agent_ui, "Earlier prompt")
+      )
+    end)
+
+    send_key_sync(ctx, 0xF700, 0)
+    path = write_png(dir, "existing.png")
+    send(ctx.editor, {:minga_input, {:paste_event, path}})
+
+    wait_until(ctx, fn state ->
+      not DraftImages.empty?(state.workspace.agent_ui.panel.draft_images)
+    end)
+
+    assert prompt(ctx) == "Earlier prompt"
+    send_key_sync(ctx, 0xF701, 0)
+    [image_id] = DraftImages.live_ids(draft_images(ctx), prompt(ctx))
+    assert prompt(ctx) == "Unsent draf" <> DraftImages.marker(image_id) <> " t"
+  end
+
   describe "dropping raw image data" do
     @tag :rendered
     test "on the composer with a source app, attaches at the drop point and logs provenance", %{
@@ -587,27 +677,29 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       assert minibuffer(ctx) =~ "Attached diagram.png as Image 1"
     end
 
-    test "refuses raw image data over 5 MB with provenance in Messages", %{editor_ctx: ctx} do
-      oversized_7_2 = @png <> :binary.copy(<<0>>, round(7.2 * 1024 * 1024) - byte_size(@png))
+    test "refuses raw image data over 25 MB with provenance in Messages", %{editor_ctx: ctx} do
+      oversized_26 = @png <> :binary.copy(<<0>>, round(26.2 * 1024 * 1024) - byte_size(@png))
 
       drop_data(ctx, 23, :transcript, %{
         media_type: "image/png",
         suggested_name: "big.png",
         source_label: "Firefox",
-        data: oversized_7_2
+        data: oversized_26
       })
 
-      assert_logged(:warning, "Not attached: big.png from Firefox is 7.2 MB, the limit is 5 MB")
+      assert_logged(:warning, "Not attached: big.png from Firefox is 26.2 MB, the limit is 25 MB")
 
       wait_until(ctx, fn _state ->
-        {23, :refused, "Not attached: big.png is 7.2 MB, the limit is 5 MB"} in drop_results(ctx)
+        {23, :refused, "Not attached: big.png is 26.2 MB, the limit is 25 MB"} in drop_results(
+          ctx
+        )
       end)
 
       assert DraftImages.empty?(draft_images(ctx))
-      assert minibuffer(ctx) == "Not attached: big.png is 7.2 MB, the limit is 5 MB"
+      assert minibuffer(ctx) == "Not attached: big.png is 26.2 MB, the limit is 25 MB"
 
       just_over =
-        @png <> :binary.copy(<<0>>, MingaAgent.ImageInput.max_bytes() - byte_size(@png) + 1)
+        @png <> :binary.copy(<<0>>, MingaAgent.ImageInput.max_raw_bytes() - byte_size(@png) + 1)
 
       drop_data(ctx, 24, :transcript, %{
         media_type: "image/png",
@@ -618,16 +710,90 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
 
       assert_logged(
         :warning,
-        "Not attached: image.png (dropped image data) is 5.1 MB, the limit is 5 MB"
+        "Not attached: image.png (dropped image data) is 25.1 MB, the limit is 25 MB"
       )
 
       wait_until(ctx, fn _state ->
-        {24, :refused, "Not attached: image.png is 5.1 MB, the limit is 5 MB"} in drop_results(
+        {24, :refused, "Not attached: image.png is 25.1 MB, the limit is 25 MB"} in drop_results(
           ctx
         )
       end)
 
       assert DraftImages.empty?(draft_images(ctx))
+    end
+
+    test "native raw image drop and path paste of a >5 MB Retina PNG downscale locally via minga-prepare-image and log provenance",
+         %{editor_ctx: ctx, dir: dir} do
+      retina_bytes = retina_noisy_png(1600, 1200)
+      assert byte_size(retina_bytes) > 5 * 1024 * 1024
+
+      drop_data(ctx, 99, :transcript, %{
+        media_type: "image/png",
+        suggested_name: "retina-drop.png",
+        source_label: "Preview",
+        data: retina_bytes
+      })
+
+      wait_until(ctx, fn _state ->
+        Enum.any?(drop_results(ctx), &match?({99, :attached, _}, &1))
+      end)
+
+      drop_line = assert_logged(:info, "Attached retina-drop.png from Preview as Image 1")
+      assert drop_line =~ "(resized from 1600×1200,"
+
+      [stored] = Map.values(draft_images(ctx).images)
+      assert stored.byte_size <= MingaAgent.ImageInput.max_bytes()
+
+      shot = Path.join(dir, "retina-paste.png")
+      File.write!(shot, retina_bytes)
+      send(ctx.editor, {:minga_input, {:paste_event, shot}})
+      await_markers(ctx, 2)
+
+      paste_line = assert_logged(:info, "Attached #{shot} as Image 2")
+      assert paste_line =~ "(resized from 1600×1200,"
+    end
+
+    test "typing in the draft while a native raw screenshot prepares still attaches at the original mark",
+         %{editor_ctx: ctx} do
+      send_keys_sync(ctx, "hello")
+      model = install_composer_reader(ctx, 1)
+      target = composer_position(model, "hello", 2)
+
+      drop_ref = make_ref()
+
+      drop_data(ctx, 101, target, %{
+        ref: drop_ref,
+        display_name: "retina-in-flight.png",
+        suggested_name: "retina-in-flight.png",
+        media_type: "image/png",
+        source_label: "Preview",
+        pending: true
+      })
+
+      # Type at the cursor and advance presentation_id while preparation is still in flight.
+      send_keys_sync(ctx, " world")
+      _ = install_composer_reader(ctx, 2)
+
+      retina_bytes = retina_noisy_png(1600, 1200)
+
+      prepared_payload =
+        MingaAgent.ImageInput.prepare_raw(%{
+          media_type: "image/png",
+          suggested_name: "retina-in-flight.png",
+          source_label: "Preview",
+          data: retina_bytes
+        })
+
+      send(ctx.editor, {:drop_image_prepared, drop_ref, prepared_payload})
+
+      wait_until(ctx, fn _state ->
+        Enum.any?(drop_results(ctx), &match?({101, :attached, _}, &1))
+      end)
+
+      assert_logged(:info, "Attached retina-in-flight.png from Preview as Image 1")
+      text = prompt(ctx)
+      assert [oid] = MingaAgent.DraftImages.live_ids(draft_images(ctx), text)
+      assert text == "he" <> MingaAgent.DraftImages.marker(oid) <> " llo world"
     end
 
     test "refuses unsupported magic bytes with and without source_label", %{editor_ctx: ctx} do
@@ -694,6 +860,138 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
              ]
 
       assert editor_state(ctx).workspace.buffers.list == before_buffers
+      assert DraftImages.empty?(draft_images(ctx))
+    end
+
+    test "attaches clipboard-sourced raw image data with clipboard provenance, preserving mode, draft, and undo",
+         %{editor_ctx: ctx} do
+      send_keys_sync(ctx, "hello<Esc>")
+      before = focus(ctx)
+      assert before.mode == :normal
+      model = install_composer_reader(ctx, 45)
+      cursor_target = composer_position(model, "hello", 5)
+
+      drop_data(ctx, 45, cursor_target, %{
+        media_type: "image/png",
+        suggested_name: "",
+        source_label: "clipboard",
+        data: @png
+      })
+
+      await_markers(ctx, 1)
+      [id] = DraftImages.live_ids(draft_images(ctx), prompt(ctx))
+      assert prompt(ctx) == "hello" <> DraftImages.marker(id) <> " "
+      assert focus(ctx) == before
+      assert_logged(:info, "Attached image.png (clipboard image) as Image 1 · PNG · 14 bytes")
+
+      send_keys_sync(ctx, "u")
+      assert prompt(ctx) == "hello"
+    end
+
+    test "clipboard-sourced raw image pasted in Insert mode right after typing undoes cleanly without removing typed text",
+         %{editor_ctx: ctx} do
+      send_keys_sync(ctx, "hello")
+      before = focus(ctx)
+      assert before.mode == :insert
+      model = install_composer_reader(ctx, 46)
+      cursor_target = composer_position(model, "hello", 5)
+
+      drop_data(ctx, 46, cursor_target, %{
+        media_type: "image/png",
+        suggested_name: "",
+        source_label: "clipboard",
+        data: @png
+      })
+
+      await_markers(ctx, 1)
+      [id] = DraftImages.live_ids(draft_images(ctx), prompt(ctx))
+      assert prompt(ctx) == "hello" <> DraftImages.marker(id) <> " "
+      assert focus(ctx) == before
+
+      send_keys_sync(ctx, "<Esc>u")
+      assert prompt(ctx) == "hello"
+    end
+
+    test "refuses unsupported clipboard-sourced raw image data with clipboard provenance and preserves draft",
+         %{editor_ctx: ctx} do
+      send_keys_sync(ctx, "keep draft")
+      model = install_composer_reader(ctx, 47)
+      cursor_target = composer_position(model, "keep draft", 10)
+
+      drop_data(ctx, 47, cursor_target, %{
+        media_type: "image/bmp",
+        suggested_name: "clip.bmp",
+        source_label: "clipboard",
+        data: "BMnotanimage"
+      })
+
+      wait_until(ctx, fn _state ->
+        {47, :refused, "Not attached: clip.bmp isn't a PNG, JPEG, GIF or WebP image"} in drop_results(
+          ctx
+        )
+      end)
+
+      assert_logged(
+        :warning,
+        "Not attached: clip.bmp (clipboard image) isn't a PNG, JPEG, GIF or WebP image"
+      )
+
+      assert prompt(ctx) == "keep draft"
+      assert DraftImages.empty?(draft_images(ctx))
+    end
+
+    test "Normal-mode mid-line paste_data with clipboard provenance pastes after cursor with paste trailing-space rule",
+         %{editor_ctx: ctx} do
+      send_keys_sync(ctx, "ab,c<Esc>hh")
+      before = focus(ctx)
+      assert before.mode == :normal
+
+      Call.replace_state(ctx.editor, fn state ->
+        MingaEditor.Agent.ImageAttach.paste_data(state, %{
+          media_type: "image/png",
+          suggested_name: "",
+          source_label: "clipboard",
+          data: @png
+        })
+      end)
+
+      await_markers(ctx, 1)
+      [id] = DraftImages.live_ids(draft_images(ctx), prompt(ctx))
+      assert prompt(ctx) == "ab" <> DraftImages.marker(id) <> " ,c"
+      assert focus(ctx) == before
+      assert_logged(:info, "Attached image.png (clipboard image) as Image 1 · PNG · 14 bytes")
+      assert drop_results(ctx) == []
+
+      send_keys_sync(ctx, "u")
+      assert prompt(ctx) == "ab,c"
+    end
+
+    test "refuses clipboard-sourced drop_image_data when Agent Help is open over the focused composer",
+         %{editor_ctx: ctx} do
+      send_keys_sync(ctx, "keep draft")
+      before = focus(ctx)
+      assert before.input_focused
+      model = install_composer_reader(ctx, 48)
+      cursor_target = composer_position(model, "keep draft", 10)
+
+      Call.replace_state(ctx.editor, fn state ->
+        Workflow.install_agent_ui(state, UIState.toggle_help(state.workspace.agent_ui))
+      end)
+
+      assert MingaEditor.Input.AgentHelp.active?(editor_state(ctx))
+      assert editor_state(ctx).workspace.agent_ui.panel.input_focused
+      assert MingaEditor.FocusOwner.buffer_edit_target(editor_state(ctx)) == :none
+
+      drop_data(ctx, 48, cursor_target, %{
+        media_type: "image/png",
+        suggested_name: "",
+        source_label: "clipboard",
+        data: @png
+      })
+
+      wait_until(ctx, fn _state -> {48, :refused, ""} in drop_results(ctx) end)
+      assert MingaEditor.Input.AgentHelp.active?(editor_state(ctx))
+      assert prompt(ctx) == "keep draft"
       assert DraftImages.empty?(draft_images(ctx))
     end
 
@@ -787,6 +1085,76 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       await_markers(ctx, 2)
       assert {34, :attached, "Attached switched.png as Image 1"} in drop_results(ctx)
       assert {36, :attached, "Attached fresh.png as Image 2"} in drop_results(ctx)
+    end
+
+    test "settles a prepared native image drop queued behind an active clipboard wait", %{
+      editor_ctx: ctx
+    } do
+      test_pid = self()
+
+      clipboard_gate =
+        spawn_link(fn ->
+          receive do
+            {:"$gen_call", from, {:read_with_image, _impl}} ->
+              send(test_pid, :clipboard_wait_started)
+
+              receive do
+                {:release_clipboard, reply} -> GenServer.reply(from, reply)
+              end
+          end
+        end)
+
+      Call.replace_state(ctx.editor, fn state ->
+        %{state | interaction: %{state.interaction | clipboard_server: clipboard_gate}}
+      end)
+
+      send(
+        ctx.editor,
+        {:minga_input, {:gui_action, {:execute_command, "paste_system_clipboard"}}}
+      )
+
+      assert_receive :clipboard_wait_started
+
+      drop_ref = make_ref()
+
+      pending_meta = %{
+        ref: drop_ref,
+        pending: true,
+        display_name: "queued.png",
+        media_type: "image/png",
+        suggested_name: "queued.png",
+        source_label: "Preview"
+      }
+
+      {:ok, prepared} = MingaAgent.ImageInput.from_bytes(@png, display_name: "queued.png")
+
+      prepared_payload = %{
+        display_name: "queued.png",
+        suggested_name: "queued.png",
+        media_type: "image/png",
+        source_label: "Preview",
+        result: {:ok, prepared}
+      }
+
+      send(
+        ctx.editor,
+        {:minga_input, {:gui_action, {:drop_image_data, 99, :transcript, pending_meta}}}
+      )
+
+      send(ctx.editor, {:minga_input, {:drop_image_prepared, drop_ref, prepared_payload}})
+
+      # Ordered input has not drained while clipboard read is still in flight.
+      assert DraftImages.empty?(draft_images(ctx))
+
+      send(clipboard_gate, {:release_clipboard, {:text, "after paste "}})
+
+      await_markers(ctx, 1)
+
+      wait_until(ctx, fn _state ->
+        Enum.any?(drop_results(ctx), &match?({99, :attached, _}, &1))
+      end)
+
+      assert String.contains?(prompt(ctx), "after paste ")
     end
   end
 
@@ -1043,4 +1411,26 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
   end
 
   defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
+
+  defp retina_noisy_png(width, height) do
+    row_bytes = width * 3
+
+    scanlines =
+      for _y <- 0..(height - 1), into: <<>> do
+        <<0, :crypto.strong_rand_bytes(row_bytes)::binary>>
+      end
+
+    ihdr = <<width::32, height::32, 8, 2, 0, 0, 0>>
+    idat = :zlib.compress(scanlines)
+
+    <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A>> <>
+      png_chunk("IHDR", ihdr) <>
+      png_chunk("IDAT", idat) <>
+      png_chunk("IEND", <<>>)
+  end
+
+  defp png_chunk(type, data) do
+    crc = :erlang.crc32([type, data])
+    <<byte_size(data)::32, type::binary-size(4), data::binary, crc::32>>
+  end
 end

@@ -1354,6 +1354,57 @@ defmodule MingaEditor.MouseTest do
       assert state.workspace.hover_observation.link == nil
     end
 
+    test "Ctrl+motion previews the link on Linux GTK4 and clears on release or exit" do
+      {state, _buffer} = start_mouse_state("hello world\nfoo bar baz", width: 80)
+
+      state = %{
+        state
+        | frontend:
+            MingaEditor.State.Frontend.accept_capabilities(
+              state.frontend,
+              Capabilities.for_backend(:gtk)
+            )
+      }
+
+      {row, col} = buffer_screen_pos(state, 0, 8)
+
+      state = mouse(state, row, col, :none, :motion, @ctrl)
+      assert state.workspace.hover_observation.link == {{0, 6}, {0, 11}}
+      assert MingaEditor.Frontend.Emit.Context.from_editor_state(state).link_cursor
+
+      # Releasing Ctrl at the same cell clears the link preview.
+      released = mouse(state, row, col, :none, :motion, 0)
+      assert released.workspace.hover_observation.link == nil
+      refute MingaEditor.Frontend.Emit.Context.from_editor_state(released).link_cursor
+
+      # Re-entering with Ctrl and then leaving the widget clears the link preview.
+      hovered = mouse(released, row, col, :none, :motion, @ctrl)
+      assert MingaEditor.Frontend.Emit.Context.from_editor_state(hovered).link_cursor
+      exited = MingaEditor.Input.Router.dispatch_mouse(hovered, -1, -1, :none, 0, :motion, 1)
+      assert exited.workspace.hover_observation.link == nil
+      refute MingaEditor.Frontend.Emit.Context.from_editor_state(exited).link_cursor
+    end
+
+    test "Ctrl+left click on Linux GTK4 runs goto-definition instead of context menu" do
+      {state, buffer} = start_mouse_state("hello\nworld\nfoo bar baz")
+
+      state = %{
+        state
+        | frontend:
+            MingaEditor.State.Frontend.accept_capabilities(
+              state.frontend,
+              Capabilities.for_backend(:gtk)
+            )
+      }
+
+      {row, col} = buffer_screen_pos(state, 1, 3)
+
+      state = mouse(state, row, col, :left, :press, @ctrl)
+
+      assert BufferProcess.cursor(buffer) == {1, 3}
+      assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(state) == "No language server"
+    end
+
     test "Cmd+click go-to-definition clears the link preview before navigating" do
       {state, _buffer} = start_mouse_state("hello world\nfoo bar baz", width: 80)
       {row, col} = buffer_screen_pos(state, 0, 8)

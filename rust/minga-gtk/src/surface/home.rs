@@ -8,17 +8,25 @@
 
 use std::cell::{Cell, RefCell};
 use std::f64::consts::{FRAC_PI_2, TAU};
+use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
+use std::time::Duration;
 
 use gtk::prelude::*;
-use gtk::{cairo, gdk, glib, pango};
+use gtk::{cairo, gdk, gio, glib, pango};
 use gtk4 as gtk;
 use minga_model::design_tokens::ColorRole;
+use minga_wire::hand::gui_drop_result::{DropOutcome, GuiDropResult};
 use minga_wire::hand::gui_empty_state::{
     EmptyStateHome, EmptyStateItem, EmptyStateSection, GuiEmptyState, ItemKind, SectionId,
 };
-use minga_wire::outbound::{GuiAction, SINGLETON_OFFER, SURFACE_EMPTY_STATE};
+use minga_wire::outbound::{DropTarget, GuiAction, SINGLETON_OFFER, SURFACE_EMPTY_STATE};
 
+use super::agent::drop::{
+    ConversationDropOverlay, ConversationDropPreview, DropVerdict, DroppedCandidate,
+    conversation_drop_formats, is_image_extension, preferred_raw_image_mime, read_stream_capped,
+    suggested_name_from_uri, validate_raw_image_bytes,
+};
 use super::picker::{PickerQueryReconciler, adopted_caret_position};
 use super::which_key::is_light_rgb;
 use super::{IntentSink, Presented, Surface, SurfaceKind};
@@ -32,6 +40,9 @@ pub const NEW_PROJECT_ITEM_ID: &str = "action-project_new";
 pub const ADD_PROJECT_ITEM_ID: &str = "action-project_add";
 /// Maximum UTF-8 byte length accepted by the BEAM for the Home prompt composer draft (#6126).
 pub const MAX_COMPOSER_BYTES: usize = 32_768;
+/// Namespace bit set on `drop_id` values emitted by the Home Hub composer (`0x4000_0000`) so `Effect::DropResult` routes cleanly without colliding with conversation or editor-pane drops.
+pub const HOME_DROP_ID_MASK: u32 = 0x4000_0000;
+const DROP_REFUSAL_HIDE_MS: u64 = 4_000;
 
 /// Clamps outbound `empty_state_composer_change` text to `u16::MAX` at a UTF-8 boundary when oversized so the BEAM always receives a valid wire string and can preserve the draft with a visible notice.
 pub fn outbound_composer_change_bytes(text: &str) -> (Vec<u8>, bool) {
@@ -418,6 +429,11 @@ pub fn review_action() -> GuiAction {
     home_surface_action(b"review", 0)
 }
 
+/// Returns the outbound `GuiAction` for removing an attached image chip from the Home composer.
+pub fn remove_composer_image_action(id: u64) -> GuiAction {
+    home_surface_action(b"composer_remove_image", id)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ScrollReveal {
     Pending,
@@ -457,6 +473,135 @@ fn scroll_widget_into_view(scroller: &gtk::ScrolledWindow, target: &gtk::Widget)
     }
 }
 
+fn extract_and_send_home_raw_image(
+    drop: gdk::Drop,
+    release_offer: u64,
+    drop_id: u32,
+    suggested_name: String,
+    inner: Rc<HomeInner>,
+) {
+    let formats = drop.formats();
+    if let Some(mime) = preferred_raw_image_mime(&formats) {
+        let drop_clone = drop.clone();
+        drop.read_async(
+            &[mime],
+            glib::Priority::DEFAULT,
+            None::<&gio::Cancellable>,
+            move |res| {
+                if !inner.root.is_visible() || inner.composer_image_offer.get() != release_offer {
+                    inner.cancel_image_promise(release_offer, drop_id);
+                    inner.record_local_refusal("The Home draft changed. Drop the image again.");
+                    drop_clone.finish(gdk::DragAction::empty());
+                    return;
+                }
+                match res {
+                    Ok((stream, resolved_mime)) => {
+                        let media_type = resolved_mime.to_string();
+                        read_stream_capped(stream, move |bytes_res| {
+                            if !inner.root.is_visible()
+                                || inner.composer_image_offer.get() != release_offer
+                            {
+                                inner.cancel_image_promise(release_offer, drop_id);
+                                inner.record_local_refusal(
+                                    "The Home draft changed. Drop the image again.",
+                                );
+                                drop_clone.finish(gdk::DragAction::empty());
+                                return;
+                            }
+                            match bytes_res {
+                                Ok(bytes) => {
+                                    let sent = inner.commit_drop_raw_image_with_drop_id(
+                                        release_offer,
+                                        Some(drop_id),
+                                        &media_type,
+                                        &suggested_name,
+                                        "",
+                                        &bytes,
+                                    );
+                                    if !sent {
+                                        inner.cancel_image_promise(release_offer, drop_id);
+                                    }
+                                    drop_clone.finish(if sent {
+                                        gdk::DragAction::COPY
+                                    } else {
+                                        gdk::DragAction::empty()
+                                    });
+                                }
+                                Err(_) => {
+                                    inner.cancel_image_promise(release_offer, drop_id);
+                                    inner.record_local_refusal(
+                                        "Not attached: could not read dropped image data",
+                                    );
+                                    drop_clone.finish(gdk::DragAction::empty());
+                                }
+                            }
+                        });
+                    }
+                    Err(_) => {
+                        inner.cancel_image_promise(release_offer, drop_id);
+                        inner.record_local_refusal(
+                            "Not attached: could not read dropped image data",
+                        );
+                        drop_clone.finish(gdk::DragAction::empty());
+                    }
+                }
+            },
+        );
+        return;
+    }
+
+    if formats.contains_type(gdk::Texture::static_type()) {
+        let drop_clone = drop.clone();
+        drop.read_value_async(
+            gdk::Texture::static_type(),
+            glib::Priority::DEFAULT,
+            None::<&gio::Cancellable>,
+            move |res| {
+                if !inner.root.is_visible() || inner.composer_image_offer.get() != release_offer {
+                    inner.cancel_image_promise(release_offer, drop_id);
+                    inner.record_local_refusal("The Home draft changed. Drop the image again.");
+                    drop_clone.finish(gdk::DragAction::empty());
+                    return;
+                }
+                let Ok(val) = res else {
+                    inner.cancel_image_promise(release_offer, drop_id);
+                    inner.record_local_refusal("Not attached: could not read dropped image data");
+                    drop_clone.finish(gdk::DragAction::empty());
+                    return;
+                };
+                let Ok(texture) = val.get::<gdk::Texture>() else {
+                    inner.cancel_image_promise(release_offer, drop_id);
+                    inner.record_local_refusal("Not attached: could not read dropped image data");
+                    drop_clone.finish(gdk::DragAction::empty());
+                    return;
+                };
+                let bytes = texture.save_to_png_bytes().as_ref().to_vec();
+                let sent = inner.commit_drop_raw_image_with_drop_id(
+                    release_offer,
+                    Some(drop_id),
+                    "image/png",
+                    &suggested_name,
+                    "",
+                    &bytes,
+                );
+                if !sent {
+                    inner.cancel_image_promise(release_offer, drop_id);
+                }
+                drop_clone.finish(if sent {
+                    gdk::DragAction::COPY
+                } else {
+                    gdk::DragAction::empty()
+                });
+            },
+        );
+        return;
+    }
+
+    inner.cancel_image_promise(release_offer, drop_id);
+    inner.record_local_refusal("Can't attach dropped item · PNG, JPEG, GIF or WebP only");
+    drop.finish(gdk::DragAction::empty());
+}
+
 fn decode_utf8(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
@@ -489,11 +634,17 @@ struct HomeInner {
     left_col: gtk::Box,
     right_col: gtk::Box,
     composer_card: gtk::Box,
+    composer_drop_overlay: gtk::Overlay,
+    drop_overlay: Rc<ConversationDropOverlay>,
     composer_view: gtk::TextView,
     composer_scroll: gtk::ScrolledWindow,
     composer_placeholder: gtk::Label,
     composer_hint_box: gtk::Box,
+    attachments_flow: gtk::FlowBox,
     composer_controls_box: gtk::Box,
+    drop_refusal_label: gtk::Label,
+    drop_refusal_timer: Rc<RefCell<Option<glib::SourceId>>>,
+    send_button: RefCell<Option<gtk::Button>>,
     composer_legend_box: gtk::Box,
     actions_flow: gtk::FlowBox,
     primary_card: gtk::Box,
@@ -507,6 +658,8 @@ struct HomeInner {
     pane_width: Cell<i32>,
     layout_mode: Cell<HomeLayoutMode>,
     composer_focused: Cell<bool>,
+    composer_image_offer: Cell<u64>,
+    has_composer_images: Cell<bool>,
     composing: Cell<bool>,
     composer_over_limit: Cell<bool>,
     user_action_depth: Cell<u32>,
@@ -639,8 +792,48 @@ impl HomeSurface {
             .css_classes(["minga-home-composer-controls"])
             .build();
 
+        let attachments_flow = gtk::FlowBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .homogeneous(false)
+            .column_spacing(metrics::spacing::SM)
+            .row_spacing(metrics::spacing::SM)
+            .halign(gtk::Align::Start)
+            .max_children_per_line(8)
+            .visible(false)
+            .css_classes(["minga-home-attachments"])
+            .build();
+
         composer_card.append(&input_row);
+        composer_card.append(&attachments_flow);
         composer_card.append(&composer_controls_box);
+
+        let drop_overlay = Rc::new(ConversationDropOverlay::new());
+        drop_overlay
+            .outline_widget()
+            .add_css_class("minga-home-drop-outline");
+        drop_overlay.caption_widget().set_halign(gtk::Align::End);
+        drop_overlay.caption_widget().set_valign(gtk::Align::Start);
+        drop_overlay
+            .caption_widget()
+            .set_margin_top(metrics::spacing::SM as i32);
+        drop_overlay
+            .caption_widget()
+            .set_margin_end(metrics::spacing::MD as i32);
+        drop_overlay.caption_widget().set_margin_bottom(0);
+        let composer_drop_overlay = gtk::Overlay::builder()
+            .hexpand(true)
+            .css_classes(["minga-home-composer-drop-overlay"])
+            .build();
+        composer_drop_overlay.set_child(Some(&composer_card));
+        composer_drop_overlay.add_overlay(drop_overlay.outline_widget());
+        composer_drop_overlay.add_overlay(drop_overlay.caption_widget());
+
+        let drop_refusal_label = gtk::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .visible(false)
+            .css_classes(["minga-home-drop-refusal"])
+            .build();
 
         let composer_legend_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
@@ -649,7 +842,8 @@ impl HomeSurface {
             .css_classes(["minga-home-legend"])
             .build();
 
-        composer_section.append(&composer_card);
+        composer_section.append(&composer_drop_overlay);
+        composer_section.append(&drop_refusal_label);
         composer_section.append(&composer_legend_box);
 
         // Quick action strip
@@ -784,11 +978,17 @@ impl HomeSurface {
             left_col,
             right_col,
             composer_card,
+            composer_drop_overlay,
+            drop_overlay,
             composer_view,
             composer_scroll,
             composer_placeholder,
             composer_hint_box,
+            attachments_flow,
             composer_controls_box,
+            drop_refusal_label,
+            drop_refusal_timer: Rc::new(RefCell::new(None)),
+            send_button: RefCell::new(None),
             composer_legend_box,
             actions_flow,
             primary_card,
@@ -802,6 +1002,8 @@ impl HomeSurface {
             pane_width: Cell::new(0),
             layout_mode: Cell::new(HomeLayoutMode::TwoColumn),
             composer_focused: Cell::new(false),
+            composer_image_offer: Cell::new(0),
+            has_composer_images: Cell::new(false),
             composing: Cell::new(false),
             composer_over_limit: Cell::new(false),
             user_action_depth: Cell::new(0),
@@ -820,6 +1022,7 @@ impl HomeSurface {
         });
 
         inner.connect_signals(&sizer);
+        inner.install_drop_target();
         HomeSurface { inner }
     }
 
@@ -855,6 +1058,97 @@ impl HomeSurface {
     /// Composer `gtk::TextView` widget.
     pub fn composer_view(&self) -> &gtk::TextView {
         &self.inner.composer_view
+    }
+
+    /// Shared drop overlay mounted around the Home composer card.
+    pub fn drop_overlay(&self) -> &ConversationDropOverlay {
+        &self.inner.drop_overlay
+    }
+
+    /// Currently visible drop refusal feedback message, if any.
+    pub fn drop_refusal_message(&self) -> Option<String> {
+        self.inner
+            .drop_refusal_label
+            .is_visible()
+            .then(|| self.inner.drop_refusal_label.label().to_string())
+    }
+
+    /// Drives the Home composer drag preview for local file paths.
+    pub fn preview_drop_paths(&self, paths: &[&Path]) -> Option<ConversationDropPreview> {
+        if !self.inner.root.is_visible() || self.inner.composer_image_offer.get() == 0 {
+            return None;
+        }
+        let preview = ConversationDropPreview::from_paths(paths);
+        self.inner.drop_overlay.show(preview.clone());
+        Some(preview)
+    }
+
+    /// Drives the Home composer drag preview for raw image data.
+    pub fn preview_drop_raw_image(
+        &self,
+        suggested_name: Option<&str>,
+    ) -> Option<ConversationDropPreview> {
+        if !self.inner.root.is_visible() || self.inner.composer_image_offer.get() == 0 {
+            return None;
+        }
+        let preview = ConversationDropPreview::raw_image(suggested_name.map(str::to_string));
+        self.inner.drop_overlay.show(preview.clone());
+        Some(preview)
+    }
+
+    /// Clears active drag outline, caption, and refusal banner on the Home composer.
+    pub fn clear_drop_feedback(&self) {
+        self.inner.drop_overlay.clear();
+        self.inner.clear_refusal_feedback();
+    }
+
+    /// Commits a local file drop onto the Home composer bound to `composer_image_offer`.
+    pub fn commit_drop_paths(&self, paths: &[&Path]) -> bool {
+        let offer = self.inner.composer_image_offer.get();
+        self.inner.commit_drop_paths_with_offer(offer, paths)
+    }
+
+    /// Commits raw image data onto the Home composer bound to `composer_image_offer` (25 MB cap).
+    pub fn commit_drop_raw_image(
+        &self,
+        media_type: &str,
+        suggested_name: &str,
+        source_label: &str,
+        data: &[u8],
+    ) -> bool {
+        let offer = self.inner.composer_image_offer.get();
+        self.inner.commit_drop_raw_image_with_offer(
+            offer,
+            media_type,
+            suggested_name,
+            source_label,
+            data,
+        )
+    }
+
+    /// Handles `Effect::DropResult` targeted at the Home composer: flashes refusal, displays feedback, and speaks via Orca.
+    pub fn handle_drop_result(&self, result: &GuiDropResult) {
+        self.inner
+            .drop_overlay
+            .handle_drop_result(&self.inner.root, result);
+        if result.outcome == DropOutcome::Refused {
+            let text = crate::editor::columns::checked_text(&result.announcement);
+            let msg = if text.is_empty() {
+                "Not attached: drop was refused."
+            } else {
+                text.as_ref()
+            };
+            self.inner.show_refusal_feedback(msg);
+        } else {
+            self.inner.clear_refusal_feedback();
+        }
+    }
+
+    /// Clears transient Home drop/refusal state on BEAM reconnect.
+    pub fn reset_connection_state(&self) {
+        self.inner.composer_image_offer.set(0);
+        self.inner.drop_overlay.reset();
+        self.inner.clear_refusal_feedback();
     }
 
     /// Forces a pane width measurement (useful in tests and Storyboard sizing).
@@ -933,6 +1227,9 @@ impl HomeInner {
             inner
                 .composer_scroll
                 .set_min_content_height(composer_height_for_lines(line_count));
+            if let Some(btn) = inner.send_button.borrow().as_ref() {
+                btn.set_sensitive(inner.has_composer_images.get() || !text.trim().is_empty());
+            }
             if !inner.applying_text.get() {
                 if inner.user_action_depth.get() > 0 {
                     inner.pending_user_action_change.set(true);
@@ -1027,6 +1324,423 @@ impl HomeInner {
             glib::Propagation::Proceed
         });
         self.composer_view.add_controller(key_ctrl);
+    }
+
+    fn install_drop_target(self: &Rc<Self>) {
+        #[derive(Default)]
+        struct ActiveHomeDrag {
+            drop: Option<glib::WeakRef<gdk::Drop>>,
+            preview: Option<ConversationDropPreview>,
+        }
+
+        let target =
+            gtk::DropTargetAsync::new(Some(conversation_drop_formats()), gdk::DragAction::COPY);
+        target.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let active_drag = Rc::new(RefCell::new(ActiveHomeDrag::default()));
+
+        let weak = Rc::downgrade(self);
+        target.connect_accept(move |_, gdk_drop| {
+            let Some(inner) = weak.upgrade() else {
+                return false;
+            };
+            if !inner.root.is_visible() || inner.composer_image_offer.get() == 0 {
+                return false;
+            }
+            let formats = gdk_drop.formats();
+            formats.contains_type(gdk::FileList::static_type())
+                || formats.contain_mime_type("text/uri-list")
+                || preferred_raw_image_mime(&formats).is_some()
+                || formats.contains_type(gdk::Texture::static_type())
+        });
+
+        let update_motion = {
+            let weak = Rc::downgrade(self);
+            let active_drag = Rc::clone(&active_drag);
+            Rc::new(move |gdk_drop: &gdk::Drop| -> gdk::DragAction {
+                let Some(inner) = weak.upgrade() else {
+                    return gdk::DragAction::empty();
+                };
+                if !inner.root.is_visible() || inner.composer_image_offer.get() == 0 {
+                    inner.drop_overlay.clear();
+                    return gdk::DragAction::empty();
+                }
+
+                let is_same = active_drag
+                    .borrow()
+                    .drop
+                    .as_ref()
+                    .and_then(|w| w.upgrade())
+                    .is_some_and(|cur| cur == *gdk_drop);
+
+                if !is_same {
+                    let formats = gdk_drop.formats();
+                    let mut drag = active_drag.borrow_mut();
+                    drag.drop = Some(gdk_drop.downgrade());
+                    if formats.contains_type(gdk::FileList::static_type())
+                        || formats.contain_mime_type("text/uri-list")
+                    {
+                        let provisional = ConversationDropPreview::raw_image(None);
+                        drag.preview = Some(provisional.clone());
+                        drop(drag);
+                        inner.drop_overlay.show(provisional);
+
+                        let drop_weak = gdk_drop.downgrade();
+                        let active_for_cb = Rc::clone(&active_drag);
+                        let inner_for_cb = Rc::downgrade(&inner);
+                        let has_raw = preferred_raw_image_mime(&formats).is_some()
+                            || formats.contains_type(gdk::Texture::static_type());
+                        gdk_drop.read_value_async(
+                            gdk::FileList::static_type(),
+                            glib::Priority::DEFAULT,
+                            None::<&gio::Cancellable>,
+                            move |res| {
+                                let still_active = active_for_cb
+                                    .borrow()
+                                    .drop
+                                    .as_ref()
+                                    .and_then(|w| w.upgrade())
+                                    .zip(drop_weak.upgrade())
+                                    .is_some_and(|(a, b)| a == b);
+                                if !still_active {
+                                    return;
+                                }
+                                let Ok(val) = res else {
+                                    return;
+                                };
+                                let Ok(list) = val.get::<gdk::FileList>() else {
+                                    return;
+                                };
+                                let files = list.files();
+                                let local_paths: Vec<PathBuf> =
+                                    files.iter().filter_map(|f| f.path()).collect();
+                                let refined = if !local_paths.is_empty() {
+                                    ConversationDropPreview::from_paths(&local_paths)
+                                } else {
+                                    let name = files
+                                        .first()
+                                        .and_then(|f| suggested_name_from_uri(&f.uri()));
+                                    if has_raw {
+                                        ConversationDropPreview::raw_image(name)
+                                    } else {
+                                        ConversationDropPreview::from_candidates(&[
+                                            DroppedCandidate {
+                                                name,
+                                                is_image: false,
+                                            },
+                                        ])
+                                    }
+                                };
+                                active_for_cb.borrow_mut().preview = Some(refined.clone());
+                                if let Some(inner) = inner_for_cb.upgrade() {
+                                    inner.drop_overlay.show(refined);
+                                }
+                            },
+                        );
+                    } else if preferred_raw_image_mime(&formats).is_some()
+                        || formats.contains_type(gdk::Texture::static_type())
+                    {
+                        let preview = ConversationDropPreview::raw_image(None);
+                        drag.preview = Some(preview.clone());
+                        drop(drag);
+                        inner.drop_overlay.show(preview);
+                    } else {
+                        let preview =
+                            ConversationDropPreview::from_candidates(&[DroppedCandidate {
+                                name: None,
+                                is_image: false,
+                            }]);
+                        drag.preview = Some(preview.clone());
+                        drop(drag);
+                        inner.drop_overlay.show(preview);
+                    }
+                }
+
+                // Always advertise COPY while the Home drop target is offered so X11/GTK4
+                // delivers `connect_drop` on pointer release even when the drag preview
+                // flags unsupported files, letting validation show the refusal banner and
+                // log to `*Messages*`.
+                let _ = &active_drag;
+                gdk::DragAction::COPY
+            })
+        };
+
+        {
+            let on_enter = Rc::clone(&update_motion);
+            target.connect_drag_enter(move |_, drop, _, _| on_enter(drop));
+        }
+        {
+            let on_motion = Rc::clone(&update_motion);
+            target.connect_drag_motion(move |_, drop, _, _| on_motion(drop));
+        }
+        {
+            let weak = Rc::downgrade(self);
+            let active_drag = Rc::clone(&active_drag);
+            target.connect_drag_leave(move |_, _| {
+                *active_drag.borrow_mut() = ActiveHomeDrag::default();
+                if let Some(inner) = weak.upgrade() {
+                    inner.drop_overlay.clear();
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(self);
+            let active_drag = Rc::clone(&active_drag);
+            target.connect_drop(move |_, drop, _, _| {
+                let Some(inner) = weak.upgrade() else {
+                    drop.finish(gdk::DragAction::empty());
+                    return false;
+                };
+                let release_offer = inner.composer_image_offer.get();
+                *active_drag.borrow_mut() = ActiveHomeDrag::default();
+                inner.drop_overlay.clear();
+                if !inner.root.is_visible() || release_offer == 0 {
+                    inner.record_local_refusal(
+                        "Not attached: Home composer is not accepting image drops.",
+                    );
+                    drop.finish(gdk::DragAction::empty());
+                    return false;
+                }
+
+                let drop_id = inner
+                    .drop_overlay
+                    .next_drop_id_with_mask(HOME_DROP_ID_MASK, true);
+                if !inner.send_image_promise(release_offer, drop_id) {
+                    inner.record_local_refusal(
+                        "Not attached: Home composer could not accept the dropped item.",
+                    );
+                    drop.finish(gdk::DragAction::empty());
+                    return false;
+                }
+
+                let formats = drop.formats();
+                if formats.contains_type(gdk::FileList::static_type())
+                    || formats.contain_mime_type("text/uri-list")
+                {
+                    let drop_clone = drop.clone();
+                    let inner_cb = Rc::clone(&inner);
+                    drop.read_value_async(
+                        gdk::FileList::static_type(),
+                        glib::Priority::DEFAULT,
+                        None::<&gio::Cancellable>,
+                        move |res| {
+                            if !inner_cb.root.is_visible()
+                                || inner_cb.composer_image_offer.get() != release_offer
+                            {
+                                inner_cb.cancel_image_promise(release_offer, drop_id);
+                                inner_cb.record_local_refusal(
+                                    "The Home draft changed. Drop the files again.",
+                                );
+                                drop_clone.finish(gdk::DragAction::empty());
+                                return;
+                            }
+                            let files = res
+                                .ok()
+                                .and_then(|v| v.get::<gdk::FileList>().ok())
+                                .map(|l| l.files())
+                                .unwrap_or_default();
+                            let local_paths: Vec<PathBuf> =
+                                files.iter().filter_map(|f| f.path()).collect();
+                            if !local_paths.is_empty() {
+                                let refs: Vec<&Path> =
+                                    local_paths.iter().map(PathBuf::as_path).collect();
+                                let sent = inner_cb.commit_drop_paths_with_drop_id(
+                                    release_offer,
+                                    Some(drop_id),
+                                    &refs,
+                                );
+                                if !sent {
+                                    inner_cb.cancel_image_promise(release_offer, drop_id);
+                                }
+                                drop_clone.finish(if sent {
+                                    gdk::DragAction::COPY
+                                } else {
+                                    gdk::DragAction::empty()
+                                });
+                            } else {
+                                let suggested = files
+                                    .first()
+                                    .and_then(|f| suggested_name_from_uri(&f.uri()))
+                                    .unwrap_or_default();
+                                extract_and_send_home_raw_image(
+                                    drop_clone,
+                                    release_offer,
+                                    drop_id,
+                                    suggested,
+                                    inner_cb,
+                                );
+                            }
+                        },
+                    );
+                    return true;
+                }
+
+                extract_and_send_home_raw_image(
+                    drop.clone(),
+                    release_offer,
+                    drop_id,
+                    String::new(),
+                    inner,
+                );
+                true
+            });
+        }
+
+        self.composer_drop_overlay.add_controller(target);
+    }
+
+    fn show_refusal_feedback(&self, message: &str) {
+        if let Some(timer) = self.drop_refusal_timer.borrow_mut().take() {
+            timer.remove();
+        }
+        self.drop_refusal_label.set_label(message);
+        self.drop_refusal_label.set_visible(true);
+        self.root
+            .announce(message, gtk::AccessibleAnnouncementPriority::High);
+
+        let label_weak = self.drop_refusal_label.downgrade();
+        let timer_ref = Rc::clone(&self.drop_refusal_timer);
+        let timer =
+            glib::timeout_add_local_once(Duration::from_millis(DROP_REFUSAL_HIDE_MS), move || {
+                *timer_ref.borrow_mut() = None;
+                if let Some(label) = label_weak.upgrade() {
+                    label.set_visible(false);
+                    label.set_label("");
+                }
+            });
+        *self.drop_refusal_timer.borrow_mut() = Some(timer);
+    }
+
+    fn clear_refusal_feedback(&self) {
+        if let Some(timer) = self.drop_refusal_timer.borrow_mut().take() {
+            timer.remove();
+        }
+        self.drop_refusal_label.set_visible(false);
+        self.drop_refusal_label.set_label("");
+    }
+
+    fn send_image_promise(&self, offer: u64, drop_id: u32) -> bool {
+        self.sink.action(GuiAction::SurfaceActionPayload {
+            surface_id: SURFACE_EMPTY_STATE,
+            offer: SINGLETON_OFFER,
+            action_id: b"composer_image_promise".to_vec(),
+            row_id: u64::from(drop_id),
+            aux_id: offer,
+            payload: Vec::new(),
+        })
+    }
+
+    fn cancel_image_promise(&self, offer: u64, drop_id: u32) {
+        self.sink.action(GuiAction::SurfaceActionPayload {
+            surface_id: SURFACE_EMPTY_STATE,
+            offer: SINGLETON_OFFER,
+            action_id: b"composer_image_cancel".to_vec(),
+            row_id: u64::from(drop_id),
+            aux_id: offer,
+            payload: Vec::new(),
+        });
+    }
+
+    fn record_local_refusal(&self, message: &str) {
+        self.drop_overlay.flash_refusal();
+        self.show_refusal_feedback(message);
+        self.sink.log_warning(message);
+    }
+
+    fn commit_drop_paths_with_offer(&self, offer: u64, paths: &[&Path]) -> bool {
+        self.commit_drop_paths_with_drop_id(offer, None, paths)
+    }
+
+    fn commit_drop_paths_with_drop_id(
+        &self,
+        offer: u64,
+        reserved_drop_id: Option<u32>,
+        paths: &[&Path],
+    ) -> bool {
+        self.drop_overlay.clear();
+        if !self.root.is_visible() || offer == 0 || self.composer_image_offer.get() != offer {
+            self.record_local_refusal("The Home draft changed. Drop the files again.");
+            return false;
+        }
+        let preview = ConversationDropPreview::from_paths(paths);
+        if preview.verdict == DropVerdict::Refused {
+            let msg = format!("{} {}", preview.caption, preview.reason);
+            self.record_local_refusal(msg.trim());
+            return false;
+        }
+        let image_paths: Vec<Vec<u8>> = paths
+            .iter()
+            .filter(|p| {
+                p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(is_image_extension)
+            })
+            .map(|p| p.as_os_str().as_encoded_bytes().to_vec())
+            .collect();
+        if image_paths.is_empty() {
+            self.record_local_refusal("Can't attach file · PNG, JPEG, GIF or WebP only");
+            return false;
+        }
+        let drop_id = reserved_drop_id.unwrap_or_else(|| {
+            self.drop_overlay
+                .next_drop_id_with_mask(HOME_DROP_ID_MASK, true)
+        });
+        self.clear_refusal_feedback();
+        self.sink.action(GuiAction::DropFiles {
+            drop_id,
+            target: DropTarget::Home(offer),
+            paths: image_paths,
+        })
+    }
+
+    fn commit_drop_raw_image_with_offer(
+        &self,
+        offer: u64,
+        media_type: &str,
+        suggested_name: &str,
+        source_label: &str,
+        data: &[u8],
+    ) -> bool {
+        self.commit_drop_raw_image_with_drop_id(
+            offer,
+            None,
+            media_type,
+            suggested_name,
+            source_label,
+            data,
+        )
+    }
+
+    fn commit_drop_raw_image_with_drop_id(
+        &self,
+        offer: u64,
+        reserved_drop_id: Option<u32>,
+        media_type: &str,
+        suggested_name: &str,
+        source_label: &str,
+        data: &[u8],
+    ) -> bool {
+        self.drop_overlay.clear();
+        if !self.root.is_visible() || offer == 0 || self.composer_image_offer.get() != offer {
+            self.record_local_refusal("The Home draft changed. Drop the image again.");
+            return false;
+        }
+        if let Err(msg) = validate_raw_image_bytes(data, suggested_name) {
+            self.record_local_refusal(&msg);
+            return false;
+        }
+        let drop_id = reserved_drop_id.unwrap_or_else(|| {
+            self.drop_overlay
+                .next_drop_id_with_mask(HOME_DROP_ID_MASK, true)
+        });
+        self.clear_refusal_feedback();
+        self.sink.action(GuiAction::DropImageData {
+            drop_id,
+            target: DropTarget::Home(offer),
+            media_type: media_type.as_bytes().to_vec(),
+            suggested_name: suggested_name.as_bytes().to_vec(),
+            source_label: source_label.as_bytes().to_vec(),
+            data: data.to_vec(),
+        })
     }
 
     fn replace_composer_text(&self, previous: &str, next: &str) {
@@ -1452,6 +2166,9 @@ impl HomeInner {
     ) {
         let focused = home.composer_focused != 0;
         self.composer_focused.set(focused);
+        self.composer_image_offer.set(home.composer_image_offer);
+        self.has_composer_images
+            .set(!home.composer_images.is_empty());
         if focused {
             self.composer_card
                 .add_css_class("minga-home-composer-focused");
@@ -1532,6 +2249,7 @@ impl HomeInner {
         }
 
         // Bottom control row: target tag + provider selector/status + circular Send button
+        self.render_composer_attachments(home);
         clear_box(&self.composer_controls_box);
         let target_label = decode_utf8(&home.composer_target_label);
         let target_label = if target_label.is_empty() {
@@ -1636,8 +2354,9 @@ impl HomeInner {
         let spacer = gtk::Box::builder().hexpand(true).build();
         self.composer_controls_box.append(&spacer);
 
+        let can_send = !home.composer_images.is_empty() || !displayed.trim().is_empty();
         let send_btn = gtk::Button::builder()
-            .sensitive(!displayed.trim().is_empty())
+            .sensitive(can_send)
             .css_classes(["minga-home-send"])
             .build();
         send_btn.update_property(&[gtk::accessible::Property::Label("Send prompt")]);
@@ -1646,6 +2365,7 @@ impl HomeInner {
         send_btn.connect_clicked(move |_| {
             sink.action(home_surface_action(b"composer_submit", 0));
         });
+        *self.send_button.borrow_mut() = Some(send_btn.clone());
         self.composer_controls_box.append(&send_btn);
 
         // Focused inline legend below composer
@@ -1662,6 +2382,62 @@ impl HomeInner {
             self.composer_legend_box.set_visible(true);
         } else {
             self.composer_legend_box.set_visible(false);
+        }
+    }
+
+    fn render_composer_attachments(&self, home: &EmptyStateHome) {
+        clear_flowbox(&self.attachments_flow);
+        if home.composer_images.is_empty() {
+            self.attachments_flow.set_visible(false);
+            return;
+        }
+        self.attachments_flow.set_visible(true);
+        for image in &home.composer_images {
+            let name = decode_utf8(&image.name);
+            let chip = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(metrics::spacing::SM as i32)
+                .valign(gtk::Align::Center)
+                .css_classes(["minga-home-attachment-chip"])
+                .build();
+            let icon = gtk::Image::builder()
+                .icon_name("image-x-generic-symbolic")
+                .pixel_size(12)
+                .valign(gtk::Align::Center)
+                .accessible_role(gtk::AccessibleRole::Presentation)
+                .css_classes(["minga-home-attachment-icon"])
+                .build();
+            let name_label = gtk::Label::builder()
+                .label(&name)
+                .single_line_mode(true)
+                .ellipsize(pango::EllipsizeMode::Middle)
+                .max_width_chars(24)
+                .css_classes(["minga-home-attachment-name"])
+                .build();
+            let remove_btn = gtk::Button::builder()
+                .valign(gtk::Align::Center)
+                .tooltip_text(format!("Remove {name}"))
+                .css_classes(["minga-home-attachment-remove"])
+                .build();
+            remove_btn.set_child(Some(
+                &gtk::Image::builder()
+                    .icon_name("window-close-symbolic")
+                    .pixel_size(11)
+                    .accessible_role(gtk::AccessibleRole::Presentation)
+                    .build(),
+            ));
+            remove_btn
+                .update_property(&[gtk::accessible::Property::Label(&format!("Remove {name}"))]);
+            let id = image.id;
+            let sink = self.sink.clone();
+            remove_btn.connect_clicked(move |_| {
+                sink.action(remove_composer_image_action(id));
+            });
+
+            chip.append(&icon);
+            chip.append(&name_label);
+            chip.append(&remove_btn);
+            self.attachments_flow.insert(&chip, -1);
         }
     }
 
@@ -1943,8 +2719,8 @@ impl HomeInner {
         });
         btn.add_controller(secondary);
 
-        let group = gtk::gio::SimpleActionGroup::new();
-        let show_actions = gtk::gio::SimpleAction::new("show-actions", None);
+        let group = gio::SimpleActionGroup::new();
+        let show_actions = gio::SimpleAction::new("show-actions", None);
         let sink = self.sink.clone();
         show_actions.connect_activate(move |_, _| {
             sink.action(act_menu_action(item_id.clone()));
@@ -2413,6 +3189,10 @@ impl Surface for HomeSurface {
             }
             self.inner.composing.set(false);
             self.inner.composer_focused.set(false);
+            self.inner.composer_image_offer.set(0);
+            self.inner.has_composer_images.set(false);
+            self.inner.drop_overlay.clear();
+            self.inner.clear_refusal_feedback();
             self.inner.composer_reconciler.borrow_mut().reset();
             self.inner.composer_last_adopted.borrow_mut().clear();
             self.inner.pending_outer_scroll.set(false);
@@ -2429,6 +3209,10 @@ impl Surface for HomeSurface {
             }
             self.inner.composing.set(false);
             self.inner.composer_focused.set(false);
+            self.inner.composer_image_offer.set(0);
+            self.inner.has_composer_images.set(false);
+            self.inner.drop_overlay.clear();
+            self.inner.clear_refusal_feedback();
             self.inner.composer_reconciler.borrow_mut().reset();
             self.inner.composer_last_adopted.borrow_mut().clear();
             self.inner.pending_outer_scroll.set(false);

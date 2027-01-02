@@ -4,6 +4,11 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
   import ExUnit.Assertions
   import Minga.Test.Storyboard.Assertions
 
+  alias MingaAgent.ArtifactStore
+  alias MingaAgent.ArtifactStore.CaptureSpec
+  alias MingaAgent.ArtifactStores
+  alias MingaAgent.Session.JobLedger.Record, as: JobRecord
+  alias MingaAgent.Session.JobNotice
   alias Minga.Buffer.EditSource
   alias Minga.Test.Storyboard.Check
   alias Minga.Test.Storyboard.Entry
@@ -50,7 +55,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
     ]
   end
 
-  @spec turn_scene(:working | :stopped) :: keyword()
+  @spec turn_scene(:working | :stopping | :stopped) :: keyword()
   @long_mix_test_command "cd \"/Users/example/minga\" && mix test test/minga_agent/session/turn_execution_test.exs test/minga_agent/session/provider_retry_test.exs test/minga_agent/session/tool_approval_test.exs test/minga_agent/session/working_folder_test.exs test/minga_agent/session/queued_input_test.exs test/minga_agent/session/model_switch_test.exs test/minga_agent/session/context_usage_test.exs test/minga_agent/session/transcript_nav_test.exs"
 
   defp turn_scene(turn) do
@@ -142,13 +147,109 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
   defp tool_result(:complete), do: "ok"
   defp tool_result(:error), do: "1 failure"
 
-  @spec conversation?(Model.t(), :working | :stopped) :: boolean()
+  @spec background_job_scene() :: keyword()
+  defp background_job_scene do
+    now = ~U[2026-11-24 12:00:00Z]
+
+    store_artifact = fn session, key_suffix, bytes ->
+      %{artifact_runtime: runtime, session_id: session_id} = :sys.get_state(session)
+      {:ok, store} = ArtifactStores.ensure_record(session_id, runtime)
+
+      {:ok, spec} =
+        CaptureSpec.new(
+          media_type: "text/plain",
+          mode: :bytes,
+          owner_pid: session,
+          delivery_key: {:delivery, session_id, key_suffix}
+        )
+
+      {:ok, capture} = ArtifactStore.begin(store, spec)
+      {:ok, _progress} = ArtifactStore.append(store, capture, bytes)
+      {:ok, %{reference: ref}} = ArtifactStore.finish(store, capture, :complete)
+      ref
+    end
+
+    messages_fn = fn session ->
+      passed_bytes = "0 issues found\n"
+
+      failed_bytes =
+        "1) test updates originating row\n  Assertion failed at line 151\n"
+
+      passed_ref = store_artifact.(session, "job-1", passed_bytes)
+      failed_ref = store_artifact.(session, "job-2", failed_bytes)
+
+      passed_job =
+        "job-1"
+        |> JobRecord.admit(
+          1,
+          %{command: "mix credo --strict", cwd: "/tmp", background?: true, timeout_secs: 60},
+          now
+        )
+        |> JobRecord.settle(
+          :completed,
+          0,
+          %{reference: passed_ref, preview: "0 issues found"},
+          now
+        )
+        |> JobNotice.tool_call()
+
+      failed_job =
+        "job-2"
+        |> JobRecord.admit(
+          1,
+          %{
+            command: "mix test test/minga_agent/session_job_notice_test.exs",
+            cwd: "/tmp",
+            background?: true,
+            timeout_secs: 60
+          },
+          now
+        )
+        |> JobRecord.settle(
+          :failed,
+          1,
+          %{
+            reference: failed_ref,
+            preview: "1) test updates originating row\n  Assertion failed at line 151"
+          },
+          now
+        )
+        |> JobNotice.tool_call()
+
+      [
+        {:user, "Run the session tests and credo checks in the background."},
+        {:assistant,
+         "Both background jobs are running; I'll pick up their results when they finish."},
+        {:tool_call, passed_job},
+        {:tool_call, failed_job},
+        {:assistant, "Credo passed, and the session job notice test failed with exit 1."}
+      ]
+    end
+
+    [
+      messages: messages_fn,
+      open?: true,
+      turn: :idle
+    ]
+  end
+
+  @spec conversation?(Model.t(), :working | :stopping | :stopped) :: boolean()
   # Routing into an idle or not-yet-connected composer also reaches this scene.
   # Direct captures of the seeded conversation wait for its turn in Registry.drive/2.
-  defp conversation?(%Model{conversation: %{status: status}} = model, turn) do
-    Model.open?(model, :agent_chat) and not match?(%{surface: :queue}, model.focus) and
-      not Model.open?(model, :subagent_peek) and
-      status == :stopped == (turn == :stopped) and not model_change_waiting?(model)
+  defp conversation?(
+         %Model{ui: %{agent_chat: %{stopping?: stopping?}}, conversation: %{status: status}} =
+           model,
+         turn
+       ) do
+    base =
+      Model.open?(model, :agent_chat) and not match?(%{surface: :queue}, model.focus) and
+        not Model.open?(model, :subagent_peek) and not model_change_waiting?(model)
+
+    case turn do
+      :stopped -> base and status == :stopped
+      :stopping -> base and status != :stopped and stopping?
+      :working -> base and status != :stopped and not stopping?
+    end
   end
 
   defp conversation?(%Model{}, _turn), do: false
@@ -499,7 +600,8 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
     model
   end
 
-  @spec conversation_checks(:working | :stopped, [{String.t(), String.t()}]) :: [Check.t()]
+  @spec conversation_checks(:working | :stopping | :stopped, [{String.t(), String.t()}]) ::
+          [Check.t()]
   defp conversation_checks(turn, hints) do
     [
       Check.new("the composer has the keyboard and a retained draft", fn model ->
@@ -566,7 +668,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
     ] ++ stop_checks(turn)
   end
 
-  @spec expected_steps(:working | :stopped) :: [{atom(), String.t()}]
+  @spec expected_steps(:working | :stopping | :stopped) :: [{atom(), String.t()}]
   defp expected_steps(:working) do
     [
       {:done, "Read lib/native.ex"},
@@ -582,6 +684,15 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
     ]
   end
 
+  defp expected_steps(:stopping) do
+    [
+      {:done, "Read lib/native.ex"},
+      {:done, "Searched for 429"},
+      {:done, "Edited lib/retry.ex"},
+      {:working, "Finding lib/other.ex"}
+    ]
+  end
+
   defp expected_steps(:stopped) do
     [
       {:done, "Read 1 file and searched for 1 pattern"},
@@ -592,8 +703,8 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
   # A deliberate stop reads as a stop: the step it interrupted is stopped, the
   # only notice is "Stopped", and no reconciliation wording or failure appears.
-  @spec stop_checks(:working | :stopped) :: [Check.t()]
-  defp stop_checks(:working), do: []
+  @spec stop_checks(:working | :stopping | :stopped) :: [Check.t()]
+  defp stop_checks(turn) when turn in [:working, :stopping], do: []
 
   defp stop_checks(:stopped) do
     [
@@ -635,9 +746,11 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
   @new_task_start [tasks: @settled_tasks, new_task?: true]
   @new_task_reach "1 v l l SPC a t f i x"
 
-  # The settled tasks, one fanned out into subagents, and one asking to create a file.
+  # The settled tasks, non-approval needs-you tasks (question, save-wait), and one fanned out into subagents.
   @asking_tasks @settled_tasks ++
                   [
+                    {"Clarify session scope rule", :question},
+                    {"Keep ledger save guardrails", :waiting_for_save},
                     {"Show the plan limit instead of \"rate limited\"",
                      {:working,
                       subagents: ["Fact-check the reset times", "Read the usage-limit fixtures"]}},
@@ -809,12 +922,21 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         ]
       ),
       Entry.built("minga.composer.paste.draft",
-        start: [conversation: image_conversation(@paste_draft)],
-        reach: "",
+        start: [
+          conversation:
+            Keyword.merge(image_conversation(@paste_draft),
+              messages: [],
+              prompt: "The settings screen crashes when I open it.",
+              reply: "Send me a screenshot of the crash and of how it should look.",
+              send_from_composer?: true,
+              turn: :completed
+            )
+        ],
+        reach: "↑ ↑ ↓",
         recognize: &paste_composer?(&1, :insert),
         checks: [
           Check.new(
-            "collapsed paste placeholder stays intact beside the image marker",
+            "returning from history restores the collapsed paste beside the image marker",
             fn model ->
               assert model.ui.agent_chat.prompt ==
                        "Compare [Image 1] with this trace:\n\0PASTE:0"
@@ -930,7 +1052,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
           Check.new(
             "the notice names the file and both sizes, and nothing is inserted",
             fn model ->
-              assert model.echo == "Not attached: shot.png is 7.2 MB, the limit is 5 MB"
+              assert model.echo == "Not attached: shot.png is 26 MB, the limit is 25 MB"
               assert model.ui.agent_chat.prompt == "See [Image 1] "
               model
             end
@@ -1157,7 +1279,13 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
             assert sidebar.surface_id == :extension_sidebar
             assert sidebar.placement == :sidebar
             assert sidebar.subtitle == "· Sessions"
-            assert Enum.any?(sidebar.rows, &(&1.title == @waiting_goal))
+            today_idx = Enum.find_index(sidebar.rows, &(&1.title == "Today"))
+            wait_idx = Enum.find_index(sidebar.rows, &(&1.title == @waiting_goal))
+            assert wait_idx != nil and (today_idx == nil or wait_idx < today_idx)
+            wait_row = Enum.at(sidebar.rows, wait_idx)
+            assert wait_row.glyph == :waiting
+            assert wait_row.tone == :muted
+            assert wait_row.subtitle =~ "Waiting · retry in "
             model
           end)
         ]
@@ -1168,7 +1296,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         recognize: &sessions_sidebar_needs_you?/1,
         checks: [
           Check.new(
-            "the selected Needs you row expands its command and inline Allow once / Diff / Deny actions",
+            "the selected Needs you row expands its command and BEAM-authored approval actions, while question, save-wait, and waiting rows show honest reasons",
             fn model ->
               sidebar = Model.sessions_sidebar(model)
               assert sidebar != nil and sidebar.focused?
@@ -1180,16 +1308,43 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
               assert Enum.map(selected.actions, &{&1.label, &1.key, &1.tone}) == [
                        {"Allow once", "y", :success},
+                       {"Always", "a", :none},
+                       {"This turn", "t", :none},
                        {"Diff", "=", :none},
                        {"Deny", "n", :error}
                      ]
+
+              question_row = Enum.find(sidebar.rows, &(&1.title == "Clarify session scope rule"))
+              assert question_row != nil
+              assert question_row.glyph == :waiting
+              assert question_row.tone == :warning
+              assert question_row.subtitle =~ "Should the countdown stay visible"
+              assert question_row.actions == []
+
+              save_row = Enum.find(sidebar.rows, &(&1.title == "Keep ledger save guardrails"))
+              assert save_row != nil
+              assert save_row.glyph == :waiting
+              assert save_row.tone == :warning
+              assert save_row.subtitle =~ "Waiting for you to save lib/ledger.ex"
+              assert save_row.actions == []
+
+              wait_row = Enum.find(sidebar.rows, &(&1.title == @waiting_goal))
+              assert wait_row != nil
+              assert wait_row.glyph == :waiting
+              assert wait_row.tone == :muted
+              assert wait_row.subtitle =~ "Waiting · retry in "
 
               model
             end
           ),
           Check.new(
-            "the modeline says Minga needs you, in the needs-you role",
-            &assert_state(&1, :modeline, :needs_you)
+            "the modeline shows 3 agents need you in the needs-you role",
+            fn model ->
+              seg = Enum.find(Model.modeline_segments(model), &(&1.state == :needs_you))
+              assert seg != nil
+              assert seg.label == "3 agents need you"
+              model
+            end
           )
         ]
       ),
@@ -1691,6 +1846,93 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
           end)
         ]
       ),
+      Entry.built("minga.conversation.background_job",
+        start: [conversation: background_job_scene()],
+        reach: "esc esc",
+        recognize: fn
+          %Model{
+            focus: %{surface: :agent},
+            mode: :normal,
+            conversation: %{blocks: blocks}
+          } = model ->
+            not Model.open?(model, :picker) and
+              {:step, :done, "Checks passed"} in blocks and
+              {:step, :failed, "Tests failed · exit 1"} in blocks
+
+          %Model{} ->
+            false
+        end,
+        checks: [
+          Check.new(
+            "failed background job shows compact outcome, full command in details, View output offer, and zero tool metadata",
+            fn model ->
+              cards =
+                for entry <- model.ui.agent_chat.resident_messages,
+                    view =
+                      (case entry do
+                         {_id, {:tool_call, %{name: "background_job"} = v}} ->
+                           v
+
+                         {_id, {:tool_call, %{name: "background_job"} = v}, _pres} ->
+                           v
+
+                         {_id, {:styled_tool_call, %{name: "background_job"} = v, _lines}} ->
+                           v
+
+                         {_id, {:styled_tool_call, %{name: "background_job"} = v, _lines}, _pres} ->
+                           v
+
+                         _other ->
+                           nil
+                       end),
+                    view != nil do
+                  view
+                end
+
+              assert [
+                       %{
+                         step: "Checks passed",
+                         collapsed: true,
+                         retained_output_offer: <<_::128>>
+                       },
+                       %{
+                         step: "Tests failed · exit 1",
+                         summary: "",
+                         collapsed: false,
+                         state: :failed,
+                         preview_lines: [
+                           "$ mix test test/minga_agent/session_job_notice_test.exs"
+                         ],
+                         retained_output_offer: <<_::128>>,
+                         result: failed_result
+                       }
+                     ] = cards
+
+              refute String.contains?(failed_result, "fetch_output")
+              refute String.contains?(failed_result, "job_output")
+              assert_mode(model, :normal)
+            end
+          )
+        ]
+      ),
+      Entry.built("minga.conversation.background_job.output_picker",
+        start: [conversation: background_job_scene()],
+        reach: "esc esc go",
+        recognize: fn model ->
+          Model.open?(model, :picker) and
+            model.picker_title == "View output from completed step"
+        end,
+        checks: [
+          Check.new(
+            "the retained output picker lists each finished background job with its command details",
+            fn model ->
+              assert model.picker_title == "View output from completed step"
+              assert Model.open?(model, :picker)
+              model
+            end
+          )
+        ]
+      ),
       # Before minga.conversation: the same conversation with the @ popup open.
       Entry.built("minga.conversation.mention",
         start: [conversation: turn_scene(:working), project_inventory: true],
@@ -2048,6 +2290,28 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       ),
       Entry.frontend("minga.conversation.working_folder", "minga.conversation"),
       Entry.frontend("minga.conversation.working_folder.narrow", "minga.subagent.peek"),
+      Entry.built("minga.conversation.stopping",
+        start: [conversation: turn_scene(:stopping)],
+        reach: "esc i",
+        recognize: &conversation?(&1, :stopping),
+        checks:
+          conversation_checks(:stopping, [
+            {"⌃C", "stop"},
+            {"↩", "queue"},
+            {"⌃X ⌃S", "send now"},
+            {"⌥↩", "new line"},
+            {"esc", "normal"}
+          ]) ++
+            [
+              Check.new("in-flight stop sets stopping? and keeps stop_target", fn model ->
+                chat = model.ui.agent_chat
+                assert chat.stopping?
+                assert {record, request} = chat.stop_target
+                assert is_binary(record) and is_binary(request)
+                model
+              end)
+            ]
+      ),
       Entry.built("minga.conversation.stopped",
         start: [conversation: turn_scene(:stopped)],
         reach: "esc",
@@ -2304,7 +2568,10 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
     case Model.sessions_sidebar(model) do
       %{offer: offer, focused?: true, selected_id: sel, rows: rows, title: title}
       when offer > 0 and title != "All projects" ->
-        Enum.any?(rows, &(&1.id == sel and &1.glyph == :waiting and &1.tone == :warning))
+        Enum.any?(rows, fn row ->
+          row.id == sel and row.glyph == :waiting and row.tone == :warning and
+            Enum.any?(row.actions, &(&1.action_id == "approve_once"))
+        end)
 
       _ ->
         false

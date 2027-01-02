@@ -877,6 +877,73 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
       assert stop_hints(model) == [{"SPC a s", "stop"}]
     end
 
+    test "Linux GTK4 CUA emits ⌥. in stop_key_hint and composer_hints" do
+      session = fake_session_pid()
+      panel = %{synced_panel([]) | input_focused: true}
+      options = start_supervised!({Options, name: nil})
+
+      agent =
+        %AgentState{}
+        |> AgentState.set_status(:thinking)
+        |> AgentState.project_stop_target(session, {"session-A", "request-1"})
+
+      for space_leader <- [:off, :chord] do
+        {:ok, ^space_leader} = Options.set(options, :space_leader, space_leader)
+
+        model =
+          context(session, panel,
+            agent: agent,
+            backend: :gtk,
+            capabilities: MingaEditor.Frontend.Capabilities.for_backend(:gtk),
+            editing_model: :cua,
+            options_server: options
+          )
+          |> AgentChatBuilder.build()
+
+        assert model.stop_key_hint == "⌥."
+        assert stop_hints(model) == [{"⌥.", "stop"}]
+        assert hd(model.composer_hints) == {"⌥.", "stop"}
+        refute Enum.any?(model.composer_hints, fn {keys, _} -> String.contains?(keys, "⌘") end)
+        refute Enum.any?(model.composer_hints, fn {keys, _} -> String.contains?(keys, "SPC") end)
+      end
+    end
+
+    test "switching between Vim and CUA on Linux GTK4 updates a retained running tool row's stop_key" do
+      session = fake_session_pid()
+      tc = %{ToolCall.new("tc-run", "shell", %{"command" => "mix test"}) | status: :running}
+      panel = synced_panel([{:tool_call, tc}], styled_messages: [nil])
+
+      vim_ctx =
+        context(session, panel,
+          backend: :gtk,
+          capabilities: MingaEditor.Frontend.Capabilities.for_backend(:gtk),
+          editing_model: :vim
+        )
+
+      {:seed, identity, revision, epoch, _entries} =
+        seed = TranscriptUpdate.seed(panel.transcript, 0)
+
+      {:ok, vim_root} = AgentChatBuilder.admit(nil, seed, vim_ctx.intent)
+      assert [{id, {:tool_call, %ToolCallView{stop_key: nil}}}] = resident_messages(vim_root)
+
+      cua_intent =
+        put_in(vim_ctx.intent, [Access.key!(:frame), Access.key!(:editing_model)], :cua)
+
+      {:ok, cua_root} =
+        AgentChatBuilder.admit(vim_root, {:unchanged, identity, revision, epoch}, cua_intent)
+
+      assert [{^id, {:tool_call, %ToolCallView{stop_key: "⌥."}}}] = resident_messages(cua_root)
+
+      {:ok, back_to_vim} =
+        AgentChatBuilder.admit(
+          cua_root,
+          {:unchanged, identity, revision, epoch},
+          vim_ctx.intent
+        )
+
+      assert [{^id, {:tool_call, %ToolCallView{stop_key: nil}}}] = resident_messages(back_to_vim)
+    end
+
     test "shows while the turn waits for an approval" do
       session = fake_session_pid()
       panel = %{synced_panel([{:assistant, "hi"}]) | input_focused: true}
@@ -1681,6 +1748,36 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
            end)
   end
 
+  test "running tool stop_key and composer hints emit ⌥. on :gtk4 in CUA mode" do
+    session = fake_session_pid()
+
+    tool =
+      ToolCall.begin_execution(
+        ToolCall.waiting("tool-1", "shell", %{"command" => "mix test"}, nil),
+        -10,
+        100
+      )
+
+    panel = %{synced_panel([{:tool_call, tool}]) | input_focused: true}
+
+    agent =
+      %AgentState{}
+      |> AgentState.project_stop_target(session, {"session-A", "request-1"})
+
+    gtk_cua_chat =
+      context(session, panel,
+        agent: agent,
+        backend: :gtk,
+        capabilities: MingaEditor.Frontend.Capabilities.for_backend(:gtk),
+        editing_model: :cua
+      )
+      |> AgentChatBuilder.build()
+
+    assert [{_id, {:tool_call, %ToolCallView{stop_key: "⌥."}}}] = gtk_cua_chat.resident_messages
+    assert gtk_cua_chat.stop_key_hint == "⌥."
+    assert {"⌥.", "stop"} in gtk_cua_chat.composer_hints
+  end
+
   test "build/1 does not reactivate historical tool cards when a request reuses a tool ID" do
     session = fake_session_pid()
     target = ApprovalTarget.new("session-A", "new-admitted-request", "reused-tool-id")
@@ -1827,6 +1924,132 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
              changed.resident_messages
 
     refute changed_offer == offer
+  end
+
+  test "background_job notices render compact outcomes with full commands in details and distinct output offers" do
+    session = fake_session_pid()
+
+    connection = %ConnectionSnapshot{
+      target: ConnectionTarget.new(session, "bg-jobs", nil, make_ref()),
+      credential_readiness: :checking,
+      model_selection: nil,
+      provider_phase: :stopped,
+      operation: :idle,
+      problem: nil
+    }
+
+    now = ~U[2026-11-24 12:00:00Z]
+    {:ok, token_a} = Reference.token("bg-jobs", String.duplicate("a", 32))
+    {:ok, token_b} = Reference.token("bg-jobs", String.duplicate("b", 32))
+
+    {:ok, ref_a} =
+      Reference.new(
+        token: token_a,
+        media_type: "text/plain",
+        bytes: 10,
+        sha256: Reference.digest("passed out")
+      )
+
+    {:ok, ref_b} =
+      Reference.new(
+        token: token_b,
+        media_type: "text/plain",
+        bytes: 10,
+        sha256: Reference.digest("failed out")
+      )
+
+    passed =
+      MingaAgent.Session.JobLedger.Record.admit(
+        "job-1",
+        1,
+        %{
+          command: "mix test test/a_test.exs --trace",
+          cwd: "/tmp",
+          background?: true,
+          timeout_secs: 30
+        },
+        now
+      )
+      |> MingaAgent.Session.JobLedger.Record.settle(
+        :completed,
+        0,
+        %{reference: ref_a, preview: "passed out"},
+        now
+      )
+      |> MingaAgent.Session.JobNotice.tool_call()
+
+    failed =
+      MingaAgent.Session.JobLedger.Record.admit(
+        "job-2",
+        1,
+        %{
+          command: "mix test test/b_test.exs --trace",
+          cwd: "/tmp",
+          background?: true,
+          timeout_secs: 30
+        },
+        now
+      )
+      |> MingaAgent.Session.JobLedger.Record.settle(
+        :failed,
+        1,
+        %{reference: ref_b, preview: "failed out"},
+        now
+      )
+      |> MingaAgent.Session.JobNotice.tool_call()
+
+    unavailable =
+      MingaAgent.Session.JobLedger.Record.admit(
+        "job-3",
+        1,
+        %{command: "cargo build --release", cwd: "/tmp", background?: true, timeout_secs: 30},
+        now
+      )
+      |> MingaAgent.Session.JobLedger.Record.interrupt(:restart, now)
+      |> MingaAgent.Session.JobNotice.tool_call()
+
+    messages = [{:tool_call, passed}, {:tool_call, failed}, {:tool_call, unavailable}]
+    source = SourceTranscript.new(messages, now, make_ref())
+    {:snapshot, snapshot} = SourceTranscript.since(source, :snapshot)
+    style = {nil, %{}, fn _message, _id, _syntax -> nil end}
+
+    projection =
+      TranscriptProjection.replace(
+        TranscriptProjection.new(),
+        snapshot.entries,
+        snapshot.pinned_ids,
+        snapshot.cursor,
+        style
+      )
+
+    panel = Panel.install_transcript(Panel.new(), projection, :keep)
+
+    assert [
+             {1, {:tool_call, %ToolCallView{} = passed_view}},
+             {2, {:tool_call, %ToolCallView{} = failed_view}},
+             {3, {:tool_call, %ToolCallView{} = unavailable_view}}
+           ] =
+             context(session, panel, connection: connection)
+             |> AgentChatBuilder.build()
+             |> Map.fetch!(:resident_messages)
+
+    assert passed_view.step == "Tests passed"
+    assert passed_view.summary == ""
+    assert passed_view.collapsed == true
+    assert passed_view.preview_lines == ["$ mix test test/a_test.exs --trace"]
+    assert <<_::128>> = offer_a = passed_view.retained_output_offer
+
+    assert failed_view.step == "Tests failed · exit 1"
+    assert failed_view.summary == ""
+    assert failed_view.collapsed == false
+    assert failed_view.state == :failed
+    assert failed_view.preview_lines == ["$ mix test test/b_test.exs --trace"]
+    assert <<_::128>> = offer_b = failed_view.retained_output_offer
+    refute offer_a == offer_b
+
+    assert unavailable_view.step == "Build interrupted · output unavailable"
+    assert unavailable_view.retained_output_offer == nil
+    assert unavailable_view.result == "Output unavailable."
   end
 
   describe "the approval card's keys" do
@@ -2270,6 +2493,18 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
     state = %{
       state
       | workspace: workspace,
+        interaction:
+          case Keyword.fetch(opts, :editing_model) do
+            {:ok, model} ->
+              MingaEditor.State.Interaction.new(
+                editing_model: model,
+                options_server:
+                  Keyword.get(opts, :options_server, state.interaction.options_server)
+              )
+
+            :error ->
+              state.interaction
+          end,
         appearance:
           Appearance.select_theme(
             state.appearance,
@@ -2418,6 +2653,33 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
       assert AgentChatBuilder.build(other_ctx).transcript_focus == %{
                focused_entry_id: 0,
                focused_block_index: -1,
+               rail_toggle_entry_id: 4,
+               rail_toggle_gen: 2,
+               scroll_cmd: :page_down,
+               scroll_gen: 5
+             }
+
+      # Emits focus while transcript search is active (`surface == :search` and `panel.search != nil`)
+      searching_panel = %{
+        base_panel
+        | search: %{
+            query: "foo",
+            matches: [{10, 0, 3}],
+            current: 0,
+            saved_scroll: 0,
+            saved_pinned: false,
+            saved_focus: nil,
+            saved_anchor: nil,
+            input_active: true
+          }
+      }
+
+      search_ctx = context(session, searching_panel)
+      search_ctx = put_in(search_ctx.intent.frame.focus_owner.surface, :search)
+
+      assert AgentChatBuilder.build(search_ctx).transcript_focus == %{
+               focused_entry_id: 10,
+               focused_block_index: 1,
                rail_toggle_entry_id: 4,
                rail_toggle_gen: 2,
                scroll_cmd: :page_down,
@@ -2593,6 +2855,46 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
     assert view.state == :failed
     assert view.is_error
     assert view.result == "Search failed: regex parse error"
+  end
+
+  test "stopping? projects only an in-flight stop request matching the displayed stop target" do
+    session = fake_session_pid()
+    other_session = fake_session_pid()
+    target = {"session-A", "turn-1"}
+    panel = synced_panel([])
+
+    agent =
+      %AgentState{}
+      |> AgentState.set_status(:thinking)
+      |> AgentState.project_stop_target(session, target)
+
+    base_ctx = context(session, panel, agent: agent)
+    assert AgentChatBuilder.build(base_ctx).stopping? == false
+
+    stopping_ctx =
+      put_in(
+        base_ctx.intent.frame.agent_stopping?,
+        true
+      )
+
+    assert AgentChatBuilder.build(stopping_ctx).stopping? == true
+
+    # Without a matching stop_target (already settled or another session), stopping? is false.
+    no_target_ctx =
+      context(session, panel, agent: AgentState.set_status(%AgentState{}, :thinking))
+
+    no_target_stopping_ctx = put_in(no_target_ctx.intent.frame.agent_stopping?, true)
+    assert AgentChatBuilder.build(no_target_stopping_ctx).stopping? == false
+
+    other_agent =
+      %AgentState{}
+      |> AgentState.set_status(:thinking)
+      |> AgentState.project_stop_target(other_session, target)
+
+    other_ctx = context(session, panel, agent: other_agent)
+
+    assert AgentChatBuilder.build(put_in(other_ctx.intent.frame.agent_stopping?, true)).stopping? ==
+             false
   end
 
   defp stop_hints(model), do: Enum.filter(model.composer_hints, &match?({_keys, "stop"}, &1))

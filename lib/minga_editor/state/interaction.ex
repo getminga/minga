@@ -62,7 +62,13 @@ defmodule MingaEditor.State.Interaction do
           onboarding_save: onboarding_save() | nil,
           quickfix: Quickfix.t(),
           command_findings: command_findings_request() | nil,
-          pending_onboarding_finish: map() | nil
+          pending_onboarding_finish: map() | nil,
+          pending_data_drops: %{optional(reference()) => MingaEditor.Agent.ImageAttach.attempt()},
+          pending_home_drops: %{
+            optional(reference()) =>
+              {non_neg_integer(), non_neg_integer(),
+               MingaEditor.Effects.HomeImageDrop.provenance()}
+          }
         }
 
   defstruct editing_model: :vim,
@@ -92,7 +98,9 @@ defmodule MingaEditor.State.Interaction do
             onboarding_save: nil,
             quickfix: %Quickfix{},
             command_findings: nil,
-            pending_onboarding_finish: nil
+            pending_onboarding_finish: nil,
+            pending_data_drops: %{},
+            pending_home_drops: %{}
 
   @doc "Records the first key and focus witness of a pending extension shortcut sequence."
   @spec put_extension_shortcut_prefix(t(), MingaEditor.Input.ExtensionShortcuts.prefix() | nil) ::
@@ -286,4 +294,45 @@ defmodule MingaEditor.State.Interaction do
   @spec put_command_findings(t(), command_findings_request() | nil) :: t()
   def put_command_findings(%__MODULE__{} = interaction, request),
     do: %{interaction | command_findings: request}
+
+  @doc "Records an in-flight composer raw image drop whose buffer mark has already been reserved."
+  @spec put_pending_data_drop(t(), reference(), MingaEditor.Agent.ImageAttach.attempt()) :: t()
+  def put_pending_data_drop(%__MODULE__{pending_data_drops: drops} = interaction, ref, attempt)
+      when is_reference(ref),
+      do: %{interaction | pending_data_drops: Map.put(drops, ref, attempt)}
+
+  @doc "Takes the pending composer raw image drop attempt for `ref` once preparation finishes."
+  @spec take_pending_data_drop(t(), reference()) ::
+          {:ok, MingaEditor.Agent.ImageAttach.attempt(), t()} | :none
+  def take_pending_data_drop(%__MODULE__{pending_data_drops: drops} = interaction, ref)
+      when is_reference(ref) do
+    case Map.pop(drops, ref) do
+      {nil, _drops} -> :none
+      {attempt, rest} -> {:ok, attempt, %{interaction | pending_data_drops: rest}}
+    end
+  end
+
+  @doc "Records an in-flight Home composer raw image drop awaiting off-Editor preparation."
+  @spec put_pending_home_drop(
+          t(),
+          reference(),
+          {non_neg_integer(), non_neg_integer(), MingaEditor.Effects.HomeImageDrop.provenance()}
+        ) :: t()
+  def put_pending_home_drop(%__MODULE__{pending_home_drops: drops} = interaction, ref, entry)
+      when is_reference(ref),
+      do: %{interaction | pending_home_drops: Map.put(drops, ref, entry)}
+
+  @doc "Takes the pending Home composer raw image drop entry for `ref` once preparation finishes."
+  @spec take_pending_home_drop(t(), reference()) ::
+          {:ok,
+           {non_neg_integer(), non_neg_integer(), MingaEditor.Effects.HomeImageDrop.provenance()},
+           t()}
+          | :none
+  def take_pending_home_drop(%__MODULE__{pending_home_drops: drops} = interaction, ref)
+      when is_reference(ref) do
+    case Map.pop(drops, ref) do
+      {nil, _drops} -> :none
+      {entry, rest} -> {:ok, entry, %{interaction | pending_home_drops: rest}}
+    end
+  end
 end

@@ -143,10 +143,24 @@ defmodule MingaAgent.SessionJobOwnerTest do
 
       assert await_job(session, record.id, &match?({:ok, %Record{notice: :delivered}}, &1))
 
-      notice =
-        ~s|Background job job-1 (`make build`) finished: failed, exit 3. Use job_output("job-1") to read its output.|
+      assert Enum.any?(Session.messages(session), fn
+               {:tool_call,
+                %MingaAgent.ToolCall{
+                  name: "background_job",
+                  status: :error,
+                  is_error: true,
+                  args: %{
+                    "job_id" => "job-1",
+                    "summary" => "Build failed · exit 3 · output unavailable"
+                  },
+                  result: "ran make build\n\nOutput unavailable."
+                }} ->
+                 true
 
-      assert {:system, notice, :info} in Session.messages(session)
+               _other ->
+                 false
+             end)
+
       refute Enum.any?(Session.messages(session), &match?({:user, _}, &1))
     end
   end
@@ -247,14 +261,19 @@ defmodule MingaAgent.SessionJobOwnerTest do
   end
 
   describe "status for the frontends" do
-    test "subscribers are told which jobs run as they start and end" do
+    test "subscribers are told about running and ended jobs as they start and end" do
       session = start_subscribed_session(Minga.Test.SessionMockProvider)
       {:ok, record, owner} = Session.admit_job(session, spec("block", true))
 
-      assert_receive {:agent_event, ^session, {:jobs_changed, [%Record{id: "job-1"}]}}
+      assert_receive {:agent_event, ^session,
+                      {:jobs_changed, [%Record{id: "job-1", status: :running}]}}
+
       assert :ok = JobOwner.start_background(owner, record, @backend)
       assert :ok = Session.cancel_job(session, record.id)
-      assert_receive {:agent_event, ^session, {:jobs_changed, []}}
+
+      assert_receive {:agent_event, ^session,
+                      {:jobs_changed,
+                       [%Record{id: "job-1", status: {:terminal, :cancelled, nil}}]}}
     end
   end
 
@@ -272,6 +291,60 @@ defmodule MingaAgent.SessionJobOwnerTest do
 
       assert {:error, :already_terminal} = Session.cancel_job(session, record.id)
       assert {:error, :job_not_found} = Session.cancel_job(session, "job-99")
+    end
+
+    test "correlated cancel_job/4 rejects wrong session_id or stale epoch" do
+      session = start_session()
+      session_id = Session.session_id(session)
+      {:ok, record, owner} = Session.admit_job(session, spec("block", true))
+      assert :ok = JobOwner.start_background(owner, record, @backend)
+
+      assert {:error, :stale_session} =
+               Session.cancel_job(session, "wrong-session", record.id, record.epoch)
+
+      assert {:error, :stale_job} =
+               Session.cancel_job(session, session_id, record.id, record.epoch + 1)
+
+      assert {:ok, %Record{status: :running}} = Session.job(session, record.id)
+      assert :ok = Session.cancel_job(session, session_id, record.id, record.epoch)
+
+      assert {:error, :already_terminal} =
+               Session.cancel_job(session, session_id, record.id, record.epoch)
+    end
+
+    test "editor_snapshot includes jobs and read_job_output/read_checklist_output enforce identity" do
+      session = start_session()
+      session_id = Session.session_id(session)
+      {:ok, record, _owner} = Session.admit_job(session, spec("echo hi", true))
+
+      snapshot = Session.editor_snapshot(session)
+      assert [%Record{id: job_id, epoch: epoch}] = snapshot.jobs
+      assert job_id == record.id
+      assert epoch == record.epoch
+
+      {:ok, token} = MingaAgent.Tool.Output.Reference.token(session_id, String.duplicate("e", 32))
+
+      {:ok, ref} =
+        MingaAgent.Tool.Output.Reference.new(
+          token: token,
+          media_type: "text/plain",
+          bytes: 2,
+          sha256: MingaAgent.Tool.Output.Reference.digest("ok")
+        )
+
+      {:ok, range} = MingaAgent.Tool.Output.Range.new(:requested, :bytes, 0, 2, 2)
+
+      assert {:error, :stale_target} =
+               Session.read_job_output(session, "other-session", job_id, epoch, ref, range)
+
+      assert {:error, :output_changed} =
+               Session.read_job_output(session, session_id, job_id, epoch + 1, ref, range)
+
+      assert {:error, :output_unavailable} =
+               Session.read_job_output(session, session_id, "job-999", epoch, ref, range)
+
+      assert {:error, :output_unavailable} =
+               Session.read_checklist_output(snapshot.connection.target, "missing", ref, range)
     end
   end
 

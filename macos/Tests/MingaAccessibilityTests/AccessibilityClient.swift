@@ -56,6 +56,7 @@ enum AccessibilityClientError: Error, CustomStringConvertible {
 
 @MainActor
 final class AccessibilityClient {
+    let processID: pid_t
     private let application: XCUIApplication
     private let accessibilityApplication: AXUIElement
     private let maximumFailureElements = 120
@@ -63,8 +64,17 @@ final class AccessibilityClient {
     private var accessibilityElementsByIdentifier: [String: AXUIElement] = [:]
 
     init(application: XCUIApplication, processID: pid_t) {
+        self.processID = processID
         self.application = application
         accessibilityApplication = AXUIElementCreateApplication(processID)
+    }
+
+    func resetElementCache() {
+        accessibilityElementsByIdentifier.removeAll()
+    }
+
+    func hasRawAccessibilityElement(identifier: String) throws -> Bool {
+        try accessibilityElement(identifier: identifier, useCache: false) != nil
     }
 
     static func requireProcessTrust(waitForTrust: Bool) throws {

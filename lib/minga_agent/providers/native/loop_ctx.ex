@@ -46,6 +46,8 @@ defmodule MingaAgent.Providers.Native.LoopCtx do
     :session_pid,
     :turn_pid,
     :tool_deadline_clock,
+    :stream_idle_clock,
+    stream_idle_timeout_ms: 300_000,
     inference_routes: MingaAgent.InferenceRouteRegistry,
     history_projection: :unchanged,
     retry_base_delay_ms: 1_000,
@@ -73,6 +75,8 @@ defmodule MingaAgent.Providers.Native.LoopCtx do
           session_pid: pid(),
           turn_pid: pid() | nil,
           tool_deadline_clock: {pid(), :atomics.atomics_ref()} | nil,
+          stream_idle_clock: {pid(), :atomics.atomics_ref()} | nil,
+          stream_idle_timeout_ms: pos_integer() | :infinity,
           inference_routes: GenServer.server(),
           history_projection:
             :unchanged | {:ok, non_neg_integer(), [ReqLLM.Message.t()]} | {:error, term()},

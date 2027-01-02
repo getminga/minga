@@ -1687,6 +1687,12 @@ pub fn golden_gui_agent_chat_send_error_recovery(value: &GuiAgentChatSendErrorRe
     ])
 }
 
+pub fn golden_gui_agent_chat_stopping(value: &GuiAgentChatStopping) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Pending", GoldenValue::Int(u64::from(value.pending))),
+    ])
+}
+
 pub fn golden_gui_theme_prefix(value: &GuiThemePrefix) -> GoldenValue {
     GoldenValue::Map(vec![
         ("ColorCount", GoldenValue::Int(u64::from(value.color_count))),
@@ -2151,6 +2157,7 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
         "GuiAgentChatReplyChrome" => decode_gui_agent_chat_reply_chrome(&mut cursor).map(|v| golden_gui_agent_chat_reply_chrome(&v)),
         "GuiAgentChatSendErrorRecovery" => decode_gui_agent_chat_send_error_recovery(&mut cursor).map(|v| golden_gui_agent_chat_send_error_recovery(&v)),
         "GuiAgentChatStopKeyHint" => decode_gui_agent_chat_stop_key_hint(&mut cursor).map(|v| golden_gui_agent_chat_stop_key_hint(&v)),
+        "GuiAgentChatStopping" => decode_gui_agent_chat_stopping(&mut cursor).map(|v| golden_gui_agent_chat_stopping(&v)),
         "GuiAgentChatThinkingOptions" => decode_gui_agent_chat_thinking_options(&mut cursor).map(|v| golden_gui_agent_chat_thinking_options(&v)),
         "GuiAgentChatTranscriptFocus" => decode_gui_agent_chat_transcript_focus(&mut cursor).map(|v| golden_gui_agent_chat_transcript_focus(&v)),
         "GuiAgentChatWorkingFolder" => decode_gui_agent_chat_working_folder(&mut cursor).map(|v| golden_gui_agent_chat_working_folder(&v)),
@@ -2493,6 +2500,18 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
                 } else {
                     let mut again = Cursor::new(&out);
                     decode_gui_agent_chat_stop_key_hint(&mut again) == Ok(v) && again.is_at_end()
+                }
+            }
+            Err(_) => false,
+        }),
+        "GuiAgentChatStopping" => Some(match decode_gui_agent_chat_stopping(&mut Cursor::new(bytes)) {
+            Ok(v) => {
+                let mut out = Vec::new();
+                if encode_gui_agent_chat_stopping(&v, &mut out).is_err() {
+                    false
+                } else {
+                    let mut again = Cursor::new(&out);
+                    decode_gui_agent_chat_stopping(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,

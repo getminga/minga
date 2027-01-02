@@ -63,6 +63,96 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
              nil
   end
 
+  test "Linux GTK4 CUA surfaces advertise ⌥. stop hint and dispatch Alt+. to stop regardless of space_leader" do
+    options = start_supervised!({Minga.Config.Options, name: nil})
+
+    for space_leader <- [:off, :chord] do
+      {:ok, ^space_leader} = Minga.Config.Options.set(options, :space_leader, space_leader)
+
+      state = base_state(keymap_scope: :agent, agentic_active: true)
+
+      gtk_cua_state = %{
+        state
+        | interaction:
+            MingaEditor.State.Interaction.new(editing_model: :cua, options_server: options),
+          frontend: %{
+            state.frontend
+            | capabilities: MingaEditor.Frontend.Capabilities.for_backend(:gtk)
+          }
+      }
+
+      agent_owner = %Minga.RenderModel.UI.FocusOwner{
+        surface: :agent,
+        responder: :editor_view,
+        window_id: 1
+      }
+
+      for focused <- [true, false] do
+        ui = PromptBuffer.set_input_focused(gtk_cua_state.workspace.agent_ui, focused)
+        current = MingaEditor.Shell.Traditional.Workflow.install_agent_ui(gtk_cua_state, ui)
+
+        assert MingaEditor.Input.Scoped.agent_stop_key_hint(current, agent_owner) == "⌥."
+
+        assert MingaEditor.Input.Scoped.command_route(current, {?., 0x04}) ==
+                 {:command, :agent_abort}
+
+        assert MingaEditor.Input.Scoped.command_route(current, {?c, 0x02}) ==
+                 {:command, :agent_copy_code_block}
+
+        expected_help_route = if focused, do: :not_found, else: {:command, :agent_toggle_help}
+        assert MingaEditor.Input.Scoped.command_route(current, {??, 0}) == expected_help_route
+      end
+
+      editor_state = %{
+        gtk_cua_state
+        | workspace: MingaEditor.Session.State.set_keymap_scope(gtk_cua_state.workspace, :editor)
+      }
+
+      editor_owner = %Minga.RenderModel.UI.FocusOwner{
+        surface: :editor,
+        responder: :editor_view,
+        window_id: 1
+      }
+
+      assert MingaEditor.Input.Scoped.agent_stop_key_hint(editor_state, editor_owner) == "⌥."
+
+      assert MingaEditor.Input.Scoped.command_route(editor_state, {?., 0x04}) ==
+               {:command, :agent_abort}
+    end
+  end
+
+  test "Alt+. passes through open @-mention completion in CUA to reach Scoped" do
+    options = start_supervised!({Minga.Config.Options, name: nil})
+    state = base_state(keymap_scope: :agent, agentic_active: true, input_focused: true)
+
+    completion =
+      MingaEditor.Agent.MentionCompletion.new(
+        ["lib/test.ex"],
+        %MingaEditor.Agent.MentionRanking.Signals{open: ["lib/test.ex"]},
+        0,
+        0
+      )
+
+    state =
+      state
+      |> MingaEditor.Shell.Traditional.Workflow.install_agent_panel(%{
+        state.workspace.agent_ui.panel
+        | mention_completion: completion
+      })
+      |> Map.put(
+        :interaction,
+        MingaEditor.State.Interaction.new(editing_model: :cua, options_server: options)
+      )
+
+    assert {:passthrough, after_completion} =
+             MingaEditor.Input.MentionCompletion.handle_key(state, ?., 0x04)
+
+    assert after_completion.workspace.agent_ui.panel.mention_completion == nil
+
+    assert MingaEditor.Input.Scoped.command_route(after_completion, {?., 0x04}) ==
+             {:command, :agent_abort}
+  end
+
   describe "agent scope — tool approval sub-state" do
     setup do
       state = base_state(keymap_scope: :agent, agentic_active: true)

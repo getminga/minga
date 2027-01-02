@@ -482,6 +482,24 @@ defmodule MingaAgent.Session.JobLedgerTest do
     end
   end
 
+  describe "tool_call_key persistence" do
+    test "round-trips optional tool_call_key through encode/decode" do
+      {:ok, record, ledger} =
+        JobLedger.admit(
+          JobLedger.new(),
+          Map.put(spec(), :tool_call_key, {"req-1", "cp-1", "call-1"}),
+          1,
+          @now
+        )
+
+      assert record.tool_call_key == {"req-1", "cp-1", "call-1"}
+      assert {:ok, decoded} = round_trip(ledger)
+
+      assert {:ok, %Record{tool_call_key: {"req-1", "cp-1", "call-1"}}} =
+               JobLedger.fetch(decoded, record.id)
+    end
+  end
+
   defp put_status(ledger, _record, :running), do: ledger
   defp put_status(ledger, record, :completed), do: settle(ledger, record)
 
@@ -503,6 +521,143 @@ defmodule MingaAgent.Session.JobLedgerTest do
       )
 
     reference
+  end
+
+  describe "summary/2 and interrupted?/1" do
+    test "keeps every running record and only the most recent ended records in admission order" do
+      {first_done, ledger} = admit!(JobLedger.new())
+
+      ledger =
+        JobLedger.settle(ledger, first_done.id, first_done.epoch, :completed, 0, @output, @later)
+
+      {running_job, ledger} = admit!(ledger, background?: true)
+      {second_done, ledger} = admit!(ledger)
+
+      ledger =
+        JobLedger.settle(ledger, second_done.id, second_done.epoch, :failed, 1, @output, @later)
+
+      {third_done, ledger} = admit!(ledger)
+
+      ledger =
+        JobLedger.settle(
+          ledger,
+          third_done.id,
+          third_done.epoch,
+          :cancelled,
+          nil,
+          @output,
+          @later
+        )
+
+      summary = JobLedger.summary(ledger, 2)
+      assert Enum.map(summary, & &1.id) == [running_job.id, second_done.id, third_done.id]
+      refute JobLedger.interrupted?(ledger)
+
+      interrupted = JobLedger.interrupt_running(ledger, :restart, @later)
+      assert JobLedger.interrupted?(interrupted)
+      # Unresolved failed verification record stays in summary even when ended_limit is 0.
+      assert Enum.map(JobLedger.summary(interrupted, 0), & &1.id) == [second_done.id]
+    end
+
+    test "summary retains unresolved failed verification records even after unrelated commands age them out" do
+      {:ok, failed_test, ledger} =
+        JobLedger.admit(
+          JobLedger.new(),
+          %{command: "mix test", cwd: ".", background?: true, timeout_secs: 60},
+          1,
+          @now
+        )
+
+      ledger =
+        JobLedger.settle(
+          ledger,
+          failed_test.id,
+          failed_test.epoch,
+          :failed,
+          1,
+          @output,
+          @later
+        )
+
+      ledger =
+        Enum.reduce(1..20, ledger, fn i, acc ->
+          {:ok, rec, acc} =
+            JobLedger.admit(
+              acc,
+              %{command: "echo ok #{i}", cwd: ".", background?: true, timeout_secs: 60},
+              1,
+              @now
+            )
+
+          JobLedger.settle(acc, rec.id, rec.epoch, :completed, 0, @output, @later)
+        end)
+
+      summary = JobLedger.summary(ledger)
+      assert Enum.any?(summary, &(&1.id == failed_test.id))
+      assert JobLedger.failed_verification?(ledger)
+
+      {:ok, passed_test, ledger} =
+        JobLedger.admit(
+          ledger,
+          %{command: "mix test", cwd: ".", background?: true, timeout_secs: 60},
+          1,
+          @now
+        )
+
+      ledger =
+        JobLedger.settle(
+          ledger,
+          passed_test.id,
+          passed_test.epoch,
+          :completed,
+          0,
+          @output,
+          @later
+        )
+
+      refute JobLedger.failed_verification?(ledger)
+      refute Enum.any?(JobLedger.summary(ledger), &(&1.id == failed_test.id))
+    end
+
+    test "passing a test in a different cwd does not clear failed verification in the original cwd" do
+      {:ok, failed_a, ledger} =
+        JobLedger.admit(
+          JobLedger.new(),
+          %{command: "mix test", cwd: "/repo/wt-a", background?: true, timeout_secs: 60},
+          1,
+          @now
+        )
+
+      ledger =
+        JobLedger.settle(ledger, failed_a.id, failed_a.epoch, :failed, 1, @output, @later)
+
+      {:ok, passed_b, ledger} =
+        JobLedger.admit(
+          ledger,
+          %{command: "mix test", cwd: "/repo/wt-b", background?: true, timeout_secs: 60},
+          1,
+          @now
+        )
+
+      ledger =
+        JobLedger.settle(ledger, passed_b.id, passed_b.epoch, :completed, 0, @output, @later)
+
+      assert JobLedger.failed_verification?(ledger)
+      assert Enum.any?(JobLedger.summary(ledger), &(&1.id == failed_a.id))
+
+      {:ok, passed_a, ledger} =
+        JobLedger.admit(
+          ledger,
+          %{command: "mix test", cwd: "/repo/wt-a", background?: true, timeout_secs: 60},
+          1,
+          @now
+        )
+
+      ledger =
+        JobLedger.settle(ledger, passed_a.id, passed_a.epoch, :completed, 0, @output, @later)
+
+      refute JobLedger.failed_verification?(ledger)
+    end
   end
 
   # Fills retention with ended records, settling each so the running limit is not reached.
