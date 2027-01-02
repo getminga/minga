@@ -1796,6 +1796,16 @@ impl TranscriptView {
         self.sticky_wrap.is_visible()
     }
 
+    /// Returns the selected text inside the currently focused visible label belonging to this transcript.
+    pub fn selected_text(&self, focused: Option<&gtk::Widget>) -> Option<String> {
+        let w = focused?;
+        let lbl = w.downcast_ref::<gtk::Label>()?;
+        if !lbl.is_visible() || !lbl.is_ancestor(&self.list_box) {
+            return None;
+        }
+        label_selected_text(lbl)
+    }
+
     pub fn scroll_adjustment(&self) -> gtk::Adjustment {
         self.scroller.vadjustment()
     }
@@ -4694,6 +4704,32 @@ fn build_subagent_step_row(
     });
     row.append(&btn);
     row.upcast()
+}
+
+/// Copies selected text from the currently focused transcript label onto `clipboard`, returning `true` when handled natively so `CmdCopy` stays reserved for the editor and composer.
+pub fn copy_selected_transcript_text(
+    transcripts: &[&Rc<TranscriptView>],
+    focused: Option<&gtk::Widget>,
+    clipboard: &gdk::Clipboard,
+) -> bool {
+    for transcript in transcripts {
+        if let Some(text) = transcript.selected_text(focused) {
+            clipboard.set_text(&text);
+            return true;
+        }
+    }
+    false
+}
+
+fn label_selected_text(lbl: &gtk::Label) -> Option<String> {
+    let (start, end) = lbl.selection_bounds()?;
+    let lo = start.min(end).max(0) as usize;
+    let hi = start.max(end).max(0) as usize;
+    if lo == hi {
+        return None;
+    }
+    let text: String = lbl.text().chars().skip(lo).take(hi - lo).collect();
+    (!text.is_empty()).then_some(text)
 }
 
 #[cfg(test)]

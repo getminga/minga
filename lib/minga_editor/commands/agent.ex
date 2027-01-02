@@ -2350,9 +2350,8 @@ defmodule MingaEditor.Commands.Agent do
   def copy_code_block_at(state, epoch, entry_id, block_index)
       when is_integer(epoch) and epoch >= 0 and is_integer(entry_id) and entry_id > 0 and
              is_integer(block_index) and block_index >= 0 do
-    panel = state.workspace.agent_ui.panel
-
-    with ^epoch <- TranscriptProjection.presentation_epoch(panel.transcript),
+    with {:ok, panel} <- displayed_or_active_panel(state),
+         ^epoch <- TranscriptProjection.presentation_epoch(panel.transcript),
          {:ok, _msg, _text, block, _idx} <- focused_code_block(panel, entry_id, block_index) do
       copy_to_clipboard(state, block.content, "code block")
     else
@@ -2401,9 +2400,8 @@ defmodule MingaEditor.Commands.Agent do
   @spec copy_message_at(state(), non_neg_integer(), pos_integer()) :: state()
   def copy_message_at(state, epoch, entry_id)
       when is_integer(epoch) and epoch >= 0 and is_integer(entry_id) and entry_id > 0 do
-    panel = state.workspace.agent_ui.panel
-
-    with ^epoch <- TranscriptProjection.presentation_epoch(panel.transcript),
+    with {:ok, panel} <- displayed_or_active_panel(state),
+         ^epoch <- TranscriptProjection.presentation_epoch(panel.transcript),
          {^entry_id, msg} <- TranscriptNav.resolve_entry(panel.transcript, entry_id) do
       copy_to_clipboard(state, Message.text(msg), "message")
     else
@@ -2514,13 +2512,36 @@ defmodule MingaEditor.Commands.Agent do
   def apply_code_block_at(state, epoch, entry_id, block_index)
       when is_integer(epoch) and epoch >= 0 and is_integer(entry_id) and entry_id > 0 and
              is_integer(block_index) and block_index >= 0 do
-    with id when is_binary(id) <- Conversations.focused_id(state),
+    with id when is_binary(id) <- displayed_conversation_id(state),
          {:ok, %{ui: %{panel: panel}}} <- Conversations.fetch(state, id),
          ^epoch <- TranscriptProjection.presentation_epoch(panel.transcript),
          {:ok, _msg, text, block, idx} <- focused_code_block(panel, entry_id, block_index) do
       apply_code_block(state, text, block, idx)
     else
       _stale -> state
+    end
+  end
+
+  @spec displayed_conversation_id(state()) :: Conversation.id() | nil
+  defp displayed_conversation_id(state) do
+    Conversations.focused_id(state) ||
+      Enum.find_value(state.workspace.windows.map, fn
+        {_id, %MingaEditor.Window{content: {:agent_chat, id}}} when is_binary(id) -> id
+        _other -> nil
+      end)
+  end
+
+  @spec displayed_or_active_panel(state()) :: {:ok, Panel.t()} | :error
+  defp displayed_or_active_panel(state) do
+    case displayed_conversation_id(state) do
+      id when is_binary(id) ->
+        case Conversations.fetch(state, id) do
+          {:ok, %{ui: %{panel: panel}}} -> {:ok, panel}
+          :error -> :error
+        end
+
+      nil ->
+        {:ok, state.workspace.agent_ui.panel}
     end
   end
 

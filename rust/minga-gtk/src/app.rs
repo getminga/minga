@@ -1618,7 +1618,9 @@ impl Shell {
                     }
                 }
                 KeyRoute::Copy => {
-                    shell.sink.action(GuiAction::CmdCopy);
+                    if !shell.copy_selected_transcript_text() {
+                        shell.sink.action(GuiAction::CmdCopy);
+                    }
                 }
                 KeyRoute::Paste => {
                     let sink = shell.sink.clone();
@@ -1755,6 +1757,32 @@ impl Shell {
         } else if let Some(view) = self.editor.active_view() {
             self.update_im_cursor_for(&view, view.caret_rect());
         }
+    }
+
+    fn copy_selected_transcript_text(&self) -> bool {
+        let focused = GtkWindowExt::focus(self.window.widget());
+        let mut transcripts: Vec<&Rc<agent::transcript::TranscriptView>> = Vec::new();
+        if let Some(chat) = self
+            .agent_chat
+            .as_ref()
+            .filter(|s| s.widget().is_visible())
+            .and_then(|s| s.as_chat())
+        {
+            transcripts.push(chat.transcript_view());
+        }
+        if let Some(peek) = self
+            .agent_peek
+            .as_ref()
+            .filter(|s| s.widget().is_visible())
+            .and_then(|s| s.as_subagent_peek())
+        {
+            transcripts.push(peek.transcript_view());
+        }
+        agent::transcript::copy_selected_transcript_text(
+            &transcripts,
+            focused.as_ref(),
+            &self.window.widget().clipboard(),
+        )
     }
 
     fn ime(&self) -> &Ime {

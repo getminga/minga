@@ -4935,6 +4935,74 @@ fn verify_multiline_selection_and_code_actions(display: &gdk::Display) {
             "agent_apply_code_block:8:42:0"
         ]
     );
+
+    // Regression check for PR #6823 review: Ctrl+Shift+C (KeyRoute::Copy) copies highlighted
+    // multi-line transcript text to the clipboard natively instead of routing CmdCopy to BEAM,
+    // while leaving non-transcript focus on the BEAM CmdCopy path.
+    let code_lbl: gtk::Label = find_descendant(cards[0].upcast_ref(), |l: &gtk::Label| {
+        l.has_css_class("minga-agent-code-body")
+    })
+    .expect("shifted card 0 code body label");
+    assert!(code_lbl.grab_focus());
+    let expected_code = "defmodule Demo do\nend";
+    assert_eq!(code_lbl.text(), expected_code);
+    code_lbl.select_region(0, expected_code.chars().count() as i32);
+    assert_eq!(
+        minga_gtk::shell::keys::route(
+            gdk::Key::C,
+            Some(gdk::Key::c),
+            gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK,
+        ),
+        minga_gtk::shell::keys::KeyRoute::Copy
+    );
+    let chat_tv = surface
+        .as_chat()
+        .expect("AgentChat has chat surface")
+        .transcript_view();
+    let clipboard = window.clipboard();
+    clipboard.set_text("STALE-CLIPBOARD-SEED");
+    assert!(
+        minga_gtk::surface::agent::transcript::copy_selected_transcript_text(
+            &[chat_tv],
+            GtkWindowExt::focus(&window).as_ref(),
+            &clipboard,
+        )
+    );
+    let copied_text: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+    let copied_slot = Rc::clone(&copied_text);
+    clipboard.read_text_async(None::<&gtk::gio::Cancellable>, move |res| {
+        *copied_slot.borrow_mut() = res.ok().flatten().map(|s| s.to_string());
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while copied_text.borrow().is_none() && Instant::now() < deadline {
+        ctx.iteration(true);
+    }
+    assert_eq!(
+        copied_text.borrow().as_deref(),
+        Some(expected_code),
+        "Ctrl+Shift+C must place the exact multi-line transcript selection on the clipboard"
+    );
+
+    // Focusing a non-transcript control (or clearing selection) yields back to BEAM CmdCopy.
+    assert!(copy_shifted.grab_focus());
+    assert!(
+        !minga_gtk::surface::agent::transcript::copy_selected_transcript_text(
+            &[chat_tv],
+            GtkWindowExt::focus(&window).as_ref(),
+            &clipboard,
+        )
+    );
+    assert!(code_lbl.grab_focus());
+    code_lbl.select_region(0, 0);
+    assert!(
+        !minga_gtk::surface::agent::transcript::copy_selected_transcript_text(
+            &[chat_tv],
+            GtkWindowExt::focus(&window).as_ref(),
+            &clipboard,
+        )
+    );
+
+    drop(code_lbl);
     drop(copy_shifted);
     drop(apply_shifted);
     drop(cards);

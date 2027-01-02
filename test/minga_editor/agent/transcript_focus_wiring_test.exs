@@ -537,5 +537,71 @@ defmodule MingaEditor.Agent.TranscriptFocusWiringTest do
       assert File.read!(target_abs) == ":new_second"
       refute File.exists?(target_first)
     end
+
+    test "applies a code block from a visible chat split while an adjacent editor window is focused" do
+      tmp_dir =
+        Path.join(System.tmp_dir!(), "minga_6754_split_#{System.unique_integer([:positive])}")
+
+      File.mkdir_p!(tmp_dir)
+      on_exit(fn -> File.rm_rf(tmp_dir) end)
+      target_first = Path.join(tmp_dir, "first.ex")
+      target_second = Path.join(tmp_dir, "second.ex")
+
+      split_state =
+        make_state(
+          messages: [
+            {:assistant,
+             "First `#{target_first}`:\n```elixir\n:first_split\n```\nSecond `#{target_second}`:\n```elixir\n:second_split\n```"}
+          ],
+          input_focused: false,
+          visible: true,
+          offset: 0
+        )
+
+      epoch =
+        TranscriptProjection.presentation_epoch(split_state.workspace.agent_ui.panel.transcript)
+
+      [{reply_id, -1, :reply} | _] =
+        TranscriptNav.items(split_state.workspace.agent_ui.panel.transcript)
+
+      conv = MingaEditor.State.Conversation.new("conv-split", split_state.workspace.agent_ui)
+      editor_win_id = split_state.workspace.windows.active
+      orig_win = Map.fetch!(split_state.workspace.windows.map, editor_win_id)
+      editor_win = %{orig_win | content: {:buffer, split_state.workspace.buffers.active}}
+      chat_win_id = editor_win_id + 1
+
+      chat_win = %MingaEditor.Window{
+        id: chat_win_id,
+        content: {:agent_chat, "conv-split"},
+        viewport: editor_win.viewport
+      }
+
+      windows = %{
+        split_state.workspace.windows
+        | map:
+            split_state.workspace.windows.map
+            |> Map.put(editor_win_id, editor_win)
+            |> Map.put(chat_win_id, chat_win)
+      }
+
+      split_state =
+        split_state
+        |> MingaEditor.State.Conversations.open(conv)
+        |> MingaEditor.State.Conversations.remember("conv-split")
+        |> then(fn s -> %{s | workspace: %{s.workspace | windows: windows}} end)
+
+      # Adjacent editor window stays focused; focused_id/1 is nil while chat is displayed.
+      assert MingaEditor.State.Conversations.focused_id(split_state) == nil
+
+      after_apply =
+        MingaEditor.Handlers.GuiActionHandler.dispatch(
+          split_state,
+          {:execute_command, "agent_apply_code_block:#{epoch}:#{reply_id}:1"}
+        )
+
+      assert after_apply.workspace.windows.active == editor_win_id
+      assert File.read!(target_second) == ":second_split"
+      refute File.exists?(target_first)
+    end
   end
 end
