@@ -557,7 +557,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       retryable_starts = MingaEditor.Agent.SessionFollowUp.retryable_attached_tasks(state)
 
       retry_ticking? =
-        Enum.any?(tasks.entries, fn {_pid, e} -> match?({:retry, _, _}, e.waiting) end)
+        Enum.any?(tasks.entries, fn {_pid, e} -> MingaEditor.Agent.Tasks.Entry.retrying?(e) end)
 
       retry_second_bucket =
         if retry_ticking? and is_integer(now_ms), do: div(now_ms, 1_000), else: nil

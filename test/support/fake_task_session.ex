@@ -319,5 +319,17 @@ defmodule Minga.Test.FakeTaskSession do
     {:reply, :ok, state}
   end
 
+  def handle_call({:editor_transcript, :snapshot}, _from, state) do
+    {:snapshot, snapshot} =
+      []
+      |> MingaAgent.Session.Transcript.new(DateTime.utc_now(), make_ref())
+      |> MingaAgent.Session.Transcript.since(:snapshot)
+
+    {:reply, {nil, {:replace, :changed, snapshot, nil}}, state}
+  end
+
+  def handle_call({:editor_transcript, cursor}, _from, state),
+    do: {:reply, {nil, {:unchanged, cursor}}, state}
+
   def handle_call(_request, _from, state), do: {:reply, {:error, :unsupported}, state}
 end

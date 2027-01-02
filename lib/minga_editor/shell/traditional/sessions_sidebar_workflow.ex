@@ -863,7 +863,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   @spec active_retry?(EditorState.t()) :: boolean()
   defp active_retry?(%EditorState{} = editor) do
     tasks = WorkspaceStatus.tasks_for_drawer(editor)
-    Enum.any?(tasks.entries, fn {_pid, entry} -> match?({:retry, _, _}, entry.waiting) end)
+    Enum.any?(tasks.entries, fn {_pid, entry} -> Entry.retrying?(entry) end)
   end
 
   @doc "Releases keyboard focus from the sidebar without closing it."
@@ -3220,13 +3220,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     do: NoticeWorkflow.publish(editor, "That agent is no longer running")
 
   @spec stop_verified_turn(EditorState.t(), pid(), {String.t(), String.t()}) :: EditorState.t()
-  defp stop_verified_turn(editor, pid, target) do
-    if Conversations.session(editor) == pid do
-      AgentCommands.stop_displayed_turn(editor, target)
-    else
-      TurnRequest.stop(editor, pid, target)
-    end
-  end
+  defp stop_verified_turn(editor, pid, target), do: TurnRequest.stop(editor, pid, target)
 
   @spec stop_verified_child(EditorState.t(), pid(), String.t()) :: EditorState.t()
   defp stop_verified_child(editor, parent, child_id) do

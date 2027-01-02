@@ -7988,7 +7988,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
       assert initial_row.subtitle =~ "Waiting · rate limited, retry in"
       initial_subtitle = initial_row.subtitle
 
-      # With zero user input and an idle foreground, the 1-second timer advances the rendered countdown.
+      # With zero user input and an idle foreground, the 1-second timer advances the committed frontend frame.
       wait_until(
         ctx,
         fn _st ->
@@ -8003,8 +8003,86 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
         timeout: 3_000
       )
 
+      # Stopping the row cancels the retry timer and clears second_bucket even if Entry retains waiting metadata.
+      :sys.replace_state(ctx.editor, fn st ->
+        entry = Map.fetch!(st.agent_connection.tasks.entries, fake)
+        assert match?({:retry, _, _}, entry.waiting)
+        stopped_entry = %{entry | status: :stopped, stop_target: nil}
+
+        st
+        |> put_fake_entry(fake, stopped_entry)
+        |> SessionsSidebarWorkflow.sync_retry_countdown()
+      end)
+
+      after_stop = editor_state(ctx)
+      assert Entry.retrying?(Map.fetch!(after_stop.agent_connection.tasks.entries, fake)) == false
+      assert SessionsSidebarWorkflow.state(after_stop).retry_countdown_timer == nil
+
+      stopped_slice =
+        FrameIntent.from_editor_state(after_stop, nil, System.os_time(:millisecond)).sessions_sidebar_slice
+
+      assert stopped_slice.second_bucket == nil
+
+      # Verify closing when no retry is active also leaves timer nil.
       _ = StoryboardSession.press(session(ctx), "q")
       assert SessionsSidebarWorkflow.state(editor_state(ctx)).retry_countdown_timer == nil
+    end
+
+    @tag rendering: :enabled
+    test "x stops a previewed cross-project running local session in All projects without hitting Chat's read-only guard",
+         ctx do
+      fake =
+        Minga.Test.FakeTaskSession.start(ctx.editor, "Cross-project live task", :working,
+          observer: self()
+        )
+
+      await_task_synced(ctx, fake)
+
+      id = "cross-live-#{System.unique_integer([:positive])}"
+
+      :sys.replace_state(ctx.editor, fn st ->
+        entry = Map.fetch!(st.agent_connection.tasks.entries, fake)
+
+        conv =
+          id
+          |> MingaEditor.State.Conversation.new(
+            MingaEditor.Agent.UIState.new(),
+            "/other/project"
+          )
+          |> MingaEditor.State.Conversation.attach(fake)
+          |> Map.put(:read_only_peek, "/other/project")
+
+        st
+        |> put_fake_entry(fake, %{entry | task_id: id})
+        |> Conversations.open(conv)
+        |> Conversations.remember(id)
+        |> put_in(
+          [Access.key!(:workspace), Access.key!(:file_tree), Access.key!(:project_root)],
+          "/code/minga"
+        )
+      end)
+
+      _ = StoryboardSession.press(session(ctx), "SPC a l")
+      await_sessions_ack(ctx)
+      _ = StoryboardSession.press(session(ctx), "F")
+      await_sessions_ack(ctx)
+
+      preview_state = editor_state(ctx)
+      assert Conversations.session(preview_state) == fake
+      assert Map.fetch!(preview_state.conversations, id).read_only_peek == "/other/project"
+
+      # Confirm Stop from Sessions sidebar succeeds cleanly instead of hitting Chat's read-only guard.
+      _ = StoryboardSession.press(session(ctx), "x")
+      assert %{modal: {:prompt, _}} = Runtime.state(editor_state(ctx).shell_runtime)
+      _ = StoryboardSession.press(session(ctx), "y")
+
+      assert_receive {:fake_task_stopped, ^fake, {"fake", "request-1"}}
+
+      assert_until_ready = fn ->
+        wait_until(ctx, fn st -> st.agent_connection.turn_requests == %{} end)
+      end
+
+      assert_until_ready.()
     end
 
     @tag rendering: :enabled

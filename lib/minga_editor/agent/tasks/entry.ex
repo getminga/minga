@@ -676,6 +676,11 @@ defmodule MingaEditor.Agent.Tasks.Entry do
   def state(%__MODULE__{turns: turns}) when turns > 0, do: :done
   def state(%__MODULE__{}), do: nil
 
+  @doc "True when the task is currently `:waiting` on a scheduled retry countdown."
+  @spec retrying?(t()) :: boolean()
+  def retrying?(%__MODULE__{waiting: {:retry, _, _}} = entry), do: state(entry) == :waiting
+  def retrying?(%__MODULE__{}), do: false
+
   @type retry_action :: :retry_start | {:retry_waiting | :continue, stop_target()}
 
   @doc "The local task's recovery action, if there is one. A failed admitted turn is not a failed start."
