@@ -31,7 +31,7 @@ final class MingaAccessibilityWorkflowTests: XCTestCase {
                 variant: variant
             )
             accessibilityClient = client
-            try runScenario(app: application, client: client)
+            try runScenario(app: application, client: client, environment: environment)
             try writeTimings(variant: variant, status: "passed")
         } catch {
             try? writeTimings(variant: variant, status: "failed")
@@ -41,15 +41,27 @@ final class MingaAccessibilityWorkflowTests: XCTestCase {
     }
 }
 private extension MingaAccessibilityWorkflowTests {
-    func runScenario(app: XCUIApplication, client: AccessibilityClient) throws {
+    func runScenario(
+        app: XCUIApplication,
+        client: AccessibilityClient,
+        environment: [String: String]
+    ) throws {
         try openInitialAlpha(app: app, client: client)
         try verifyInitialEditorFocus(app: app, client: client)
         try activateBetaThroughPicker(app: app, client: client)
         try dismissPickerAndVerifyBeta(app: app, client: client)
         try splitAndMoveFocus(app: app, client: client)
+        try restartAndVerifyReconnect(app: app, client: client, environment: environment)
     }
 
     func openInitialAlpha(app: XCUIApplication, client: AccessibilityClient) throws {
+        _ = try timed("first-frame-home") {
+            try client.waitForNode(
+                "the initial home surface before opening the project picker",
+                timeout: firstFrameTimeout,
+                query: client.elements(ofType: .button, label: "Find a file, SPC SPC")
+            ) { _ in true }
+        }
         try openProjectPicker(app: app, client: client)
         app.typeText("alpha_target")
         _ = try client.waitForNode(
@@ -246,6 +258,118 @@ private extension MingaAccessibilityWorkflowTests {
         )
         try timed("pane-ax-focus") { try client.focus(inactiveBeta) }
         try verifyFocusedBeta(client: client)
+
+        // Verify keyboard split switching updates the real AX focused element and unfocuses the sibling pane.
+        app.typeText(" wh")
+        let keyboardAlpha = try client.waitForNode(
+            "alpha_target.ex to receive keyboard split focus",
+            timeout: timeout,
+            query: editorPaneQuery(named: "alpha_target.ex", client: client)
+        ) { _ in true }
+        try client.waitForRawFocus(
+            "alpha_target.ex raw AX focus after SPC w h",
+            timeout: timeout,
+            node: keyboardAlpha
+        )
+        let unfocusedBeta = try client.waitForNode(
+            "beta_target.ex pane after switching left",
+            timeout: timeout,
+            query: editorPaneQuery(named: "beta_target.ex", client: client)
+        ) { _ in true }
+        try require(
+            try !client.rawElementIsFocused(unfocusedBeta),
+            "Beta remained AX-focused after keyboard navigation to alpha"
+        )
+
+        app.typeText(" wl")
+        try verifyFocusedBeta(client: client)
+    }
+
+    func restartAndVerifyReconnect(
+        app: XCUIApplication,
+        client: AccessibilityClient,
+        environment: [String: String]
+    ) throws {
+        let initialPanes = try distinctAlphaAndBetaPanes(client: client)
+        let retiredIdentifiers = Set(initialPanes.compactMap(\.identifier))
+        try require(
+            retiredIdentifiers.count == 2 && retiredIdentifiers.allSatisfy { $0.hasPrefix("minga.editor.1.") },
+            "Expected two connection-1 editor pane identifiers before restart, got \(retiredIdentifiers)"
+        )
+        let bundleIdentifier = try requiredEnvironmentValue(environment, key: "MINGA_AX_APP_BUNDLE_ID")
+        let executablePath = try requiredEnvironmentValue(environment, key: "MINGA_AX_APP_EXECUTABLE")
+        let executableURL = URL(fileURLWithPath: executablePath).resolvingSymlinksInPath().standardizedFileURL
+
+        app.typeText(" qr")
+
+        let replacementPanes = try timed("beam-restart-reconnect") {
+            client.resetElementCache()
+            let panes = try client.waitForNodes(
+                "replacement connection-2 editor panes after BEAM restart",
+                timeout: firstFrameTimeout,
+                query: client.elements(ofType: .textView, identifierPrefix: "minga.editor.2."),
+                until: { panes in
+                    panes.count == 2
+                        && panes.contains { self.isEditorPane($0, named: "alpha_target.ex") }
+                        && panes.contains { self.isEditorPane($0, named: "beta_target.ex") }
+                }
+            )
+            let pidAfterRestart = try RunningApplicationLocator.pid(
+                bundleIdentifier: bundleIdentifier,
+                executableURL: executableURL,
+                timeout: timeout
+            )
+            try require(
+                pidAfterRestart == client.processID,
+                "Expected bundled Minga.app PID \(client.processID) to stay alive across BEAM restart, got \(pidAfterRestart)"
+            )
+            return panes
+        }
+
+        let currentPanes = try client.waitForNodes(
+            "all editor panes after reconnect",
+            timeout: timeout,
+            query: client.elements(ofType: .textView, identifierPrefix: "minga.editor."),
+            until: { $0.count == 2 }
+        )
+        let currentIdentifiers = Set(currentPanes.compactMap(\.identifier))
+        try require(
+            currentIdentifiers.isDisjoint(with: retiredIdentifiers),
+            "Retired pane identifiers survived BEAM restart: \(currentIdentifiers.intersection(retiredIdentifiers))"
+        )
+        try require(
+            currentIdentifiers.allSatisfy { $0.hasPrefix("minga.editor.2.") },
+            "Expected only connection-2 pane identifiers after reconnect, got \(currentIdentifiers)"
+        )
+        for retired in retiredIdentifiers {
+            try require(
+                try !client.hasRawAccessibilityElement(identifier: retired),
+                "Retired AX element \(retired) remained reachable in raw AX tree after reconnect"
+            )
+        }
+        try require(
+            replacementPanes.count == 2,
+            "Expected two replacement panes after reconnect, got \(replacementPanes.count)"
+        )
+
+        try verifyFocusedBeta(client: client)
+        let betaQuery = editorPaneQuery(named: "beta_target.ex", client: client)
+        app.typeText("$v")
+        _ = try client.waitForRawFocusedEditorNode(
+            "visual selection on replacement beta pane after reconnect",
+            timeout: timeout,
+            query: betaQuery
+        ) {
+            $0.selectedTextRange == NSRange(location: 12, length: 2) && $0.selectedText == "🙂"
+        }
+        app.typeKey(.escape, modifierFlags: [])
+        _ = try client.waitForRawFocusedEditorNode(
+            "cleared selection on replacement beta pane after reconnect",
+            timeout: timeout,
+            query: betaQuery
+        ) {
+            $0.selectedTextRange == NSRange(location: 12, length: 0) && $0.selectedText == nil
+        }
     }
 
     func distinctAlphaAndBetaPanes(client: AccessibilityClient) throws -> [AccessibilityNode] {
