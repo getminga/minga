@@ -2916,7 +2916,7 @@ private struct AgentFocusedMetaStrip: View {
     @ViewBuilder
     private var actionRow: some View {
         if !actions.isEmpty {
-            AgentMetaWrapLayout(spacing: Spacing.xs, lineSpacing: Spacing.hairline) {
+            AgentMetaWrapLayout(spacing: Spacing.xs, rowGap: Spacing.hairline) {
                 ForEach(Array(actions.enumerated()), id: \.element.id) { index, item in
                     HStack(alignment: .firstTextBaseline, spacing: Spacing.xs) {
                         Button(action: item.action) {
@@ -2958,7 +2958,7 @@ private struct AgentFocusedMetaStrip: View {
 
 private struct AgentMetaWrapLayout: Layout {
     let spacing: CGFloat
-    let lineSpacing: CGFloat
+    let rowGap: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let maxWidth = proposal.width ?? .infinity
@@ -2970,7 +2970,7 @@ private struct AgentMetaWrapLayout: Layout {
             let size = subview.sizeThatFits(.unspecified)
             if x > 0 && x + size.width > maxWidth {
                 x = 0
-                y += rowHeight + lineSpacing
+                y += rowHeight + rowGap
                 rowHeight = 0
             }
             x += size.width + spacing
@@ -2988,7 +2988,7 @@ private struct AgentMetaWrapLayout: Layout {
             let size = subview.sizeThatFits(.unspecified)
             if x > bounds.minX && x + size.width > bounds.maxX {
                 x = bounds.minX
-                y += rowHeight + lineSpacing
+                y += rowHeight + rowGap
                 rowHeight = 0
             }
             subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))

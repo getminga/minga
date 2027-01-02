@@ -2700,10 +2700,11 @@ struct AgentChatViewTests {
             .environment(\.themeColors, ThemeColors())
         let body = try sut.inspect()
         let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        let lines = strings.flatMap { $0.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) }
 
-        #expect(strings.contains("┌─ python"))
-        #expect(strings.contains("└"))
-        #expect(!strings.contains("python"))
+        #expect(lines.contains("┌─ python"))
+        #expect(lines.contains("└"))
+        #expect(!lines.contains("python"))
     }
 
     @Test("Plain, styled, and Markdown replies expose their author without hiding response content")
@@ -2776,11 +2777,12 @@ struct AgentChatViewTests {
             .environment(\.themeColors, ThemeColors())
         let body = try sut.inspect()
         let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        let lines = strings.flatMap { $0.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) }
 
         #expect(strings.contains("Swift"))
         #expect(strings.contains("macos/App.swift"))
         #expect(strings.contains("streaming"))
-        #expect(strings.contains("print(\"hi\")"))
+        #expect(lines.contains("print(\"hi\")"))
         #expect(try body.findAll(ViewType.ScrollView.self).count == 2)
     }
 
