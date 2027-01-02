@@ -8,8 +8,9 @@ Models worker-owned local capacity admission (named concurrency lanes plus memor
 under concurrent multi-session dispatch races, extensible capability readiness probes
 fenced by monotonic (bootEpoch, capsRev) snapshots, single-flight base-checkout cache
 warmup (modeled with explicit warmingCount to verify concurrency safety), symmetric
-cross-OS routing, and sticky session prompt-prefix non-interference across joins, leaves,
-drains, capability changes, and warmups.
+cross-OS routing (both Linux-owned sessions routing macOS jobs and macOS-owned sessions
+routing Linux jobs), and sticky session prompt-prefix non-interference across joins,
+leaves, drains, capability changes, and warmups.
 
 Action                            | Elixir owner (planned & existing boundaries)
 ----------------------------------+----------------------------------------------------------
@@ -34,12 +35,18 @@ Seams with existing models:
 
 CONSTANTS
     Jobs,
+    InitialSessionOwner,
     MaxFaults,
     KeepEligibleAlive,
     WireCap,
     Defect
 
-ASSUME Jobs \subseteq {"j_lint1", "j_lint2", "j_swift", "j_gh"}
+Hosts == {"devbox", "mini", "laptop"}
+Lanes == {"elixir_lint", "swift_build", "linux_build", "git_forge"}
+CapKeys == {"gh_auth"}
+
+ASSUME Jobs \subseteq {"j_lint1", "j_lint2", "j_swift", "j_linux", "j_gh"}
+ASSUME InitialSessionOwner \in Hosts
 ASSUME MaxFaults \in Nat
 ASSUME KeepEligibleAlive \in BOOLEAN
 ASSUME WireCap \in 1..2
@@ -50,12 +57,9 @@ ASSUME Defect \in {
     "no_worker_admission_gate",
     "parallel_warmup_stampede",
     "rebalance_migrates_session",
-    "dispatch_ignores_auth"
+    "dispatch_ignores_auth",
+    "dispatch_ignores_os"
 }
-
-Hosts == {"devbox", "mini", "laptop"}
-Lanes == {"elixir_lint", "swift_build", "git_forge"}
-CapKeys == {"gh_auth"}
 
 \* Host hardware profiles mirroring a Linux server (devbox), a memory-constrained macOS host
 \* (mini), and a macOS laptop. Memory units: 1 unit ~= 4 GiB headroom (mini = 3 => 1 lint [2] + 1 swift [1]).
@@ -72,21 +76,32 @@ HostRam(h) ==
 HostLaneCap(h, lane) ==
     CASE h = "devbox" /\ lane = "elixir_lint" -> 2
       [] h = "devbox" /\ lane = "swift_build" -> 0
+      [] h = "devbox" /\ lane = "linux_build" -> 1
       [] h = "devbox" /\ lane = "git_forge"   -> 2
       [] h = "mini"   /\ lane = "elixir_lint" -> 1
       [] h = "mini"   /\ lane = "swift_build" -> 1
+      [] h = "mini"   /\ lane = "linux_build" -> 0
       [] h = "mini"   /\ lane = "git_forge"   -> 1
       [] h = "laptop" /\ lane = "elixir_lint" -> 1
       [] h = "laptop" /\ lane = "swift_build" -> 1
+      [] h = "laptop" /\ lane = "linux_build" -> 0
       [] h = "laptop" /\ lane = "git_forge"   -> 1
 
-\* Recipe requirements for modeled jobs.
+EffectiveLaneCap(h, lane) ==
+    IF Defect = "dispatch_ignores_os" /\ lane = "linux_build"
+    THEN 1
+    ELSE HostLaneCap(h, lane)
+
+\* Recipe requirements for modeled jobs (both macOS-required j_swift and Linux-required j_linux).
 JobOS(j) ==
-    IF j = "j_swift" THEN "macos" ELSE "any"
+    CASE j = "j_swift" -> "macos"
+      [] j = "j_linux" -> "linux"
+      [] OTHER         -> "any"
 
 JobLane(j) ==
     CASE j \in {"j_lint1", "j_lint2"} -> "elixir_lint"
       [] j = "j_swift"                -> "swift_build"
+      [] j = "j_linux"                -> "linux_build"
       [] j = "j_gh"                   -> "git_forge"
 
 JobRam(j) ==
@@ -100,7 +115,6 @@ JobNeedsWarm(j) ==
 
 WarmupRam == 2
 WarmupLane == "elixir_lint"
-InitialSessionOwner == "devbox"
 StaticPromptBase == "stable_session_prefix"
 
 VARIABLES
@@ -150,19 +164,18 @@ RealEligible(h, rec, j) ==
     /\ HostLaneCap(h, JobLane(j)) > 0
     /\ CapReady(rec.caps, JobReqCap(j))
 
-\* Router/worker eligibility check (with defect toggle for auth-readiness bug control).
+\* Router/worker eligibility check (with defect toggles for auth-readiness and OS-gate bug controls).
 HardEligible(h, rec, j) ==
     /\ rec.online
     /\ ~rec.draining
-    /\ OSMatches(h, JobOS(j))
-    /\ HostLaneCap(h, JobLane(j)) > 0
+    /\ (Defect = "dispatch_ignores_os" \/ (OSMatches(h, JobOS(j)) /\ HostLaneCap(h, JobLane(j)) > 0))
     /\ (Defect = "dispatch_ignores_auth" \/ CapReady(rec.caps, JobReqCap(j)))
 
 \* Worker-local atomic admission check against authoritative host state.
 WorkerCanAdmit(h, j) ==
     /\ HardEligible(h, host[h], j)
     /\ (~JobNeedsWarm(j) \/ host[h].cache = "warm")
-    /\ UsedLane(h, JobLane(j)) + 1 <= HostLaneCap(h, JobLane(j))
+    /\ UsedLane(h, JobLane(j)) + 1 <= EffectiveLaneCap(h, JobLane(j))
     /\ UsedRam(h) + JobRam(j) <= HostRam(h)
 
 \* Independent session routers decide from each host's published snapshot without a global lock,
@@ -171,7 +184,7 @@ WorkerCanAdmit(h, j) ==
 ViewCanDispatch(h, j) ==
     /\ HardEligible(h, view[h], j)
     /\ (~JobNeedsWarm(j) \/ view[h].cache = "warm")
-    /\ view[h].usedLane[JobLane(j)] < HostLaneCap(h, JobLane(j))
+    /\ view[h].usedLane[JobLane(j)] < EffectiveLaneCap(h, JobLane(j))
     /\ view[h].usedRam + JobRam(j) <= HostRam(h)
 
 \* Pure routing classification computed from the router's view.
@@ -488,7 +501,7 @@ StaleCapsRejected ==
     \A h \in Hosts : view[h].rev = maxObservedRev[h]
 
 \* Non-tautological classification check: compares RouterQueuedClass (computed via HardEligible)
-\* against RealEligible (which enforces verified capability readiness with no bypass).
+\* against RealEligible (which enforces verified OS, lane, and capability readiness with no bypass).
 ClassificationTruthful ==
     \A j \in Jobs :
         job[j].status = "queued" =>
@@ -502,7 +515,7 @@ AccountingConsistent ==
     \A j \in Jobs, h \in Hosts :
         (j \in host[h].activeJobs) <=> (job[j].status = "running" /\ job[j].target = h)
 
-\* Liveness Property (checked in checks/liveness.cfg).
+\* Liveness Property (checked in liveness slices).
 
 AllJobsComplete ==
     <>(\A j \in Jobs : job[j].status = "done")
