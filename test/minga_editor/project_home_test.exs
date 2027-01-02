@@ -911,7 +911,7 @@ defmodule MingaEditor.ProjectHomeTest do
 
     dir = Minga.Test.TempDir.create!()
     huge_path = Path.join(dir, "huge.png")
-    huge_png = <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A>> <> :binary.copy(<<0>>, 6 * 1024 * 1024)
+    huge_png = <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A>> <> :binary.copy(<<0>>, 26 * 1024 * 1024)
     File.write!(huge_path, huge_png)
 
     offer = editor_state(editor).workspace.launchpad.composer_image_offer
@@ -923,12 +923,12 @@ defmodule MingaEditor.ProjectHomeTest do
 
     wait_until(editor, fn _state ->
       Enum.any?(home_drop_results(editor.port), fn
-        {41, :refused, msg} -> String.contains?(msg, "the limit is 5 MB")
+        {41, :refused, msg} -> String.contains?(msg, "the limit is 25 MB")
         _ -> false
       end)
     end)
 
-    assert_home_logged(:warning, "Not attached: the dropped file is 6.1 MB, the limit is 5 MB")
+    assert_home_logged(:warning, "Not attached: the dropped file is 26.1 MB, the limit is 25 MB")
     assert editor_state(editor).workspace.launchpad.composer_text == "Keep my prompt"
     assert editor_state(editor).workspace.launchpad.composer_images == []
   end
