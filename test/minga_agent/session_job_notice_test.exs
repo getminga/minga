@@ -100,7 +100,120 @@ defmodule MingaAgent.SessionJobNoticeTest do
       assert [notice] = Enum.filter(host.messages, &JobNotice.notice?/1)
       assert [^notice | _earlier] = Enum.reverse(host.messages)
       assert notice.metadata.job_ids == [first.id, second.id]
-      assert notice_entries(session) == 1
+      assert notice_entries(session) == 2
+
+      # Both jobs sit consecutively as compact background_job rows without raw tool metadata.
+      summaries =
+        for {:tool_call, %MingaAgent.ToolCall{name: "background_job", args: args, result: res}} <-
+              Session.messages(session) do
+          refute res =~ "fetch_output"
+          refute res =~ "job_output"
+          args["summary"]
+        end
+
+      assert summaries == [
+               "Build failed · exit 3 · output unavailable",
+               "Tests failed · exit 3 · output unavailable"
+             ]
+    end
+
+    test "updates the originating shell activity row in place when tool_call_key matches" do
+      session = start_session()
+      assert :ok = Session.send_prompt(session, "run tests")
+      assert_receive {:continuation_request, request}
+
+      key = {request.request_id, "cp-1", "call-shell-1"}
+
+      tool_call =
+        MingaAgent.ToolCall.new("call-shell-1", "shell", %{
+          "command" => "make test",
+          "background" => true
+        })
+
+      tool_call =
+        %{tool_call | invocation_key: key}
+        |> MingaAgent.ToolCall.complete("Background job job-1 started.")
+
+      # Admit the tool call into the transcript, then admit and settle the background job referencing that same key.
+      :sys.replace_state(session, fn st ->
+        transcript =
+          MingaAgent.Session.Transcript.append(
+            st.transcript,
+            MingaAgent.TranscriptEntry.occurring({:tool_call, tool_call}, DateTime.utc_now()),
+            System.monotonic_time(:millisecond)
+          )
+
+        %{st | transcript: transcript}
+      end)
+
+      record = run_background(session, "make test", tool_call_key: key)
+
+      await_notice(session, record.id, :pending)
+      complete(session, request, Enum.concat(request.messages, [Context.assistant("started")]))
+      assert_receive {:continuation_request, _host}
+
+      # Only one row exists for that invocation, updated in place to background_job.
+      job_calls =
+        for {:tool_call, %MingaAgent.ToolCall{name: name} = tc} <- Session.messages(session),
+            name in ["shell", "background_job"],
+            do: tc
+
+      assert [
+               %MingaAgent.ToolCall{
+                 id: "call-shell-1",
+                 name: "background_job",
+                 status: :error,
+                 is_error: true,
+                 args: args
+               }
+             ] =
+               job_calls
+
+      assert args["summary"] == "Tests failed · exit 3 · output unavailable"
+    end
+
+    test "persists and reloads a keyed background job whose original shell row is absent" do
+      dir = Minga.Test.TempDir.create!()
+      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
+      first = start_persistent_session(dir, runtime)
+      id = Session.session_id(first)
+
+      assert :ok = Session.send_prompt(first, "run tests")
+      assert_receive {:continuation_request, request}
+
+      key = {request.request_id, "cp-1", "call-absent-shell"}
+      record = run_background(first, "make test", tool_call_key: key)
+      await_notice(first, record.id, :pending)
+
+      complete(first, request, Enum.concat(request.messages, [Context.assistant("started")]))
+      assert_receive {:continuation_request, _host}
+      assert {:ok, %Record{notice: :delivered}} = Session.job(first, record.id)
+
+      send(first, :save_session)
+      assert saved_status(dir, runtime, id, record.id) == {:terminal, :failed, 3}
+      stop_session(first)
+
+      reloaded = start_persistent_session(dir, runtime)
+      assert :ok = Session.load_session(reloaded, id)
+
+      assert Enum.any?(Session.messages(reloaded), fn
+               {:tool_call,
+                %MingaAgent.ToolCall{
+                  id: "job:" <> _,
+                  invocation_key: nil,
+                  name: "background_job",
+                  args: %{
+                    "job_id" => job_id,
+                    "summary" => "Tests failed · exit 3 · output unavailable"
+                  }
+                }} ->
+                 job_id == record.id
+
+               _other ->
+                 false
+             end)
+
+      stop_session(reloaded)
     end
   end
 
@@ -329,10 +442,18 @@ defmodule MingaAgent.SessionJobNoticeTest do
     session
   end
 
-  defp run_background(session, command) do
+  defp run_background(session, command, opts \\ []) do
     :ok = :sys.install(session, {:job_settlement, &observe_job_settlement/3, self()})
 
-    spec = %{command: command, cwd: "/tmp", background?: true, timeout_secs: 30}
+    spec =
+      %{command: command, cwd: "/tmp", background?: true, timeout_secs: 30}
+      |> then(fn s ->
+        case Keyword.get(opts, :tool_call_key) do
+          nil -> s
+          key -> Map.put(s, :tool_call_key, key)
+        end
+      end)
+
     {:ok, record, owner} = Session.admit_job(session, spec)
     assert :ok = JobOwner.start_background(owner, record, process_backend: InstantBackend)
     record
@@ -449,7 +570,7 @@ defmodule MingaAgent.SessionJobNoticeTest do
 
   defp notice_entries(session) do
     Enum.count(Session.messages(session), fn
-      {:system, "Background job " <> _rest, :info} -> true
+      {:tool_call, %MingaAgent.ToolCall{name: "background_job"}} -> true
       _other -> false
     end)
   end

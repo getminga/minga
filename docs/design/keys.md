@@ -368,6 +368,7 @@ Special buffers (git status, the file tree, blame) follow the same rule as Minga
 | `y` / `Y` | Copy the focused code block (or first block of a focused reply) / copy the focused message |
 | `ga` / `gp` | Apply the focused code block / pin or unpin the focused message |
 | `gf` | Choose a verified completed edit step and open its exact local file |
+| `go` | Open the retained output of the focused step, or choose a completed run from the output picker (**View output** on a card opens that run directly) |
 | `i`, `a`, `A` | Focus the composer and clear transcript focus |
 
 ## Composer

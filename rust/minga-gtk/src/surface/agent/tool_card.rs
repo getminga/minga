@@ -1036,6 +1036,27 @@ pub(super) fn build_stop_hint_badge(stop_key: &str) -> gtk::Box {
     badge
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TrailingOutputActionSpec {
+    label: &'static str,
+    show_text: bool,
+}
+
+fn trailing_output_action_spec(parts: &ToolParts<'_>) -> Option<TrailingOutputActionSpec> {
+    parts.retained_output_offer?;
+    if parts.header.name == b"background_job" {
+        Some(TrailingOutputActionSpec {
+            label: "View output",
+            show_text: true,
+        })
+    } else {
+        Some(TrailingOutputActionSpec {
+            label: "Read retained output",
+            show_text: false,
+        })
+    }
+}
+
 fn append_row_trailing(
     row: &gtk::Box,
     message_id: u32,
@@ -1051,18 +1072,43 @@ fn append_row_trailing(
         row.append(&build_stop_hint_badge(key));
     }
     if let Some(offer) = parts.retained_output_offer
+        && let Some(spec) = trailing_output_action_spec(parts)
         && actions_enabled
         && message_id != 0
     {
-        let btn = gtk::Button::builder()
-            .child(&build_retained_output_icon())
-            .focus_on_click(false)
-            .can_focus(false)
-            .css_classes(["minga-agent-tool-icon-btn"])
-            .build();
+        let btn = if spec.show_text {
+            let content = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(metrics::spacing::XS as i32)
+                .valign(gtk::Align::Center)
+                .build();
+            content.append(&build_retained_output_icon());
+            let label = gtk::Label::builder()
+                .label(spec.label)
+                .valign(gtk::Align::Center)
+                .css_classes(["minga-text-small"])
+                .build();
+            content.append(&label);
+            gtk::Button::builder()
+                .child(&content)
+                .focus_on_click(false)
+                .can_focus(false)
+                .css_classes([
+                    "minga-agent-tool-icon-btn",
+                    "minga-agent-job-view-output-btn",
+                ])
+                .build()
+        } else {
+            gtk::Button::builder()
+                .child(&build_retained_output_icon())
+                .focus_on_click(false)
+                .can_focus(false)
+                .css_classes(["minga-agent-tool-icon-btn"])
+                .build()
+        };
+        btn.set_tooltip_text(Some(spec.label));
+        btn.update_property(&[gtk::accessible::Property::Label(spec.label)]);
         btn.set_cursor_from_name(Some("pointer"));
-        btn.set_tooltip_text(Some("Read retained output"));
-        btn.update_property(&[gtk::accessible::Property::Label("Read retained output")]);
         let sink_ret = sink.clone();
         btn.connect_clicked(move |_| {
             sink_ret.action(GuiAction::AgentReadRetainedOutput {
@@ -1570,5 +1616,69 @@ mod tests {
             assert_eq!(resolved_state(&h), expected);
             assert_eq!(tool_sentence(&h), "BEAM-authored step");
         }
+    }
+
+    #[test]
+    fn background_job_uses_view_output_label_only_when_offer_is_present() {
+        let footer = ToolCallFooter {
+            auto_approved: minga_wire::hand::agent_conversation::AutoApproval::No,
+            preview_kind: minga_wire::hand::agent_conversation::PreviewKind::Command,
+            preview_lines: vec![b"$ mix test".to_vec()],
+        };
+        let offer = [0x11u8; 16];
+
+        let job_header = ToolCallHeader {
+            status: ToolStatus::Error,
+            error: true,
+            collapsed: false,
+            duration_ms: 42,
+            name: b"background_job".to_vec(),
+            summary: Vec::new(),
+            state: 5,
+            step: "Tests failed · exit 1".as_bytes().to_vec(),
+        };
+        let job_parts = ToolParts {
+            header: &job_header,
+            result: None,
+            result_lines: None,
+            footer: &footer,
+            retained_output_offer: Some(offer),
+            folder_recovery: None,
+            source: None,
+        };
+        assert_eq!(
+            trailing_output_action_spec(&job_parts),
+            Some(TrailingOutputActionSpec {
+                label: "View output",
+                show_text: true,
+            })
+        );
+
+        let no_offer_parts = ToolParts {
+            retained_output_offer: None,
+            ..job_parts
+        };
+        assert_eq!(trailing_output_action_spec(&no_offer_parts), None);
+
+        let shell_header = ToolCallHeader {
+            name: b"shell".to_vec(),
+            ..job_header
+        };
+        let shell_parts = ToolParts {
+            header: &shell_header,
+            result: None,
+            result_lines: None,
+            footer: &footer,
+            retained_output_offer: Some(offer),
+            folder_recovery: None,
+            source: None,
+        };
+        assert_eq!(
+            trailing_output_action_spec(&shell_parts),
+            Some(TrailingOutputActionSpec {
+                label: "Read retained output",
+                show_text: false,
+            })
+        );
     }
 }

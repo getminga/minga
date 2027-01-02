@@ -1268,6 +1268,13 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
     do: sentence
 
   defp tool_call_step(
+         %ToolCall{name: "background_job", args: %{"summary" => summary}},
+         _status
+       )
+       when is_binary(summary),
+       do: summary
+
+  defp tool_call_step(
          %ToolCall{terminal_reason: :before_execution, name: "fetch_url", args: args},
          :cancelled
        ),
@@ -1438,6 +1445,8 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
 
   defp tool_call_summary(%ToolCall{name: "fetch_url", args: args}),
     do: "fetch_url" |> ToolArgSummary.summarize(sanitize_fetch_args(args))
+
+  defp tool_call_summary(%ToolCall{name: "background_job"}), do: ""
 
   defp tool_call_summary(%ToolCall{name: name, args: args})
        when name in ["shell", "bash", "run_command"],

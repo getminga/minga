@@ -413,6 +413,143 @@ defmodule MingaEditor.State.ConversationLifecycleTest do
              opened.shell_runtime.state.modal
   end
 
+  test "output actions open the exact finished background job run when multiple jobs exist" do
+    {:ok, session_id, session} = SessionManager.start_session(persist?: false)
+    on_exit(fn -> stop_session(session) end)
+    %{connection: connection} = Session.editor_snapshot(session)
+    state = state_with_named_connection(connection)
+    now = ~U[2026-11-24 12:00:00Z]
+
+    {:ok, token1} = Reference.token(session_id, String.duplicate("1", 32))
+    {:ok, token2} = Reference.token(session_id, String.duplicate("2", 32))
+
+    {:ok, ref1} =
+      Reference.new(
+        token: token1,
+        media_type: "text/plain",
+        bytes: 5,
+        sha256: Reference.digest("first")
+      )
+
+    {:ok, ref2} =
+      Reference.new(
+        token: token2,
+        media_type: "text/plain",
+        bytes: 6,
+        sha256: Reference.digest("second")
+      )
+
+    job1_tc =
+      MingaAgent.Session.JobLedger.Record.admit(
+        "job-1",
+        1,
+        %{
+          command: "mix test test/one_test.exs",
+          cwd: "/tmp",
+          background?: true,
+          timeout_secs: 30
+        },
+        now
+      )
+      |> MingaAgent.Session.JobLedger.Record.settle(
+        :completed,
+        0,
+        %{reference: ref1, preview: "first"},
+        now
+      )
+      |> MingaAgent.Session.JobNotice.tool_call()
+
+    job2_tc =
+      MingaAgent.Session.JobLedger.Record.admit(
+        "job-2",
+        1,
+        %{
+          command: "mix test test/two_test.exs",
+          cwd: "/tmp",
+          background?: true,
+          timeout_secs: 30
+        },
+        now
+      )
+      |> MingaAgent.Session.JobLedger.Record.settle(
+        :failed,
+        1,
+        %{reference: ref2, preview: "second"},
+        now
+      )
+      |> MingaAgent.Session.JobNotice.tool_call()
+
+    projection =
+      Minga.Test.TranscriptFixture.projection([{:tool_call, job1_tc}, {:tool_call, job2_tc}])
+
+    panel = Panel.install_transcript(state.workspace.agent_ui.panel, projection, :keep)
+    state = Traditional.Workflow.install_agent_panel(state, panel)
+
+    # Mouse action on job 1 vs job 2 opens each exact run.
+    offer1 =
+      RetainedOutputTarget.offer(
+        {session_id, connection.target.epoch, projection.generation},
+        1,
+        job1_tc
+      )
+
+    offer2 =
+      RetainedOutputTarget.offer(
+        {session_id, connection.target.epoch, projection.generation},
+        2,
+        job2_tc
+      )
+
+    opened1 =
+      GuiActionHandler.dispatch(
+        state,
+        {:agent_read_retained_output, RetainedOutputTarget.new(offer1, 1)}
+      )
+
+    assert {:picker, %{picker_ui: %{context: %{message_id: 1, reference: ^ref1}}}} =
+             opened1.shell_runtime.state.modal
+
+    opened2 =
+      GuiActionHandler.dispatch(
+        state,
+        {:agent_read_retained_output, RetainedOutputTarget.new(offer2, 2)}
+      )
+
+    assert {:picker, %{picker_ui: %{context: %{message_id: 2, reference: ^ref2}}}} =
+             opened2.shell_runtime.state.modal
+
+    # Keyboard action without focused item opens the picker listing both runs, and selecting job 2 opens ref2.
+    picker_state = MingaEditor.Commands.Agent.scope_open_retained_output(state)
+
+    assert {:picker,
+            %{
+              picker_ui: %{
+                source: MingaEditor.UI.Picker.AgentRetainedOutputListSource,
+                context: %{items: [item1, item2]}
+              }
+            }} =
+             picker_state.shell_runtime.state.modal
+
+    assert item1.label == "Tests passed"
+    assert item2.label == "Tests failed · exit 1"
+
+    picked2 =
+      MingaEditor.UI.Picker.AgentRetainedOutputListSource.on_select(
+        item2,
+        MingaEditor.PickerUI.close(picker_state)
+      )
+
+    assert {:picker, %{picker_ui: %{context: %{message_id: 2, reference: ^ref2}}}} =
+             picked2.shell_runtime.state.modal
+
+    # Keyboard action while focused directly on entry 1 opens ref1 immediately.
+    focused1 = put_in(state.workspace.agent_ui.panel.focused_transcript_item, {1, -1})
+    kb_opened1 = MingaEditor.Commands.Agent.scope_open_retained_output(focused1)
+
+    assert {:picker, %{picker_ui: %{context: %{message_id: 1, reference: ^ref1}}}} =
+             kb_opened1.shell_runtime.state.modal
+  end
+
   test "the retired folder recovery command is absent from the registry and wire opcode 0x7F is a no-op" do
     assert :error ==
              Minga.Command.Registry.lookup(Minga.Command.Registry, :agent_folder_recovery)

@@ -411,6 +411,7 @@ These apply while the composer is not focused.
 | `y` | Copy the focused code block (or first block of a focused reply) |
 | `Y` | Copy the focused message |
 | `gf` | Choose a verified completed edit step and open its exact local file |
+| `go` | Open the retained output of the focused step, or choose a completed run from the output picker (**View output** on a card opens that run directly) |
 | `ga` | Apply the focused code block to its file |
 | `gp` | Pin or unpin the focused message |
 | `gd` | Go to definition |

@@ -43,6 +43,7 @@ defmodule MingaAgent.Tools do
   alias MingaAgent.ProjectView
   alias MingaAgent.Session.JobLedger.Record, as: JobRecord
   alias MingaAgent.Tool.Context
+  alias MingaAgent.Tool.Invocation
   alias MingaAgent.Tool.Output
   alias MingaAgent.Tool.Output.Codec, as: OutputCodec
   alias MingaAgent.Tool.Spec
@@ -1085,7 +1086,8 @@ defmodule MingaAgent.Tools do
                   command: args["command"],
                   cwd: shell_root,
                   background?: background?,
-                  timeout_secs: timeout_secs
+                  timeout_secs: timeout_secs,
+                  tool_call_key: session_tool_call_key(context)
                 },
                 service
               )
@@ -1290,6 +1292,14 @@ defmodule MingaAgent.Tools do
     do: session
 
   defp job_session(%Context{}), do: nil
+
+  @spec session_tool_call_key(Context.t()) :: Invocation.key() | nil
+  defp session_tool_call_key(%Context{
+         session_invocation: {_session, %Invocation{} = invocation}
+       }),
+       do: Invocation.key(invocation)
+
+  defp session_tool_call_key(%Context{}), do: nil
 
   # Every shell command is a job admitted by the owning Session and run by its JobOwner:
   # background returns the job's handle, foreground waits for the same job's outcome.

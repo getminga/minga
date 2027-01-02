@@ -143,10 +143,24 @@ defmodule MingaAgent.SessionJobOwnerTest do
 
       assert await_job(session, record.id, &match?({:ok, %Record{notice: :delivered}}, &1))
 
-      notice =
-        ~s|Background job job-1 (`make build`) finished: failed, exit 3. Use job_output("job-1") to read its output.|
+      assert Enum.any?(Session.messages(session), fn
+               {:tool_call,
+                %MingaAgent.ToolCall{
+                  name: "background_job",
+                  status: :error,
+                  is_error: true,
+                  args: %{
+                    "job_id" => "job-1",
+                    "summary" => "Build failed · exit 3 · output unavailable"
+                  },
+                  result: "ran make build\n\nOutput unavailable."
+                }} ->
+                 true
 
-      assert {:system, notice, :info} in Session.messages(session)
+               _other ->
+                 false
+             end)
+
       refute Enum.any?(Session.messages(session), &match?({:user, _}, &1))
     end
   end

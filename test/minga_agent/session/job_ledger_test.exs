@@ -482,6 +482,24 @@ defmodule MingaAgent.Session.JobLedgerTest do
     end
   end
 
+  describe "tool_call_key persistence" do
+    test "round-trips optional tool_call_key through encode/decode" do
+      {:ok, record, ledger} =
+        JobLedger.admit(
+          JobLedger.new(),
+          Map.put(spec(), :tool_call_key, {"req-1", "cp-1", "call-1"}),
+          1,
+          @now
+        )
+
+      assert record.tool_call_key == {"req-1", "cp-1", "call-1"}
+      assert {:ok, decoded} = round_trip(ledger)
+
+      assert {:ok, %Record{tool_call_key: {"req-1", "cp-1", "call-1"}}} =
+               JobLedger.fetch(decoded, record.id)
+    end
+  end
+
   defp put_status(ledger, _record, :running), do: ledger
   defp put_status(ledger, record, :completed), do: settle(ledger, record)
 
