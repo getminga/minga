@@ -1337,6 +1337,53 @@ defmodule MingaAgent.SessionQueueTest do
       assert :ok = Session.load_session(reopened, id)
       assert Session.get_queued_messages(reopened) == {[], ["preserve-me"]}
     end
+
+    test "sending a recovered queued prompt after a greeting announces title_changed immediately",
+         %{tmp_dir: dir, shared_session_artifacts: runtime} do
+      model = "test-model"
+
+      session =
+        start_test_session(
+          provider: SessionSlowMockProvider,
+          model_name: model,
+          persist?: true,
+          session_store_dir: dir,
+          artifact_runtime: runtime,
+          start_job_owner?: false
+        )
+
+      id = Session.session_id(session)
+      {:ok, active} = TurnExecution.begin_turn(TurnExecution.new())
+
+      {:queued, queued} =
+        TurnExecution.admit_prompt(active, :follow_up, "Fix retry backoff in session manager")
+
+      assert :ok =
+               SessionStore.save(
+                 %{
+                   id: id,
+                   timestamp: "2026-01-01T00:00:00Z",
+                   model_name: model,
+                   messages: [{:user, "hey"}, {:assistant, "Hi! How can I help?"}],
+                   usage: TurnUsage.new(),
+                   continuation: Continuation.new(),
+                   pending_inputs: TurnExecution.pending_inputs(queued)
+                 },
+                 dir,
+                 artifact_runtime: runtime
+               )
+
+      assert :ok = Session.load_session(session, id)
+      Session.subscribe(session)
+
+      assert :ok = Session.send_queued_input_now(session, id, {1, 1})
+
+      assert_receive {:agent_event, ^session,
+                      {:title_changed, "Fix retry backoff in session manager"}}
+
+      assert Session.metadata(session).title == "Fix retry backoff in session manager"
+      SessionSlowMockProvider.proceed(Session.get_provider(session))
+    end
   end
 
   @spec restore_queue(Path.t(), MingaAgent.ArtifactStores.Runtime.t(), [String.t()]) ::

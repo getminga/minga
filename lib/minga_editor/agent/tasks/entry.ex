@@ -384,6 +384,11 @@ defmodule MingaEditor.Agent.Tasks.Entry do
     }
   end
 
+  defp apply_event(%__MODULE__{completed_turns_unknown?: true} = entry, :turn_completed, _now),
+    do: %{entry | observed_turn_done?: true}
+
+  defp apply_event(entry, :turn_completed, _now), do: entry
+
   defp apply_event(entry, {:status_changed, status}, _now), do: change_status(entry, status)
 
   defp apply_event(entry, {:display_status_changed, :approval_waiting}, _now), do: entry
@@ -637,17 +642,13 @@ defmodule MingaEditor.Agent.Tasks.Entry do
 
   @spec change_status(t(), term()) :: t()
   defp change_status(%__MODULE__{status: old} = entry, :idle) when old in @working do
-    {next_turns, observed_done?} =
-      if entry.completed_turns_unknown?,
-        do: {entry.turns, true},
-        else: {entry.turns + 1, entry.observed_turn_done?}
+    next_turns = if entry.completed_turns_unknown?, do: entry.turns, else: entry.turns + 1
 
     %{
       entry
       | status: :idle,
         continue_target: nil,
         turns: next_turns,
-        observed_turn_done?: observed_done?,
         activity: Activity.finish_turn(entry.activity),
         waiting: nil,
         output_commands: %{},

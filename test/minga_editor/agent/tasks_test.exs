@@ -750,16 +750,36 @@ defmodule MingaEditor.Agent.TasksTest do
       assert Entry.state(legacy) == nil
       assert Entry.outcome(legacy) == :unknown
 
-      after_turn =
+      # Stopping/aborting an admitted turn that emits :idle must NOT mark a legacy unknown entry :done.
+      after_stop_idle =
         legacy
         |> Entry.observe({:status_changed, :thinking}, 3)
         |> Entry.observe({:status_changed, :idle}, 4)
 
+      assert after_stop_idle.turns == 0
+      assert after_stop_idle.completed_turns_unknown?
+      refute after_stop_idle.observed_turn_done?
+      assert Entry.state(after_stop_idle) == nil
+      assert Entry.outcome(after_stop_idle) == :unknown
+
+      # A real :turn_completed event records completion even without an :idle transition
+      # (for example when a queued follow-up immediately starts next) while keeping turns unknown.
+      # While still running, state remains :working; once :idle arrives, it transitions to :done.
+      after_turn =
+        legacy
+        |> Entry.observe({:status_changed, :thinking}, 5)
+        |> Entry.observe(:turn_completed, 6)
+
       assert after_turn.turns == 0
       assert after_turn.completed_turns_unknown?
       assert after_turn.observed_turn_done?
-      assert Entry.state(after_turn) == :done
-      assert Entry.outcome(after_turn) == :done
+      assert Entry.state(after_turn) == :working
+
+      settled_after_turn = Entry.observe(after_turn, {:status_changed, :idle}, 7)
+      assert settled_after_turn.turns == 0
+      assert settled_after_turn.completed_turns_unknown?
+      assert Entry.state(settled_after_turn) == :done
+      assert Entry.outcome(settled_after_turn) == :done
     end
 
     test "editor_snapshot preserves interrupted? even when completed_turns > 0 until a new turn starts",

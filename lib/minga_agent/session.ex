@@ -12469,6 +12469,7 @@ defmodule MingaAgent.Session do
 
     with :ok <- images_accepted(prepared_source, resolved_image_count(send_content)),
          {:ok, prepared} <- prepare_provider_request(prepared_source),
+         first_goal = first_goal(prepared, user_message),
          candidate =
            prepared
            |> Map.put(:turn_execution, popped_state.turn_execution)
@@ -12481,6 +12482,7 @@ defmodule MingaAgent.Session do
         %{admitted | last_turn_origin: origin, round_retry_origin: nil}
         |> clear_send_error_recovery()
         |> record_user_message_event(user_message)
+        |> announce_first_goal(first_goal)
         |> notify_messages_changed()
         |> broadcast(:queues_recalled)
 
