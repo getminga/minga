@@ -55,7 +55,7 @@ struct AgentWorkspaceNarrowLayoutTests {
             maxWidth: 260,
             onMoveToProject: {}
         )) <= 260)
-        #expect(minimumWidth(SplitPaneHeaderView(kind: .agent(status: chat.status, title: chat.title), focused: chat.paneLabel == .focused)) <= pane)
+        #expect(minimumWidth(SplitPaneHeaderView(kind: .agent(title: chat.title), focused: chat.paneLabel == .focused)) <= pane)
         #expect(minimumWidth(AgentPromptView(state: chat, isInsertMode: true, sendAction: nil)) <= pane)
         #expect(minimumWidth(AgentChatView(state: chat, isInsertMode: true, sendAction: nil)) <= pane)
         #expect(minimumWidth(StructuredListView(state: gui.editTimelineListState, sendAction: nil, availableHeight: 24)) <= pane)

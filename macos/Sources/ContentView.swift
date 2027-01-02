@@ -1089,7 +1089,6 @@ public struct ContentView<EditorSurface: View>: View {
                 if let headerFrame = split.headerFrame {
                     SplitPaneHeaderView(
                         kind: .agent(
-                            status: input.agentChatState.status,
                             title: input.agentChatState.title,
                             startedAtUnixMs: input.agentChatState.sessionStartedAtUnixMs
                         ),
