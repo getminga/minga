@@ -101,6 +101,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
           continue_target: stop_target() | nil,
           turns: non_neg_integer(),
           completed_turns_unknown?: boolean(),
+          observed_turn_done?: boolean(),
           worked?: boolean(),
           outputs: [output()],
           output_commands: %{term() => String.t()},
@@ -146,6 +147,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
     continue_target: nil,
     turns: 0,
     completed_turns_unknown?: false,
+    observed_turn_done?: false,
     worked?: false,
     outputs: [],
     output_commands: %{},
@@ -300,7 +302,8 @@ defmodule MingaEditor.Agent.Tasks.Entry do
         check_failed?: false,
         interrupted?: false,
         turns: 0,
-        completed_turns_unknown?: false
+        completed_turns_unknown?: false,
+        observed_turn_done?: false
     }
   end
 
@@ -363,6 +366,9 @@ defmodule MingaEditor.Agent.Tasks.Entry do
         _absent -> {entry.turns, entry.completed_turns_unknown?}
       end
 
+    interrupted? =
+      if Map.get(snapshot, :interrupted?) == true, do: true, else: entry.interrupted?
+
     %{
       entry
       | question: question,
@@ -370,6 +376,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
         jobs: jobs,
         turns: turns,
         completed_turns_unknown?: turns_unknown?,
+        interrupted?: interrupted?,
         failure: failure,
         output_refs: if(failure == entry.failure, do: entry.output_refs, else: nil),
         stop_target: Map.get(snapshot, :stop_target),
@@ -630,13 +637,17 @@ defmodule MingaEditor.Agent.Tasks.Entry do
 
   @spec change_status(t(), term()) :: t()
   defp change_status(%__MODULE__{status: old} = entry, :idle) when old in @working do
-    next_turns = if entry.completed_turns_unknown?, do: entry.turns, else: entry.turns + 1
+    {next_turns, observed_done?} =
+      if entry.completed_turns_unknown?,
+        do: {entry.turns, true},
+        else: {entry.turns + 1, entry.observed_turn_done?}
 
     %{
       entry
       | status: :idle,
         continue_target: nil,
         turns: next_turns,
+        observed_turn_done?: observed_done?,
         activity: Activity.finish_turn(entry.activity),
         waiting: nil,
         output_commands: %{},
@@ -763,11 +774,20 @@ defmodule MingaEditor.Agent.Tasks.Entry do
 
   def state(%__MODULE__{} = entry) do
     cond do
-      verification_failed?(entry) -> :failed
-      blocked_checklist?(entry) -> :waiting
-      interrupted?(entry) -> :stopped
-      entry.turns > 0 and not entry.completed_turns_unknown? -> :done
-      true -> nil
+      verification_failed?(entry) ->
+        :failed
+
+      blocked_checklist?(entry) ->
+        :waiting
+
+      interrupted?(entry) ->
+        :stopped
+
+      (entry.turns > 0 and not entry.completed_turns_unknown?) or entry.observed_turn_done? ->
+        :done
+
+      true ->
+        nil
     end
   end
 

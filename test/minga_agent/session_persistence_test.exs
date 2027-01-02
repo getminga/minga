@@ -6737,7 +6737,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert reconciled.is_error == true
     assert reconciled.result =~ "Outcome indeterminate after interruption"
 
-    assert %{completed_turns: 2} = Session.editor_snapshot(session)
+    assert %{completed_turns: 2, interrupted?: true} = Session.editor_snapshot(session)
 
     # Reopening keeps the interrupted saved outcome on disk and in SessionsSidebar listings.
     assert {:ok, reloaded} = SessionStore.load(id, dir)
@@ -6785,6 +6785,39 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert Session.metadata(session).title == expected
     assert {:ok, %{title: ^expected}} = SessionStore.load(id, dir)
     assert [%{id: ^id, title: ^expected}] = Enum.filter(SessionStore.list(dir), &(&1.id == id))
+  end
+
+  test "greeting first prompt defers title_changed until the first meaningful prompt arrives",
+       %{tmp_dir: dir} do
+    session =
+      start_persistence_session(
+        provider: Minga.Test.SessionContinuationProvider,
+        provider_opts: [test_pid: self()],
+        session_store_dir: dir,
+        persist?: true
+      )
+
+    assert :ok = Session.subscribe(session)
+    assert :ok = Session.send_prompt(session, "hey")
+    assert_receive {:continuation_request, first_req}
+    refute_receive {:agent_event, ^session, {:title_changed, _title}}, 50
+
+    outcome =
+      MingaAgent.Session.Outcome.new(
+        first_req,
+        Enum.concat(first_req.messages, [ReqLLM.Context.assistant("Hi! How can I help?")])
+      )
+
+    send_provider_event(session, %Event.AgentStart{})
+    send_provider_event(session, %Event.AgentEnd{outcome: outcome})
+    await_turn_complete()
+
+    assert :ok = Session.send_prompt(session, "Fix retry backoff in session manager")
+
+    assert_receive {:agent_event, ^session,
+                    {:title_changed, "Fix retry backoff in session manager"}}
+
+    assert Session.metadata(session).title == "Fix retry backoff in session manager"
   end
 
   defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)

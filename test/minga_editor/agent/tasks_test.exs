@@ -757,7 +757,42 @@ defmodule MingaEditor.Agent.TasksTest do
 
       assert after_turn.turns == 0
       assert after_turn.completed_turns_unknown?
-      assert Entry.outcome(after_turn) == :unknown
+      assert after_turn.observed_turn_done?
+      assert Entry.state(after_turn) == :done
+      assert Entry.outcome(after_turn) == :done
+    end
+
+    test "editor_snapshot preserves interrupted? even when completed_turns > 0 until a new turn starts",
+         %{pid: pid} do
+      restored =
+        %{Entry.new(pid, 0, 0) | task_id: "interrupted-conv"}
+        |> Entry.observe(
+          {:editor_snapshot, "interrupted-conv",
+           %{
+             status: :idle,
+             checklist: MingaAgent.Checklist.new(),
+             pending_approval: nil,
+             pending_question: nil,
+             completed_turns: 2,
+             interrupted?: true
+           }},
+          1
+        )
+
+      assert restored.turns == 2
+      assert restored.interrupted?
+      assert Entry.state(restored) == :stopped
+      assert Entry.outcome(restored) == :interrupted
+
+      # Starting a fresh turn clears the restored interruption flag.
+      resumed =
+        restored
+        |> Entry.observe({:status_changed, :thinking}, 2)
+        |> Entry.observe({:status_changed, :idle}, 3)
+
+      refute resumed.interrupted?
+      assert Entry.state(resumed) == :done
+      assert Entry.outcome(resumed) == :done
     end
 
     test "check_failed? persists across Entry.restart/3 and clears on conversation switch or new turn",

@@ -804,6 +804,7 @@ defmodule MingaAgent.Session do
   @type editor_snapshot :: %{
           optional(:conversation_title) => String.t() | nil,
           optional(:completed_turns) => non_neg_integer() | nil,
+          optional(:interrupted?) => boolean(),
           optional(:working_folder) => MingaAgent.WorkingFolder.t() | nil,
           optional(:child_activity) => Children.activity(),
           optional(:jobs) => [JobRecord.t()],
@@ -12864,14 +12865,18 @@ defmodule MingaAgent.Session do
 
   defp settle_task_dispatch_failure(reply, _request), do: reply
 
-  # The first prompt of an untitled conversation is its goal; the tasks drawer names the task by it.
+  # The first meaningful prompt of an untitled conversation is its goal; the tasks drawer names the task by it.
   @spec first_goal(state(), Message.t()) :: String.t() | nil
   defp first_goal(%{custom_title: title}, _message) when is_binary(title), do: nil
 
   defp first_goal(state, message) do
-    if first_user_prompt(Transcript.messages(state.transcript)) == nil,
-      do: readable_title(first_user_prompt([message])),
-      else: nil
+    prior_title =
+      state.transcript
+      |> Transcript.messages()
+      |> user_prompts()
+      |> SessionMetadata.default_title_from_prompts()
+
+    if is_nil(prior_title), do: readable_title(first_user_prompt([message])), else: nil
   end
 
   @spec announce_first_goal(state(), String.t() | nil) :: state()
@@ -14729,6 +14734,7 @@ defmodule MingaAgent.Session do
       status: TurnExecution.status(state.turn_execution),
       conversation_title: state.custom_title,
       completed_turns: state.completed_turns,
+      interrupted?: state.interrupted_on_restore?,
       working_folder: effective_working_folder(state),
       child_activity: Children.activity(state.children),
       created_at: state.created_at,
