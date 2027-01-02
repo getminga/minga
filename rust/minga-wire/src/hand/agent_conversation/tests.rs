@@ -958,7 +958,6 @@ fn stopping_section_decodes_and_rejects_invalid_pending() {
 }
 
 #[test]
-<<<<<<< HEAD
 fn draft_attachment_items_section_decodes_and_rejects_invalid_kind() {
     use crate::generated::encode::encode_gui_agent_chat_draft_attachment_items;
     use crate::generated::enums::DraftAttachmentKind;

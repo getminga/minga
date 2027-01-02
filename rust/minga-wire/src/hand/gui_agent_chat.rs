@@ -12,24 +12,22 @@ use crate::generated::decode::{
     decode_gui_agent_chat_draft_attachment_items, decode_gui_agent_chat_draft_attachments,
     decode_gui_agent_chat_header, decode_gui_agent_chat_lifecycle,
     decode_gui_agent_chat_model_pill, decode_gui_agent_chat_model_routing,
-    decode_gui_agent_chat_pane_label,
-    decode_gui_agent_chat_pane_target, decode_gui_agent_chat_pending_model_change,
-    decode_gui_agent_chat_prompt_presentation, decode_gui_agent_chat_queue_target,
-    decode_gui_agent_chat_reply_chrome, decode_gui_agent_chat_send_error_recovery,
-    decode_gui_agent_chat_stop_key_hint, decode_gui_agent_chat_stopping,
-    decode_gui_agent_chat_thinking_options, decode_gui_agent_chat_transcript_focus,
-    decode_gui_agent_chat_working_folder,
+    decode_gui_agent_chat_pane_label, decode_gui_agent_chat_pane_target,
+    decode_gui_agent_chat_pending_model_change, decode_gui_agent_chat_prompt_presentation,
+    decode_gui_agent_chat_queue_target, decode_gui_agent_chat_reply_chrome,
+    decode_gui_agent_chat_send_error_recovery, decode_gui_agent_chat_stop_key_hint,
+    decode_gui_agent_chat_stopping, decode_gui_agent_chat_thinking_options,
+    decode_gui_agent_chat_transcript_focus, decode_gui_agent_chat_working_folder,
 };
 use crate::generated::enums::AgentSendErrorRecoveryKind;
 use crate::generated::messages::{
     GuiAgentChatComposerHints, GuiAgentChatContextUsage, GuiAgentChatContinueTarget,
     GuiAgentChatConversationTitle, GuiAgentChatDraftAttachmentItems, GuiAgentChatDraftAttachments,
     GuiAgentChatHeader, GuiAgentChatModelPill, GuiAgentChatModelRouting, GuiAgentChatPaneLabel,
-    GuiAgentChatPaneTarget,
-    GuiAgentChatPendingModelChange, GuiAgentChatPromptPresentation, GuiAgentChatQueueTarget,
-    GuiAgentChatReplyChrome, GuiAgentChatSendErrorRecovery, GuiAgentChatStopKeyHint,
-    GuiAgentChatStopping, GuiAgentChatThinkingOptions, GuiAgentChatTranscriptFocus,
-    GuiAgentChatWorkingFolder,
+    GuiAgentChatPaneTarget, GuiAgentChatPendingModelChange, GuiAgentChatPromptPresentation,
+    GuiAgentChatQueueTarget, GuiAgentChatReplyChrome, GuiAgentChatSendErrorRecovery,
+    GuiAgentChatStopKeyHint, GuiAgentChatStopping, GuiAgentChatThinkingOptions,
+    GuiAgentChatTranscriptFocus, GuiAgentChatWorkingFolder,
 };
 
 /// One decoded `gui_agent_chat` command: its sections in wire order. A hidden chat has none.

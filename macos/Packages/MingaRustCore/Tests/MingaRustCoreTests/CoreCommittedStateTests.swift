@@ -4152,7 +4152,6 @@ extension CoreCommittedStateTests {
         #expect(!rust.conversationSnapshot().chat.stopping)
     }
 
-<<<<<<< HEAD
     @Test("Suite 3k2: draft_attachment_items decodes section 0x20, rejects invalid kind, and clears when omitted")
     func agentChatDraftAttachmentItems() throws {
         let encodeSection: ([UInt8]) -> Data = { body in
@@ -4274,7 +4273,6 @@ extension CoreCommittedStateTests {
         let fClear = rust.feedData(Self.packet4(deltaClear))
         #expect(fClear.ok && fClear.framesCommitted == 1)
         #expect(rust.conversationSnapshot().chat.modelRouting == nil)
->>>>>>> bf8f38c37 (feat(agent): wire model routing, pressure cue, and session details across macOS and GTK4)
     }
 }
 

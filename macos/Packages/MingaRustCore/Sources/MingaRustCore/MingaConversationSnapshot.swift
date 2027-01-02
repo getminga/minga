@@ -73,8 +73,8 @@ public final class MingaConversationSnapshot: @unchecked Sendable {
             stopping: raw.stopping,
             workingFolder: workingFolder,
             sendErrorRecovery: sendErrorRecovery,
-            draftAttachmentItems: draftAttachmentItems,
-            modelRouting: modelRouting
+            modelRouting: modelRouting,
+            draftAttachmentItems: draftAttachmentItems
         )
     }
 
@@ -259,8 +259,8 @@ public struct MingaAgentChat: Sendable, Equatable {
         stopping: false,
         workingFolder: nil,
         sendErrorRecovery: nil,
-        draftAttachmentItems: [],
-        modelRouting: nil
+        modelRouting: nil,
+        draftAttachmentItems: []
     )
 }
 

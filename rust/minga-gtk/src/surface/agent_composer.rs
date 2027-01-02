@@ -20,8 +20,7 @@ use minga_wire::generated::enums::{
 };
 use minga_wire::generated::messages::{
     ComposerHint, DraftAttachmentItem, GuiAgentChatContinueTarget, GuiAgentChatModelRouting,
-    GuiAgentChatWorkingFolder,
-    StructuredListRow, ThinkingOption,
+    GuiAgentChatWorkingFolder, StructuredListRow, ThinkingOption,
 };
 use minga_wire::hand::gui_theme::{GuiTheme, ThemeSlot};
 use minga_wire::hand::set_cursor_shape::CursorShape;
