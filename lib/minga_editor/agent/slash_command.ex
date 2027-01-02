@@ -1270,7 +1270,7 @@ defmodule MingaEditor.Agent.SlashCommand do
 
   # ── Auth command ─────────────────────────────────────────────────────────────
 
-  @doc false
+  @doc "Formats and emits the current API key status for `/auth`."
   @spec auth_status(state(), keyword()) :: state()
   def auth_status(state, opts \\ []) do
     snapshot = Keyword.get_lazy(opts, :snapshot, &Credentials.snapshot/0)
@@ -1393,14 +1393,191 @@ defmodule MingaEditor.Agent.SlashCommand do
   @spec start_oauth_flow(state()) :: state()
   defp start_oauth_flow(state) do
     case MingaEditor.State.Conversations.session(state) do
-      session when is_pid(session) and node(session) != node() -> start_manual_oauth_flow(state)
-      _local -> ConnectionSetup.start_current(state, :oauth_browser)
+      session when is_pid(session) and node(session) != node() ->
+        start_remote_browser_oauth(state, session)
+
+      _local ->
+        ConnectionSetup.start_current(state, :oauth_browser)
     end
   end
 
   @doc "Starts manual OAuth sign-in on the active remote session (keeping direct remote sign-in available)."
   @spec execute_remote_manual_login(state()) :: state()
   def execute_remote_manual_login(state), do: start_manual_oauth_flow(state)
+
+  @doc "Runs local-browser-assisted OpenAI OAuth for an attached remote session driver, falling back to manual instructions if local callback binding or browser launch fails."
+  @spec run_remote_browser_oauth(
+          SessionClient.Attachment.t() | nil,
+          keyword()
+        ) :: :ok
+  def run_remote_browser_oauth(driver, opts \\ []) when is_list(opts) do
+    flow_fun = Keyword.get(opts, :flow_fun, &MingaAgent.OAuth.Flow.run_external_browser_flow/3)
+    flow_opts = Keyword.get(opts, :flow_opts, [])
+    begin_fun = fn port -> SessionClient.drive(driver, {:begin_oauth, port}) end
+
+    complete_fun = fn ref, pasted ->
+      SessionClient.drive(driver, {:complete_oauth, ref, pasted})
+    end
+
+    case flow_fun.(begin_fun, complete_fun, flow_opts) do
+      {:ok, :openai} ->
+        deliver_oauth_system_message(driver, "ChatGPT subscription connected.", :info)
+
+      {:error, reason} ->
+        handle_remote_browser_oauth_error(driver, reason)
+    end
+  end
+
+  @doc "Starts local-browser-assisted OAuth sign-in on the active remote session."
+  @spec execute_remote_browser_login(state(), keyword()) :: state()
+  def execute_remote_browser_login(state, opts \\ []) when is_list(opts) do
+    case MingaEditor.State.Conversations.session(state) do
+      session when is_pid(session) and node(session) != node() ->
+        start_remote_browser_oauth(state, session, opts)
+
+      _local ->
+        ConnectionSetup.start_current(state, :oauth_browser)
+    end
+  end
+
+  # Covers begin_oauth (10s) + browser launch (5s) + callback wait (120s) + complete_oauth (15s) + margin.
+  @remote_oauth_work_timeout_ms 155_000
+
+  @spec start_remote_browser_oauth(state(), pid(), keyword()) :: state()
+  defp start_remote_browser_oauth(state, session, opts \\ []) do
+    case SessionClient.driver(state, session) do
+      nil ->
+        NoticeWorkflow.publish(
+          state,
+          "Remote session is not attached as a driver. Reattach before running /login."
+        )
+
+      driver ->
+        work_result =
+          Minga.Distribution.Work.child(
+            SessionClient.target(driver, session),
+            fn -> run_remote_browser_oauth(driver, opts) end,
+            timeout: @remote_oauth_work_timeout_ms
+          )
+
+        case work_result do
+          {:ok, _pid} ->
+            NoticeWorkflow.publish(state, "Opening browser for remote ChatGPT sign-in…")
+
+          {:error, :disconnected} ->
+            NoticeWorkflow.publish(
+              state,
+              "Remote server is disconnected. Reconnect before running /login."
+            )
+
+          {:error, _reason} ->
+            NoticeWorkflow.publish(state, "Could not start remote ChatGPT sign-in right now.")
+        end
+    end
+  end
+
+  @spec handle_remote_browser_oauth_error(
+          SessionClient.Attachment.t() | nil,
+          MingaAgent.OAuth.Flow.external_error()
+        ) :: :ok
+  defp handle_remote_browser_oauth_error(driver, reason)
+       when reason in [:ports_unavailable, {:begin_failed, :unsupported}] do
+    fallback_remote_manual_oauth(driver, manual_fallback_prefix(reason))
+  end
+
+  defp handle_remote_browser_oauth_error(driver, {tag, _detail} = reason)
+       when tag in [:browser_launch_failed, :server_start_failed] do
+    fallback_remote_manual_oauth(driver, manual_fallback_prefix(reason))
+  end
+
+  defp handle_remote_browser_oauth_error(driver, :already_in_progress) do
+    deliver_oauth_system_message(
+      driver,
+      "Another OpenAI sign-in is already in progress. Finish it first or run /login --manual.",
+      :error
+    )
+  end
+
+  defp handle_remote_browser_oauth_error(driver, :timeout) do
+    deliver_oauth_system_message(
+      driver,
+      "Remote ChatGPT sign-in timed out. Run /login to try again, or /login --manual.",
+      :error
+    )
+  end
+
+  defp handle_remote_browser_oauth_error(driver, :cancelled) do
+    deliver_oauth_system_message(driver, "Remote ChatGPT sign-in cancelled.", :info)
+  end
+
+  defp handle_remote_browser_oauth_error(driver, :callback_missing_state) do
+    deliver_oauth_system_message(
+      driver,
+      "OAuth redirect was missing the state parameter. Run /login to try again.",
+      :error
+    )
+  end
+
+  defp handle_remote_browser_oauth_error(driver, :callback_state_mismatch) do
+    deliver_oauth_system_message(
+      driver,
+      "OAuth state mismatch. Run /login to try again.",
+      :error
+    )
+  end
+
+  defp handle_remote_browser_oauth_error(driver, :authorization_denied) do
+    deliver_oauth_system_message(
+      driver,
+      "Authorization was denied or failed. Run /login to try again.",
+      :error
+    )
+  end
+
+  defp handle_remote_browser_oauth_error(driver, :invalid_authorize_url) do
+    deliver_oauth_system_message(
+      driver,
+      "Remote server returned an invalid OpenAI authorization URL.",
+      :error
+    )
+  end
+
+  defp handle_remote_browser_oauth_error(driver, _reason) do
+    deliver_oauth_system_message(
+      driver,
+      "Could not complete remote ChatGPT sign-in. Run /login to try again, or /login --manual.",
+      :error
+    )
+  end
+
+  @spec fallback_remote_manual_oauth(SessionClient.Attachment.t() | nil, String.t()) :: :ok
+  defp fallback_remote_manual_oauth(driver, prefix) do
+    case SessionClient.drive(driver, :begin_oauth) do
+      {:ok, url, ref} ->
+        deliver_oauth_system_message(
+          driver,
+          "#{prefix}\n\n#{manual_login_message(url, ref)}",
+          :info
+        )
+
+      {:error, _reason} ->
+        deliver_oauth_system_message(driver, "Could not start remote sign-in.", :error)
+    end
+  end
+
+  @spec manual_fallback_prefix(term()) :: String.t()
+  defp manual_fallback_prefix(:ports_unavailable),
+    do: "Local OAuth callback ports (1455 and 1457) are busy; falling back to manual sign-in."
+
+  defp manual_fallback_prefix({:browser_launch_failed, _reason}),
+    do: "Could not open your local browser; falling back to manual sign-in."
+
+  defp manual_fallback_prefix({:server_start_failed, _msg}),
+    do: "Could not start the local OAuth callback server; falling back to manual sign-in."
+
+  defp manual_fallback_prefix({:begin_failed, :unsupported}),
+    do:
+      "Remote server does not support fallback callback port 1457 yet; falling back to manual sign-in."
 
   @spec start_manual_oauth_flow(state()) :: state()
   defp start_manual_oauth_flow(state) do

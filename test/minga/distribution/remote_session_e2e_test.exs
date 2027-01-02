@@ -656,6 +656,149 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     refute Enum.any?(failures, &String.contains?(&1, "callback-sentinel"))
   end
 
+  test "host-level and session-level remote OAuth verbs validate ports and owner pid", %{
+    server: server
+  } do
+    # 1. Host-level begin_host_oauth accepts registered ports (1455 and 1457) and rejects others.
+    assert {:error, :invalid_oauth_port} =
+             SessionClient.begin_host_oauth(server, self(), port: 9999)
+
+    assert {:ok, url_1457, ref_1457} =
+             SessionClient.begin_host_oauth(server, self(), port: 1457)
+
+    params = url_1457 |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
+    assert params["redirect_uri"] == "http://localhost:1457/auth/callback"
+    assert is_binary(params["state"]) and params["state"] != ""
+
+    # A different client PID cannot consume this host-level flow.
+    other_pid =
+      spawn(fn ->
+        receive do
+          _ -> :ok
+        end
+      end)
+
+    try do
+      assert {:error, wrong_owner} =
+               SessionClient.complete_host_oauth(
+                 server,
+                 ref_1457,
+                 "http://localhost:1457/auth/callback?code=c&state=#{params["state"]}",
+                 other_pid
+               )
+
+      assert wrong_owner =~ "different remote session"
+    after
+      Process.exit(other_pid, :kill)
+    end
+
+    # 2. Session-level {:begin_oauth, 1457} routes the requested port through Attachment -> RemoteAPI.
+    {:ok, %{session_id: id, token: token, pid: session}} =
+      SessionClient.start_session(server, provider: @stub)
+
+    driver = attach_editor(id, session, token)
+    assert {:ok, session_url, _session_ref} = SessionClient.drive(driver, {:begin_oauth, 1457})
+    session_params = session_url |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
+    assert session_params["redirect_uri"] == "http://localhost:1457/auth/callback"
+  end
+
+  test "remote /login browser helper delivers success and falls back to manual instructions when ports are busy",
+       %{server: server} do
+    {:ok, %{session_id: id, token: token, pid: session}} =
+      SessionClient.start_session(server, provider: @stub)
+
+    driver = attach_editor(id, session, token)
+
+    # 1. Success path reports connected without printing manual paste instructions.
+    assert :ok =
+             SlashCommand.run_remote_browser_oauth(driver,
+               flow_fun: fn begin_fun, _complete_fun, _opts ->
+                 assert {:ok, url, _ref} = begin_fun.(1455)
+                 assert url =~ "https://auth.openai.com/oauth/authorize?"
+                 {:ok, :openai}
+               end
+             )
+
+    assert_receive {:remote_agent_event, _, ^session, :messages_changed}
+
+    assert Enum.any?(Session.messages(session), fn
+             {:system, "ChatGPT subscription connected.", :info} -> true
+             _other -> false
+           end)
+
+    # 2. Busy ports fall back cleanly to manual URL + /login --complete instructions.
+    assert :ok =
+             SlashCommand.run_remote_browser_oauth(driver,
+               flow_fun: fn _begin_fun, _complete_fun, _opts -> {:error, :ports_unavailable} end
+             )
+
+    assert_receive {:remote_agent_event, _, ^session, :messages_changed}
+
+    assert Enum.any?(Session.messages(session), fn
+             {:system, text, :info} ->
+               String.contains?(text, "falling back to manual sign-in") and
+                 String.contains?(text, "https://auth.openai.com/oauth/authorize?") and
+                 String.contains?(text, "/login --complete")
+
+             _other ->
+               false
+           end)
+  end
+
+  test "remote /login command guards missing driver and admits Work.child with an OAuth-sized timeout",
+       %{server: server} do
+    {:ok, %{session_id: id, token: token, pid: session}} =
+      SessionClient.start_session(server, provider: @stub)
+
+    # 1. Remote session without an active driver publishes an error notice rather than "Opening browser...".
+    unattached =
+      id
+      |> state_with_remote(session, UIState.new(), nil)
+      |> Conversations.remember(id)
+      |> Conversations.open_in_split(id)
+
+    assert {:ok, after_no_driver} = SlashCommand.execute(unattached, "/login")
+    assert after_no_driver.shell_runtime.state.notice.message =~ "not attached as a driver"
+
+    # 2. Live driver admitted through Work.child gets an OAuth-sized timeout (> 120s, not the 17s default).
+    driver = attach_editor(id, session, token)
+
+    attached =
+      id
+      |> state_with_remote(session, UIState.new(), driver)
+      |> Conversations.remember(id)
+      |> Conversations.open_in_split(id)
+
+    parent = self()
+
+    after_start =
+      SlashCommand.execute_remote_browser_login(attached,
+        flow_fun: fn begin_fun, _complete_fun, _opts ->
+          assert {:ok, _url, _ref} = begin_fun.(1455)
+          send(parent, {:work_started, self()})
+
+          receive do
+            :finish -> {:ok, :openai}
+          end
+        end
+      )
+
+    assert after_start.shell_runtime.state.notice.message =~ "Opening browser"
+    assert_receive {:work_started, worker_pid}
+
+    %{^worker_pid => %{timer: timer}} = Call.state(Minga.Distribution.Work)
+    remaining = Process.read_timer(timer)
+    assert is_integer(remaining) and remaining > 120_000
+
+    send(worker_pid, :finish)
+    assert_receive {:remote_agent_event, _, ^session, :messages_changed}
+
+    assert Enum.any?(Session.messages(session), fn
+             {:system, "ChatGPT subscription connected.", :info} -> true
+             _other -> false
+           end)
+  end
+
   test "remote parent session delivers /context and /compact error events through the attachment driver",
        %{server: server} do
     {:ok, %{session_id: id, token: token, pid: session}} =
