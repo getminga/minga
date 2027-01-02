@@ -62,13 +62,7 @@ defmodule Minga.Test.SessionSlowMockProvider do
     do: handle_cast({:proceed, ProviderRequest.text(state.pending)}, state)
 
   def handle_cast({:proceed, text}, state) do
-    usage = %MingaAgent.TurnUsage{
-      input: 10,
-      output: 5,
-      cache_read: 0,
-      cache_write: 0,
-      cost: 0.001
-    }
+    usage = MingaAgent.TurnUsage.new(10, 5, 0, 0, 0.001)
 
     ProviderRequest.complete(state.subscriber, state.pending, text, usage)
     {:noreply, %{state | pending: nil}}

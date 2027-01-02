@@ -214,7 +214,8 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
 
       _ = send_keys_sync(ctx, "/context <CR>")
 
-      assert_receive {:trace, ^session, :receive, {:"$gen_cast", {:context_usage, ^editor}}}
+      assert_receive {:trace, ^session, :receive,
+                      {:"$gen_cast", {:context_usage, ^editor, _opts}}}
 
       _ = send_keys_sync(ctx, "/continue <CR>")
 

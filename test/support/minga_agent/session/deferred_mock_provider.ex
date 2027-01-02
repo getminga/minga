@@ -60,13 +60,7 @@ defmodule Minga.Test.SessionDeferredMockProvider do
   def handle_call(:release_start, _from, state), do: {:reply, :ok, state}
 
   def handle_call(:release_end, _from, %{started?: true} = state) do
-    usage = %MingaAgent.TurnUsage{
-      input: 10,
-      output: 5,
-      cache_read: 0,
-      cache_write: 0,
-      cost: 0.001
-    }
+    usage = MingaAgent.TurnUsage.new(10, 5, 0, 0, 0.001)
 
     ProviderRequest.complete(state.subscriber, state.pending_prompt, "", usage)
     :idle = Session.status(state.subscriber)
