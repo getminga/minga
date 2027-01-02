@@ -2337,8 +2337,25 @@ struct FocusReplayWindowTests {
         }
 
         let gui = GUIState()
-        let file = GUIFileIdentity(basename: "retry.ex", directory: "lib/minga_agent", isFocused: true)
+        let file = GUIFileIdentity(basename: "retry.ex", directory: "lib/minga_agent", isFocused: true, showsLabel: true)
         _ = gui.presentFocusedFile(file)
+        gui.agentChatState.publishConversationPaneGeometry(ConversationPaneGeometry(
+            cellWidth: 8,
+            rowPitch: 16,
+            columns: 120,
+            rows: 36,
+            verticalSeparators: []
+        ))
+        gui.splitPaneHeaderState.publish([
+            SplitPaneHeaderEntry(
+                id: 1,
+                generation: 1,
+                totalRect: GUICellRect(row: 0, col: 0, width: 120, height: 36),
+                fileIdentity: file,
+                fileIcon: nil,
+                reviewSource: nil
+            )
+        ])
         let box = OnboardingTitleChromeBox(WindowChrome(isFullScreen: false, title: "retry.ex — minga_agent", backgroundIsDark: true))
 
         let recorder = AnatomyPartRecorder()
@@ -2352,6 +2369,8 @@ struct FocusReplayWindowTests {
         let controller = NSHostingController(rootView: HostedTitleRoot(gui: gui, box: box).environment(\.anatomyPartRecorder, recorder))
         let host = controller.view
         window.contentViewController = controller
+        window.setContentSize(NSSize(width: 960, height: 640))
+        host.frame = NSRect(x: 0, y: 0, width: 960, height: 640)
         window.makeKeyAndOrderFront(nil)
         defer {
             window.contentViewController = nil
@@ -2372,8 +2391,10 @@ struct FocusReplayWindowTests {
             recorder.frames.contains { $0.name == name && (text == nil || $0.text == text) }
         }
 
-        try await waitUntil("initial file title on window") {
-            window.title.contains("retry.ex") && hasRenderedPart("titleBar.basename", text: "retry.ex")
+        try await waitUntil("initial file title on window and Jump Bar (window.title=\(window.title), parts=\(recorder.frames.map { "\($0.name)=\($0.text ?? "nil")" }))") {
+            window.title.contains("retry.ex")
+                && hasRenderedPart("pane.header.title", text: "retry.ex")
+                && !hasRenderedPart("titleBar.basename")
         }
 
         gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(stepIndex: 0))
@@ -2388,9 +2409,10 @@ struct FocusReplayWindowTests {
         gui.onboardingState.hide()
         box.chrome = WindowChrome(isFullScreen: false, title: "retry.ex — minga_agent", backgroundIsDark: true)
 
-        try await waitUntil("restored file title after onboarding exit (window.title=\(window.title), parts=\(recorder.frames.map { "\($0.name)=\($0.text)" }))") {
+        try await waitUntil("restored file title on window and Jump Bar after onboarding exit (window.title=\(window.title), parts=\(recorder.frames.map { "\($0.name)=\($0.text)" }))") {
             window.title.contains("retry.ex")
-                && hasRenderedPart("titleBar.basename", text: "retry.ex")
+                && hasRenderedPart("pane.header.title", text: "retry.ex")
+                && !hasRenderedPart("titleBar.basename")
                 && !hasRenderedPart("titleBar.semanticTitle")
         }
     }

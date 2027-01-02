@@ -22,18 +22,24 @@ extension EditorNSView {
     ///
     /// A window's newly committed content is compared with the content it drew last. Newer content for the animating window ends the transition at its final state, and may start the next one.
 
-    func scrollTrackTarget(atY y: CGFloat, metrics: EditorScrollTrack.Metrics, content: CommittedWindow) -> UInt32 {
+    func scrollTrackTarget(atY y: CGFloat, metrics: EditorScrollTrack.Metrics, content: CommittedWindow, trackFrame: CGRect) -> UInt32 {
+        let localY = y - trackFrame.minY
         let position = if let scrollIndicatorDragOffset {
             EditorScrollTrack.target(
-                forDraggedY: y, dragOffset: scrollIndicatorDragOffset, viewHeight: bounds.height, metrics: metrics
+                forDraggedY: localY, dragOffset: scrollIndicatorDragOffset, viewHeight: trackFrame.height, metrics: metrics
             )
         } else {
-            EditorScrollTrack.target(forY: y, viewHeight: bounds.height, metrics: metrics)
+            EditorScrollTrack.target(forY: localY, viewHeight: trackFrame.height, metrics: metrics)
         }
         // A scroll by line can only commit the first rank of a group, so aim the local offset there.
         guard metrics.coordinate == .residentRow,
               let target = content.residentLineScrollTarget(nearRank: Int(position)) else { return position }
         return UInt32(target.rank)
+    }
+
+    func scrollTrackFrame(for surface: PresentedWindowSurface, snapshot: CommittedEditorSnapshot) -> CGRect {
+        guard surface.content.fileIdentity?.showsLabel == true else { return bounds }
+        return paneContentFrame(for: surface, snapshot: snapshot)
     }
 
     func scrollTrackMetrics(for surface: PresentedWindowSurface) -> EditorScrollTrack.Metrics? {
@@ -55,6 +61,8 @@ extension EditorNSView {
                   metrics: metrics, scrollIndicatorAlpha: coreTextRenderer.scrollIndicatorAlpha,
                   alwaysShowScrollbar: alwaysShowScrollbar
               ) else { return false }
+        let trackFrame = scrollTrackFrame(for: surface, snapshot: snapshot)
+        guard point.y >= trackFrame.minY, point.y <= trackFrame.maxY else { return false }
 
         let visualBasis: ThumbDragSession.Committed?
         switch metrics.coordinate {
@@ -66,10 +74,10 @@ extension EditorNSView {
         case .logicalLine, .residentRow:
             visualBasis = nil
         }
-        scrollIndicatorDragOffset = EditorScrollTrack.thumb(viewHeight: bounds.height, metrics: metrics).flatMap {
-            EditorScrollTrack.dragOffset(forY: point.y, thumb: $0)
+        scrollIndicatorDragOffset = EditorScrollTrack.thumb(viewHeight: trackFrame.height, metrics: metrics).flatMap {
+            EditorScrollTrack.dragOffset(forY: point.y - trackFrame.minY, thumb: $0)
         }
-        let target = scrollTrackTarget(atY: point.y, metrics: metrics, content: surface.content)
+        let target = scrollTrackTarget(atY: point.y, metrics: metrics, content: surface.content, trackFrame: trackFrame)
         isDraggingScrollIndicator = true
 
         // Thumb interaction supersedes trackpad/discrete prediction, including reconciliation.
@@ -104,7 +112,8 @@ extension EditorNSView {
             discardCapturedScrollIndicator()
             return
         }
-        let position = scrollTrackTarget(atY: y, metrics: metrics, content: surface.content)
+        let trackFrame = scrollTrackFrame(for: surface, snapshot: snapshot)
+        let position = scrollTrackTarget(atY: y, metrics: metrics, content: surface.content, trackFrame: trackFrame)
         if let session = thumbDragSession {
             guard position != session.targetLine else { return }
             thumbDragSession?.updateTarget(position)
@@ -480,9 +489,11 @@ extension EditorNSView {
 
 #if DEBUG
     package func scrollTrackTargetForTesting(y: CGFloat) -> UInt32 {
-        guard let surface = editorPresentationSnapshot?.activeSurface,
+        guard let snapshot = editorPresentationSnapshot,
+              let surface = snapshot.activeSurface,
               let metrics = scrollTrackMetrics(for: surface) else { return 0 }
-        return scrollTrackTarget(atY: y, metrics: metrics, content: surface.content)
+        let trackFrame = scrollTrackFrame(for: surface, snapshot: snapshot)
+        return scrollTrackTarget(atY: y, metrics: metrics, content: surface.content, trackFrame: trackFrame)
     }
 
     package struct ScrollDrawSnapshot {

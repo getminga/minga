@@ -3,7 +3,8 @@
 //! GTK4 window on Xvfb.
 //!
 //! Verifies file breadcrumbs (wide and narrow compression), Devicon tinting focused vs unfocused,
-//! modified dot, review badge, click-to-focus (`GuiAction::FocusWindow`), `GuiAction::PaneRowFit`
+//! modified dot, review badge, click-to-focus (`GuiAction::FocusWindow`), click-to-switch
+//! (`GuiAction::ExecuteCommand` `buffer_list` / `agent_tasks` when focused), `GuiAction::PaneRowFit`
 //! emission/deduplication and full-window hiding (`shows_label == false`), agent split Jump Bar
 //! (`Session › title`) + `PaneTarget` click-to-focus, `:backdrop` resting state, and all 3
 //! bundled themes (`catppuccin_frappe`, `catppuccin_latte`, `astrodark`).
@@ -36,7 +37,7 @@ use minga_reference::state::StoreMode;
 use minga_wire::Command;
 use minga_wire::generated::messages::{
     GuiAgentChatConversationTitle, GuiAgentChatHeader, GuiAgentChatPaneLabel,
-    GuiAgentChatPaneTarget, GuiSurfaceLayout, GuiWindowContentAccessibility,
+    GuiAgentChatPaneTarget, GuiFocusOwner, GuiSurfaceLayout, GuiWindowContentAccessibility,
     GuiWindowContentFileIcon, GuiWindowContentFileIdentity, GuiWindowContentReviewSource,
     PaneFileIcon, PaneFileIdentity, PaneReviewSource, Rect, SurfacePlacement,
 };
@@ -265,8 +266,8 @@ fn child() {
     });
     assert!(header.is_shown());
     assert!(
-        !header.is_clickable(),
-        "focused header must not focus on click"
+        header.is_clickable(),
+        "focused file header must be clickable to open the file switcher"
     );
     let _ = render_png(&window, container.upcast_ref(), 900, 80);
 
@@ -289,10 +290,15 @@ fn child() {
         "focused Devicon glyph must set Pango foreground color attribute"
     );
 
-    // Click when focused emits nothing.
+    // Click when focused emits buffer_list (SPC ,).
     header_sent.borrow_mut().clear();
     click_widget(&header.widget(), 24.0, 16.0);
-    assert!(header_sent.borrow().is_empty());
+    assert_eq!(
+        header_sent.borrow().as_slice(),
+        &[Outbound::GuiAction(GuiAction::ExecuteCommand {
+            name: b"buffer_list".to_vec(),
+        })]
+    );
 
     // Unfocused narrow width compresses breadcrumbs and review badge, drops tint, and emits FocusWindow on click.
     let mut unfocused_identity = deep_identity.clone();
@@ -460,6 +466,84 @@ fn child() {
     assert!(backdrop_png.len() > 256);
     editor_widget.unset_state_flags(gtk::StateFlags::BACKDROP);
 
+    // Grid anchor offset adds only the active pane's Jump Bar height, never the pane's widget origin.
+    assert_eq!(editor.active_header_height(), 32.0);
+
+    // Focus the right split pane: active_header_height stays 32 px while the global editor origin keeps x=0.
+    let right_focused_cmd = split_file_window(
+        2,
+        Rect {
+            row: 1,
+            col: 60,
+            width: 60,
+            height: 28,
+        },
+        PaneFileIdentity {
+            flags: 0x05, // focused + shows_label
+            basename: b"right.rs".to_vec(),
+            directory: b"rust/minga-gtk/src".to_vec(),
+            qualifier: Vec::new(),
+        },
+        None,
+        None,
+        21,
+    );
+    let left_unfocused_cmd = split_file_window(
+        1,
+        Rect {
+            row: 1,
+            col: 0,
+            width: 59,
+            height: 28,
+        },
+        PaneFileIdentity {
+            flags: 0x04, // unfocused + shows_label
+            basename: b"extremely_long_module_implementation_file_name_that_exceeds_pane_width.rs"
+                .to_vec(),
+            directory: b"rust/minga-gtk/src/surface".to_vec(),
+            qualifier: Vec::new(),
+        },
+        None,
+        None,
+        15,
+    );
+    apply_frame(
+        &mut model,
+        &mut chrome,
+        2,
+        vec![
+            left_unfocused_cmd,
+            right_focused_cmd,
+            Command::GuiFocusOwner(GuiFocusOwner {
+                surface: 0,
+                responder: 0,
+                window_id: 2,
+                generation: 2,
+            }),
+        ],
+    );
+    editor.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    let _ = render_png(&window, &editor_widget, 960, 640);
+    assert_eq!(editor.active_header_height(), 32.0);
+    let right_view_pt = editor
+        .active_view()
+        .expect("active right split view")
+        .compute_point(&editor_widget, &gtk::graphene::Point::new(0.0, 0.0))
+        .expect("right view point");
+    assert!(
+        f64::from(right_view_pt.x()) > 100.0,
+        "right split view should sit past col 60, got x={}",
+        right_view_pt.x()
+    );
+    let host_pt = editor_widget
+        .compute_point(&editor_widget, &gtk::graphene::Point::new(0.0, 0.0))
+        .expect("editor host origin");
+    assert_eq!(f64::from(host_pt.x()), 0.0);
+    assert_eq!(f64::from(host_pt.y()) + editor.active_header_height(), 32.0);
+
     // Full window (shows_label = false) hides pane header.
     let full_cmd = split_file_window(
         1,
@@ -479,7 +563,20 @@ fn child() {
         None,
         22,
     );
-    apply_frame(&mut model, &mut chrome, 2, vec![full_cmd]);
+    apply_frame(
+        &mut model,
+        &mut chrome,
+        3,
+        vec![
+            full_cmd,
+            Command::GuiFocusOwner(GuiFocusOwner {
+                surface: 0,
+                responder: 0,
+                window_id: 1,
+                generation: 3,
+            }),
+        ],
+    );
     editor.present(Presented {
         committed: model.committed(),
         chrome: &chrome,
@@ -491,6 +588,7 @@ fn child() {
         .filter(|b| b.has_css_class("minga-pane-header") && b.is_visible())
         .count();
     assert_eq!(shown_headers, 0, "full window must hide SplitPaneHeader");
+    assert_eq!(editor.active_header_height(), 0.0);
 
     // 3. Agent split Jump Bar ("Session › title") + click-to-focus via PaneTarget.
     let (ag_sink, ag_sent) = recording_sink();
@@ -593,7 +691,7 @@ fn child() {
         })]
     );
 
-    // When focused, agent Jump Bar still absorbs pointer hits (preventing bleed-through) and emits no FocusWindow.
+    // When focused, agent Jump Bar still absorbs pointer hits (preventing bleed-through) and emits agent_tasks (SPC a l).
     apply_frame(
         &mut ag_model,
         &mut ag_chrome,
@@ -635,7 +733,7 @@ fn child() {
         committed: ag_model.committed(),
         chrome: &ag_chrome,
     });
-    assert!(!chat.pane_label().is_clickable());
+    assert!(chat.pane_label().is_clickable());
     assert!(
         agent_widget.contains(
             f64::from(label_bounds.x() + 12.0),
@@ -645,7 +743,12 @@ fn child() {
     );
     ag_sent.borrow_mut().clear();
     click_widget(&chat.pane_label().widget(), 12.0, 12.0);
-    assert!(ag_sent.borrow().is_empty());
+    assert_eq!(
+        ag_sent.borrow().as_slice(),
+        &[Outbound::GuiAction(GuiAction::ExecuteCommand {
+            name: b"agent_tasks".to_vec(),
+        })]
+    );
 
     window.close();
 }

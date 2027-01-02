@@ -359,11 +359,12 @@ defmodule Minga.Test.Storyboard.Scenarios.Files do
   end
 
   @spec file_list?(Model.t()) :: boolean()
-  defp file_list?(%Model{focus: %{surface: :editor}} = model) do
-    Enum.any?(
-      Model.modeline_segments(model),
-      &(&1.id == :filename and &1.text == "*file-list* [RO]")
-    )
+  defp file_list?(
+         %Model{focus: %{surface: :editor}, ui: %{status_bar: %{data: %{file: %{name: name}}}}} =
+           model
+       ) do
+    name == "*file-list* [RO]" and
+      Enum.any?(Model.modeline_segments(model), &(&1.id == :result_list_hint))
   end
 
   defp file_list?(%Model{}), do: false

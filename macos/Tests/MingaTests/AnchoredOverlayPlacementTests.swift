@@ -72,6 +72,26 @@ struct AnchoredOverlayPlacementTests {
         }
     }
 
+    @Test("topInset keeps row 0-1 popups clear of the persistent 32 pt Jump Bar")
+    func topInsetClearsJumpBar() {
+        let topInset: CGFloat = 32
+        let below = AnchoredOverlayPlacement.resolve(
+            anchorRow: 0, cellHeight: cellHeight, measuredHeight: 80,
+            viewportHeight: viewportHeight, desiredMaxHeight: desiredMaxHeight,
+            preferredSide: .below, gap: gap, bottomInset: bottomInset, topInset: topInset
+        )
+        #expect(!below.showsAbove)
+        #expect(below.offsetY == topInset + cellHeight + gap)
+
+        let aboveClamped = AnchoredOverlayPlacement.resolve(
+            anchorRow: 1, cellHeight: cellHeight, measuredHeight: 80,
+            viewportHeight: viewportHeight, desiredMaxHeight: desiredMaxHeight,
+            preferredSide: .above, gap: gap, bottomInset: bottomInset, topInset: topInset
+        )
+        #expect(!aboveClamped.showsAbove)
+        #expect(aboveClamped.offsetY >= topInset + 2 * cellHeight + gap)
+    }
+
     private func resolve(anchorRow: Int, measuredHeight: CGFloat) -> AnchoredOverlayPlacement {
         AnchoredOverlayPlacement.resolve(anchorRow: anchorRow, cellHeight: cellHeight, measuredHeight: measuredHeight, viewportHeight: viewportHeight, desiredMaxHeight: desiredMaxHeight, preferredSide: .above, gap: gap, bottomInset: bottomInset)
     }

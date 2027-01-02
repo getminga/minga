@@ -11,36 +11,30 @@ import ViewInspector
 @Suite("Title bar")
 @MainActor
 struct TitleBarTests {
-    @Test("the title bar shows only the wordmark and focused file with the sidebar open")
+    @Test("the title bar shows only the wordmark with the sidebar open")
     func titleBarShowsOnlyWordmarkAndFile() throws {
         let gui = GUIState()
         PreviewFixtures.populateFileTree(gui.fileTreeState)
         gui.fileTreeState.visible = true
         gui.statusBarState.gitBranch = "main"
-        _ = gui.presentFocusedFile(GUIFileIdentity(basename: "retry.ex", directory: "lib/minga_agent", isFocused: true))
+        _ = gui.presentFocusedFile(GUIFileIdentity(basename: "retry.ex", directory: "lib/minga_agent", isFocused: true, showsLabel: true))
 
         let root = contentView(gui, chrome: .preview)
         let titleBar = try root.inspect().find(TitleBarContent.self)
         let strings = Set(titleBar.findAll(ViewType.Text.self).compactMap { try? $0.string() })
 
-        #expect(strings == ["minga", "retry.ex", "lib/minga_agent"])
+        #expect(strings == ["minga"])
         // The file tree keeps its own header, now at the top of the sidebar column instead of in the title bar.
         _ = try root.inspect().find(FileTreeHeaderView.self)
         #expect((try? titleBar.find(FileTreeHeaderView.self)) == nil)
     }
 
-    @Test("the mounted wordmark and title align with the traffic lights, or the centre of the full-screen bar")
+    @Test("the mounted wordmark aligns with the traffic lights, or the centre of the full-screen bar, and omits duplicated file titles")
     func mountedTitleBarGeometry() throws {
         let gui = GUIState()
         let file = "integration_decoder.exs"
         let parent = "components/supervision/services/message_processing/protocols/runtime/ledger"
-        gui.presentFocusedFile(GUIFileIdentity(basename: file, directory: parent, isFocused: true))
-        let basenameWidth = (file as NSString).size(withAttributes: [
-            .font: NSFont.systemFont(ofSize: Typography.Step.body.rawValue, weight: .semibold)
-        ]).width
-        let directoryFont = NSFont.systemFont(ofSize: Typography.Step.body.rawValue)
-        let pathWidth = (parent as NSString).size(withAttributes: [.font: directoryFont]).width
-        let suffixWidth = ("…ledger" as NSString).size(withAttributes: [.font: directoryFont]).width
+        gui.presentFocusedFile(GUIFileIdentity(basename: file, directory: parent, isFocused: true, showsLabel: true))
 
         let cases: [(Bool, CGFloat, CGFloat, CGFloat, CGFloat)] = [
             (false, 32, 82, 18, 37),
@@ -60,18 +54,11 @@ struct TitleBarTests {
             host.layoutSubtreeIfNeeded()
 
             let wordmark = try #require(recorder.frames.first { $0.name == "titleBar.wordmark" })
-            let basename = try #require(recorder.frames.first { $0.name == "titleBar.basename" })
-            let directory = try #require(recorder.frames.first { $0.name == "titleBar.directory" })
-            #expect(directory.text == parent)
-            #expect(abs(basename.frame.width - basenameWidth) < 1)
-            #expect(directory.frame.width >= suffixWidth)
-            #expect(directory.frame.width < pathWidth)
+            #expect(!recorder.frames.contains { $0.name == "titleBar.basename" })
+            #expect(!recorder.frames.contains { $0.name == "titleBar.directory" })
             let editor = try #require(recorder.frames.first { $0.name == "test.editor" })
             #expect(abs(wordmark.frame.minX - wordmarkX) < 0.5)
-            #expect(abs(basename.frame.union(directory.frame).midX - bounds.midX) < 0.5)
             #expect(abs(wordmark.frame.midY - centerY) < 0.5)
-            #expect(abs(basename.frame.midY - centerY) < 0.5)
-            #expect(abs(directory.frame.midY - centerY) < 0.5)
             #expect(editor.frame.minY == barHeight)
         }
     }
@@ -82,7 +69,8 @@ struct TitleBarTests {
         gui.presentFocusedFile(GUIFileIdentity(
             basename: "project_search_retry_timeout_policy.ex",
             directory: "lib/ledger/distinct_directory_with_a_very_long_identity",
-            isFocused: true
+            isFocused: true,
+            showsLabel: true
         ))
 
         let widths: [CGFloat] = [200, 240]
@@ -98,17 +86,16 @@ struct TitleBarTests {
         }
     }
 
-    @Test("a file at the project root is centered without a directory")
+    @Test("a file at the project root omits duplicated title bar labels")
     func mountedRootFileTitle() throws {
         let gui = GUIState()
-        gui.presentFocusedFile(GUIFileIdentity(basename: "mix.exs", directory: "", isFocused: true))
+        gui.presentFocusedFile(GUIFileIdentity(basename: "mix.exs", directory: "", isFocused: true, showsLabel: true))
         let recorder = AnatomyPartRecorder()
         let host = NSHostingView(rootView: contentView(gui, chrome: .preview).environment(\.anatomyPartRecorder, recorder))
         host.frame = NSRect(x: 0, y: 0, width: 480, height: 300)
         host.layoutSubtreeIfNeeded()
 
-        let basename = try #require(recorder.frames.first { $0.name == "titleBar.basename" })
-        #expect(abs(basename.frame.midX - host.bounds.midX) < 0.5)
+        #expect(!recorder.frames.contains { $0.name == "titleBar.basename" })
         #expect(!recorder.frames.contains { $0.name == "titleBar.directory" })
     }
 
@@ -203,7 +190,7 @@ struct TitleBarTests {
         let restoredRoot = contentView(gui, chrome: restoredChrome)
         let restoredTitleBar = try restoredRoot.inspect().find(TitleBarContent.self)
         let restoredStrings = Set(restoredTitleBar.findAll(ViewType.Text.self).compactMap { try? $0.string() })
-        #expect(restoredStrings == ["minga", "retry.ex", "lib/minga_agent"])
+        #expect(restoredStrings == ["minga"])
     }
 
     private func contentView(_ gui: GUIState, chrome: WindowChrome) -> some View {

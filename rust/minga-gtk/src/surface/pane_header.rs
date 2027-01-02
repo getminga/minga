@@ -1,6 +1,6 @@
 //! Shared 32 px Jump Bar rendered above split panes and task review frames (`SplitPaneHeaderView.swift`, `PaneHeaderMetrics`).
 //!
-//! File panes show leading folder breadcrumbs with width-aware compression (falling back to qualifier when the directory is empty), a Devicon or vector document icon, a `TypeStep::Emphasis` filename, an optional modified dot, and an optional trailing review counter. Agent panes show a state mark (or idle vector icon) and `Session › <goal>` (dropping `Session ›` when narrow so `<goal>` keeps the full bar width, or showing `Session` alone when untitled). When unfocused with a valid BEAM window target, clicking the bar sends [`GuiAction::FocusWindow`].
+//! File panes show leading folder breadcrumbs with width-aware compression (falling back to qualifier when the directory is empty), a Devicon or vector document icon, a `TypeStep::Emphasis` filename, an optional modified dot, and an optional trailing review counter. Agent panes show a state mark (or idle vector icon) and `Session › <goal>` (dropping `Session ›` when narrow so `<goal>` keeps the full bar width, or showing `New agent` alone when untitled). Clicking an unfocused bar with a valid BEAM window target sends [`GuiAction::FocusWindow`]; clicking a focused bar sends [`GuiAction::ExecuteCommand`] (`buffer_list` for files, `agent_tasks` for sessions).
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -162,7 +162,7 @@ pub struct SplitPaneHeader {
     modified_dot: gtk::DrawingArea,
     review_badge: gtk::Label,
     shown: Cell<bool>,
-    click_target: Rc<Cell<(bool, u16, u64)>>,
+    click_target: Rc<Cell<(bool, bool, u16, u64)>>,
     last_signature: RefCell<Option<CachedHeader>>,
 }
 
@@ -321,12 +321,21 @@ impl SplitPaneHeader {
         host.set_hexpand(true);
         host.set_vexpand(false);
 
-        let click_target = Rc::new(Cell::new((true, 0_u16, 0_u64)));
+        let click_target = Rc::new(Cell::new((true, false, 0_u16, 0_u64)));
         let click_ref = Rc::clone(&click_target);
         let gesture = gtk::GestureClick::builder().button(1).build();
         gesture.connect_released(move |_, _, _, _| {
-            let (focused, window_id, generation) = click_ref.get();
-            if !focused && window_id > 0 {
+            let (focused, is_agent, window_id, generation) = click_ref.get();
+            if focused {
+                let command = if is_agent {
+                    b"agent_tasks".as_slice()
+                } else {
+                    b"buffer_list".as_slice()
+                };
+                sink.action(GuiAction::ExecuteCommand {
+                    name: command.to_vec(),
+                });
+            } else if window_id > 0 {
                 sink.action(GuiAction::FocusWindow {
                     window_id,
                     generation,
@@ -366,16 +375,17 @@ impl SplitPaneHeader {
         self.shown.get()
     }
 
-    /// True when the header is visible, unfocused, and bound to a focusable window id.
+    /// True when the header is visible and bound to either a focused switch command or an unfocused focusable window id.
     pub fn is_clickable(&self) -> bool {
-        let (focused, window_id, _) = self.click_target.get();
-        self.shown.get() && !focused && window_id > 0
+        let (focused, _, window_id, _) = self.click_target.get();
+        self.shown.get() && (focused || window_id > 0)
     }
 
     /// Hides the header and clears its click target.
     pub fn hide(&self) {
         self.shown.set(false);
-        self.click_target.set((true, 0, 0));
+        self.click_target.set((true, false, 0, 0));
+        self.host.set_tooltip_text(None);
         if self.host.is_visible() {
             self.host.set_visible(false);
         }
@@ -383,6 +393,7 @@ impl SplitPaneHeader {
 
     /// Updates the header contents, styling, click target, and accessibility label.
     pub fn update(&self, kind: &PaneHeaderKind) {
+        let is_agent = matches!(kind, PaneHeaderKind::Agent { .. });
         let (window_id, generation, focused) = match kind {
             PaneHeaderKind::File {
                 window_id,
@@ -399,10 +410,18 @@ impl SplitPaneHeader {
             ),
         };
         self.shown.set(true);
-        self.click_target.set((focused, window_id, generation));
+        self.click_target
+            .set((focused, is_agent, window_id, generation));
+        self.host.set_tooltip_text(if focused {
+            Some(if is_agent {
+                "Sessions \u{b7} SPC a l"
+            } else {
+                "Switch file \u{b7} SPC ,"
+            })
+        } else {
+            None
+        });
         self.host.set_visible(true);
-
-        let is_agent = matches!(kind, PaneHeaderKind::Agent { .. });
         set_class(&self.root, "minga-pane-header-focused", focused);
         set_class(&self.root, "minga-pane-header-unfocused", !focused);
         set_class(&self.root, "minga-pane-header-agent", is_agent);
@@ -641,10 +660,10 @@ impl SplitPaneHeader {
             self.prefix_box.set_visible(false);
         }
 
-        // Leaf title matches `SplitPaneHeaderView.agentContent`: `<goal>` is the primary leaf (`13 pt` semibold when focused), or `"Session"` alone when untitled.
+        // Leaf title matches `SplitPaneHeaderView.agentContent`: `<goal>` is the primary leaf (`13 pt` semibold when focused), or `"New agent"` alone when untitled.
         self.primary_label.set_ellipsize(pango::EllipsizeMode::End);
         if title.is_empty() {
-            self.primary_label.set_label("Session");
+            self.primary_label.set_label("New agent");
             self.primary_label.set_tooltip_text(None);
         } else {
             self.primary_label.set_label(title);
@@ -783,7 +802,7 @@ pub fn file_accessibility_label(
 /// Formats the accessibility label for an agent Jump Bar (`SplitPaneHeaderView.accessibilityLabel`).
 pub fn agent_accessibility_label(title: &str) -> String {
     if title.is_empty() {
-        "Session".to_string()
+        "New agent".to_string()
     } else {
         format!("Session, {title}")
     }
@@ -1003,7 +1022,7 @@ mod tests {
             file_accessibility_label("init.lua", "", "", false, None),
             "init.lua"
         );
-        assert_eq!(agent_accessibility_label(""), "Session");
+        assert_eq!(agent_accessibility_label(""), "New agent");
         assert_eq!(
             agent_accessibility_label("Fix scroll sync"),
             "Session, Fix scroll sync"

@@ -15,6 +15,9 @@ package extension EditorGeometry {
         if let v = editorNSView {
             let presented = v.presentedActMenuGeometry
             let committed = v.dispatcher.committedEditorSnapshot
+            let activeHeaderHeight: CGFloat = committed?.activeSurface?.content.fileIdentity?.showsLabel == true
+                ? PaneHeaderMetrics.height
+                : 0
             self.init(
                 cellWidth: v.cellWidth,
                 cellHeight: v.cellHeight,
@@ -23,7 +26,8 @@ package extension EditorGeometry {
                 gutterLeftMargin: CoreTextMetalRenderer.gutterLeftMarginPt,
                 gutterRightGap: CoreTextMetalRenderer.gutterRightGapPt,
                 actMenuGridCellSize: presented?.cellSize,
-                presentedCaret: presented?.caret
+                presentedCaret: presented?.caret,
+                activePaneHeaderHeight: activeHeaderHeight
             )
         } else {
             self.init(

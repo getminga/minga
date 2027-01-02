@@ -203,13 +203,37 @@ defmodule MingaEditor.RenderModel.UI.Builder do
   @spec build_focus_owner(Context.t()) :: Minga.RenderModel.UI.FocusOwner.t()
   defp build_focus_owner(%Context{intent: %{frame: %{focus_owner: owner}}}), do: owner
 
+  @bottom_drawer_surfaces [
+    :tasks,
+    :diagnostics,
+    :quickfix,
+    :install_output,
+    :snapshot_drawer,
+    :output
+  ]
+
   @spec build_status_bar(StatusBarData.t() | nil, Context.t()) ::
           Minga.RenderModel.UI.StatusBar.t() | nil
   defp build_status_bar(nil, _ctx), do: nil
 
   defp build_status_bar(status_bar_data, ctx) do
-    StatusBarBuilder.build(status_bar_data, ctx.intent.frame.theme)
+    StatusBarBuilder.build(status_bar_data, ctx.intent.frame.theme, active_pane_header?(ctx))
   end
+
+  @spec active_pane_header?(Context.t()) :: boolean()
+  defp active_pane_header?(%Context{
+         layout: %{window_layouts: layouts},
+         windows: %{active: active},
+         intent: %{frame: %{focus_owner: focus_owner}}
+       }) do
+    win_layout = Map.get(layouts, active)
+    pane_header? = is_map(win_layout) and Map.get(win_layout, :pane_header, false)
+    surface = focus_owner && focus_owner.surface
+
+    pane_header? and surface not in @bottom_drawer_surfaces
+  end
+
+  defp active_pane_header?(_ctx), do: false
 
   @spec build_structured_lists_cached(Context.t(), SurfaceCache.t()) ::
           {[Minga.RenderModel.UI.StructuredList.t()], SurfaceCache.t()}

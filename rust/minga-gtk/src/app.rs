@@ -417,7 +417,12 @@ impl Shell {
                 .editor
                 .widget()
                 .compute_point(&act_widget, &gtk::graphene::Point::new(0.0, 0.0))
-                .map(|p| (f64::from(p.x()), f64::from(p.y())));
+                .map(|p| {
+                    (
+                        f64::from(p.x()),
+                        f64::from(p.y()) + shell.editor.active_header_height(),
+                    )
+                });
             let caret_view = if shell.composer_focused() {
                 shell
                     .agent_chat
@@ -487,6 +492,8 @@ impl Shell {
                     };
                 }
                 let metrics = shell.editor.cell_metrics();
+                // Wire anchors already include the pane's global grid col and row; add only
+                // the active pane's native Jump Bar height so right and lower splits never double-count.
                 let (origin_x, origin_y) = parent
                     .and_then(|parent| {
                         shell
@@ -495,6 +502,7 @@ impl Shell {
                             .compute_point(&parent, &gtk::graphene::Point::new(0.0, 0.0))
                     })
                     .map_or((0.0, 0.0), |p| (f64::from(p.x()), f64::from(p.y())));
+                let origin_y = origin_y + shell.editor.active_header_height();
                 minga_gtk::surface::popover_card::AnchorMetrics {
                     cell_width: metrics.cell_w,
                     cell_height: metrics.pitch,

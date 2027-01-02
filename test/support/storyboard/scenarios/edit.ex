@@ -485,16 +485,15 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
   end
 
   @spec rich_modeline?(Model.t(), String.t()) :: boolean()
-  defp rich_modeline?(%Model{} = model, problem) do
+  defp rich_modeline?(%Model{ui: %{status_bar: %{data: %{file: %{name: name}}}}} = model, problem) do
     segments = Model.modeline_segments(model)
 
     home?(model) and Enum.any?(segments, &(&1.id == :change)) and
       Enum.any?(segments, &(&1.id == :problem and &1.text == problem)) and
-      Enum.any?(
-        segments,
-        &(&1.id == :filename and String.contains?(&1.text, Path.basename(@rich_file)))
-      )
+      String.contains?(name, Path.basename(@rich_file))
   end
+
+  defp rich_modeline?(%Model{}, _problem), do: false
 
   @spec assert_rich(Model.t(), String.t(), boolean()) :: Model.t()
   defp assert_rich(model, problem, checked?) do
@@ -502,16 +501,24 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
     facts = Map.new(segments, &{&1.id, &1})
     assert %{drop: 0, target: :which_key_open} = facts.mode
     assert %{drop: 0, compact: "1", target: :agent_tasks} = facts.needs_you
-    assert %{drop: 0, target: :buffer_list, compact: "project…icy.ex  search ●"} = facts.filename
-    assert facts.filename.label =~ "lib/ledger/search/project_search_retry_timeout_policy.ex"
 
-    # The name first, then its folder as dimmer detail; the folder tells the two policy files apart.
-    assert %{
-             text: "project_search_retry_timeout_policy.ex ●",
-             detail: "lib/ledger/search",
-             icon: :file
-           } =
-             facts.filename
+    # TUI keeps :filename in the modeline; native GUI omits it while the persistent 32 pt Jump Bar is active (#6807).
+    assert model.ui.status_bar.data.file.name =~ Path.basename(@rich_file)
+
+    if Map.has_key?(facts, :filename) do
+      assert %{drop: 0, target: :buffer_list, compact: "project…icy.ex  search ●"} =
+               facts.filename
+
+      assert facts.filename.label =~ "lib/ledger/search/project_search_retry_timeout_policy.ex"
+
+      # The name first, then its folder as dimmer detail; the folder tells the two policy files apart.
+      assert %{
+               text: "project_search_retry_timeout_policy.ex ●",
+               detail: "lib/ledger/search",
+               icon: :file
+             } =
+               facts.filename
+    end
 
     assert %{drop: 0, target: {:next_minga_change, _, _, _, _, _, _}, text: "Minga's edit 1 of 1"} =
              facts.change

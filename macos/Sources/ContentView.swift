@@ -20,15 +20,16 @@ public struct AnchoredOverlayPlacement: Equatable {
         preferredSide: AnchoredOverlaySide,
         gap: CGFloat,
         bottomInset: CGFloat,
+        topInset: CGFloat = 0,
         protectedCaret: CGRect? = nil
     ) -> AnchoredOverlayPlacement {
-        var anchorTop = CGFloat(anchorRow) * cellHeight
+        var anchorTop = topInset + CGFloat(anchorRow) * cellHeight
         var anchorBottom = anchorTop + cellHeight
-        var topBoundary: CGFloat = 0
+        var topBoundary: CGFloat = topInset
         var bottomBoundary = viewportHeight - bottomInset
         if let caret = protectedCaret {
             if caret.maxY <= anchorTop {
-                topBoundary = max(0, caret.maxY)
+                topBoundary = max(topInset, caret.maxY)
             } else if caret.minY >= anchorBottom {
                 bottomBoundary = min(bottomBoundary, caret.minY)
             } else {
@@ -43,7 +44,7 @@ public struct AnchoredOverlayPlacement: Equatable {
         let availableOnSide = side == .above ? availableAbove : availableBelow
         let maxHeight = min(desiredMaxHeight, availableOnSide)
         let renderedHeight = min(measuredHeight > 0 ? measuredHeight : maxHeight, maxHeight)
-        let offsetY = side == .above ? max(anchorTop - gap - renderedHeight, 0) : anchorBottom + gap
+        let offsetY = side == .above ? max(anchorTop - gap - renderedHeight, topInset) : anchorBottom + gap
 
         return AnchoredOverlayPlacement(offsetY: offsetY, maxHeight: maxHeight, side: side)
     }
@@ -313,6 +314,7 @@ private struct EditorOverlayHost<ExtensionContent: View>: View {
             desiredMaxHeight: maxHeight,
             preferredSide: preferredSide,
             gap: gap,
+            topInset: geometry.activePaneHeaderHeight,
             protectedCaret: protectedCaret,
             content: content
         )
@@ -338,6 +340,7 @@ private struct AnchoredEditorOverlay<Content: View>: View {
     let desiredMaxHeight: CGFloat
     let preferredSide: AnchoredOverlaySide
     let gap: CGFloat
+    let topInset: CGFloat
     let bottomInset: CGFloat
     let protectedCaret: CGRect?
     let content: (AnchoredOverlayPlacement) -> Content
@@ -357,6 +360,7 @@ private struct AnchoredEditorOverlay<Content: View>: View {
         desiredMaxHeight: CGFloat,
         preferredSide: AnchoredOverlaySide,
         gap: CGFloat,
+        topInset: CGFloat = 0,
         bottomInset: CGFloat = 8,
         protectedCaret: CGRect? = nil,
         @ViewBuilder content: @escaping (AnchoredOverlayPlacement) -> Content
@@ -371,13 +375,14 @@ private struct AnchoredEditorOverlay<Content: View>: View {
         self.desiredMaxHeight = desiredMaxHeight
         self.preferredSide = preferredSide
         self.gap = gap
+        self.topInset = topInset
         self.bottomInset = bottomInset
         self.protectedCaret = protectedCaret
         self.content = content
     }
 
     private var placement: AnchoredOverlayPlacement {
-        AnchoredOverlayPlacement.resolve(anchorRow: anchorRow, cellHeight: cellHeight, measuredHeight: measuredHeight, viewportHeight: viewportHeight, desiredMaxHeight: desiredMaxHeight, preferredSide: preferredSide, gap: gap, bottomInset: bottomInset, protectedCaret: protectedCaret)
+        AnchoredOverlayPlacement.resolve(anchorRow: anchorRow, cellHeight: cellHeight, measuredHeight: measuredHeight, viewportHeight: viewportHeight, desiredMaxHeight: desiredMaxHeight, preferredSide: preferredSide, gap: gap, bottomInset: bottomInset, topInset: topInset, protectedCaret: protectedCaret)
     }
 
     private var offsetX: CGFloat {
@@ -492,9 +497,9 @@ struct TitleBarContent: View {
 
     @ViewBuilder
     private var title: some View {
-        if let focusedFile {
-            FocusedFileTitleView(identity: focusedFile, theme: theme)
-        } else if let semanticTitle {
+        // File and session names live in the persistent 32 pt Jump Bar; the visual title bar
+        // only shows a centered title when no Jump Bar owns the active surface (for example Onboarding).
+        if focusedFile == nil, let semanticTitle {
             Text(verbatim: semanticTitle)
                 .font(Typography.font(.body, weight: .semibold))
                 .foregroundStyle(theme.roleColor(.text))
@@ -503,37 +508,6 @@ struct TitleBarContent: View {
                 .accessibilityIdentifier("workspace-semantic-title")
                 .anatomyPart("titleBar.semanticTitle", text: semanticTitle)
         }
-    }
-}
-
-/// The focused file's basename, then its project-relative directory in the secondary colour.
-private struct FocusedFileTitleView: View {
-    let identity: GUIFileIdentity
-    let theme: ThemeColors
-
-    var body: some View {
-        HStack(spacing: Spacing.sm) {
-            Text(verbatim: identity.basename)
-                .font(Typography.font(.body, weight: .semibold))
-                .foregroundStyle(theme.roleColor(.text))
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .layoutPriority(1)
-                .anatomyPart("titleBar.basename", text: identity.basename, font: .body)
-
-            let directory = identity.displayDirectory
-            if !directory.isEmpty {
-                Text(verbatim: directory)
-                    .font(Typography.font(.body))
-                    .foregroundStyle(theme.roleColor(.textMuted))
-                    .lineLimit(1)
-                    .truncationMode(.head)
-                    .anatomyPart("titleBar.directory", text: directory, font: .body)
-            }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(identity.accessibilityName)
-        .accessibilityIdentifier("workspace-focused-file")
     }
 }
 
@@ -657,11 +631,17 @@ public struct ContentView<EditorSurface: View>: View {
         let editorInput: EditorHostInput = gui.editorInput
         let editorOverlayInput: EditorOverlayHostInput = gui.editorOverlayInput
         let windowOverlayInput: WindowOverlayHostInput = gui.windowOverlayInput
+        let hasAgentJumpBar = !windowOverlayInput.onboardingState.visible
+            && editorInput.agentChatState.visible
+            && editorInput.agentChatState.paneLabel != .none
         let titleInfo = Self.titlePresentation(
             focusedFile: gui.focusedFileIdentity,
             onboardingVisible: windowOverlayInput.onboardingState.visible,
             chromeTitle: chrome.title
         )
+        let visualSemanticTitle = titleInfo.focusedFile == nil && !hasAgentJumpBar && chrome.title != "Minga"
+            ? chrome.title
+            : nil
         let colorScheme: ColorScheme = chrome.backgroundIsDark ? .dark : .light
 
         return ZStack {
@@ -672,6 +652,7 @@ public struct ContentView<EditorSurface: View>: View {
                     editorInput: editorInput,
                     editorOverlayInput: editorOverlayInput,
                     focusedFile: titleInfo.focusedFile,
+                    visualSemanticTitle: visualSemanticTitle,
                     onboardingVisible: windowOverlayInput.onboardingState.visible
                 )
             }
@@ -701,12 +682,13 @@ public struct ContentView<EditorSurface: View>: View {
         editorInput: EditorHostInput,
         editorOverlayInput: EditorOverlayHostInput,
         focusedFile: GUIFileIdentity?,
+        visualSemanticTitle: String?,
         onboardingVisible: Bool
     ) -> some View {
         ShellFramePresentationHost(metrics: metrics) {
             VStack(spacing: 0) {
                 UnifiedToolbarHost(input: shellInput) { input in
-                    unifiedToolbar(input, focusedFile: focusedFile)
+                    unifiedToolbar(input, focusedFile: focusedFile, visualSemanticTitle: visualSemanticTitle)
                 }
                 SidebarSplitLayout(contentMinimum: SidebarSizing.contentMinWidth) {
                     SidebarHost(input: shellInput) { input in
@@ -763,13 +745,13 @@ public struct ContentView<EditorSurface: View>: View {
 
     // MARK: - Title Bar
 
-    /// Traffic lights, the wordmark, and the centred focused-file title (docs/design/surfaces.md, "Title bar"). Nothing else.
+    /// Traffic lights and the wordmark (docs/design/surfaces.md, "Title bar"). File and session names live in the persistent 32 pt Jump Bar.
     @ViewBuilder
-    private func unifiedToolbar(_ input: ShellHostInput, focusedFile: GUIFileIdentity?) -> some View {
+    private func unifiedToolbar(_ input: ShellHostInput, focusedFile: GUIFileIdentity?, visualSemanticTitle: String?) -> some View {
         let theme = input.currentTheme
         TitleBarContent(
             focusedFile: focusedFile,
-            semanticTitle: chrome.title == "Minga" ? nil : chrome.title,
+            semanticTitle: visualSemanticTitle,
             theme: theme,
             leadingInset: chrome.titleBarLeadingInset
         )
@@ -1064,6 +1046,9 @@ public struct ContentView<EditorSurface: View>: View {
                         accessibilityID: "minga.pane-header.\(entry.id).\(entry.generation)",
                         onFocus: {
                             encoder?.send(.focusWindow(windowID: entry.id, generation: entry.generation))
+                        },
+                        onSwitch: {
+                            encoder?.send(.executeCommand(name: "buffer_list"))
                         }
                     )
                     .frame(width: headerFrame.width, height: headerFrame.height)
@@ -1099,6 +1084,9 @@ public struct ContentView<EditorSurface: View>: View {
                             if let target = input.agentChatState.paneTarget {
                                 encoder?.send(.focusWindow(windowID: target.windowID, generation: target.generation))
                             }
+                        },
+                        onSwitch: {
+                            encoder?.send(.executeCommand(name: "agent_tasks"))
                         }
                     )
                     .frame(width: headerFrame.width, height: headerFrame.height)

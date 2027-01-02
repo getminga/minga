@@ -271,7 +271,6 @@ popover > arrow {{ background-color: transparent; min-width: 0; min-height: 0; }
 /// The window frame's look when the window is focused and when it is not (`Linux_FocusLost`). GTK sets the backdrop state on a window that lost focus and passes it to every widget inside, so each rule here is the resting form of a focused one. Nothing moves or closes, and the sheet never draws a focus border of its own: the frame belongs to the desktop.
 fn window_frame() -> String {
     let (xl, md) = (radius::XL, spacing::MD);
-    let hairline = spacing::HAIRLINE;
     let tight = spacing::XS + spacing::HAIRLINE + spacing::PIXEL;
     let close = spacing::PANEL;
     let bar = spacing::SECTION + spacing::SM;
@@ -319,7 +318,7 @@ window.csd.maximized, window.csd.fullscreen, window.csd.tiled, window.csd.tiled-
 .minga-headerbar windowcontrols image {{ -gtk-icon-size: 12px; }}
 .minga-window-close:backdrop, .minga-headerbar windowcontrols button:backdrop {{ background-color: alpha(@minga_text, 0.05); color: @minga_text_muted; }}
 
-.minga-content {{ background-color: transparent; padding-top: {hairline}px; }}
+.minga-content {{ background-color: transparent; }}
 .minga-content:backdrop {{ opacity: 0.78; }}
 .minga-line {{ min-height: {line}px; }}
 .minga-gutter {{ color: @minga_text_muted; }}
