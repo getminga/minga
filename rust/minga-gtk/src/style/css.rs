@@ -901,9 +901,37 @@ button.minga-model-pill {{
 }}
 button.minga-model-pill:hover {{ background-color: alpha(@minga_text, 0.08); }}
 button.minga-model-pill:active {{ background-color: alpha(@minga_text, 0.14); }}
+button.minga-model-pill:focus-visible {{
+  outline: none;
+  box-shadow: inset 0 0 0 {hairline}px @minga_focus;
+}}
 button.minga-model-pill:backdrop {{ color: @minga_text_muted; }}
 .minga-model-pill-icon {{ color: @minga_text_muted; }}
 .minga-model-pill-chevron {{ color: alpha(@minga_text_muted, 0.80); }}
+
+button.minga-context-pressure {{
+  min-height: {ctrl_h}px;
+  padding: 0 {sm}px;
+  border-radius: {radius_sm}px;
+  background-color: alpha(@minga_warning, 0.10);
+  border: {pixel}px solid alpha(@minga_warning, 0.45);
+  color: @minga_warning;
+}}
+button.minga-context-pressure:hover {{
+  background-color: alpha(@minga_warning, 0.20);
+}}
+button.minga-context-pressure:active {{
+  background-color: alpha(@minga_warning, 0.28);
+}}
+button.minga-context-pressure:focus-visible {{
+  outline: none;
+  box-shadow: inset 0 0 0 {hairline}px @minga_focus;
+}}
+button.minga-context-pressure:backdrop {{
+  background-color: alpha(@minga_warning, 0.06);
+  border-color: alpha(@minga_warning, 0.28);
+  color: alpha(@minga_warning, 0.82);
+}}
 
 popover.minga-model-hover-card > contents {{
   min-width: 340px;
@@ -919,6 +947,18 @@ popover.minga-model-hover-card > contents {{
 .minga-model-hover-value {{ color: @minga_text; }}
 .minga-model-hover-divider {{ background-color: alpha(@minga_border, 0.45); margin-top: {sm}px; }}
 .minga-model-hover-footer {{ padding: {md}px {md}px {pixel}px {md}px; }}
+button.minga-model-hover-action {{
+  min-height: 0;
+  padding: 0 {xs}px;
+  border-radius: {radius_sm}px;
+  background-color: transparent;
+  color: @minga_text;
+}}
+button.minga-model-hover-action:hover {{ background-color: alpha(@minga_text, 0.08); }}
+button.minga-model-hover-action:focus-visible {{
+  outline: none;
+  box-shadow: inset 0 0 0 {pixel}px @minga_focus;
+}}
 
 menubutton.minga-composer-overflow > button {{
   min-width: {ctrl_h}px;

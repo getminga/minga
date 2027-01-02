@@ -122,6 +122,7 @@ fn chat(chat: &Chat) -> neutral::Chat {
         working_folder: _,
         send_error_recovery: _,
         stopping: _,
+        model_routing: _,
         draft_attachment_items: _,
     } = chat.clone();
     neutral::Chat {

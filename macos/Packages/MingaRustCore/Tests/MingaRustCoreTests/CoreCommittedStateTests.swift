@@ -4152,6 +4152,7 @@ extension CoreCommittedStateTests {
         #expect(!rust.conversationSnapshot().chat.stopping)
     }
 
+<<<<<<< HEAD
     @Test("Suite 3k2: draft_attachment_items decodes section 0x20, rejects invalid kind, and clears when omitted")
     func agentChatDraftAttachmentItems() throws {
         let encodeSection: ([UInt8]) -> Data = { body in
@@ -4194,6 +4195,86 @@ extension CoreCommittedStateTests {
         let f2 = rust.feedData(Self.packet4(delta2))
         #expect(f2.ok && f2.framesCommitted == 1)
         #expect(rust.conversationSnapshot().chat.draftAttachmentItems.isEmpty)
+    }
+
+    @Test("Suite 3k: modelRouting decodes section 0x1F, validates pressure bounds, and clears when omitted")
+    func agentChatModelRouting() throws {
+        let encodeString16: (String) -> Data = { text in
+            let utf8 = Data(text.utf8)
+            var out = Data()
+            out.append(UInt8((utf8.count >> 8) & 0xFF))
+            out.append(UInt8(utf8.count & 0xFF))
+            out.append(utf8)
+            return out
+        }
+        let cmdWithRouting: (String, String, String, UInt8, UInt8, String) -> Data = {
+            route, credential, capabilities, percent, high, hint in
+            var body = Data()
+            body.append(encodeString16(route))
+            body.append(encodeString16(credential))
+            body.append(encodeString16(capabilities))
+            body.append(percent)
+            body.append(high)
+            body.append(encodeString16(hint))
+            var out = Data([OP_GUI_AGENT_CHAT, 2, 0x01, 0, 2, 1, 1, 0x1F])
+            out.append(UInt8((body.count >> 8) & 0xFF))
+            out.append(UInt8(body.count & 0xFF))
+            out.append(body)
+            return out
+        }
+
+        var rust = MingaCoreSession()
+        let f1 = rust.feedData(Self.packet4(Self.overlayKeyframe([
+            cmdWithRouting("Anthropic Direct", "API key", "Tools, vision", 82, 1, "SPC m u")
+        ])))
+        #expect(f1.ok && f1.framesCommitted == 1)
+        _ = rust.drainOutbound()
+        let expected = MingaAgentModelRouting(
+            routeLabel: "Anthropic Direct",
+            credentialProfile: "API key",
+            capabilitiesLabel: "Tools, vision",
+            contextPressurePercent: 82,
+            contextPressureHigh: true,
+            sessionDetailsHint: "SPC m u"
+        )
+        #expect(rust.conversationSnapshot().chat.modelRouting == expected)
+
+        // Out-of-range percent or high flag refuses the frame without clearing committed routing.
+        var badPct = Self.beginFrameCmd(frameSeq: 2, baseFrameSeq: 1, generation: 1)
+        badPct.append(cmdWithRouting("Bad", "API key", "Tools", 101, 0, "SPC m u"))
+        badPct.append(Self.commitFrameCmd(frameSeq: 2, inputSeq: 0))
+        #expect(rust.feedData(Self.packet4(badPct)).framesRejected == 1)
+        #expect(rust.conversationSnapshot().chat.modelRouting == expected)
+
+        var badHigh = Self.beginFrameCmd(frameSeq: 3, baseFrameSeq: 1, generation: 1)
+        badHigh.append(cmdWithRouting("Bad", "API key", "Tools", 50, 2, "SPC m u"))
+        badHigh.append(Self.commitFrameCmd(frameSeq: 3, inputSeq: 0))
+        #expect(rust.feedData(Self.packet4(badHigh)).framesRejected == 1)
+        #expect(rust.conversationSnapshot().chat.modelRouting == expected)
+
+        // Unknown window (255) maps contextPressurePercent to nil.
+        var unknown = Self.beginFrameCmd(frameSeq: 4, baseFrameSeq: 1, generation: 1)
+        unknown.append(cmdWithRouting("OpenRouter", "OAuth", "Tools", 255, 0, "/usage"))
+        unknown.append(Self.commitFrameCmd(frameSeq: 4, inputSeq: 0))
+        let fUnknown = rust.feedData(Self.packet4(unknown))
+        #expect(fUnknown.ok && fUnknown.framesCommitted == 1)
+        #expect(rust.conversationSnapshot().chat.modelRouting == MingaAgentModelRouting(
+            routeLabel: "OpenRouter",
+            credentialProfile: "OAuth",
+            capabilitiesLabel: "Tools",
+            contextPressurePercent: nil,
+            contextPressureHigh: false,
+            sessionDetailsHint: "/usage"
+        ))
+
+        // Omitting section 0x1F clears modelRouting.
+        var deltaClear = Self.beginFrameCmd(frameSeq: 5, baseFrameSeq: 4, generation: 1)
+        deltaClear.append(Self.agentChatCmd(visible: true))
+        deltaClear.append(Self.commitFrameCmd(frameSeq: 5, inputSeq: 0))
+        let fClear = rust.feedData(Self.packet4(deltaClear))
+        #expect(fClear.ok && fClear.framesCommitted == 1)
+        #expect(rust.conversationSnapshot().chat.modelRouting == nil)
+>>>>>>> bf8f38c37 (feat(agent): wire model routing, pressure cue, and session details across macOS and GTK4)
     }
 }
 

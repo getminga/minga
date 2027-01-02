@@ -958,6 +958,7 @@ fn stopping_section_decodes_and_rejects_invalid_pending() {
 }
 
 #[test]
+<<<<<<< HEAD
 fn draft_attachment_items_section_decodes_and_rejects_invalid_kind() {
     use crate::generated::encode::encode_gui_agent_chat_draft_attachment_items;
     use crate::generated::enums::DraftAttachmentKind;
@@ -1022,4 +1023,74 @@ fn draft_attachment_items_section_decodes_and_rejects_invalid_kind() {
     assert_eq!(req.request_id, 7);
     assert_eq!(req.request_type, RequestType::AttachFiles);
     assert_eq!(req.suggested_path, b"/tmp");
+}
+
+#[test]
+fn model_routing_section_decodes_and_enforces_pressure_bounds() {
+    use crate::generated::encode::encode_gui_agent_chat_model_routing;
+    use crate::generated::messages::GuiAgentChatModelRouting;
+
+    let encode_cmd = |r: &GuiAgentChatModelRouting| -> Vec<u8> {
+        let mut body = Vec::new();
+        encode_gui_agent_chat_model_routing(r, &mut body).unwrap();
+        let mut packet = vec![GUI_AGENT_CHAT, 2, 0x01, 0, 2, 1, 0, 0x1F];
+        packet.extend_from_slice(&(body.len() as u16).to_be_bytes());
+        packet.extend_from_slice(&body);
+        packet
+    };
+
+    let valid = GuiAgentChatModelRouting {
+        route_label: b"Anthropic Direct (Messages API)".to_vec(),
+        credential_profile: b"API key".to_vec(),
+        capabilities_label: b"Tools, vision".to_vec(),
+        context_pressure_percent: 82,
+        context_pressure_high: 1,
+        session_details_hint: b"SPC m u".to_vec(),
+    };
+    let bytes = encode_cmd(&valid);
+    let (cmd, end) = decode_command(&bytes, 0).expect("valid model_routing decodes");
+    assert_eq!(end, bytes.len());
+    match cmd {
+        Command::GuiAgentChat(chat) => assert_eq!(
+            chat.sections.last(),
+            Some(&AgentChatSection::ModelRouting(valid.clone()))
+        ),
+        other => panic!("expected GuiAgentChat, got {other:?}"),
+    }
+
+    let unknown_window = GuiAgentChatModelRouting {
+        context_pressure_percent: 255,
+        context_pressure_high: 0,
+        ..valid.clone()
+    };
+    let unknown_bytes = encode_cmd(&unknown_window);
+    assert!(decode_command(&unknown_bytes, 0).is_ok());
+
+    for (label, bad) in [
+        (
+            "context_pressure_percent=101",
+            GuiAgentChatModelRouting {
+                context_pressure_percent: 101,
+                ..valid.clone()
+            },
+        ),
+        (
+            "context_pressure_percent=254",
+            GuiAgentChatModelRouting {
+                context_pressure_percent: 254,
+                ..valid.clone()
+            },
+        ),
+        (
+            "context_pressure_high=2",
+            GuiAgentChatModelRouting {
+                context_pressure_high: 2,
+                ..valid.clone()
+            },
+        ),
+    ] {
+        let bad_bytes = encode_cmd(&bad);
+        let err = decode_command(&bad_bytes, 0).expect_err(&format!("{label} must be rejected"));
+        assert_eq!(err.kind, ErrorKind::UnknownEnumValue, "{label}");
+    }
 }

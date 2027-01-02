@@ -4,8 +4,8 @@
 
 use minga_wire::generated::messages::{
     ComposerHint, DraftAttachmentItem, GuiAgentChatContextUsage, GuiAgentChatContinueTarget,
-    GuiAgentChatDraftAttachments, GuiAgentChatQueueTarget, GuiAgentChatSendErrorRecovery,
-    GuiAgentChatWorkingFolder, ThinkingOption,
+    GuiAgentChatDraftAttachments, GuiAgentChatModelRouting, GuiAgentChatQueueTarget,
+    GuiAgentChatSendErrorRecovery, GuiAgentChatWorkingFolder, ThinkingOption,
 };
 use minga_wire::hand::gui_agent_chat::{
     AgentChatSection, ChatLifecycle, ChatPrompt, CompletionList, GuiAgentChat, PromptCompletion,
@@ -83,6 +83,8 @@ pub struct Chat {
     pub send_error_recovery: Option<GuiAgentChatSendErrorRecovery>,
     /// Section 0x1E: whether an in-flight stop request for the displayed active turn is awaiting settlement. Absent: `false`.
     pub stopping: bool,
+    /// Section 0x1F: secret-free active model route, credential profile, capabilities, context pressure, and session details hint. Absent: `None`.
+    pub model_routing: Option<GuiAgentChatModelRouting>,
     /// Section 0x20: retained draft text snapshots shown as chips with filename and Remove action. Absent: empty.
     pub draft_attachment_items: Vec<DraftAttachmentItem>,
 }
@@ -130,6 +132,7 @@ impl Default for Chat {
             working_folder: None,
             send_error_recovery: None,
             stopping: false,
+            model_routing: None,
             draft_attachment_items: Vec::new(),
         }
     }
@@ -216,6 +219,9 @@ fn read_section(chat: &mut Chat, section: &AgentChatSection) {
         }
         AgentChatSection::Stopping(stopping) => {
             chat.stopping = stopping.pending != 0;
+        }
+        AgentChatSection::ModelRouting(routing) => {
+            chat.model_routing = Some(routing.clone());
         }
         AgentChatSection::DraftAttachmentItems(items) => {
             chat.draft_attachment_items = items.items.clone();

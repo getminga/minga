@@ -11,7 +11,8 @@ use crate::generated::decode::{
     decode_gui_agent_chat_continue_target, decode_gui_agent_chat_conversation_title,
     decode_gui_agent_chat_draft_attachment_items, decode_gui_agent_chat_draft_attachments,
     decode_gui_agent_chat_header, decode_gui_agent_chat_lifecycle,
-    decode_gui_agent_chat_model_pill, decode_gui_agent_chat_pane_label,
+    decode_gui_agent_chat_model_pill, decode_gui_agent_chat_model_routing,
+    decode_gui_agent_chat_pane_label,
     decode_gui_agent_chat_pane_target, decode_gui_agent_chat_pending_model_change,
     decode_gui_agent_chat_prompt_presentation, decode_gui_agent_chat_queue_target,
     decode_gui_agent_chat_reply_chrome, decode_gui_agent_chat_send_error_recovery,
@@ -23,7 +24,8 @@ use crate::generated::enums::AgentSendErrorRecoveryKind;
 use crate::generated::messages::{
     GuiAgentChatComposerHints, GuiAgentChatContextUsage, GuiAgentChatContinueTarget,
     GuiAgentChatConversationTitle, GuiAgentChatDraftAttachmentItems, GuiAgentChatDraftAttachments,
-    GuiAgentChatHeader, GuiAgentChatModelPill, GuiAgentChatPaneLabel, GuiAgentChatPaneTarget,
+    GuiAgentChatHeader, GuiAgentChatModelPill, GuiAgentChatModelRouting, GuiAgentChatPaneLabel,
+    GuiAgentChatPaneTarget,
     GuiAgentChatPendingModelChange, GuiAgentChatPromptPresentation, GuiAgentChatQueueTarget,
     GuiAgentChatReplyChrome, GuiAgentChatSendErrorRecovery, GuiAgentChatStopKeyHint,
     GuiAgentChatStopping, GuiAgentChatThinkingOptions, GuiAgentChatTranscriptFocus,
@@ -95,6 +97,8 @@ pub enum AgentChatSection {
     SendErrorRecovery(GuiAgentChatSendErrorRecovery),
     /// 0x1E. Whether an in-flight stop request for the displayed turn is awaiting settlement.
     Stopping(GuiAgentChatStopping),
+    /// 0x1F. Secret-free active model route, credential profile, capabilities, context pressure, and session details hint.
+    ModelRouting(GuiAgentChatModelRouting),
     /// 0x20. Retained draft text-snapshot items shown as chips with filename and Remove action.
     DraftAttachmentItems(GuiAgentChatDraftAttachmentItems),
 }
@@ -331,6 +335,7 @@ impl AgentChatSection {
             AgentChatSection::WorkingFolder(_) => 0x1C,
             AgentChatSection::SendErrorRecovery(_) => 0x1D,
             AgentChatSection::Stopping(_) => 0x1E,
+            AgentChatSection::ModelRouting(_) => 0x1F,
             AgentChatSection::DraftAttachmentItems(_) => 0x20,
         }
     }
@@ -505,6 +510,10 @@ fn read_section_body(
             Ok(v) => AgentChatSection::Stopping(v),
             Err(e) => return Err(e),
         },
+        0x1F => match read_model_routing(cursor) {
+            Ok(v) => AgentChatSection::ModelRouting(v),
+            Err(e) => return Err(e),
+        },
         0x20 => match decode_gui_agent_chat_draft_attachment_items(cursor) {
             Ok(v) => AgentChatSection::DraftAttachmentItems(v),
             Err(e) => return Err(e),
@@ -569,6 +578,23 @@ fn read_stopping(cursor: &mut Cursor<'_>) -> Result<GuiAgentChatStopping, ErrorK
         Err(e) => return Err(e),
     };
     if raw.pending > 1 {
+        cursor.pos = start;
+        return Err(ErrorKind::UnknownEnumValue);
+    }
+    Ok(raw)
+}
+
+fn read_model_routing(cursor: &mut Cursor<'_>) -> Result<GuiAgentChatModelRouting, ErrorKind> {
+    let start = cursor.pos;
+    let raw = match decode_gui_agent_chat_model_routing(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    if raw.context_pressure_percent > 100 && raw.context_pressure_percent != 255 {
+        cursor.pos = start;
+        return Err(ErrorKind::UnknownEnumValue);
+    }
+    if raw.context_pressure_high > 1 {
         cursor.pos = start;
         return Err(ErrorKind::UnknownEnumValue);
     }
@@ -1183,6 +1209,10 @@ pub(crate) fn golden(chat: &GuiAgentChat) -> crate::generated::golden::GoldenVal
             AgentChatSection::Stopping(s) => (
                 "Stopping",
                 crate::generated::golden::golden_gui_agent_chat_stopping(s),
+            ),
+            AgentChatSection::ModelRouting(r) => (
+                "ModelRouting",
+                crate::generated::golden::golden_gui_agent_chat_model_routing(r),
             ),
             AgentChatSection::DraftAttachmentItems(items) => (
                 "DraftAttachmentItems",

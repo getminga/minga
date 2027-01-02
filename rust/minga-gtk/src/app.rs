@@ -1556,6 +1556,14 @@ impl Shell {
                 }
                 return propagation;
             }
+            if let Some(chat) = shell.agent_chat.as_ref().and_then(|s| s.as_chat())
+                && let Some(propagation) = chat.handle_model_popover_key(keyval)
+            {
+                if propagation == glib::Propagation::Stop {
+                    shell.restore_primary_focus();
+                }
+                return propagation;
+            }
             let ctx = shell.window_capture_context();
             let press = keys::WindowKeyPress {
                 controller,

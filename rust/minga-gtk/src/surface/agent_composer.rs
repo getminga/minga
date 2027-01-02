@@ -19,7 +19,8 @@ use minga_wire::generated::enums::{
     StructuredListSurface, StructuredListTone,
 };
 use minga_wire::generated::messages::{
-    ComposerHint, DraftAttachmentItem, GuiAgentChatContinueTarget, GuiAgentChatWorkingFolder,
+    ComposerHint, DraftAttachmentItem, GuiAgentChatContinueTarget, GuiAgentChatModelRouting,
+    GuiAgentChatWorkingFolder,
     StructuredListRow, ThinkingOption,
 };
 use minga_wire::hand::gui_theme::{GuiTheme, ThemeSlot};
@@ -257,6 +258,20 @@ pub fn model_tooltip(chat: &Chat) -> String {
     if !chat.thinking_options.is_empty() {
         lines.push(format!("Thinking: {}", thinking_display_label(chat)));
     }
+    if let Some(routing) = &chat.model_routing {
+        let route = checked_text(&routing.route_label);
+        if !route.is_empty() {
+            lines.push(format!("Route: {route}"));
+        }
+        let credential = checked_text(&routing.credential_profile);
+        if !credential.is_empty() {
+            lines.push(format!("Credential: {credential}"));
+        }
+        let capabilities = checked_text(&routing.capabilities_label);
+        if !capabilities.is_empty() {
+            lines.push(format!("Capabilities: {capabilities}"));
+        }
+    }
     if let Some(usage) = &chat.context_usage {
         let detail = checked_text(&usage.detail);
         let label = checked_text(&usage.label);
@@ -267,6 +282,13 @@ pub fn model_tooltip(chat: &Chat) -> String {
     }
     lines.push("Pick model and thinking (SPC m m)".to_string());
     lines.join("\n")
+}
+
+/// Returns the ambient context pressure percentage cue (`0..=100`) when the BEAM marks context usage high.
+pub fn high_context_pressure_percent(routing: Option<&GuiAgentChatModelRouting>) -> Option<u8> {
+    let routing = routing?;
+    (routing.context_pressure_high != 0 && routing.context_pressure_percent <= 100)
+        .then_some(routing.context_pressure_percent)
 }
 
 /// Outbound action triggered by the primary button (`Send`, `Queue`, or `Continue`).
@@ -408,7 +430,7 @@ pub fn stop_button_visible(chat: &Chat) -> bool {
 }
 
 /// Fixed overflow commands matching `AgentChatHeaderView.HeaderCommand` (`AgentChatHeaderView.swift:120-174`).
-pub const OVERFLOW_COMMANDS: [(&str, &str, &str, &str); 7] = [
+pub const OVERFLOW_COMMANDS: [(&str, &str, &str, &str); 8] = [
     (
         "agent_draft_attachments",
         "Draft Attachments",
@@ -432,6 +454,12 @@ pub const OVERFLOW_COMMANDS: [(&str, &str, &str, &str); 7] = [
         "Retained History",
         "Read retained messages (SPC m h)",
         "Retained Agent history",
+    ),
+    (
+        "agent_session_details",
+        "Session Details",
+        "Inspect session usage, cost, and context budget (SPC m u)",
+        "Session Details",
     ),
     (
         "agent_move_to_project",
@@ -839,6 +867,7 @@ struct HoverSignature {
     pending_model_change: Vec<u8>,
     context_label: Option<Vec<u8>>,
     context_detail: Option<Vec<u8>>,
+    model_routing: Option<GuiAgentChatModelRouting>,
 }
 
 fn changes_button_label<'a>(full: &'a str, compact: &'a str, width_px: f64) -> &'a str {
@@ -961,6 +990,9 @@ pub struct AgentComposer {
     model_pill_label: gtk::Label,
     model_hover_popover: gtk::Popover,
     model_hover_box: gtk::Box,
+    model_hover_keyboard_open: Rc<Cell<bool>>,
+    context_pressure_btn: gtk::Button,
+    context_pressure_label: gtk::Label,
     overflow_btn: gtk::MenuButton,
     overflow_popover_box: gtk::Box,
     overflow_popover: gtk::Popover,
@@ -1247,7 +1279,7 @@ impl AgentComposer {
 
         let model_pill_btn = gtk::Button::builder()
             .child(&pill_content)
-            .can_focus(false)
+            .can_focus(true)
             .focus_on_click(false)
             .hexpand(false)
             .css_classes(["minga-model-pill"])
@@ -1260,6 +1292,9 @@ impl AgentComposer {
             .spacing(0)
             .css_classes(["minga-model-hover-content"])
             .build();
+        model_hover_box.update_property(&[gtk::accessible::Property::Label(
+            "Active model route and capabilities",
+        )]);
         let model_hover_popover = gtk::Popover::builder()
             .child(&model_hover_box)
             .has_arrow(false)
@@ -1268,6 +1303,25 @@ impl AgentComposer {
             .css_classes(["minga-model-hover-card"])
             .build();
         model_hover_popover.set_parent(&model_pill_btn);
+        let model_hover_keyboard_open = Rc::new(Cell::new(false));
+
+        let context_pressure_label = gtk::Label::builder()
+            .label("")
+            .single_line_mode(true)
+            .ellipsize(pango::EllipsizeMode::None)
+            .css_classes(["minga-text-small", "minga-medium", "monospace"])
+            .build();
+        let context_pressure_btn = gtk::Button::builder()
+            .child(&context_pressure_label)
+            .visible(false)
+            .can_focus(true)
+            .focus_on_click(false)
+            .hexpand(false)
+            .css_classes(["minga-context-pressure"])
+            .build();
+        context_pressure_btn.set_cursor_from_name(Some("pointer"));
+        context_pressure_btn
+            .update_property(&[gtk::accessible::Property::Label("Context pressure")]);
 
         // Thinking / overflow menu button
         let overflow_popover_box = gtk::Box::builder()
@@ -1285,7 +1339,7 @@ impl AgentComposer {
             .popover(&overflow_popover)
             .can_focus(false)
             .focus_on_click(false)
-            .tooltip_text("More Agent actions: tasks, queue, history, move to project, keys, close")
+            .tooltip_text("More Agent actions: tasks, queue, history, session details, move to project, keys, close")
             .css_classes(["flat", "minga-composer-overflow"])
             .build();
         overflow_btn.set_cursor_from_name(Some("pointer"));
@@ -1524,6 +1578,7 @@ impl AgentComposer {
         controls_row.append(&attach_btn);
         controls_row.append(&working_folder_btn);
         controls_row.append(&model_pill_btn);
+        controls_row.append(&context_pressure_btn);
         controls_row.append(&overflow_btn);
         controls_row.append(&controls_spacer);
         controls_row.append(&changes_btn);
@@ -1639,11 +1694,14 @@ impl AgentComposer {
             let sink = sink.clone();
             let popover_weak = model_hover_popover.downgrade();
             let shared = Rc::clone(&state);
+            let kb_open = Rc::clone(&model_hover_keyboard_open);
             model_pill_btn.connect_clicked(move |_| {
                 if let Some(id) = shared.borrow_mut().hover_timer.take() {
                     id.remove();
                 }
+                kb_open.set(false);
                 if let Some(popover) = popover_weak.upgrade() {
+                    popover.set_autohide(false);
                     popover.popdown();
                 }
                 sink.action(GuiAction::ExecuteCommand {
@@ -1652,9 +1710,121 @@ impl AgentComposer {
             });
         }
         {
+            let sink = sink.clone();
+            let popover_weak = model_hover_popover.downgrade();
+            let shared = Rc::clone(&state);
+            let kb_open = Rc::clone(&model_hover_keyboard_open);
+            context_pressure_btn.connect_clicked(move |_| {
+                if let Some(id) = shared.borrow_mut().hover_timer.take() {
+                    id.remove();
+                }
+                kb_open.set(false);
+                if let Some(popover) = popover_weak.upgrade() {
+                    popover.set_autohide(false);
+                    popover.popdown();
+                }
+                sink.action(GuiAction::ExecuteCommand {
+                    name: b"agent_session_details".to_vec(),
+                });
+            });
+        }
+        {
+            let kb_open = Rc::clone(&model_hover_keyboard_open);
+            let popover_weak = model_hover_popover.downgrade();
+            model_hover_popover.connect_closed(move |_| {
+                kb_open.set(false);
+                if let Some(popover) = popover_weak.upgrade() {
+                    popover.set_autohide(false);
+                }
+            });
+        }
+        {
+            let keys = gtk::EventControllerKey::new();
+            let shared = Rc::clone(&state);
+            let popover_weak = model_hover_popover.downgrade();
+            let kb_open = Rc::clone(&model_hover_keyboard_open);
+            let pill_weak = model_pill_btn.downgrade();
+            keys.connect_key_pressed(move |_, keyval, _, mods| {
+                let plain = !mods.intersects(
+                    gdk::ModifierType::CONTROL_MASK
+                        | gdk::ModifierType::ALT_MASK
+                        | gdk::ModifierType::SUPER_MASK,
+                );
+                let toggle = (plain
+                    && matches!(
+                        keyval,
+                        gdk::Key::k | gdk::Key::K | gdk::Key::i | gdk::Key::I | gdk::Key::Menu
+                    ))
+                    || (keyval == gdk::Key::F10);
+                if toggle {
+                    if let Some(id) = shared.borrow_mut().hover_timer.take() {
+                        id.remove();
+                    }
+                    if let Some(popover) = popover_weak.upgrade() {
+                        if popover.is_visible() && kb_open.get() {
+                            kb_open.set(false);
+                            popover.set_autohide(false);
+                            popover.popdown();
+                        } else {
+                            kb_open.set(true);
+                            popover.set_autohide(true);
+                            popover.popup();
+                        }
+                    }
+                    return gtk::glib::Propagation::Stop;
+                }
+                if plain
+                    && matches!(keyval, gdk::Key::Escape | gdk::Key::q | gdk::Key::Q)
+                    && let Some(popover) = popover_weak.upgrade()
+                    && popover.is_visible()
+                    && (keyval == gdk::Key::Escape || kb_open.get())
+                {
+                    kb_open.set(false);
+                    popover.set_autohide(false);
+                    popover.popdown();
+                    if let Some(pill) = pill_weak.upgrade() {
+                        pill.grab_focus();
+                    }
+                    return gtk::glib::Propagation::Stop;
+                }
+                gtk::glib::Propagation::Proceed
+            });
+            model_pill_btn.add_controller(keys);
+        }
+        {
+            let keys = gtk::EventControllerKey::new();
+            let popover_weak = model_hover_popover.downgrade();
+            let kb_open = Rc::clone(&model_hover_keyboard_open);
+            let pill_weak = model_pill_btn.downgrade();
+            keys.connect_key_pressed(move |_, keyval, _, mods| {
+                let plain = !mods.intersects(
+                    gdk::ModifierType::CONTROL_MASK
+                        | gdk::ModifierType::ALT_MASK
+                        | gdk::ModifierType::SUPER_MASK,
+                );
+                if plain
+                    && matches!(keyval, gdk::Key::Escape | gdk::Key::q | gdk::Key::Q)
+                    && let Some(popover) = popover_weak.upgrade()
+                    && popover.is_visible()
+                    && (keyval == gdk::Key::Escape || kb_open.get())
+                {
+                    kb_open.set(false);
+                    popover.set_autohide(false);
+                    popover.popdown();
+                    if let Some(pill) = pill_weak.upgrade() {
+                        pill.grab_focus();
+                    }
+                    return gtk::glib::Propagation::Stop;
+                }
+                gtk::glib::Propagation::Proceed
+            });
+            model_hover_popover.add_controller(keys);
+        }
+        {
             let motion = gtk::EventControllerMotion::new();
             let shared = Rc::clone(&state);
             let popover_weak = model_hover_popover.downgrade();
+            let kb_open = Rc::clone(&model_hover_keyboard_open);
             motion.connect_enter(move |_, _, _| {
                 if let Some(id) = shared.borrow_mut().hover_timer.take() {
                     id.remove();
@@ -1664,17 +1834,24 @@ impl AgentComposer {
                     .unwrap_or(true);
                 if !animations_on {
                     if let Some(popover) = popover_weak.upgrade() {
+                        if !kb_open.get() {
+                            popover.set_autohide(false);
+                        }
                         popover.popup();
                     }
                     return;
                 }
                 let shared_inner = Rc::clone(&shared);
                 let pop_inner = popover_weak.clone();
+                let kb_inner = Rc::clone(&kb_open);
                 let source_id = gtk::glib::timeout_add_local_once(
                     std::time::Duration::from_millis(350),
                     move || {
                         shared_inner.borrow_mut().hover_timer = None;
                         if let Some(popover) = pop_inner.upgrade() {
+                            if !kb_inner.get() {
+                                popover.set_autohide(false);
+                            }
                             popover.popup();
                         }
                     },
@@ -1683,11 +1860,14 @@ impl AgentComposer {
             });
             let shared_leave = Rc::clone(&state);
             let popover_leave = model_hover_popover.downgrade();
+            let kb_leave = Rc::clone(&model_hover_keyboard_open);
             motion.connect_leave(move |_| {
                 if let Some(id) = shared_leave.borrow_mut().hover_timer.take() {
                     id.remove();
                 }
-                if let Some(popover) = popover_leave.upgrade() {
+                if !kb_leave.get()
+                    && let Some(popover) = popover_leave.upgrade()
+                {
                     popover.popdown();
                 }
             });
@@ -2004,6 +2184,9 @@ impl AgentComposer {
             model_pill_label,
             model_hover_popover,
             model_hover_box,
+            model_hover_keyboard_open,
+            context_pressure_btn,
+            context_pressure_label,
             overflow_btn,
             overflow_popover_box,
             overflow_popover,
@@ -2089,6 +2272,21 @@ impl AgentComposer {
         Some(gtk::glib::Propagation::Proceed)
     }
 
+    /// Routes window-level capture keys while the model inspection popover is open so `Escape` (and `q` when opened via keyboard) dismisses it cleanly.
+    pub fn handle_model_popover_key(&self, keyval: gdk::Key) -> Option<gtk::glib::Propagation> {
+        if !self.model_hover_popover.is_visible() {
+            return None;
+        }
+        let kb_open = self.model_hover_keyboard_open.get();
+        if keyval == gdk::Key::Escape || (kb_open && matches!(keyval, gdk::Key::q | gdk::Key::Q)) {
+            self.model_hover_keyboard_open.set(false);
+            self.model_hover_popover.set_autohide(false);
+            self.model_hover_popover.popdown();
+            return Some(gtk::glib::Propagation::Stop);
+        }
+        None
+    }
+
     /// Maps a snapped composer grid cell to a wire [`TextPosition`] for `drop_files`, `drop_image_data`, or `Move`.
     pub fn text_position_for_cell(&self, cell: PointerCell) -> Option<TextPosition> {
         resolve_text_position(&self.state.borrow(), cell)
@@ -2150,6 +2348,14 @@ impl AgentComposer {
 
     pub fn model_hover_popover(&self) -> &gtk::Popover {
         &self.model_hover_popover
+    }
+
+    pub fn context_pressure_button(&self) -> &gtk::Button {
+        &self.context_pressure_btn
+    }
+
+    pub fn model_pill_button(&self) -> &gtk::Button {
+        &self.model_pill_btn
     }
 
     pub fn is_open(&self) -> bool {
@@ -2511,6 +2717,7 @@ impl AgentComposer {
             pending_model_change: chat.pending_model_change.clone(),
             context_label: chat.context_usage.as_ref().map(|u| u.label.clone()),
             context_detail: chat.context_usage.as_ref().map(|u| u.detail.clone()),
+            model_routing: chat.model_routing.clone(),
         };
         if self.state.borrow().hover_signature != hover_sig {
             self.rebuild_model_hover_card(chat);
@@ -2518,13 +2725,53 @@ impl AgentComposer {
         }
         let full_model = checked_text(&chat.model);
         let (provider, _) = split_model_name(full_model.as_ref());
-        let a11y_value = if provider.is_empty() {
-            pill_text
+        let mut a11y_parts = Vec::new();
+        if provider.is_empty() {
+            a11y_parts.push(pill_text);
         } else {
-            format!("{pill_text}, {provider}")
-        };
+            a11y_parts.push(format!("{pill_text}, {provider}"));
+        }
+        if let Some(routing) = &chat.model_routing {
+            let route = checked_text(&routing.route_label);
+            if !route.is_empty() {
+                a11y_parts.push(format!("route: {route}"));
+            }
+        }
+        let a11y_value = a11y_parts.join(", ");
         self.model_pill_btn
             .update_property(&[gtk::accessible::Property::Description(&a11y_value)]);
+
+        // Quiet ambient context pressure percentage cue beside the model pill (high-water mark only).
+        if let Some(percent) = high_context_pressure_percent(chat.model_routing.as_ref()) {
+            let text = format!("{percent}%");
+            self.context_pressure_label.set_label(&text);
+            let hint = chat
+                .model_routing
+                .as_ref()
+                .map(|r| checked_text(&r.session_details_hint))
+                .unwrap_or(Cow::Borrowed(""));
+            let hint_suffix = if hint.is_empty() {
+                String::new()
+            } else {
+                format!(" ({hint})")
+            };
+            self.context_pressure_btn.set_tooltip_text(Some(&format!(
+                "Context {percent}% full. Inspect Session Details{hint_suffix}"
+            )));
+            self.context_pressure_btn
+                .update_property(&[gtk::accessible::Property::Label(&format!(
+                    "Context pressure {percent} percent"
+                ))]);
+            self.context_pressure_btn
+                .update_property(&[gtk::accessible::Property::Description(&format!(
+                    "Opens Session Details{hint_suffix}"
+                ))]);
+            self.context_pressure_btn.set_visible(true);
+        } else {
+            self.context_pressure_label.set_label("");
+            self.context_pressure_btn.set_tooltip_text(None);
+            self.context_pressure_btn.set_visible(false);
+        }
 
         // Thinking / overflow menu
         let menu_sig = (chat.thinking_options.clone(), chat.thinking_level.clone());
@@ -3172,6 +3419,25 @@ impl AgentComposer {
             self.model_hover_box
                 .append(&build_hover_detail_row("Thinking", &thinking));
         }
+        if let Some(routing) = &chat.model_routing {
+            let route = checked_text(&routing.route_label);
+            if !route.is_empty() {
+                self.model_hover_box
+                    .append(&build_hover_detail_row("Route", route.as_ref()));
+            }
+            let credential = checked_text(&routing.credential_profile);
+            if !credential.is_empty() {
+                self.model_hover_box
+                    .append(&build_hover_detail_row("Credential", credential.as_ref()));
+            }
+            let capabilities = checked_text(&routing.capabilities_label);
+            if !capabilities.is_empty() {
+                self.model_hover_box.append(&build_hover_detail_row(
+                    "Capabilities",
+                    capabilities.as_ref(),
+                ));
+            }
+        }
         if let Some(usage) = &chat.context_usage {
             let detail = checked_text(&usage.detail);
             let label = checked_text(&usage.label);
@@ -3196,6 +3462,46 @@ impl AgentComposer {
             .build();
         footer.append(&build_hover_key_hint("SPC m m", "model"));
         footer.append(&build_hover_key_hint("SPC m t", "thinking"));
+        let usage_hint = chat
+            .model_routing
+            .as_ref()
+            .map(|r| checked_text(&r.session_details_hint))
+            .unwrap_or(Cow::Borrowed("SPC m u"));
+        let usage_content: gtk::Widget = if usage_hint.is_empty() {
+            gtk::Label::builder()
+                .label("usage")
+                .single_line_mode(true)
+                .css_classes(["minga-composer-hint-action", "minga-text-body"])
+                .build()
+                .upcast()
+        } else {
+            build_hover_key_hint(usage_hint.as_ref(), "usage").upcast()
+        };
+        let usage_btn = gtk::Button::builder()
+            .child(&usage_content)
+            .can_focus(true)
+            .focus_on_click(false)
+            .tooltip_text("Open Session Details")
+            .css_classes(["flat", "minga-model-hover-action"])
+            .build();
+        usage_btn.set_cursor_from_name(Some("pointer"));
+        usage_btn.update_property(&[gtk::accessible::Property::Label("Open Session Details")]);
+        {
+            let sink = self.sink.clone();
+            let popover_weak = self.model_hover_popover.downgrade();
+            let kb_open = Rc::clone(&self.model_hover_keyboard_open);
+            usage_btn.connect_clicked(move |_| {
+                kb_open.set(false);
+                if let Some(popover) = popover_weak.upgrade() {
+                    popover.set_autohide(false);
+                    popover.popdown();
+                }
+                sink.action(GuiAction::ExecuteCommand {
+                    name: b"agent_session_details".to_vec(),
+                });
+            });
+        }
+        footer.append(&usage_btn);
         self.model_hover_box.append(&footer);
     }
 
@@ -3978,6 +4284,35 @@ mod tests {
                 && help.contains("SPC m p")
                 && *a11y == "Move to Project"
         }));
+        assert!(OVERFLOW_COMMANDS.iter().any(|(cmd, title, help, a11y)| {
+            *cmd == "agent_session_details"
+                && *title == "Session Details"
+                && help.contains("SPC m u")
+                && *a11y == "Session Details"
+        }));
+    }
+
+    #[test]
+    fn high_context_pressure_percent_respects_high_water_mark_and_bounds() {
+        assert_eq!(high_context_pressure_percent(None), None);
+        let low = GuiAgentChatModelRouting {
+            context_pressure_percent: 74,
+            context_pressure_high: 0,
+            ..GuiAgentChatModelRouting::default()
+        };
+        assert_eq!(high_context_pressure_percent(Some(&low)), None);
+        let high = GuiAgentChatModelRouting {
+            context_pressure_percent: 82,
+            context_pressure_high: 1,
+            ..GuiAgentChatModelRouting::default()
+        };
+        assert_eq!(high_context_pressure_percent(Some(&high)), Some(82));
+        let unknown = GuiAgentChatModelRouting {
+            context_pressure_percent: 255,
+            context_pressure_high: 1,
+            ..GuiAgentChatModelRouting::default()
+        };
+        assert_eq!(high_context_pressure_percent(Some(&unknown)), None);
     }
 
     #[test]

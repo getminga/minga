@@ -1681,6 +1681,7 @@ extension CommandDispatcher {
             state.setSendErrorRecovery(chat.sendErrorRecovery)
             state.setDraftAttachmentItems(chat.draftAttachmentItems)
             state.setContextUsage(chat.contextUsage)
+            state.setModelRouting(chat.modelRouting)
             state.setPendingModelChange(chat.pendingModelChange)
             state.setThinkingOptions(chat.thinkingOptions)
             state.setPaneLabel(chat.paneLabel)
@@ -1730,6 +1731,7 @@ struct AgentChatProjection: Sendable {
     let promptFocused: Bool
     let title: String
     let contextUsage: AgentContextUsage?
+    let modelRouting: AgentModelRouting?
     let pendingModelChange: String
     let thinkingOptions: [AgentThinkingOption]
     let paneLabel: AgentPaneLabel
@@ -1767,6 +1769,16 @@ struct AgentChatProjection: Sendable {
             continueTarget: chat.continueTarget.map { AgentStopTarget($0) }, promptFocused: chat.inputFocused,
             title: chat.title,
             contextUsage: chat.contextUsage.map { AgentContextUsage(label: $0.first, detail: $0.second) },
+            modelRouting: chat.modelRouting.map { routing in
+                AgentModelRouting(
+                    routeLabel: routing.routeLabel,
+                    credentialProfile: routing.credentialProfile,
+                    capabilitiesLabel: routing.capabilitiesLabel,
+                    contextPressurePercent: routing.contextPressurePercent,
+                    contextPressureHigh: routing.contextPressureHigh,
+                    sessionDetailsHint: routing.sessionDetailsHint
+                )
+            },
             pendingModelChange: chat.pendingModelChange,
             thinkingOptions: chat.thinkingOptions.map { AgentThinkingOption(level: $0.first, label: $0.second) },
             paneLabel: AgentPaneLabel(wire: chat.paneLabel),

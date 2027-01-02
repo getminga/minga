@@ -281,6 +281,31 @@ impl Default for MingaDraftAttachmentItem {
     }
 }
 
+/// Secret-free active model route, credential profile, capabilities, context pressure, and session details key hint (section 0x1F).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct MingaAgentModelRouting {
+    pub route_label: MingaBytes,
+    pub credential_profile: MingaBytes,
+    pub capabilities_label: MingaBytes,
+    pub context_pressure_percent: u8,
+    pub context_pressure_high: bool,
+    pub session_details_hint: MingaBytes,
+}
+
+impl Default for MingaAgentModelRouting {
+    fn default() -> Self {
+        Self {
+            route_label: NO_BYTES,
+            credential_profile: NO_BYTES,
+            capabilities_label: NO_BYTES,
+            context_pressure_percent: 255,
+            context_pressure_high: false,
+            session_details_hint: NO_BYTES,
+        }
+    }
+}
+
 /// Borrows the conversation behind a snapshot pointer, or `None` for NULL.
 ///
 /// # Safety
@@ -764,6 +789,31 @@ pub unsafe extern "C" fn minga_conversation_snapshot_chat_draft_attachment_item(
                 kind: item.kind.to_wire(),
                 label: bytes(&item.label),
                 byte_size: item.byte_size,
+            })
+        })
+    }
+}
+
+/// Writes the secret-free model routing, credential profile, capabilities, context pressure, and session details key hint (section 0x1F). Returns false when absent.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_conversation_snapshot_chat_model_routing(
+    snapshot: *const MingaConversationSnapshot,
+    out: *mut MingaAgentModelRouting,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_chat(snapshot, out, |chat| {
+            let routing = chat.model_routing.as_ref()?;
+            Some(MingaAgentModelRouting {
+                route_label: bytes(&routing.route_label),
+                credential_profile: bytes(&routing.credential_profile),
+                capabilities_label: bytes(&routing.capabilities_label),
+                context_pressure_percent: routing.context_pressure_percent,
+                context_pressure_high: routing.context_pressure_high != 0,
+                session_details_hint: bytes(&routing.session_details_hint),
             })
         })
     }

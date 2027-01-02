@@ -1034,3 +1034,63 @@ fn draft_attachment_items_store_section_0x20_and_clear_when_omitted() {
             .is_empty()
     );
 }
+
+#[test]
+fn model_routing_stores_section_0x1f_and_clears_when_omitted() {
+    use minga_wire::generated::messages::GuiAgentChatModelRouting;
+
+    let mut model = model_with_transcript();
+    assert_eq!(model.committed().conversation().chat().model_routing, None);
+
+    let routing = GuiAgentChatModelRouting {
+        route_label: b"Anthropic Direct".to_vec(),
+        credential_profile: b"API key".to_vec(),
+        capabilities_label: b"Tools, vision".to_vec(),
+        context_pressure_percent: 82,
+        context_pressure_high: 1,
+        session_details_hint: b"SPC m u".to_vec(),
+    };
+    applied(apply(
+        &mut model,
+        &delta(
+            2,
+            vec![chat_command(vec![
+                visible_header(1),
+                AgentChatSection::ModelRouting(routing.clone()),
+            ])],
+        ),
+    ));
+    assert_eq!(
+        model.committed().conversation().chat().model_routing,
+        Some(routing)
+    );
+
+    let unknown = GuiAgentChatModelRouting {
+        route_label: b"OpenRouter".to_vec(),
+        credential_profile: b"OAuth".to_vec(),
+        capabilities_label: b"Tools".to_vec(),
+        context_pressure_percent: 255,
+        context_pressure_high: 0,
+        session_details_hint: b"/usage".to_vec(),
+    };
+    applied(apply(
+        &mut model,
+        &delta(
+            3,
+            vec![chat_command(vec![
+                visible_header(1),
+                AgentChatSection::ModelRouting(unknown.clone()),
+            ])],
+        ),
+    ));
+    assert_eq!(
+        model.committed().conversation().chat().model_routing,
+        Some(unknown)
+    );
+
+    applied(apply(
+        &mut model,
+        &delta(4, vec![chat_command(vec![visible_header(1)])]),
+    ));
+    assert_eq!(model.committed().conversation().chat().model_routing, None);
+}
