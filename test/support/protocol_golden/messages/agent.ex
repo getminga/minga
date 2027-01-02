@@ -575,14 +575,26 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
             request_id: "r",
             filename: "λ.ex",
             diff_counts: {0, 2}
-          }}, %{timestamp: nil, occurred_at_unix_ms: nil, footer: {:waiting, "Waiting for you"}}},
+          }},
+         %{
+           timestamp: nil,
+           occurred_at_unix_ms: nil,
+           footer: {:waiting, "Waiting for you"},
+           turn_number: nil
+         }},
         {4, {:user, "Retry read"},
-         %{timestamp: "8:55 PM", occurred_at_unix_ms: 1_800_000_000_000, footer: nil}},
+         %{
+           timestamp: "8:55 PM",
+           occurred_at_unix_ms: 1_800_000_000_000,
+           footer: nil,
+           turn_number: 2
+         }},
         {5, {:assistant, "Retry updated"},
          %{
            timestamp: "8:56 PM",
            occurred_at_unix_ms: 1_800_000_060_000,
-           footer: {:changed, "1 file changed", "12 s"}
+           footer: {:changed, "1 file changed", "12 s"},
+           turn_number: nil
          }}
       ]
     }
@@ -610,7 +622,8 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
               footer_kind: 0,
               footer_label: "",
               footer_duration: "",
-              occurred_at_unix_ms: 0
+              occurred_at_unix_ms: 0,
+              turn_number: 0
             },
             %{
               id: 2,
@@ -624,7 +637,8 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
               footer_kind: 0,
               footer_label: "",
               footer_duration: "",
-              occurred_at_unix_ms: 0
+              occurred_at_unix_ms: 0,
+              turn_number: 0
             },
             %{
               id: 3,
@@ -638,7 +652,8 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
               footer_kind: 1,
               footer_label: "Waiting for you",
               footer_duration: "",
-              occurred_at_unix_ms: 0
+              occurred_at_unix_ms: 0,
+              turn_number: 0
             },
             %{
               id: 4,
@@ -652,7 +667,8 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
               footer_kind: 0,
               footer_label: "",
               footer_duration: "",
-              occurred_at_unix_ms: 1_800_000_000_000
+              occurred_at_unix_ms: 1_800_000_000_000,
+              turn_number: 2
             },
             %{
               id: 5,
@@ -666,7 +682,8 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
               footer_kind: 2,
               footer_label: "1 file changed",
               footer_duration: "12 s",
-              occurred_at_unix_ms: 1_800_000_060_000
+              occurred_at_unix_ms: 1_800_000_060_000,
+              turn_number: 0
             }
           ]
         })

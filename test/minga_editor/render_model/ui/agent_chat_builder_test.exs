@@ -2284,7 +2284,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
           intent.frame.extension_panels
 
         assert [
-                 {_, {:user, "Hello"}},
+                 {_, {:user, "Hello"}, %{turn_number: 1}},
                  {_, {:system, "Before the status", :info}},
                  {note_id, {:system, note_text, :warning}}
                ] =
@@ -2306,7 +2306,10 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
       :ok = SemanticUIRegistry.unregister_source(left, source)
       withdrawn = capture.(left)
       assert withdrawn.frame.extension_panels == []
-      assert [{_, {:user, "Hello"}}] = seeded_messages(withdrawn, panel.transcript)
+
+      assert [{_, {:user, "Hello"}, %{turn_number: 1}}] =
+               seeded_messages(withdrawn, panel.transcript)
+
       assert {^other_card, ^other_note, "Independent"} = live.(capture.(right))
     end
 
@@ -2335,10 +2338,82 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
 
       assert [{1, {:user, "Hello"}, presentation} | _rest] = model.resident_messages
       assert presentation.occurred_at_unix_ms == DateTime.to_unix(at, :millisecond)
+      assert presentation.turn_number == 1
 
       plain_panel = synced_panel([{:user, "Legacy"}])
       plain_model = session |> context(plain_panel) |> AgentChatBuilder.build()
-      assert [{1, {:user, "Legacy"}} | _rest] = plain_model.resident_messages
+      assert [{1, {:user, "Legacy"}, plain_presentation} | _rest] = plain_model.resident_messages
+      assert plain_presentation.occurred_at_unix_ms == nil
+      assert plain_presentation.turn_number == 1
+    end
+
+    test "assigns authoritative 1-based user turn_number across tools, sent_now, clear-chat cuts, and pinned rows" do
+      session = fake_session_pid()
+      at = ~U[2026-12-20 18:15:30.456Z]
+      style = {nil, %{}, fn _message, _id, _syntax -> nil end}
+
+      tool = %MingaAgent.ToolCall{
+        id: "tc-1",
+        name: "read_file",
+        args: %{"path" => "lib/a.ex"},
+        status: :complete,
+        collapsed: true
+      }
+
+      source =
+        SourceTranscript.new([], at, make_ref())
+        |> SourceTranscript.append({:user, "First prompt"})
+        |> SourceTranscript.append({:tool_call, tool})
+        |> SourceTranscript.append({:assistant, "First reply"})
+        |> SourceTranscript.append({:user, "Second prompt"})
+        |> SourceTranscript.append({:user, "Follow-up sent now", [], :sent_now})
+        |> SourceTranscript.append({:assistant, "Second reply"})
+        |> SourceTranscript.append({:user, "Third prompt"})
+        |> SourceTranscript.toggle_pin(4)
+
+      {:snapshot, snapshot} = SourceTranscript.since(source, :snapshot)
+
+      projection =
+        TranscriptProjection.replace(
+          TranscriptProjection.new(),
+          snapshot.entries,
+          snapshot.pinned_ids,
+          snapshot.cursor,
+          style
+        )
+
+      full_panel = Panel.install_transcript(Panel.new(), projection, :keep)
+      full_model = session |> context(full_panel) |> AgentChatBuilder.build()
+
+      turn_numbers = fn messages ->
+        for msg <- messages, into: %{} do
+          case msg do
+            {id, _body, pres} -> {id, pres.turn_number}
+            {id, _body} -> {id, nil}
+          end
+        end
+      end
+
+      assert %{
+               1 => 1,
+               2 => nil,
+               3 => nil,
+               4 => 2,
+               5 => nil,
+               6 => nil,
+               7 => 3
+             } = turn_numbers.(full_model.resident_messages)
+
+      # Hide entries 0..5 via /clear-chat display_start (cut = 6).
+      # Pinned Turn 2 (id 4) moves ahead of the hidden separator while keeping turn_number 2,
+      # and visible Turn 3 (id 7) keeps turn_number 3 instead of resetting to 1.
+      cleared_panel = Panel.set_display_start(full_panel, 6)
+      cleared_model = session |> context(cleared_panel) |> AgentChatBuilder.build()
+      cleared_turns = turn_numbers.(cleared_model.resident_messages)
+
+      assert cleared_turns[4] == 2
+      assert cleared_turns[7] == 3
+      refute Map.has_key?(cleared_turns, 1)
     end
 
     test "a streamed text batch sends only the changed tail entry within the epoch" do
@@ -2415,6 +2490,9 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
       seed_epoch: seed_model.transcript_epoch
     })
   end
+
+  defp decode_transcript(<<0xB9, len::32, _details::binary-size(len), rest::binary>>),
+    do: decode_transcript(rest)
 
   defp decode_transcript(<<_op, len::32, payload::binary-size(len)>>) do
     <<1, mode, epoch::32, _truncated, rest::binary>> = payload

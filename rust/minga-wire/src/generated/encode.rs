@@ -3428,6 +3428,7 @@ pub fn encode_agent_transcript_entry_details(value: &AgentTranscriptEntryDetails
         Err(e) => return Err(e),
     }
     write_u64(out, value.occurred_at_unix_ms);
+    write_u32(out, value.turn_number);
     Ok(())
 }
 

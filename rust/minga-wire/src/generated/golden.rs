@@ -956,6 +956,7 @@ pub fn golden_agent_transcript_entry_details(value: &AgentTranscriptEntryDetails
         ("FooterLabel", GoldenValue::Bytes(value.footer_label.clone())),
         ("FooterDuration", GoldenValue::Bytes(value.footer_duration.clone())),
         ("OccurredAtUnixMs", GoldenValue::Int(value.occurred_at_unix_ms)),
+        ("TurnNumber", GoldenValue::Int(u64::from(value.turn_number))),
     ])
 }
 

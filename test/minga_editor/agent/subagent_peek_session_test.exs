@@ -36,8 +36,9 @@ defmodule MingaEditor.Agent.SubagentPeekSessionTest do
     assert {:handled, state} = PeekSession.response(state, response)
     projection = state.agent_connection.peek_session.transcript
 
-    assert Enum.any?(TranscriptProjection.presentation_entries(projection), fn {_key, item} ->
-             elem(item, 1) == {:user, "child-only brief"}
+    assert Enum.any?(TranscriptProjection.presentation_entries(projection), fn
+             {_key, {:annotated, item, _details}} -> elem(item, 1) == {:user, "child-only brief"}
+             {_key, item} -> elem(item, 1) == {:user, "child-only brief"}
            end)
 
     assert state.workspace.agent_ui.panel.transcript == parent_transcript

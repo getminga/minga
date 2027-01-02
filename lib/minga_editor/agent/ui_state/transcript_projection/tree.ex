@@ -5,7 +5,7 @@ defmodule MingaEditor.Agent.UIState.TranscriptProjection.Tree do
 
   @empty_summary {0, 0, 0, 0, 0, nil, nil, false}
 
-  @type metric :: :entries | :lines | :pins | :pin_lines
+  @type metric :: :entries | :lines | :pins | :pin_lines | :turns
   @type selection :: :all | :pinned
   @typep summary ::
            {non_neg_integer(), non_neg_integer(), non_neg_integer(), non_neg_integer(),
@@ -331,8 +331,11 @@ defmodule MingaEditor.Agent.UIState.TranscriptProjection.Tree do
   defp weight(%Row{pinned?: true}, :pins), do: 1
   defp weight(%Row{pinned?: true} = row, :pin_lines), do: Row.slots(row)
   defp weight(%Row{}, metric) when metric in [:pins, :pin_lines], do: 0
+  defp weight(%Row{role: {:user, _}}, :turns), do: 1
+  defp weight(%Row{}, :turns), do: 0
   defp weight({:branch, _, _, {entries, _, _, _, _, _, _, _}}, :entries), do: entries
   defp weight({:branch, _, _, {_, lines, _, _, _, _, _, _}}, :lines), do: lines
   defp weight({:branch, _, _, {_, _, pins, _, _, _, _, _}}, :pins), do: pins
   defp weight({:branch, _, _, {_, _, _, lines, _, _, _, _}}, :pin_lines), do: lines
+  defp weight({:branch, _, _, {_, _, _, _, turns, _, _, _}}, :turns), do: turns
 end
