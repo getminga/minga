@@ -1958,29 +1958,27 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
 
   @spec filter_scope([row_entry()], SessionsSidebar.scope()) :: [row_entry()]
   defp filter_scope(entries, :all) do
-    needs_you_keys =
-      for entry <- entries, entry.state == :needs_you, into: MapSet.new(), do: entry.key
-
+    needs_you_keys = for entry <- entries, entry.state == :needs_you, do: entry.key
     needs_you_parents = ancestor_keys(entries, needs_you_keys)
 
     Enum.filter(entries, fn entry ->
       not archived_visibility?(entry) or entry.state == :needs_you or
-        MapSet.member?(needs_you_parents, entry.key)
+        is_map_key(needs_you_parents, entry.key)
     end)
   end
 
   defp filter_scope(entries, :active) do
-    active_keys = for entry <- entries, active_entry?(entry), into: MapSet.new(), do: entry.key
+    active_keys = for entry <- entries, active_entry?(entry), do: entry.key
     active_parents = ancestor_keys(entries, active_keys)
 
     Enum.filter(entries, fn entry ->
-      active_entry?(entry) or MapSet.member?(active_parents, entry.key)
+      active_entry?(entry) or is_map_key(active_parents, entry.key)
     end)
   end
 
   defp filter_scope(entries, :archived), do: Enum.filter(entries, &archived_visibility?/1)
 
-  @spec ancestor_keys([row_entry()], MapSet.t(String.t())) :: MapSet.t(String.t())
+  @spec ancestor_keys([row_entry()], [String.t()]) :: %{String.t() => true}
   defp ancestor_keys(entries, seed_keys) do
     parent_by_key =
       for entry <- entries,
@@ -1988,23 +1986,19 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
           into: %{},
           do: {entry.key, entry.parent_key}
 
-    expand_ancestors(MapSet.to_list(seed_keys), parent_by_key, MapSet.new())
+    expand_ancestors(seed_keys, parent_by_key, %{})
   end
 
-  @spec expand_ancestors([String.t()], %{String.t() => String.t()}, MapSet.t(String.t())) ::
-          MapSet.t(String.t())
+  @spec expand_ancestors([String.t()], %{String.t() => String.t()}, %{String.t() => true}) ::
+          %{String.t() => true}
   defp expand_ancestors([], _parent_by_key, acc), do: acc
 
   defp expand_ancestors([key | rest], parent_by_key, acc) do
     case Map.get(parent_by_key, key) do
-      parent when is_binary(parent) ->
-        if MapSet.member?(acc, parent) do
-          expand_ancestors(rest, parent_by_key, acc)
-        else
-          expand_ancestors([parent | rest], parent_by_key, MapSet.put(acc, parent))
-        end
+      parent when is_binary(parent) and not is_map_key(acc, parent) ->
+        expand_ancestors([parent | rest], parent_by_key, Map.put(acc, parent, true))
 
-      nil ->
+      _already_seen_or_root ->
         expand_ancestors(rest, parent_by_key, acc)
     end
   end
@@ -2021,16 +2015,12 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
     if terms == [] do
       entries
     else
-      matched_keys =
-        for entry <- entries,
-            entry_matches_terms?(entry, terms),
-            into: MapSet.new(),
-            do: entry.key
-
+      matched_keys = for entry <- entries, entry_matches_terms?(entry, terms), do: entry.key
+      matched_key_map = Map.new(matched_keys, &{&1, true})
       matched_parents = ancestor_keys(entries, matched_keys)
 
       Enum.filter(entries, fn entry ->
-        MapSet.member?(matched_keys, entry.key) or MapSet.member?(matched_parents, entry.key)
+        is_map_key(matched_key_map, entry.key) or is_map_key(matched_parents, entry.key)
       end)
     end
   end
