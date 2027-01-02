@@ -1240,6 +1240,7 @@ impl AgentChatSurface {
                 self.transcript.clear();
             }
             self.transcript.set_peek_steps(None);
+            self.transcript.set_pane_target(None);
             self.queue.clear();
             self.queue_slot.set_visible(false);
             self.question.set_question(None, None);
@@ -1252,6 +1253,7 @@ impl AgentChatSurface {
         let header_focused = chat
             .pane_label
             .map(|focused| focused || chat.question.as_ref().is_some_and(|q| q.focused));
+        let pane_target_for_footer = pane_target.clone();
         self.pane_label.update(
             chat.status,
             title.as_ref(),
@@ -1276,6 +1278,8 @@ impl AgentChatSurface {
         self.transcript.set_stop_key_hint(stop_key_hint.as_ref());
         self.transcript
             .set_reply_review_key(reply_review_key.as_ref());
+        self.transcript
+            .set_pane_target(pane_target_for_footer.as_ref());
         self.transcript.set_input_focused(chat.input_focused);
         self.transcript
             .update(transcript, turn_active, show_working_tail, actions_enabled);

@@ -278,7 +278,10 @@ fn publish_frame(
         end: FrameEnd::Commit(commit),
     };
     let (status, staged) = model.apply_staged(&frame, |next, f| chrome.stage(next, f));
-    assert!(matches!(status, Some(minga_model::Status::Applied(_))));
+    assert!(
+        matches!(status, Some(minga_model::Status::Applied(_))),
+        "frame {seq} was not applied: {status:?}"
+    );
     *chrome = staged.expect("frame staged").chrome;
 }
 
@@ -5109,7 +5112,17 @@ fn verify_transcript_details_footer_diffs_timers_and_header(
     sheet: &Stylesheet,
     capture_dir: Option<&Path>,
 ) {
-    use minga_wire::generated::messages::GuiAgentChatReplyChrome;
+    use minga_wire::generated::messages::{GuiAgentChatPaneTarget, GuiAgentChatReplyChrome};
+
+    let pane_target = GuiAgentChatPaneTarget {
+        window_id: 258,
+        generation: 72_623_859_790_382_856,
+    };
+    let expected_review_cmd = format!(
+        "task_review_open:{}:{}",
+        pane_target.window_id, pane_target.generation
+    )
+    .into_bytes();
 
     let settings = gtk::Settings::default().expect("settings");
     let prev_anim = settings.is_gtk_enable_animations();
@@ -5313,6 +5326,7 @@ fn verify_transcript_details_footer_diffs_timers_and_header(
                         title: b"Transcript details check".to_vec(),
                     }),
                     AgentChatSection::PaneLabel(GuiAgentChatPaneLabel { focused: 1 }),
+                    AgentChatSection::PaneTarget(pane_target.clone()),
                     AgentChatSection::ReplyChrome(GuiAgentChatReplyChrome {
                         session_started_at_unix_ms: session_started_ms,
                         review_key: b"SPC a r".to_vec(),
@@ -5377,14 +5391,15 @@ fn verify_transcript_details_footer_diffs_timers_and_header(
         b.has_css_class("minga-agent-reply-review-btn")
     })
     .expect("review button");
+    assert!(review_btn.is_sensitive());
     sent.borrow_mut().clear();
     review_btn.emit_clicked();
     assert_eq!(
         sent.borrow().as_slice(),
         &[Outbound::GuiAction(GuiAction::ExecuteCommand {
-            name: b"task_review".to_vec(),
+            name: expected_review_cmd.clone(),
         })],
-        "clicking reply footer review chip must emit task_review"
+        "clicking reply footer review chip must emit task_review_open:<window>:<generation>"
     );
 
     // Expand the activity rail so completed edit diff pill and running timer are visible.
@@ -5541,6 +5556,7 @@ fn verify_transcript_details_footer_diffs_timers_and_header(
     }
 
     // AC4: Full-window conversation omits the pane header and elapsed label completely.
+    // Without a PaneTarget, the Review button must stay disabled (never fall back to generic task_review).
     publish_frame(
         &mut model,
         &mut chrome,
@@ -5566,11 +5582,80 @@ fn verify_transcript_details_footer_diffs_timers_and_header(
     settle(&window);
     assert!(!chat_impl.pane_label().is_shown());
 
-    // AC1: Review chip remains clickable even when reply_review_key is empty.
+    let no_target_footer: gtk::Box = find_descendant(&widget, |b: &gtk::Box| {
+        b.has_css_class("minga-agent-reply-footer")
+    })
+    .expect("footer chip without pane target");
+    let no_target_btn: gtk::Button =
+        find_descendant(no_target_footer.upcast_ref(), |b: &gtk::Button| {
+            b.has_css_class("minga-agent-reply-review-btn")
+        })
+        .expect("review button without target");
+    assert!(
+        !no_target_btn.is_sensitive(),
+        "review button must be disabled when no pane target is committed"
+    );
+
+    // AC1: Review chip remains clickable with a valid PaneTarget even when reply_review_key is empty,
+    // and tool-only replies with the footer attached to a rail tool entry still render the chip.
+    let tool_only_details = Command::GuiAgentTranscriptDetails(GuiAgentTranscriptDetails {
+        epoch: 12,
+        entries: vec![AgentTranscriptEntryDetails {
+            id: 2,
+            has_diff: 1,
+            lines_added: 14,
+            lines_removed: 3,
+            footer_kind: 2,
+            footer_label: b"1 file changed".to_vec(),
+            footer_duration: b"4 s".to_vec(),
+            ..Default::default()
+        }],
+    });
+    publish_frame(
+        &mut model,
+        &mut chrome,
+        3,
+        &frappe.roles,
+        vec![
+            Command::GuiAgentChat(GuiAgentChat {
+                sections: vec![
+                    AgentChatSection::Header(GuiAgentChatHeader {
+                        visible: 1,
+                        status: 0,
+                    }),
+                    AgentChatSection::PaneTarget(pane_target.clone()),
+                    AgentChatSection::ReplyChrome(GuiAgentChatReplyChrome {
+                        session_started_at_unix_ms: session_started_ms,
+                        review_key: Vec::new(),
+                    }),
+                ],
+            }),
+            tool_only_details,
+            Command::GuiAgentTranscript(Transcript {
+                epoch: 12,
+                truncated: false,
+                update: TranscriptUpdate::FullReplace,
+                messages: vec![messages[0].clone(), messages[1].clone()],
+            }),
+        ],
+    );
+    agent_surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    settle(&window);
+
     let no_key_footer: gtk::Box = find_descendant(&widget, |b: &gtk::Box| {
         b.has_css_class("minga-agent-reply-footer")
     })
-    .expect("footer chip without review key");
+    .expect("tool-only reply footer chip without review key");
+    assert!(
+        find_descendant(no_key_footer.upcast_ref(), |l: &gtk::Label| {
+            l.text() == "4 s"
+        })
+        .is_some(),
+        "tool-only reply footer must preserve duration from the rail entry"
+    );
     assert!(
         find_descendant(no_key_footer.upcast_ref(), |l: &gtk::Label| {
             l.has_css_class("minga-agent-reply-review-key")
@@ -5582,13 +5667,15 @@ fn verify_transcript_details_footer_diffs_timers_and_header(
         b.has_css_class("minga-agent-reply-review-btn")
     })
     .expect("review button remains clickable without shortcut key");
+    assert!(no_key_btn.is_sensitive());
     sent.borrow_mut().clear();
     no_key_btn.emit_clicked();
     assert_eq!(
         sent.borrow().as_slice(),
         &[Outbound::GuiAction(GuiAction::ExecuteCommand {
-            name: b"task_review".to_vec(),
-        })]
+            name: expected_review_cmd,
+        })],
+        "tool-only reply footer click must emit task_review_open:<window>:<generation>"
     );
 
     // AC3: Verify live 1-second timer actually ticks when animations are enabled and stops cleanly on teardown.
@@ -5611,7 +5698,7 @@ fn verify_transcript_details_footer_diffs_timers_and_header(
     publish_frame(
         &mut model,
         &mut chrome,
-        3,
+        4,
         &frappe.roles,
         vec![
             Command::GuiAgentChat(GuiAgentChat {
@@ -5685,7 +5772,7 @@ fn verify_transcript_details_footer_diffs_timers_and_header(
     publish_frame(
         &mut model,
         &mut chrome,
-        4,
+        5,
         &frappe.roles,
         vec![Command::GuiAgentTranscript(Transcript {
             epoch: 11,
