@@ -81,6 +81,10 @@ defmodule MingaEditor.Commands.Tasks do
 
   command(:task_review_jump, "Go to change", execute: &TaskReviewWorkflow.jump/1)
 
+  command(:task_review_verification, "View verification output",
+    execute: &TaskReviewWorkflow.open_verification/1
+  )
+
   command(:task_review_conversation, "Focus agent",
     execute: &TaskReviewWorkflow.focus_conversation/1,
     requires_buffer: false

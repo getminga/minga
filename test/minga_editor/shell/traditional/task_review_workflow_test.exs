@@ -682,6 +682,16 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     state: state,
     buffer: buffer
   } do
+    session = state.workspace.agent_ui.connection.target.session
+
+    entry =
+      MingaEditor.Agent.Tasks.Entry.new(session, 1, 10)
+      |> MingaEditor.Agent.Tasks.Entry.bind_conversation(@task)
+      |> Map.put(:turns, 1)
+
+    tasks = %{state.agent_connection.tasks | entries: %{session => entry}}
+    state = %{state | agent_connection: %{state.agent_connection | tasks: tasks}}
+
     edit(buffer, @first, "a")
     {state, review, _, _} = open_review(state)
     refute Buffer.content(review) =~ "Passt."
@@ -2621,5 +2631,315 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
 
     refute PromptUI.open?(applied)
     assert NoticeWorkflow.message(applied) == "The review changed. Confirm Keep all again."
+  end
+
+  test "deleted file stays reviewable and rejectable after its buffer closes",
+       %{state: state} = ctx do
+    deleted = file_buffer(ctx, "deleted.ex", @original)
+    path = Buffer.file_path(deleted)
+    edit(deleted, "", "delete file")
+    assert :ok = Buffer.save(deleted)
+    File.rm!(path)
+    refute File.exists?(path)
+
+    # Record the deleted file in the task's timeline, then stop the windowless buffer.
+    timeline =
+      MingaEditor.Agent.EditTimeline.record_edit(
+        state.workspace.agent_ui.edit_timeline,
+        %MingaEditor.Agent.FileChange{
+          path: path,
+          before_content: @original,
+          after_content: :absent,
+          tool_call_id: "delete-1",
+          tool_name: "delete_file"
+        }
+      )
+
+    state = %{
+      state
+      | session: %{state.session | swap_dir: ctx.swap_dir}
+    }
+
+    state =
+      Workflow.install_agent_ui(state, %{state.workspace.agent_ui | edit_timeline: timeline})
+
+    assert :ok = stop_supervised(path)
+    assert Buffer.pid_for_file(path) == :not_found
+
+    {opened, review_buf, _review_win, _source} = open_review(state)
+    text = Buffer.content(review_buf)
+    refute text =~ "History unavailable"
+    assert text =~ Path.basename(path)
+
+    # Confirm Keep all is still offered because durable review text hydrated cleanly.
+    {_, _, _, view, _, _} = TaskReviewWorkflow.document(opened.workspace)
+
+    assert Enum.any?(view.nodes, fn node ->
+             Enum.any?(node.fields, &(&1.action == {:command, :task_review_keep_all}))
+           end)
+
+    # Rejecting the deletion restores the original content cleanly.
+    _rejected = decision(opened, :task_review_reject) |> finish(:decide) |> settle()
+    after_text = Buffer.content(review_buf)
+    assert after_text =~ "Rejected 1"
+    assert {:ok, reopened} = Buffer.pid_for_file(path)
+    assert Buffer.content(reopened) == @original
+  end
+
+  test "verification verdict projects from JobLedger and opens preview output", %{
+    state: state,
+    buffer: buffer
+  } do
+    edit(buffer, @first, "one")
+
+    session = state.workspace.agent_ui.connection.target.session
+    now = DateTime.utc_now()
+
+    job = %MingaAgent.Session.JobLedger.Record{
+      id: "job-7",
+      epoch: 3,
+      command: "mix test",
+      cwd: SessionState.project_root(state.workspace) || ".",
+      background?: false,
+      timeout_secs: 60,
+      started_at: now,
+      finished_at: now,
+      status: {:terminal, :failed, 2},
+      output_ref: nil,
+      preview: "1) test failure\nAssertion with == failed"
+    }
+
+    entry =
+      MingaEditor.Agent.Tasks.Entry.new(session, 1, 10)
+      |> MingaEditor.Agent.Tasks.Entry.bind_conversation(@task)
+      |> MingaEditor.Agent.Tasks.Entry.name("Verify")
+      |> Map.put(:jobs, [job])
+
+    tasks = %{state.agent_connection.tasks | entries: %{session => entry}}
+    state = %{state | agent_connection: %{state.agent_connection | tasks: tasks}}
+
+    {opened, review_buf, _review_win, _source} = open_review(state)
+    review_text = Buffer.content(review_buf)
+    assert review_text =~ "Verification failed · exit 2"
+    assert review_text =~ "mix test"
+    assert review_text =~ "View output"
+
+    after_open = press(opened, semantic_target(opened, :task_review_verification))
+    active_buf = after_open.workspace.buffers.active
+    assert Buffer.buffer_name(active_buf) == "*job-output:#{@task}:job-7:3*"
+    assert Buffer.content(active_buf) == "1) test failure\nAssertion with == failed"
+  end
+
+  test "verification output falls back cleanly for a remote session PID with an output_ref", %{
+    state: state,
+    buffer: buffer
+  } do
+    edit(buffer, @first, "one")
+
+    node_name = "remote@host"
+
+    remote_session =
+      :erlang.binary_to_term(
+        <<131, 88, 119, byte_size(node_name), node_name::binary, 1::32, 0::32, 1::32>>
+      )
+
+    connection = %ConnectionSnapshot{
+      target: ConnectionTarget.new(remote_session, @task, nil, make_ref()),
+      credential_readiness: :configured,
+      model_selection: nil,
+      provider_phase: :running,
+      operation: :idle,
+      problem: nil
+    }
+
+    state =
+      Workflow.install_agent_ui(
+        state,
+        UIState.project_connection(state.workspace.agent_ui, connection)
+      )
+
+    now = DateTime.utc_now()
+
+    {:ok, token} =
+      MingaAgent.Tool.Output.Reference.token(@task, String.duplicate("x", 32))
+
+    output_ref = %MingaAgent.Tool.Output.Reference{
+      token: token,
+      media_type: "text/plain",
+      bytes: 22,
+      items: 1,
+      sha256: MingaAgent.Tool.Output.Reference.digest("remote failure preview")
+    }
+
+    job = %MingaAgent.Session.JobLedger.Record{
+      id: "job-remote",
+      epoch: 1,
+      command: "mix test",
+      cwd: SessionState.project_root(state.workspace) || ".",
+      background?: false,
+      timeout_secs: 60,
+      started_at: now,
+      finished_at: now,
+      status: {:terminal, :failed, 1},
+      output_ref: output_ref,
+      preview: "remote failure preview"
+    }
+
+    entry =
+      MingaEditor.Agent.Tasks.Entry.new(remote_session, 1, 10)
+      |> MingaEditor.Agent.Tasks.Entry.bind_conversation(@task)
+      |> MingaEditor.Agent.Tasks.Entry.name("Verify remote")
+      |> Map.put(:jobs, [job])
+
+    tasks = %{state.agent_connection.tasks | entries: %{remote_session => entry}}
+    state = %{state | agent_connection: %{state.agent_connection | tasks: tasks}}
+
+    {opened, review_buf, _review_win, _source} = open_review(state)
+    assert Buffer.content(review_buf) =~ "Verification failed · exit 1"
+
+    after_open = press(opened, semantic_target(opened, :task_review_verification))
+    active_buf = after_open.workspace.buffers.active
+    assert Buffer.buffer_name(active_buf) == "*job-output:#{@task}:job-remote:1*"
+    assert Buffer.content(active_buf) == "remote failure preview"
+  end
+
+  test "an interrupted rerun supersedes an earlier passed check and remains visible with no file changes",
+       %{state: state} do
+    state = %{
+      state
+      | frontend:
+          Frontend.accept_capabilities(state.frontend, %Capabilities{
+            frontend_type: :native_gui,
+            semantic_ui: true
+          })
+    }
+
+    session = state.workspace.agent_ui.connection.target.session
+    now = DateTime.utc_now()
+    cwd = SessionState.project_root(state.workspace) || "."
+
+    passed = %MingaAgent.Session.JobLedger.Record{
+      id: "job-1",
+      epoch: 1,
+      command: "mix test",
+      cwd: cwd,
+      background?: false,
+      timeout_secs: 60,
+      started_at: now,
+      finished_at: now,
+      status: {:terminal, :completed, 0},
+      output_ref: nil,
+      preview: "old passed output"
+    }
+
+    interrupted = %MingaAgent.Session.JobLedger.Record{
+      id: "job-2",
+      epoch: 2,
+      command: "mix test",
+      cwd: cwd,
+      background?: false,
+      timeout_secs: 60,
+      started_at: now,
+      finished_at: now,
+      status: {:interrupted, :restart},
+      output_ref: nil,
+      preview: "interrupted rerun output"
+    }
+
+    entry =
+      MingaEditor.Agent.Tasks.Entry.new(session, 1, 10)
+      |> MingaEditor.Agent.Tasks.Entry.bind_conversation(@task)
+      |> MingaEditor.Agent.Tasks.Entry.name("Rerun tests")
+      |> Map.put(:jobs, [passed, interrupted])
+
+    tasks = %{state.agent_connection.tasks | entries: %{session => entry}}
+    state = %{state | agent_connection: %{state.agent_connection | tasks: tasks}}
+
+    {opened, review_buf, _review_win, _source} = open_review(state)
+    assert Buffer.content(review_buf) =~ "Nothing to review."
+
+    {_, _, _, view, _, _} = TaskReviewWorkflow.document(opened.workspace)
+    assert Enum.any?(view.nodes, &(&1.kind == :empty_action))
+
+    assert [%{line: vline, fields: vfields}] =
+             Enum.filter(view.nodes, &(&1.kind == :summary and &1.id == {:verification}))
+
+    assert vline >= 0xFFFFFFF0
+    assert Enum.any?(vfields, &(&1.text == "Verification interrupted"))
+    refute Enum.any?(vfields, &(&1.text =~ "Checks passed"))
+
+    after_open = press(opened, semantic_target(opened, :task_review_verification))
+    active_buf = after_open.workspace.buffers.active
+    assert Buffer.buffer_name(active_buf) == "*job-output:#{@task}:job-2:2*"
+    assert Buffer.content(active_buf) == "interrupted rerun output"
+  end
+
+  test "a cancelled rerun supersedes an earlier passed check and opens the stopped run output",
+       %{state: state} do
+    session = state.workspace.agent_ui.connection.target.session
+    now = DateTime.utc_now()
+    cwd = SessionState.project_root(state.workspace) || "."
+
+    dev_server = %MingaAgent.Session.JobLedger.Record{
+      id: "job-0",
+      epoch: 1,
+      command: "mix phx.server",
+      cwd: cwd,
+      background?: true,
+      timeout_secs: :infinity,
+      started_at: now,
+      finished_at: nil,
+      status: :running,
+      output_ref: nil,
+      preview: "server running"
+    }
+
+    passed = %MingaAgent.Session.JobLedger.Record{
+      id: "job-1",
+      epoch: 1,
+      command: "mix test",
+      cwd: cwd,
+      background?: false,
+      timeout_secs: 60,
+      started_at: now,
+      finished_at: now,
+      status: {:terminal, :completed, 0},
+      output_ref: nil,
+      preview: "old passed output"
+    }
+
+    cancelled = %MingaAgent.Session.JobLedger.Record{
+      id: "job-2",
+      epoch: 1,
+      command: "mix test",
+      cwd: cwd,
+      background?: true,
+      timeout_secs: 60,
+      started_at: now,
+      finished_at: now,
+      status: {:terminal, :cancelled, nil},
+      output_ref: nil,
+      preview: "stopped rerun output"
+    }
+
+    entry =
+      MingaEditor.Agent.Tasks.Entry.new(session, 1, 10)
+      |> MingaEditor.Agent.Tasks.Entry.bind_conversation(@task)
+      |> MingaEditor.Agent.Tasks.Entry.name("Stop rerun")
+      |> Map.put(:jobs, [dev_server, passed, cancelled])
+
+    tasks = %{state.agent_connection.tasks | entries: %{session => entry}}
+    state = %{state | agent_connection: %{state.agent_connection | tasks: tasks}}
+
+    {opened, review_buf, _review_win, _source} = open_review(state)
+    review_text = Buffer.content(review_buf)
+    assert review_text =~ "Verification stopped"
+    refute review_text =~ "Checks running"
+    refute review_text =~ "Checks passed"
+
+    after_open = press(opened, semantic_target(opened, :task_review_verification))
+    active_buf = after_open.workspace.buffers.active
+    assert Buffer.buffer_name(active_buf) == "*job-output:#{@task}:job-2:1*"
+    assert Buffer.content(active_buf) == "stopped rerun output"
   end
 end

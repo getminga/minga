@@ -13,7 +13,11 @@ defmodule MingaEditor.Agent.TaskReviewTest do
     first = changed_buffer("first")
     last = changed_buffer("last")
     files = fn -> [offer(last, "z.ex"), offer(first, "a.ex")] end
-    review = TaskReview.refresh(TaskReview.new("task", "Fix retries"), files.(), [])
+
+    review =
+      TaskReview.new("task", "Fix retries")
+      |> TaskReview.describe("Fix retries", nil, {:done, 0})
+      |> TaskReview.refresh(files.(), [])
 
     assert [
              {"a.ex", {0, 0}, {:review_unit, ^first, _, _}},
@@ -46,9 +50,17 @@ defmodule MingaEditor.Agent.TaskReviewTest do
     assert [%{requires_current?: false}, %{requires_current?: false}] =
              Enum.filter(reply.fields, &(&1.action == {:command, :task_review_jump}))
 
-    reopened = TaskReview.refresh(TaskReview.new("task", "Fix retries"), files.(), [])
+    reopened =
+      TaskReview.new("task", "Fix retries")
+      |> TaskReview.describe("Fix retries", nil, {:done, 0})
+      |> TaskReview.refresh(files.(), [])
+
     assert Presentation.build(reopened).text =~ "Nothing left to decide."
     refute Presentation.build(reopened).text =~ "Passt."
+
+    unknown = TaskReview.refresh(TaskReview.new("task", "Fix retries"), files.(), [])
+    assert Presentation.build(unknown).text =~ "Changes reviewed. Task outcome unknown."
+    refute Presentation.build(unknown).text =~ "Passt."
     assert Buffer.content(first) == "first"
     assert Buffer.content(last) == "original"
   end
@@ -430,6 +442,76 @@ defmodule MingaEditor.Agent.TaskReviewTest do
     assert Map.has_key?(settled_pinned.groups, {:section, :kept})
     task_node = Enum.find(settled_pinned.nodes, &(&1.kind == :task))
     assert Enum.any?(task_node.fields, &(&1.role == :done and &1.text =~ "Passt."))
+  end
+
+  test "verification verdict renders in a pinned summary node and gates completion truth" do
+    buffer = changed_buffer("updated")
+    review = TaskReview.new("task", "Verify tests")
+    base = TaskReview.refresh(review, [offer(buffer, "/repo/a.ex")], [])
+    assert :ok = Buffer.decide_review(buffer, elem(TaskReview.selected(base), 3), :keep)
+
+    failed = %{
+      status: :failed,
+      label: "Verification failed · exit 1",
+      summary: "mix test",
+      job_id: "job-1",
+      job_epoch: 2,
+      output_ref: nil,
+      preview: "1 failure",
+      exit_code: 1
+    }
+
+    failed_review =
+      base
+      |> TaskReview.with_verification(failed)
+      |> TaskReview.refresh([offer(buffer, "/repo/a.ex")], [])
+
+    refute failed_review.celebrate?
+    failed_pinned = Presentation.build(failed_review, pin_summary?: true)
+
+    verification_nodes =
+      Enum.filter(failed_pinned.nodes, &(&1.kind == :summary and &1.id == {:verification}))
+
+    assert [%{line: vline, fields: vfields}] = verification_nodes
+    assert vline >= 0xFFFFFFF0
+    assert Enum.any?(vfields, &(&1.role == {:state, :failed}))
+    assert Enum.any?(vfields, &(&1.text == "Verification failed · exit 1"))
+    assert Enum.any?(vfields, &(&1.text =~ "mix test"))
+
+    assert Enum.any?(
+             vfields,
+             &(&1.role == :key and &1.text == "v" and
+                 &1.action == {:command, :task_review_verification})
+           )
+
+    assert Enum.any?(
+             vfields,
+             &(&1.role == :action and &1.action == {:command, :task_review_verification})
+           )
+
+    failed_terminal = Presentation.build(failed_review, pin_summary?: false)
+    assert failed_terminal.text =~ "Verification failed."
+    refute failed_terminal.text =~ "All changes reviewed."
+    refute failed_terminal.text =~ "Passt."
+
+    unknown_review =
+      base
+      |> TaskReview.describe("Verify tests", "/repo", nil)
+      |> TaskReview.with_verification(%{
+        failed
+        | status: :unknown,
+          label: "Verification interrupted",
+          exit_code: nil
+      })
+      |> TaskReview.refresh([offer(buffer, "/repo/a.ex")], [])
+
+    unknown_terminal = Presentation.build(unknown_review, pin_summary?: false)
+    assert unknown_terminal.text =~ "Changes reviewed. Task outcome unknown."
+    refute unknown_terminal.text =~ "All changes reviewed."
+    refute unknown_terminal.text =~ "Passt."
+
+    [unknown_vnode] = Enum.filter(unknown_terminal.nodes, &(&1.id == {:verification}))
+    refute Enum.any?(unknown_vnode.fields, &match?({:state, _}, &1.role))
   end
 
   defp changed_buffer(text) do

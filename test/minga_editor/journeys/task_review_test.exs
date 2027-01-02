@@ -224,10 +224,11 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
     assert ^review = await_review(ctx, :decide)
     text = Buffer.content(review)
     assert text =~ "Kept"
-    assert [_] = :binary.matches(text, "Passt.")
+    refute text =~ "Passt."
+    assert text =~ "Changes reviewed. Task outcome unknown."
 
     wait_until_screen(ctx, fn ->
-      screen_contains?(ctx, "Passt.") and screen_contains?(ctx, "THIRD")
+      screen_contains?(ctx, "Changes reviewed.") and screen_contains?(ctx, "THIRD")
     end)
 
     assert Buffer.content(ctx.buffer) == "FIRST\nsecond\nTHIRD"

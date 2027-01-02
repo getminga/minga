@@ -2000,124 +2000,34 @@ impl ModelineInner {
     }
 
     fn build_review_row(&self, review: &ReviewSnapshot, width: f64) {
-        let compact = width
-            < if review.conflict_index.is_some() {
-                520.0
-            } else {
-                420.0
-            };
+        let compact = width < 420.0;
         let tight = width < 240.0;
 
         let row = gtk::Box::new(gtk::Orientation::Horizontal, spacing::XS as i32);
         row.set_valign(gtk::Align::Center);
-        if review.conflict_index.is_some() {
-            row.set_margin_start(spacing::MD as i32);
-        }
 
-        if let Some(index) = review.conflict_index {
-            let text = match (tight, review.stale) {
-                (true, true) => format!("S{index}"),
-                (true, false) => format!("C{index}"),
-                (false, true) => format!("Stale conflict {index}"),
-                (false, false) => format!("Conflict {index}"),
-            };
-            let acc = if review.stale {
-                format!("Stale conflict {index}")
-            } else {
-                format!("Conflict {index} selected")
-            };
-            let lbl = gtk::Label::builder()
-                .label(&text)
-                .single_line_mode(true)
-                .valign(gtk::Align::Center)
-                .css_classes(["minga-modeline-body", "minga-modeline-fg"])
-                .build();
-            lbl.update_property(&[gtk::accessible::Property::Label(&acc)]);
-            row.append(&lbl);
+        let text = match (compact, review.stale) {
+            (true, true) => "RO \u{b7} Stale",
+            (true, false) => "RO \u{b7} Current",
+            (false, true) => "Read-only \u{b7} Stale",
+            (false, false) => "Read-only \u{b7} Current",
+        };
+        let acc = if review.stale {
+            "Read-only Review, stale"
         } else {
-            let text = match (compact, review.stale) {
-                (true, true) => "RO \u{b7} Stale",
-                (true, false) => "RO \u{b7} Current",
-                (false, true) => "Read-only \u{b7} Stale",
-                (false, false) => "Read-only \u{b7} Current",
-            };
-            let acc = if review.stale {
-                "Read-only Review, stale"
-            } else {
-                "Read-only Review, current"
-            };
-            let lbl = gtk::Label::builder()
-                .label(text)
-                .single_line_mode(true)
-                .valign(gtk::Align::Center)
-                .css_classes(["minga-modeline-body", "minga-modeline-fg"])
-                .build();
-            lbl.update_property(&[gtk::accessible::Property::Label(acc)]);
-            row.append(&lbl);
-        }
+            "Read-only Review, current"
+        };
+        let lbl = gtk::Label::builder()
+            .label(text)
+            .single_line_mode(true)
+            .valign(gtk::Align::Center)
+            .css_classes(["minga-modeline-body", "minga-modeline-fg"])
+            .build();
+        lbl.update_property(&[gtk::accessible::Property::Label(acc)]);
+        row.append(&lbl);
 
         let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         buttons.set_valign(gtk::Align::Center);
-
-        if review.conflict_index.is_some() {
-            let keep_title = if compact {
-                "Keep mine".to_string()
-            } else {
-                with_key("Keep mine", &review.keep_mine_key)
-            };
-            let keep_acc = with_key("Keep my version", &review.keep_mine_key);
-            let keep_btn = self.make_review_button(
-                &keep_title,
-                None,
-                &keep_acc,
-                Some(&review.keep_mine_key),
-                compact,
-                tight,
-                !review.stale,
-                {
-                    let sink = self.sink.clone();
-                    let generation = review.generation;
-                    let item_id = review.item_id.clone();
-                    move || {
-                        sink.action(GuiAction::SemanticItemActivate {
-                            activation: SemanticActivation::ReviewKeepMine,
-                            generation,
-                            item_id: item_id.clone(),
-                        });
-                    }
-                },
-            );
-            buttons.append(&keep_btn);
-
-            let agent_title = if compact {
-                "Use Agent".to_string()
-            } else {
-                with_key("Use Agent version", &review.use_agent_key)
-            };
-            let agent_acc = with_key("Use Agent version", &review.use_agent_key);
-            let agent_btn = self.make_review_button(
-                &agent_title,
-                None,
-                &agent_acc,
-                Some(&review.use_agent_key),
-                compact,
-                tight,
-                !review.stale,
-                {
-                    let sink = self.sink.clone();
-                    let generation = review.generation;
-                    let item_id = review.item_id.clone();
-                    move || {
-                        sink.action(GuiAction::SemanticItemActivate {
-                            activation: SemanticActivation::ReviewUseAgentVersion,
-                            generation,
-                            item_id: item_id.clone(),
-                        });
-                    }
-                },
-            );
-            buttons.append(&agent_btn);
-        }
 
         let back_btn = self.make_review_button(
             "Back to chat",
@@ -2259,14 +2169,6 @@ impl ModelineInner {
         button.update_property(&[gtk::accessible::Property::Label(accessibility)]);
         button.connect_clicked(move |_| on_click());
         button
-    }
-}
-
-fn with_key(title: &str, key: &str) -> String {
-    if key.is_empty() {
-        title.to_string()
-    } else {
-        format!("{title} ({key})")
     }
 }
 

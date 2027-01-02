@@ -14,6 +14,9 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   alias Minga.RenderModel.UI.StatusBar.Segment
   alias Minga.RenderModel.Window, as: RenderWindow
   alias MingaAgent.Session.ConnectionTarget
+  alias MingaAgent.Session.JobLedger
+  alias MingaAgent.Session.JobLedger.Record, as: JobRecord
+  alias MingaAgent.Tool.Output.Reference, as: OutputReference
   alias MingaEditor.Agent.DiffReview
   alias MingaEditor.Agent.EditTimeline
   alias MingaEditor.Agent.TaskReview
@@ -43,7 +46,9 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.ReviewWriteRelay
   alias MingaEditor.Shell.Traditional.QuickfixDrawerWorkflow
+  alias MingaEditor.Shell.Traditional.TasksDrawerWorkflow
   alias MingaEditor.Shell.Traditional.WhichKeyWorkflow
+  alias MingaEditor.UI.Picker.AgentRetainedOutputSource
   alias MingaEditor.State
   alias MingaEditor.State.{Conversation, Conversations}
   alias MingaEditor.State.Tab
@@ -1559,6 +1564,10 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     QuickfixDrawerWorkflow.show(state, list)
   end
 
+  defp activate_action(state, review, {_, _, _, target, _}, {:command, :task_review_verification}) do
+    open_verification_output(state, review, target)
+  end
+
   defp activate_action(state, _review, _pane, {:command, command})
        when command in [:task_review_keep, :task_review_reject, :task_review_keep_all],
        do: activate_decision(state, command)
@@ -2349,11 +2358,13 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
       paths: Enum.map(EditTimeline.file_summaries(timeline), &Path.expand(&1.path, root || ".")),
       project_root: root,
       preload_file_diffs?: native_gui?(state),
-      file_options: [
-        history_attribution: :caller_managed,
-        options_server: state.interaction.options_server,
-        events_registry: state.extension_surfaces.events_registry
-      ]
+      file_options:
+        [
+          allow_missing: true,
+          history_attribution: :caller_managed,
+          options_server: state.interaction.options_server,
+          events_registry: state.extension_surfaces.events_registry
+        ] ++ MingaEditor.State.Session.swap_opts(state.session)
     }
   end
 
@@ -2859,10 +2870,11 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   defp inventory(%__MODULE__{buffers: buffers, paths: paths, review: review} = effect) do
     {path_buffers, unavailable} =
       Enum.reduce(paths, {%{}, []}, fn path, {found, unavailable} ->
+        started? = Buffer.pid_for_file(path) == :not_found
+
         case find_file_buffer(path, effect.file_options) do
           {:ok, buffer} ->
-            send(effect.editor, {:task_review_source_opened, effect.tab, buffer})
-            {Map.put_new(found, buffer, path), unavailable}
+            {Map.put_new(found, buffer, {path, started?}), unavailable}
 
           {:error, _reason} ->
             {found, [path | unavailable]}
@@ -2873,7 +2885,13 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
 
     observed =
       Enum.reduce(files, {[], unavailable, MapSet.new()}, fn buffer, acc ->
-        observe_file(acc, buffer, path_buffers[buffer], review)
+        case Map.get(path_buffers, buffer) do
+          {path, started?} ->
+            observe_path_file(acc, buffer, path, started?, review, effect)
+
+          nil ->
+            observe_file(acc, buffer, nil, review)
+        end
       end)
 
     {offers, unavailable, pending_tasks} = listed_offers(effect, files, observed)
@@ -2883,6 +2901,33 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     |> TaskReview.with_multiple_agents(MapSet.size(pending_tasks) >= 2)
   end
 
+  @spec observe_path_file(inventory(), Buffer.t(), Path.t(), boolean(), TaskReview.t(), t()) ::
+          inventory()
+  defp observe_path_file(
+         {offers, unavailable, pending_tasks},
+         buffer,
+         path,
+         started?,
+         review,
+         effect
+       ) do
+    pending_tasks = record_buffer_pending_tasks(pending_tasks, buffer)
+
+    case observe_buffer(buffer, path, review) do
+      {:ok, offer} ->
+        send(effect.editor, {:task_review_source_opened, effect.tab, buffer})
+        {[offer | offers], unavailable, pending_tasks}
+
+      {:unavailable, path} ->
+        close_listed(buffer, started?)
+        {offers, [path | unavailable], pending_tasks}
+
+      :skip ->
+        close_listed(buffer, started?)
+        {offers, unavailable, pending_tasks}
+    end
+  end
+
   # Files the project's review index lists that neither the task's timeline nor an open buffer brought in, such as
   # files Minga changed before a restart that nobody has opened since. Opening one restores its marks from the
   # session store. A file with nothing of this task's in it is closed again, since the index covers every task.
@@ -2890,9 +2935,12 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   @typep inventory :: {[TaskReview.file_offer()], [Path.t()], MapSet.t(String.t())}
 
   @spec listed_offers(t(), MapSet.t(Buffer.t()), inventory()) :: inventory()
-  defp listed_offers(%__MODULE__{project_root: root} = effect, seen, observed)
+  defp listed_offers(%__MODULE__{project_root: root, paths: paths} = effect, seen, observed)
        when is_binary(root) do
-    seen_paths = MapSet.new(seen, &safe_file_path/1)
+    seen_paths =
+      seen
+      |> MapSet.new(&safe_file_path/1)
+      |> MapSet.union(MapSet.new(paths))
 
     Enum.reduce(ReviewIndex.project_files(root), observed, fn path, acc ->
       if MapSet.member?(seen_paths, path), do: acc, else: listed_offer(acc, path, effect)
@@ -3468,8 +3516,188 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   @spec describe_entry(State.t(), TaskReview.t(), Path.t() | nil, Entry.t()) :: TaskReview.t()
   defp describe_entry(state, review, root, entry) do
     age = max(TaskWorkflow.task_time(state) - entry.changed_at, 0)
-    TaskReview.describe(review, Entry.title(entry), root, {Entry.state(entry), age})
+
+    review
+    |> TaskReview.describe(Entry.title(entry), root, {Entry.state(entry), age})
+    |> TaskReview.with_verification(derive_verification(entry))
   end
+
+  @doc "Opens the active task review's verification output without changing accepted edits."
+  @spec open_verification(State.t()) :: State.t()
+  def open_verification(state) do
+    case focused_current(state) do
+      {review, {_, _, _, target, _}} -> open_verification_output(state, review, target)
+      nil -> state
+    end
+  end
+
+  @spec open_verification_output(State.t(), TaskReview.t(), ConnectionTarget.t()) ::
+          State.t()
+  defp open_verification_output(
+         state,
+         %TaskReview{verification: verification} = review,
+         %ConnectionTarget{session: session}
+       ) do
+    case verification do
+      %{job_id: job_id, job_epoch: job_epoch, output_ref: %OutputReference{} = ref}
+      when is_binary(job_id) and is_integer(job_epoch) and job_epoch > 0 ->
+        if node(session) == node() and Process.alive?(session) do
+          AgentRetainedOutputSource.open_job(state, session, review.task, job_id, job_epoch, ref)
+        else
+          open_verification_fallback(state, session, review.task, verification)
+        end
+
+      _ ->
+        open_verification_fallback(state, session, review.task, verification)
+    end
+  end
+
+  @spec open_verification_fallback(
+          State.t(),
+          pid(),
+          String.t(),
+          TaskReview.verification() | nil
+        ) :: State.t()
+  defp open_verification_fallback(state, _session, task_id, %{preview: preview} = verification)
+       when is_binary(preview) and preview != "" do
+    buffer_name = verification_preview_buffer_name(task_id, verification)
+
+    case Enum.find(state.workspace.buffers.list, fn buf ->
+           Process.alive?(buf) and safe_buffer_name(buf) == buffer_name
+         end) do
+      buf when is_pid(buf) ->
+        BufferRegistry.add_buffer(state, buf, stay_in_conversation: true)
+
+      nil ->
+        case Buffer.start_link(
+               content: preview,
+               read_only: true,
+               buffer_name: buffer_name,
+               events_registry: state.extension_surfaces.events_registry
+             ) do
+          {:ok, buf} ->
+            BufferRegistry.add_buffer(state, buf, stay_in_conversation: true)
+
+          {:error, _reason} ->
+            NoticeWorkflow.publish(state, "Could not open verification output preview.")
+        end
+    end
+  end
+
+  defp open_verification_fallback(state, session, task_id, _verification) do
+    case Tasks.fetch(state.agent_connection.tasks, session, task_id) do
+      {:ok, _entry} ->
+        TasksDrawerWorkflow.open_task_output(state, session, task_id)
+
+      :error ->
+        NoticeWorkflow.publish(state, "No verification output is available for this task.")
+    end
+  end
+
+  @spec verification_preview_buffer_name(String.t(), TaskReview.verification()) :: String.t()
+  defp verification_preview_buffer_name(task_id, %{job_id: job_id, job_epoch: epoch})
+       when is_binary(job_id) and is_integer(epoch),
+       do: "*job-output:#{task_id}:#{job_id}:#{epoch}*"
+
+  defp verification_preview_buffer_name(task_id, %{job_id: job_id}) when is_binary(job_id),
+    do: "*job-output:#{task_id}:#{job_id}*"
+
+  defp verification_preview_buffer_name(task_id, _verification),
+    do: "*verification-output:#{task_id}*"
+
+  @spec safe_buffer_name(Buffer.t()) :: String.t() | nil
+  defp safe_buffer_name(buffer) do
+    Buffer.buffer_name(buffer)
+  catch
+    :exit, _reason -> nil
+  end
+
+  @spec derive_verification(Entry.t()) :: TaskReview.verification() | nil
+  defp derive_verification(%Entry{} = entry) do
+    unresolved = entry.jobs |> JobLedger.unresolved_failed_records() |> Map.values()
+
+    cond do
+      unresolved != [] ->
+        ids = MapSet.new(unresolved, & &1.id)
+
+        case latest_matching_job(entry.jobs, &MapSet.member?(ids, &1.id)) do
+          %JobRecord{} = record -> verification_from_record(record, :failed)
+          nil -> nil
+        end
+
+      entry.check_failed? ->
+        %{
+          status: :failed,
+          label: "Verification failed",
+          summary: "shell check failed",
+          job_id: nil,
+          job_epoch: nil,
+          output_ref: nil,
+          preview: nil,
+          exit_code: nil
+        }
+
+      latest = latest_matching_job(entry.jobs, &verdict_job?/1) ->
+        case latest.status do
+          :running -> verification_from_record(latest, :running)
+          {:terminal, :completed, 0} -> verification_from_record(latest, :passed)
+          {:terminal, :cancelled, _} -> verification_from_record(latest, :unknown)
+          {:interrupted, _} -> verification_from_record(latest, :unknown)
+        end
+
+      true ->
+        nil
+    end
+  end
+
+  @spec verdict_job?(JobRecord.t()) :: boolean()
+  defp verdict_job?(%JobRecord{status: :running}), do: true
+  defp verdict_job?(%JobRecord{status: {:terminal, :completed, 0}}), do: true
+  defp verdict_job?(%JobRecord{status: {:terminal, :cancelled, _}}), do: true
+  defp verdict_job?(%JobRecord{status: {:interrupted, _}}), do: true
+  defp verdict_job?(%JobRecord{}), do: false
+
+  @spec latest_matching_job([JobRecord.t()], (JobRecord.t() -> boolean())) :: JobRecord.t() | nil
+  defp latest_matching_job(jobs, predicate) do
+    jobs |> Enum.reverse() |> Enum.find(predicate)
+  end
+
+  @spec verification_from_record(JobRecord.t(), TaskReview.verification_status()) ::
+          TaskReview.verification()
+  defp verification_from_record(%JobRecord{} = record, status) do
+    {label, exit_code} = verification_label(record.status, status)
+
+    %{
+      status: status,
+      label: label,
+      summary: record.name || record.command,
+      job_id: record.id,
+      job_epoch: record.epoch,
+      output_ref: record.output_ref,
+      preview: record.preview,
+      exit_code: exit_code
+    }
+  end
+
+  @spec verification_label(JobRecord.status(), TaskReview.verification_status()) ::
+          {String.t(), integer() | nil}
+  defp verification_label({:terminal, :failed, code}, _status) when is_integer(code),
+    do: {"Verification failed · exit #{code}", code}
+
+  defp verification_label({:terminal, :timeout, code}, _status),
+    do: {"Verification timed out", code}
+
+  defp verification_label({:terminal, :crashed, code}, _status),
+    do: {"Verification crashed", code}
+
+  defp verification_label({:terminal, :completed, 0}, :passed),
+    do: {"Checks passed · exit 0", 0}
+
+  defp verification_label(:running, :running), do: {"Checks running", nil}
+  defp verification_label({:terminal, :cancelled, _}, :unknown), do: {"Verification stopped", nil}
+  defp verification_label({:interrupted, _}, :unknown), do: {"Verification interrupted", nil}
+  defp verification_label(_status, :failed), do: {"Verification failed", nil}
+  defp verification_label(_status, _kind), do: {"Verification status unknown", nil}
 
   @spec connection_target(State.t()) :: ConnectionTarget.t() | nil
   defp connection_target(%State{workspace: %{agent_ui: %{connection: %{target: target}}}}),

@@ -15,6 +15,17 @@ defmodule MingaEditor.Agent.TaskReview do
   @type file_offer :: {pid(), String.t(), BufferProcess.task_review_offer()}
   @type diff_line :: {:added | :removed | :hunk | :note, String.t()}
   @type status :: {Tokens.state_id() | nil, non_neg_integer()} | nil
+  @type verification_status :: :passed | :failed | :running | :unknown
+  @type verification :: %{
+          status: verification_status(),
+          label: String.t(),
+          summary: String.t() | nil,
+          job_id: String.t() | nil,
+          job_epoch: pos_integer() | nil,
+          output_ref: MingaAgent.Tool.Output.Reference.t() | nil,
+          preview: String.t() | nil,
+          exit_code: integer() | nil
+        }
   @type file_decision ::
           {Path.t(), non_neg_integer(), non_neg_integer(), UndoHistory.review_decision_lines()}
   @type t :: %__MODULE__{
@@ -22,6 +33,7 @@ defmodule MingaEditor.Agent.TaskReview do
           title: String.t(),
           root: Path.t() | nil,
           status: status(),
+          verification: verification() | nil,
           pending: [entry()],
           decisions: [file_decision()],
           unavailable: [String.t()],
@@ -41,6 +53,7 @@ defmodule MingaEditor.Agent.TaskReview do
     :title,
     :root,
     :status,
+    :verification,
     :selected,
     :inline_diff,
     file_diffs: %{},
@@ -66,6 +79,20 @@ defmodule MingaEditor.Agent.TaskReview do
   def with_multiple_agents(%__MODULE__{} = review, multiple?) when is_boolean(multiple?),
     do: %{review | multiple_agents?: multiple?}
 
+  @doc "Records the task's latest verification check or job verdict without conflating it with kept edits."
+  @spec with_verification(t(), verification() | nil) :: t()
+  def with_verification(%__MODULE__{} = review, verification) do
+    celebrate? =
+      if match?(%{status: :failed}, verification), do: false, else: review.celebrate?
+
+    %{review | verification: verification, celebrate?: celebrate?}
+  end
+
+  @doc "True when the task's latest verification verdict failed."
+  @spec verification_failed?(t()) :: boolean()
+  def verification_failed?(%__MODULE__{verification: %{status: :failed}}), do: true
+  def verification_failed?(%__MODULE__{}), do: false
+
   @doc "Updates from one set of file observations. A missing history blocks completion, even when there are no offers."
   @spec refresh(t(), [file_offer()], [String.t()]) :: t()
   def refresh(%__MODULE__{} = review, files, unavailable) do
@@ -85,8 +112,8 @@ defmodule MingaEditor.Agent.TaskReview do
           do: {path, kept, rejected, lines}
 
     celebrate? =
-      pending == [] and unavailable == [] and decisions != [] and
-        (review.celebrate? or review.pending != [])
+      pending == [] and unavailable == [] and not verification_failed?(review) and
+        decisions != [] and (review.celebrate? or review.pending != [])
 
     %{
       review

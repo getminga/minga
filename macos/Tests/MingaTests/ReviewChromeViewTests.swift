@@ -99,17 +99,12 @@ struct ReviewChromeViewTests {
         #expect(try buttons[1].isDisabled())
     }
 
-    @Test("Conflict decisions name the keys the BEAM binds for the active editing model", arguments: [("x", "y"), ("Cmd+Backspace", "Cmd+Enter")])
-    @MainActor func conflictKeyLabels(keys: (String, String)) throws {
-        let conflict = StatusBarUpdate.Review(path: "note.txt", freshness: .current, generation: 9, itemID: "hunk", conflictIndex: 1, keepMineKey: keys.0, useAgentKey: keys.1)
+    @Test("Legacy conflict fields do not render retired fork-conflict status bar buttons")
+    @MainActor func retiredConflictButtonsHidden() throws {
+        let conflict = StatusBarUpdate.Review(path: "note.txt", freshness: .current, generation: 9, itemID: "hunk", conflictIndex: 1, keepMineKey: "x", useAgentKey: "y")
         let sut = StatusBarView.ReviewButtons(review: conflict, compact: false, sendAction: { _ in })
         let buttons = try sut.inspect().findAll(ViewType.Button.self)
-        #expect(try buttons.prefix(2).map { try $0.labelView().find(ViewType.Text.self).string() } == [
-            "Keep mine (\(keys.0))", "Use Agent version (\(keys.1))"
-        ])
-        #expect(try buttons.prefix(2).map { try $0.accessibilityLabel().string() } == [
-            "Keep my version (\(keys.0))", "Use Agent version (\(keys.1))"
-        ])
+        #expect(try buttons.map { try $0.labelView().find(ViewType.Text.self).string() } == ["Back to chat", "Review latest", "Help"])
     }
 
     @Test("Freshness changes preserve the intrinsic space before Review controls", arguments: [false, true])

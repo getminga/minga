@@ -252,13 +252,27 @@ fn font_step_for(field: &TaskReviewField, node: &TaskReviewNode) -> metrics::Typ
     metrics::TypeStep::Body
 }
 
-/// Structured values extracted from BEAM `:task` and `:summary` nodes (`ReviewSummaryData` in `TaskReviewPaneView.swift`).
+/// Verification verdict parsed from a pinned verification `:summary` node.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerificationSummary {
+    pub line: u32,
+    pub state: Option<SpineState>,
+    pub label: String,
+    pub summary: String,
+    pub key_text: Option<String>,
+    pub action_label: String,
+    pub action_index: usize,
+}
+
+/// Structured values extracted from BEAM `:task`, `:summary`, and verification nodes (`ReviewSummaryData` in `TaskReviewPaneView.swift`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReviewSummaryData {
     pub state: Option<SpineState>,
     pub title: String,
     pub celebration_word: Option<String>,
     pub stop_field: Option<(u32, usize, String)>,
+    pub verification: Option<VerificationSummary>,
+    pub has_unavailable: bool,
     pub meta_summary: String,
     pub added_text: Option<String>,
     pub removed_text: Option<String>,
@@ -268,13 +282,99 @@ pub struct ReviewSummaryData {
 }
 
 impl ReviewSummaryData {
+    pub fn is_verification_node(node: &TaskReviewNode) -> bool {
+        node.kind == TaskReviewNodeKind::Summary
+            && node
+                .fields
+                .iter()
+                .any(|f| f.role == TaskReviewFieldRole::Action && f.action == 3)
+    }
+
+    pub fn is_unavailable_node(node: &TaskReviewNode) -> bool {
+        if node.kind == TaskReviewNodeKind::Section {
+            return node.fields.iter().any(|f| {
+                f.role == TaskReviewFieldRole::Section
+                    && checked_text(&f.text)
+                        .trim()
+                        .starts_with("History unavailable")
+            });
+        }
+        if node.kind == TaskReviewNodeKind::Outcome {
+            return node.fields.iter().any(|f| {
+                f.role == TaskReviewFieldRole::Blocked
+                    && checked_text(&f.text).trim() == "Review incomplete"
+            });
+        }
+        false
+    }
+
     pub fn from_nodes(
         task_node: Option<&TaskReviewNode>,
         summary_node: Option<&TaskReviewNode>,
     ) -> Option<Self> {
-        if task_node.is_none() && summary_node.is_none() {
+        Self::from_review_nodes(task_node, summary_node, None, false)
+    }
+
+    pub fn from_review_nodes(
+        task_node: Option<&TaskReviewNode>,
+        summary_node: Option<&TaskReviewNode>,
+        verification_node: Option<&TaskReviewNode>,
+        has_unavailable: bool,
+    ) -> Option<Self> {
+        if task_node.is_none() && summary_node.is_none() && verification_node.is_none() {
             return None;
         }
+        let verification = verification_node.and_then(|node| {
+            let action_index = node
+                .fields
+                .iter()
+                .position(|f| f.role == TaskReviewFieldRole::Action && f.action == 3)?;
+            let state = node
+                .fields
+                .iter()
+                .find(|f| f.role == TaskReviewFieldRole::State)
+                .and_then(|f| SpineState::from_wire(f.state));
+            let label = node
+                .fields
+                .iter()
+                .find(|f| f.role == TaskReviewFieldRole::Current)
+                .map(|f| checked_text(&f.text).trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "Verification".to_string());
+            let summary = node
+                .fields
+                .iter()
+                .find(|f| f.role == TaskReviewFieldRole::Meta)
+                .map(|f| {
+                    checked_text(&f.text)
+                        .trim()
+                        .trim_matches(|c: char| c == '·' || c.is_whitespace())
+                        .to_string()
+                })
+                .unwrap_or_default();
+            let key_text = node
+                .fields
+                .iter()
+                .find(|f| f.role == TaskReviewFieldRole::Key && f.action == 3)
+                .map(|f| checked_text(&f.text).trim().to_string())
+                .filter(|s| !s.is_empty());
+            let action_label = checked_text(&node.fields[action_index].text)
+                .trim()
+                .to_string();
+            Some(VerificationSummary {
+                line: node.line,
+                state,
+                label,
+                summary,
+                key_text,
+                action_label: if action_label.is_empty() {
+                    "View output".to_string()
+                } else {
+                    action_label
+                },
+                action_index,
+            })
+        });
         let state = task_node.and_then(|t| {
             t.fields
                 .iter()
@@ -359,6 +459,8 @@ impl ReviewSummaryData {
             title,
             celebration_word,
             stop_field,
+            verification,
+            has_unavailable,
             meta_summary: meta_head,
             added_text,
             removed_text,
@@ -376,8 +478,21 @@ impl ReviewSummaryData {
         self.total.saturating_sub(self.decided())
     }
 
+    pub fn verification_failed(&self) -> bool {
+        self.verification
+            .as_ref()
+            .is_some_and(|v| v.state == Some(SpineState::Failed))
+    }
+
     pub fn all_settled(&self) -> bool {
-        self.total > 0 && self.pending_count() == 0
+        self.total > 0
+            && self.pending_count() == 0
+            && !self.has_unavailable
+            && !self.verification_failed()
+    }
+
+    pub fn should_show_card(data: Option<&Self>, is_empty_review: bool) -> bool {
+        data.is_some_and(|d| !is_empty_review || d.verification.is_some())
     }
 
     fn parse_kept_progress(text: &str) -> Option<(usize, usize)> {
@@ -1328,20 +1443,44 @@ impl Surface for TaskReviewSurface {
         let summary_node = review
             .nodes
             .iter()
-            .find(|n| n.kind == TaskReviewNodeKind::Summary && is_pinned(n))
+            .find(|n| {
+                n.kind == TaskReviewNodeKind::Summary
+                    && !ReviewSummaryData::is_verification_node(n)
+                    && is_pinned(n)
+            })
+            .or_else(|| {
+                review.nodes.iter().find(|n| {
+                    n.kind == TaskReviewNodeKind::Summary
+                        && !ReviewSummaryData::is_verification_node(n)
+                })
+            });
+        let verification_node = review
+            .nodes
+            .iter()
+            .find(|n| ReviewSummaryData::is_verification_node(n) && is_pinned(n))
             .or_else(|| {
                 review
                     .nodes
                     .iter()
-                    .find(|n| n.kind == TaskReviewNodeKind::Summary)
+                    .find(|n| ReviewSummaryData::is_verification_node(n))
             });
-        let summary_data = ReviewSummaryData::from_nodes(task_node, summary_node);
+        let has_unavailable = review
+            .nodes
+            .iter()
+            .any(ReviewSummaryData::is_unavailable_node);
+        let summary_data = ReviewSummaryData::from_review_nodes(
+            task_node,
+            summary_node,
+            verification_node,
+            has_unavailable,
+        );
         let is_empty_review = review
             .nodes
             .iter()
             .any(|n| n.kind == TaskReviewNodeKind::EmptyAction);
         let decision_actions = resolve_decision_actions(&action_rows);
-        let show_summary_card = summary_data.is_some() && !is_empty_review;
+        let show_summary_card =
+            ReviewSummaryData::should_show_card(summary_data.as_ref(), is_empty_review);
         let show_pill_bar = show_summary_card || !decision_actions.is_empty();
 
         let fallback_pinned = (metrics::pane_header::HEIGHT_PX
@@ -1637,8 +1776,13 @@ impl TaskReviewSurface {
         self.header_box.append(&rail);
 
         if show_summary_card && let Some(data) = summary_data {
-            self.header_box
-                .append(&build_summary_card(review, data, roles, &self.sink));
+            self.header_box.append(&build_summary_card(
+                review,
+                data,
+                is_empty_review,
+                roles,
+                &self.sink,
+            ));
         }
 
         if show_pill_bar {
@@ -3161,6 +3305,7 @@ pub(crate) fn split_breadcrumb_path(path: &str) -> (Vec<String>, String) {
 fn build_summary_card(
     review: &GuiTaskReview,
     data: &ReviewSummaryData,
+    verification_only: bool,
     roles: &RoleColors,
     sink: &IntentSink,
 ) -> gtk::Box {
@@ -3170,6 +3315,13 @@ fn build_summary_card(
         .hexpand(true)
         .css_classes(["minga-review-summary-card"])
         .build();
+
+    if verification_only {
+        if let Some(verification) = &data.verification {
+            card.append(&build_verification_row(verification, review, sink));
+        }
+        return card;
+    }
 
     let kicker_row = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
@@ -3313,7 +3465,115 @@ fn build_summary_card(
         ));
     }
 
+    if let Some(verification) = &data.verification {
+        card.append(&build_verification_row(verification, review, sink));
+    }
+
     card
+}
+
+fn build_verification_row(
+    verification: &VerificationSummary,
+    review: &GuiTaskReview,
+    sink: &IntentSink,
+) -> gtk::Box {
+    let row = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(metrics::spacing::XS as i32)
+        .valign(gtk::Align::Center)
+        .hexpand(true)
+        .build();
+
+    let role_class = match verification.state {
+        Some(SpineState::Failed) => "minga-role-failure",
+        Some(SpineState::Working) => "minga-role-minga",
+        Some(SpineState::Done) => "minga-role-done",
+        Some(SpineState::NeedsYou) => "minga-role-needs_you",
+        Some(SpineState::Waiting | SpineState::Stopped) => "minga-role-waiting",
+        None => "minga-muted",
+    };
+
+    if let Some(state) = verification.state {
+        row.append(&build_state_mark(state, metrics::spacing::MD as i32));
+    } else {
+        let mark = gtk::Label::builder()
+            .label("?")
+            .single_line_mode(true)
+            .css_classes(["minga-text-small", "minga-semibold", "minga-muted"])
+            .build();
+        mark.update_property(&[gtk::accessible::Property::Label("Unknown verification")]);
+        row.append(&mark);
+    }
+
+    let label = gtk::Label::builder()
+        .label(&verification.label)
+        .single_line_mode(true)
+        .css_classes(["minga-text-small", "minga-semibold", role_class])
+        .build();
+    row.append(&label);
+
+    if !verification.summary.is_empty() {
+        let summary = gtk::Label::builder()
+            .label(format!("\u{00b7} {}", verification.summary))
+            .single_line_mode(true)
+            .ellipsize(pango::EllipsizeMode::End)
+            .css_classes(["minga-text-small", "minga-muted"])
+            .build();
+        row.append(&summary);
+    }
+
+    let spacer = gtk::Box::builder().hexpand(true).build();
+    row.append(&spacer);
+
+    let btn_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(metrics::spacing::XS as i32)
+        .valign(gtk::Align::Center)
+        .build();
+    if let Some(key_text) = &verification.key_text {
+        btn_box.append(&build_keycap(key_text));
+    }
+    let btn_lbl = gtk::Label::builder()
+        .label(&verification.action_label)
+        .single_line_mode(true)
+        .css_classes(["minga-text-small", "minga-medium", "minga-review-fg"])
+        .build();
+    btn_box.append(&btn_lbl);
+
+    let btn = gtk::Button::builder()
+        .child(&btn_box)
+        .can_focus(false)
+        .focus_on_click(false)
+        .tooltip_text(format!(
+            "{}, {}",
+            verification.label, verification.action_label
+        ))
+        .css_classes(["flat", "minga-review-stop-pill"])
+        .build();
+    btn.set_cursor_from_name(Some("pointer"));
+    btn.update_property(&[gtk::accessible::Property::Label(&format!(
+        "{}, {}",
+        verification.label, verification.action_label
+    ))]);
+    let sink = sink.clone();
+    let window_id = review.window_id;
+    let generation = review.generation;
+    let offer = review.offer;
+    let line = verification.line;
+    let field_index = u16::try_from(verification.action_index).unwrap_or(u16::MAX);
+    btn.connect_clicked(move |_| {
+        sink.action(GuiAction::TaskReviewAction {
+            window_id,
+            generation,
+            command: TaskReviewCommand::Press {
+                offer,
+                line,
+                field_index,
+            },
+        });
+    });
+    row.append(&btn);
+    row
 }
 
 fn build_kicker(data: &ReviewSummaryData) -> gtk::Box {
@@ -3323,16 +3583,29 @@ fn build_kicker(data: &ReviewSummaryData) -> gtk::Box {
         .valign(gtk::Align::Center)
         .build();
 
-    if data.all_settled() {
-        let label = match data.celebration_word.as_deref() {
-            Some(word) if !word.is_empty() => format!("{word} · All changes reviewed"),
-            _ => "All changes reviewed".to_string(),
-        };
-        box_row.append(&build_checkmark_circle_icon());
-        let lbl = gtk::Label::builder()
-            .label(&label)
+    if data.has_unavailable {
+        let mark = gtk::Label::builder()
+            .label("!")
             .single_line_mode(true)
-            .css_classes(["minga-text-small", "minga-semibold", "minga-role-done"])
+            .css_classes(["minga-text-small", "minga-semibold", "minga-role-needs_you"])
+            .build();
+        mark.update_property(&[gtk::accessible::Property::Label("Review incomplete")]);
+        box_row.append(&mark);
+        let lbl = gtk::Label::builder()
+            .label("Review incomplete")
+            .single_line_mode(true)
+            .css_classes(["minga-text-small", "minga-semibold", "minga-role-needs_you"])
+            .build();
+        box_row.append(&lbl);
+    } else if data.verification_failed() {
+        box_row.append(&build_state_mark(
+            SpineState::Failed,
+            metrics::spacing::MD as i32,
+        ));
+        let lbl = gtk::Label::builder()
+            .label("Verification failed")
+            .single_line_mode(true)
+            .css_classes(["minga-text-small", "minga-semibold", "minga-role-failure"])
             .build();
         box_row.append(&lbl);
     } else if let Some(state) = data.state
@@ -3352,12 +3625,38 @@ fn build_kicker(data: &ReviewSummaryData) -> gtk::Box {
             .css_classes(["minga-text-small", "minga-semibold", role_class])
             .build();
         box_row.append(&lbl);
-    } else {
+    } else if data.all_settled() && data.state == Some(SpineState::Done) {
+        let label = match data.celebration_word.as_deref() {
+            Some(word) if !word.is_empty() => format!("{word} · All changes reviewed"),
+            _ => "All changes reviewed".to_string(),
+        };
+        box_row.append(&build_checkmark_circle_icon());
+        let lbl = gtk::Label::builder()
+            .label(&label)
+            .single_line_mode(true)
+            .css_classes(["minga-text-small", "minga-semibold", "minga-role-done"])
+            .build();
+        box_row.append(&lbl);
+    } else if data.all_settled() {
+        let lbl = gtk::Label::builder()
+            .label("Changes reviewed · Outcome unknown")
+            .single_line_mode(true)
+            .css_classes(["minga-text-small", "minga-semibold", "minga-muted"])
+            .build();
+        box_row.append(&lbl);
+    } else if data.state == Some(SpineState::Done) {
         box_row.append(&build_checkmark_circle_icon());
         let lbl = gtk::Label::builder()
             .label("Completed task")
             .single_line_mode(true)
             .css_classes(["minga-text-small", "minga-semibold", "minga-role-done"])
+            .build();
+        box_row.append(&lbl);
+    } else {
+        let lbl = gtk::Label::builder()
+            .label("Outcome unknown")
+            .single_line_mode(true)
+            .css_classes(["minga-text-small", "minga-semibold", "minga-muted"])
             .build();
         box_row.append(&lbl);
     }
@@ -4836,5 +5135,147 @@ mod tests {
             }
             _ => panic!("expected TourDiffBlock grouping consecutive hunks"),
         }
+    }
+
+    #[test]
+    fn summary_data_tracks_verification_and_unavailable_truth() {
+        let task_unknown = TaskReviewNode {
+            id: b"t".to_vec(),
+            parent_id: vec![],
+            kind: TaskReviewNodeKind::Task,
+            line: CHROME_FIRST + 2,
+            flags: 0,
+            fields: vec![TaskReviewField {
+                role: TaskReviewFieldRole::Title,
+                state: 0,
+                action: 0,
+                first_byte: 0,
+                last_byte: 7,
+                text: b"Fix bug".to_vec(),
+            }],
+        };
+        let summary_node = TaskReviewNode {
+            id: b"s".to_vec(),
+            parent_id: b"t".to_vec(),
+            kind: TaskReviewNodeKind::Summary,
+            line: CHROME_FIRST + 3,
+            flags: 0,
+            fields: vec![TaskReviewField {
+                role: TaskReviewFieldRole::Meta,
+                state: 0,
+                action: 0,
+                first_byte: 0,
+                last_byte: 22,
+                text: " · 2 of 2 changes kept".as_bytes().to_vec(),
+            }],
+        };
+        let verification_failed = TaskReviewNode {
+            id: b"v".to_vec(),
+            parent_id: b"t".to_vec(),
+            kind: TaskReviewNodeKind::Summary,
+            line: CHROME_FIRST + 4,
+            flags: 0,
+            fields: vec![
+                TaskReviewField {
+                    role: TaskReviewFieldRole::State,
+                    state: 5,
+                    action: 0,
+                    first_byte: 0,
+                    last_byte: 2,
+                    text: b"! ".to_vec(),
+                },
+                TaskReviewField {
+                    role: TaskReviewFieldRole::Current,
+                    state: 0,
+                    action: 0,
+                    first_byte: 2,
+                    last_byte: 31,
+                    text: "Verification failed · exit 1".as_bytes().to_vec(),
+                },
+                TaskReviewField {
+                    role: TaskReviewFieldRole::Meta,
+                    state: 0,
+                    action: 0,
+                    first_byte: 31,
+                    last_byte: 42,
+                    text: " · mix test".as_bytes().to_vec(),
+                },
+                TaskReviewField {
+                    role: TaskReviewFieldRole::Key,
+                    state: 0,
+                    action: 3,
+                    first_byte: 44,
+                    last_byte: 45,
+                    text: b"v".to_vec(),
+                },
+                TaskReviewField {
+                    role: TaskReviewFieldRole::Action,
+                    state: 0,
+                    action: 3,
+                    first_byte: 45,
+                    last_byte: 57,
+                    text: b" View output".to_vec(),
+                },
+            ],
+        };
+        let unavailable_section = TaskReviewNode {
+            id: b"u".to_vec(),
+            parent_id: b"t".to_vec(),
+            kind: TaskReviewNodeKind::Section,
+            line: 0,
+            flags: 0,
+            fields: vec![TaskReviewField {
+                role: TaskReviewFieldRole::Section,
+                state: 0,
+                action: 0,
+                first_byte: 0,
+                last_byte: 29,
+                text: "History unavailable · 1 file".as_bytes().to_vec(),
+            }],
+        };
+
+        assert!(ReviewSummaryData::is_verification_node(
+            &verification_failed
+        ));
+        assert!(!ReviewSummaryData::is_verification_node(&summary_node));
+        assert!(ReviewSummaryData::is_unavailable_node(&unavailable_section));
+
+        let unknown = ReviewSummaryData::from_review_nodes(
+            Some(&task_unknown),
+            Some(&summary_node),
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(unknown.state, None);
+        assert!(unknown.all_settled());
+
+        let unavailable = ReviewSummaryData::from_review_nodes(
+            Some(&task_unknown),
+            Some(&summary_node),
+            None,
+            true,
+        )
+        .unwrap();
+        assert!(!unavailable.all_settled());
+
+        let failed = ReviewSummaryData::from_review_nodes(
+            Some(&task_unknown),
+            Some(&summary_node),
+            Some(&verification_failed),
+            false,
+        )
+        .unwrap();
+        assert!(failed.verification_failed());
+        assert!(!failed.all_settled());
+        let ver = failed.verification.as_ref().expect("verification parsed");
+        assert_eq!(ver.label, "Verification failed \u{00b7} exit 1");
+        assert_eq!(ver.summary, "mix test");
+        assert_eq!(ver.key_text.as_deref(), Some("v"));
+        assert_eq!(ver.action_index, 4);
+        assert!(!ReviewSummaryData::should_show_card(Some(&unknown), true));
+        assert!(ReviewSummaryData::should_show_card(Some(&failed), true));
+        assert!(ReviewSummaryData::should_show_card(Some(&unknown), false));
+        assert!(!ReviewSummaryData::should_show_card(None, false));
     }
 }
