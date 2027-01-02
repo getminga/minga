@@ -1448,14 +1448,11 @@ defmodule MingaAgent.Providers.Native do
   end
 
   def handle_info({ref, {disposition, _event} = result}, state)
-      when is_reference(ref) and disposition in [:complete, :interrupted, :failed] do
-    if ref == ExecutionState.task_ref(state.execution) do
-      Process.demonitor(ref, [:flush])
-      {:noreply, retire_turn(state, result)}
-    else
-      {:noreply, state}
-    end
-  end
+      when is_reference(ref) and disposition in [:complete, :interrupted, :failed],
+      do: handle_task_result(ref, result, state)
+
+  def handle_info({ref, {:failed, _event, _usage} = result}, state) when is_reference(ref),
+    do: handle_task_result(ref, result, state)
 
   def handle_info({:EXIT, pid, reason}, state) when is_pid(pid) do
     cond do
@@ -1531,11 +1528,26 @@ defmodule MingaAgent.Providers.Native do
   # ── Task result dispatch ──────────────────────────────────────────────────
 
   @typep turn_result ::
-           {:complete | :interrupted, Event.AgentEnd.t()} | {:failed, Event.Error.t()}
+           {:complete | :interrupted, Event.AgentEnd.t()}
+           | {:failed, Event.Error.t()}
+           | {:failed, Event.Error.t(), Event.token_usage() | nil}
+
+  @spec handle_task_result(reference(), turn_result(), state()) :: {:noreply, state()}
+  defp handle_task_result(ref, result, state) do
+    if ref == ExecutionState.task_ref(state.execution) do
+      Process.demonitor(ref, [:flush])
+      {:noreply, retire_turn(state, result)}
+    else
+      {:noreply, state}
+    end
+  end
 
   @spec retire_turn(state(), turn_result()) :: state()
   defp retire_turn(state, {:failed, error}),
-    do: retire_turn(state, {:complete, %Event.AgentEnd{usage: nil}}, error)
+    do: retire_turn(state, {:failed, error, nil})
+
+  defp retire_turn(state, {:failed, error, usage}),
+    do: retire_turn(state, {:complete, %Event.AgentEnd{usage: usage}}, error)
 
   defp retire_turn(state, result), do: retire_turn(state, result, nil)
 
@@ -2696,10 +2708,10 @@ defmodule MingaAgent.Providers.Native do
 
     cond do
       event.kind == :overloaded ->
-        report_classified_error(event, reason)
+        report_classified_error(event, reason, nil, lctx.accumulated_usage)
 
       already_published? and classify_error_reason(reason) == :timeout ->
-        report_classified_error(event, reason, :continue)
+        report_classified_error(event, reason, :continue, lctx.accumulated_usage)
 
       partial_text != "" and String.length(partial_text) > 10 ->
         emit(lctx, %Event.TextDelta{
@@ -2711,7 +2723,7 @@ defmodule MingaAgent.Providers.Native do
         {:interrupted, %Event.AgentEnd{usage: lctx.accumulated_usage}}
 
       true ->
-        report_classified_error(event, reason)
+        report_classified_error(event, reason, nil, lctx.accumulated_usage)
     end
   end
 
@@ -2762,7 +2774,11 @@ defmodule MingaAgent.Providers.Native do
       run_agent_loop(lctx, {:checkpoint, checkpoint_id})
     else
       {:error, reason} ->
-        reported_error(lctx, "Durable tool execution failed: #{inspect(reason)}", reason)
+        reported_error(
+          %{lctx | accumulated_usage: accumulated},
+          "Durable tool execution failed: #{inspect(reason)}",
+          reason
+        )
     end
   end
 
@@ -5099,11 +5115,22 @@ defmodule MingaAgent.Providers.Native do
 
   @spec reported_error(loop_ctx(), String.t(), term()) :: turn_result()
   defp reported_error(lctx, message, reason),
-    do: report_classified_error(loop_error_event(lctx, message, reason), reason)
+    do:
+      report_classified_error(
+        loop_error_event(lctx, message, reason),
+        reason,
+        nil,
+        lctx.accumulated_usage
+      )
 
   # Logs the diagnostic from the worker and hands the user-facing error to the process that settles the worker.
-  @spec report_classified_error(Event.Error.t(), term(), Event.Error.recovery()) :: turn_result()
-  defp report_classified_error(event, reason, recovery \\ nil) do
+  @spec report_classified_error(
+          Event.Error.t(),
+          term(),
+          Event.Error.recovery(),
+          Event.token_usage() | nil
+        ) :: turn_result()
+  defp report_classified_error(event, reason, recovery, usage) do
     event =
       case {event, recovery} do
         {%Event.Error{kind: :timeout, recovery: nil} = ev, :continue} ->
@@ -5117,7 +5144,7 @@ defmodule MingaAgent.Providers.Native do
 
     Log.error(:agent, "[Agent.Native] agent loop detail: #{detail}")
     Log.error(:agent, "[Agent.Native] agent loop error: #{event.message}")
-    {:failed, event}
+    {:failed, event, usage}
   end
 
   @spec error_event(String.t(), term(), ModelSelection.t()) :: Event.Error.t()

@@ -1053,6 +1053,56 @@ defmodule MingaAgent.Providers.NativeTest do
 
       assert_in_delta total.cost, 0.03, 0.000001
     end
+
+    test "preserves billed tool-round usage when the next provider call fails", %{tmp_dir: dir} do
+      File.write!(Path.join(dir, "note.txt"), "hello")
+      call_count = :counters.new(1, [:atomics])
+
+      client = fn _model, _messages, _opts ->
+        n = :counters.get(call_count, 1)
+        :counters.add(call_count, 1, 1)
+
+        if n == 0 do
+          [
+            StreamChunk.tool_call("read_file", %{"path" => "note.txt"}, %{id: "tc_1", index: 0}),
+            StreamChunk.meta(%{finish_reason: :tool_use})
+          ]
+          |> build_stream_response(%{
+            input_tokens: 5,
+            output_tokens: 2,
+            provider_cost: %{cost: 0.001, byok: false, upstream_cost: nil},
+            usage_reported: %{input: true, output: true}
+          })
+        else
+          {:error, :service_unavailable}
+        end
+      end
+
+      {:ok, pid} =
+        start_provider(
+          tmp_dir: dir,
+          retain_artifacts?: true,
+          tools: Tools.all(project_root: dir),
+          llm_client: client
+        )
+
+      assert :ok = send_prompt(pid, "Run tool then fail")
+      events = collect_run_events()
+
+      assert Enum.any?(events, &match?(%Event.Error{}, &1))
+
+      assert %Event.AgentEnd{
+               usage: %TurnUsage{
+                 input: 5,
+                 output: 2,
+                 cost: 0.001,
+                 tokens_provenance: :reported,
+                 cost_provenance: :reported
+               }
+             } = List.last(events)
+
+      assert {:ok, %{session_cost: 0.001}} = Call.call(pid, :get_budget)
+    end
   end
 
   test "a native turn counts the full context once whether cache usage is separate, included, or contributed",
