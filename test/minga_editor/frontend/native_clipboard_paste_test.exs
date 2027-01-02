@@ -611,6 +611,88 @@ defmodule MingaEditor.Frontend.NativeClipboardPasteTest do
     assert buffer_content(ctx) == "document"
   end
 
+  @tag :tmp_dir
+  test "Ctrl+V in CUA mode inside a focused agent composer pastes clipboard images with clipboard provenance and falls back to text",
+       %{tmp_dir: dir} do
+    Minga.Events.subscribe(:log_message)
+    on_exit(fn -> Minga.Events.unsubscribe(:log_message) end)
+
+    tiny_png = retina_noisy_png(2, 2)
+    stub(Minga.Clipboard.Mock, :read, fn -> nil end)
+
+    cua_clipboard =
+      start_supervised!(
+        Supervisor.child_spec(
+          {Minga.Clipboard,
+           name: nil,
+           image_reader: fn ->
+             {:ok,
+              %{
+                media_type: "image/png",
+                suggested_name: "cua-clip.png",
+                source_label: "clipboard",
+                data: tiny_png
+              }}
+           end},
+          id: make_ref()
+        )
+      )
+
+    Mox.allow(Minga.Clipboard.Mock, self(), cua_clipboard)
+    manager = MingaAgent.ArtifactRuntimeCase.start_session_manager()
+
+    ctx =
+      start_editor("document",
+        project_root: dir,
+        clipboard_server: cua_clipboard,
+        editing_model: :cua,
+        agent_provider_module: Minga.Test.SessionSlowMockProvider,
+        agent_session_manager: manager
+      )
+
+    assert :ok = Call.call(ctx.editor, {:api_execute_command, :toggle_agent_split})
+
+    wait_until(ctx, fn state ->
+      session = MingaEditor.State.Conversations.session(state)
+
+      is_pid(session) and
+        match?(
+          %{
+            connection: %{provider_phase: :running, target: %{session: ^session}},
+            draft_save: %{target: {^session, _}, request: {:ready, _, _}}
+          },
+          state.workspace.agent_ui
+        )
+    end)
+
+    Minga.Test.AgentWorkflowDriver.focus_prompt(ctx)
+
+    # Ctrl+V with image-only clipboard attaches with clipboard provenance.
+    send_key_sync(ctx, ?v, 0x02)
+
+    wait_until(ctx, fn state ->
+      not MingaAgent.DraftImages.empty?(state.workspace.agent_ui.panel.draft_images)
+    end)
+
+    assert_receive {:minga_event, :log_message,
+                    %Minga.Events.LogMessageEvent{
+                      level: :info,
+                      text: "[agent/info] Attached cua-clip.png (clipboard image) as Image 1" <> _
+                    }}
+
+    assert buffer_content(ctx) == "document"
+
+    # Ctrl+V with plain text on the clipboard inserts the text normally.
+    stub(Minga.Clipboard.Mock, :read, fn -> "plain text" end)
+    send_key_sync(ctx, ?v, 0x02)
+
+    wait_until(ctx, fn state ->
+      PromptBuffer.input_text(state.workspace.agent_ui) =~ "plain text"
+    end)
+
+    assert buffer_content(ctx) == "document"
+  end
+
   defp retina_noisy_png(width, height) do
     row_bytes = width * 3
 

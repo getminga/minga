@@ -2074,8 +2074,25 @@ fn child() {
         ));
         assert!(matches!(
             outbound.borrow().last(),
-            Some(Outbound::GuiAction(GuiAction::DropImageData { .. }))
+            Some(Outbound::GuiAction(GuiAction::DropImageData { source_label, .. }))
+                if source_label == b"clipboard"
         ));
+
+        // Oversized clipboard paste refuses cleanly with warning log and refusal flash without sending DropImageData.
+        outbound.borrow_mut().clear();
+        let oversized = vec![0x89u8; MAX_DROP_IMAGE_BYTES + 1];
+        assert!(!chat.commit_pasted_raw_image(
+            &captured_ctx,
+            captured_pos.clone(),
+            "image/png",
+            &oversized
+        ));
+        assert!(matches!(
+            outbound.borrow().last(),
+            Some(Outbound::LogMessage(log))
+                if log.level == 1 && String::from_utf8_lossy(&log.message).contains("25 MB")
+        ));
+        assert!(chat.drop_overlay().is_flashing());
 
         // Switching conversations before the async paste callback completes must reject silently without attaching.
         stage_split_frame_with_epoch(
@@ -2106,6 +2123,123 @@ fn child() {
             "image/png",
             &png_small
         ));
+        assert!(outbound.borrow().is_empty());
+
+        // Real gdk::Clipboard acquisition: PNG offer attaches through acquire_clipboard_paste with source_label "clipboard".
+        let clipboard = display.clipboard();
+        let png_bytes = glib::Bytes::from(&png_small);
+        clipboard
+            .set_content(Some(&gdk::ContentProvider::for_bytes(
+                "image/png",
+                &png_bytes,
+            )))
+            .expect("sets PNG clipboard offer");
+        let fresh_ctx = chat.drop_context_snapshot();
+        let fresh_pos = chat.composer().cursor_text_position();
+        assert!(fresh_pos.is_some());
+        let done = Rc::new(Cell::new(false));
+        let done_img = Rc::clone(&done);
+        let chat_img = chat.clone();
+        outbound.borrow_mut().clear();
+        minga_gtk::surface::agent::drop::acquire_clipboard_paste(
+            &clipboard,
+            |_| panic!("expected image paste, not text"),
+            || true,
+            move |media_type, bytes| {
+                assert!(chat_img.commit_pasted_raw_image(
+                    &fresh_ctx,
+                    fresh_pos.clone(),
+                    media_type,
+                    bytes
+                ));
+                done_img.set(true);
+            },
+            |err| panic!("unexpected refusal: {err}"),
+        );
+        wait_until("real GTK clipboard PNG paste completes", || done.get());
+        assert!(matches!(
+            outbound.borrow().last(),
+            Some(Outbound::GuiAction(GuiAction::DropImageData { media_type, source_label, data, .. }))
+                if media_type == b"image/png" && source_label == b"clipboard" && data == &png_small
+        ));
+
+        // Real gdk::Clipboard plain-text offer falls back to text paste without emitting DropImageData.
+        let text_value = "clipboard plain text".to_value();
+        clipboard
+            .set_content(Some(&gdk::ContentProvider::for_value(&text_value)))
+            .expect("sets text clipboard offer");
+        let pasted_text = Rc::new(RefCell::new(None::<String>));
+        let pasted_text_cb = Rc::clone(&pasted_text);
+        outbound.borrow_mut().clear();
+        minga_gtk::surface::agent::drop::acquire_clipboard_paste(
+            &clipboard,
+            move |text| {
+                *pasted_text_cb.borrow_mut() = Some(text.to_string());
+            },
+            || panic!("text offer must not check image eligibility"),
+            |_, _| panic!("expected text paste, not image"),
+            |err| panic!("unexpected refusal: {err}"),
+        );
+        wait_until("real GTK clipboard text paste completes", || {
+            pasted_text.borrow().is_some()
+        });
+        assert_eq!(
+            pasted_text.borrow().as_deref(),
+            Some("clipboard plain text")
+        );
+        assert!(outbound.borrow().is_empty());
+
+        // AgentHelp open over a focused composer blocks is_composer_paste_target and native image paste acquisition.
+        clipboard
+            .set_content(Some(&gdk::ContentProvider::for_bytes(
+                "image/png",
+                &png_bytes,
+            )))
+            .expect("restores PNG clipboard offer");
+        assert!(minga_gtk::surface::agent::drop::is_composer_paste_target(
+            &chrome,
+            model.committed().conversation().chat(),
+        ));
+        let rf_help = ReferenceFrame::committed(
+            1,
+            seq,
+            seq - 1,
+            vec![Command::GuiAgentHelp(
+                minga_wire::hand::gui_agent_help::GuiAgentHelp::Visible(Vec::new()),
+            )],
+        );
+        seq += 1;
+        let minga_reference::FrameEnd::Commit(commit_help) = rf_help.end() else {
+            unreachable!()
+        };
+        let help_frame = Frame {
+            begin: rf_help.begin(),
+            commands: rf_help.commands(),
+            end: FrameEnd::Commit(commit_help),
+        };
+        let (help_status, help_staged) =
+            model.apply_staged(&help_frame, |next, f| chrome.stage(next, f));
+        assert!(matches!(help_status, Some(minga_model::Status::Applied(_))));
+        chrome = help_staged.expect("help frame staged").chrome;
+        let _ = seq;
+        assert!(!minga_gtk::surface::agent::drop::is_composer_paste_target(
+            &chrome,
+            model.committed().conversation().chat(),
+        ));
+        let help_done = Rc::new(Cell::new(false));
+        let help_checked = Rc::clone(&help_done);
+        outbound.borrow_mut().clear();
+        minga_gtk::surface::agent::drop::acquire_clipboard_paste(
+            &clipboard,
+            |_| panic!("expected no text paste"),
+            move || {
+                help_checked.set(true);
+                false
+            },
+            |_, _| panic!("AgentHelp open must block clipboard image paste"),
+            |err| panic!("unexpected refusal: {err}"),
+        );
+        wait_until("AgentHelp clipboard guard ran", || help_done.get());
         assert!(outbound.borrow().is_empty());
     }
 

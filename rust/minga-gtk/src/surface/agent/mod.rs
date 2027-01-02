@@ -873,10 +873,7 @@ impl AgentChatSurface {
             return false;
         };
         if let Err(msg) = validate_raw_image_bytes(data, "") {
-            self.drop_overlay.flash_refusal();
-            self.conversation_overlay
-                .announce(&msg, gtk::AccessibleAnnouncementPriority::High);
-            self.sink.log_message(1, &msg);
+            self.report_pasted_image_refusal(&msg);
             return false;
         }
         let drop_id = self.drop_overlay.next_drop_id(true);
@@ -885,9 +882,17 @@ impl AgentChatSurface {
             target: DropTarget::Text(pos),
             media_type: media_type.as_bytes().to_vec(),
             suggested_name: Vec::new(),
-            source_label: Vec::new(),
+            source_label: b"clipboard".to_vec(),
             data: data.to_vec(),
         })
+    }
+
+    /// Reports a client-side clipboard image refusal without disturbing the existing draft.
+    pub fn report_pasted_image_refusal(&self, message: &str) {
+        self.drop_overlay.flash_refusal();
+        self.conversation_overlay
+            .announce(message, gtk::AccessibleAnnouncementPriority::High);
+        self.sink.log_message(1, message);
     }
 
     fn resolve_drop_target(&self, over_composer_point: Option<(f64, f64)>) -> Option<DropTarget> {

@@ -248,6 +248,9 @@ defmodule MingaEditor.Input.AgentPanel do
   end
 
   @spec execute_prompt_binding(EditorState.t(), atom()) :: EditorState.t()
+  defp execute_prompt_binding(state, :paste_system_clipboard),
+    do: MingaEditor.Input.ClipboardPaste.begin(state)
+
   defp execute_prompt_binding(state, command) when is_atom(command) do
     case Minga.Command.lookup(command) do
       {:ok, %Minga.Command{requires_buffer: true}} ->

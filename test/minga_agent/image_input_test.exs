@@ -268,6 +268,9 @@ defmodule MingaAgent.ImageInputTest do
 
       assert ImageInput.raw_provenance_name("image.png", "   \r\n ") ==
                "image.png (dropped image data)"
+
+      assert ImageInput.raw_provenance_name("image.png", "clipboard") ==
+               "image.png (clipboard image)"
     end
 
     test "caps oversized suggested_name and source_label to 255 valid UTF-8 bytes" do

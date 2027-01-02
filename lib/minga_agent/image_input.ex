@@ -260,9 +260,9 @@ defmodule MingaAgent.ImageInput do
     do: raw_display_name(suggested_name, media_type, data)
 
   @doc """
-  Formats the `*Messages*` provenance name for raw dropped image data.
+  Formats the `*Messages*` provenance name for raw dropped or pasted image data.
 
-  Uses `"<name> from <App>"` when `source_label` is non-empty, or `"<name> (dropped image data)"` when absent.
+  Uses `"<name> (clipboard image)"` when `source_label` is `"clipboard"`, `"<name> from <App>"` when another label is present, or `"<name> (dropped image data)"` when absent.
   """
   @spec raw_provenance_name(String.t(), String.t()) :: String.t()
   def raw_provenance_name(display_name, source_label)
@@ -272,6 +272,7 @@ defmodule MingaAgent.ImageInput do
          |> truncate_utf8_bytes(@max_label_bytes)
          |> String.trim_trailing() do
       "" -> "#{display_name} (dropped image data)"
+      "clipboard" -> "#{display_name} (clipboard image)"
       label -> "#{display_name} from #{label}"
     end
   end

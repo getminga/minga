@@ -34,8 +34,8 @@ defmodule MingaEditor.Agent.ImageAttach do
   @typedoc "Where a drop's images came from: file paths or raw image bytes with an optional source app label."
   @type drop_source :: :files | {:data, String.t()}
 
-  @typedoc "A drop being attached: the id its answer echoes, the files skipped because they are not images Minga can attach, and where the drop came from."
-  @type drop :: %{id: non_neg_integer(), skipped: [String.t()], source: drop_source()}
+  @typedoc "A drop being attached: the id its answer echoes (or nil for a clipboard paste that sends no drop acknowledgement), the files skipped because they are not images Minga can attach, and where the drop came from."
+  @type drop :: %{id: non_neg_integer() | nil, skipped: [String.t()], source: drop_source()}
 
   @typedoc "A paste or drop being read: whose composer, where the markers go and what was pasted. `drop` is nil for a paste."
   @type attempt :: %{
@@ -213,12 +213,15 @@ defmodule MingaEditor.Agent.ImageAttach do
              (is_map_key(image_data, :result) or is_map_key(image_data, :data)) do
     display_name = ImageInput.raw_display_name(image_data)
 
+    drop =
+      if source_label == "", do: nil, else: %{id: nil, skipped: [], source: {:data, source_label}}
+
     case SessionsSidebarWorkflow.read_only_peek_notice(state) do
       {:read_only, message} ->
-        refuse_read_only_peek(state, [display_name], nil, message)
+        refuse_read_only_peek(state, [display_name], drop, message)
 
       :writable ->
-        start_data_drop(state, display_name, image_data, nil, :cursor)
+        start_data_drop(state, display_name, image_data, drop, :cursor)
     end
   end
 
@@ -321,6 +324,7 @@ defmodule MingaEditor.Agent.ImageAttach do
   defp resolve_data_position(state, buffer, mode, drop, at) do
     case {draft_drop_position(state, at), drop} do
       {:cursor, nil} -> insert_position(buffer, mode)
+      {:cursor, %{id: nil}} -> insert_position(buffer, mode)
       {resolved, _drop} -> resolved
     end
   end
@@ -559,7 +563,7 @@ defmodule MingaEditor.Agent.ImageAttach do
           State.t()
   defp refuse(state, %{buffer: buffer, mark: mark, drop: drop}, results) do
     _ = take_mark(buffer, mark)
-    gesture = if drop, do: "drop", else: "paste"
+    gesture = if drop && drop.id != nil, do: "drop", else: "paste"
 
     Enum.each(results, fn
       {path, {:error, reason}} ->
@@ -638,9 +642,13 @@ defmodule MingaEditor.Agent.ImageAttach do
       space = trailing_space(buffer, line, after_mark, drop)
       text = Enum.map_join(object_ids, &DraftImages.marker/1) <> space
 
-      if mode == :insert and Buffer.cursor(buffer) == position,
-        do: Buffer.insert_text(buffer, text),
-        else: insert_at(buffer, position, text)
+      if mode == :insert and Buffer.cursor(buffer) == position do
+        :ok = Buffer.break_undo_coalescing(buffer)
+        :ok = Buffer.insert_text(buffer, text)
+        :ok = Buffer.break_undo_coalescing(buffer)
+      else
+        insert_at(buffer, position, text)
+      end
     end
 
     :ok
@@ -649,7 +657,7 @@ defmodule MingaEditor.Agent.ImageAttach do
   end
 
   @spec trailing_space(pid(), non_neg_integer(), String.t(), drop() | nil) :: String.t()
-  defp trailing_space(_buffer, _line, after_mark, nil) do
+  defp trailing_space(_buffer, _line, after_mark, drop) when drop == nil or drop.id == nil do
     if String.match?(after_mark, ~r/\A\s/u), do: "", else: " "
   end
 
@@ -785,6 +793,12 @@ defmodule MingaEditor.Agent.ImageAttach do
   Leaves CUA mode, pastes, refused drops, disconnected hosts, read-only views, and open exclusive modals untouched.
   """
   @spec focus_after_drop(State.t(), outcome()) :: State.t()
+  def focus_after_drop(
+        %State{} = state,
+        {:images_attached, _files, %{source: {:data, "clipboard"}}}
+      ),
+      do: state
+
   def focus_after_drop(%State{} = state, {:images_attached, _files, %{} = _drop}) do
     if focus_after_drop?(state) do
       case PromptInput.focus_composer(state) do
@@ -865,8 +879,11 @@ defmodule MingaEditor.Agent.ImageAttach do
 
   defp log_name(path, _drop), do: path
 
-  # Every drop is answered exactly once, when its outcome is known.
+  # Every drop is answered exactly once, when its outcome is known. Clipboard
+  # pastes carry `id: nil` and send no `gui_drop_result`.
   @spec answer(State.t(), drop(), :attached | :refused, String.t()) :: State.t()
+  defp answer(state, %{id: nil}, _outcome, _announcement), do: state
+
   defp answer(state, %{id: id}, outcome, announcement) do
     :ok = MingaEditor.Frontend.send_drop_result(state.frontend, id, outcome, announcement)
     state

@@ -267,6 +267,132 @@ struct RawImageDropTests {
         #expect(spy.logCalls[0].message == "Not attached: huge.png is 25.0 MB, the limit is 25 MB")
     }
 
+    @Test("performSystemPaste sends dropImageData with clipboard provenance only when composer is active without plain text")
+    @MainActor
+    func clipboardImagePasteRouting() throws {
+        _ = NSApplication.shared
+        let spy = SpyEncoder()
+        let guiState = GUIState()
+        let disp = CommandDispatcher(cols: 80, rows: 24, guiState: guiState)
+        let fm = FontManager(name: "Menlo", size: 13.0, scale: 1.0)
+        let ctRenderer = try #require(makeOffscreenRenderer(factories: offscreenNativeTestFactories(), fontManager: fm))
+        let editor = EditorNSView(
+            encoder: spy,
+            dispatcher: disp,
+            coreTextRenderer: ctRenderer,
+            fontManager: fm
+        )
+
+        // Commit a real composer window so composerCursorTextTarget resolves.
+        let composerHex = "800000015d0a010000000efffe000000000101000006801f6e02000000600000000200100000000000000400000000079a4109000000010000000465656565000100000004c6d0f530344600000000000010000000000000050000000001adda5e000000010000000466666666000100000004c6d0f53034460000000000030000000100040000000200000500000002000006000000020000070000000200000800000050fffe00000000000400020000000000040002000000000004000200000000000000020000000000040002000000000000000200040000000100000004000000090000000001010000000000040002fffe0a00000045fffe0000000000000000000000000000000001000000000000000106801f6e02bca5a2000000010000000000000000000000000000000000000000000000000000000000000c0000001e00000000000003860000000000010000000c4167656e742070726f6d7074"
+        var raw = Data(capacity: composerHex.count / 2)
+        var idx = composerHex.startIndex
+        while idx < composerHex.endIndex {
+            let next = composerHex.index(idx, offsetBy: 2)
+            raw.append(UInt8(composerHex[idx..<next], radix: 16)!)
+            idx = next
+        }
+        var payload = CoreFrameHarness.wire(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        payload.append(CoreFrameHarness.theme(CoreFrameHarness.completeTheme()))
+        payload.append(raw)
+        payload.append(CoreFrameHarness.bytes([
+            .guiTextPresentation(windowID: EditorNSView.composerWindowID, presentationID: 902),
+        ]))
+        payload.append(CoreFrameHarness.wire(.commitFrame(frameSeq: 1, seq: 0)))
+        var packet = Data()
+        CoreFrameHarness.appendU32(UInt32(payload.count), to: &packet)
+        packet.append(payload)
+        let framer = MingaInboundFramer(maxPacketBytes: Int(UInt32.max))
+        packet.withUnsafeBytes { framer.push($0) }
+        guard case .packet(let packetBytes, let deliveries) = framer.next() else {
+            Issue.record("expected framed packet")
+            return
+        }
+        disp.dispatch(InboundPacket(deliveries: deliveries, packetBytes: packetBytes), connectionID: 0)
+        if let committed = disp.committedEditorSnapshot {
+            disp.promoteVisibleEditorPresentation(snapshot: committed, localTransform: nil, connectionID: 0)
+        }
+        guiState.agentChatState.update(
+            visible: true, status: .idle, model: "test", thinkingLevel: "",
+            prompt: "eeee", promptLineCount: 1, promptCursorLine: 0, promptCursorCol: 1,
+            promptMode: .insert, promptVisibleRows: 1, promptCompletion: nil,
+            promptPresentation: 902, promptFocused: true
+        )
+
+        let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00])
+        let pbImage = Self.makePasteboard()
+        pbImage.declareTypes([.png], owner: nil)
+        pbImage.setData(png, forType: .png)
+
+        // 1. Composer focused + image-only pasteboard -> dropImageData with sourceLabel "clipboard".
+        editor.focusPolicy.focusOwnerDidChange(Wire.FocusOwner(
+            responder: Wire.FocusOwner.Responder.editorView.rawValue,
+            surface: 2, windowID: 0, generation: 1
+        ))
+        #expect(editor.isComposerPasteTargetActive)
+        #expect(editor.performSystemPaste(from: pbImage))
+        guard case .dropImageData(_, let target, let dropped) = spy.actions.last else {
+            Issue.record("expected dropImageData, got \(String(describing: spy.actions.last))")
+            return
+        }
+        #expect(dropped.mediaType == "image/png")
+        #expect(dropped.sourceLabel == "clipboard")
+        #expect(dropped.data == png)
+        if case .text(let pos) = target {
+            #expect(pos.windowID == EditorNSView.composerWindowID)
+            #expect(pos.presentationID == 902)
+        } else {
+            Issue.record("expected .text target, got \(target)")
+        }
+
+        // 2. Composer focused + plain text alongside image -> delegates to pasteSystemClipboard.
+        let pbMixed = Self.makePasteboard()
+        pbMixed.declareTypes([.png, .string], owner: nil)
+        pbMixed.setData(png, forType: .png)
+        pbMixed.setString("copied code", forType: .string)
+        #expect(editor.performSystemPaste(from: pbMixed))
+        #expect(spy.actions.last == .pasteSystemClipboard)
+
+        // 3. Editor buffer focused (surface 0) + image-only pasteboard -> delegates to pasteSystemClipboard.
+        editor.focusPolicy.focusOwnerDidChange(Wire.FocusOwner(
+            responder: Wire.FocusOwner.Responder.editorView.rawValue,
+            surface: 0, windowID: 1, generation: 2
+        ))
+        #expect(!editor.isComposerPasteTargetActive)
+        #expect(editor.performSystemPaste(from: pbImage))
+        #expect(spy.actions.last == .pasteSystemClipboard)
+
+        // 4. Composer focused + oversized image -> logs warning, flashes refusal, does not send dropImageData.
+        editor.focusPolicy.focusOwnerDidChange(Wire.FocusOwner(
+            responder: Wire.FocusOwner.Responder.editorView.rawValue,
+            surface: 2, windowID: 0, generation: 3
+        ))
+        let pbHuge = Self.makePasteboard()
+        pbHuge.declareTypes([.png], owner: nil)
+        pbHuge.setData(Data(repeating: 0x42, count: DroppedImageData.maxBytes + 1), forType: .png)
+        let actionsBefore = spy.actions.count
+        #expect(!editor.performSystemPaste(from: pbHuge))
+        #expect(spy.actions.count == actionsBefore + 1)
+        #expect(guiState.conversationDropState.refusalFlashes == 1)
+        #expect(spy.logCalls.last?.message == "Not attached: image is 25.0 MB, the limit is 25 MB")
+
+        // 5. Agent Help open over a focused composer blocks clipboard image paste and delegates to pasteSystemClipboard.
+        guiState.agentHelpState.update(visible: true, groups: [])
+        #expect(!editor.isComposerPasteTargetActive)
+        #expect(editor.performSystemPaste(from: pbImage))
+        #expect(spy.actions.last == .pasteSystemClipboard)
+        guiState.agentHelpState.hide()
+    }
+
+    @Test("preflightTIFFProperties rejects malformed huge bit depths and dimensions without integer overflow")
+    func preflightTIFFDepthOverflowProtection() {
+        #expect(PasteboardImageDrop.preflightTIFFProperties(width: 4, height: 4, depth: 8, encodedByteCount: 128) == nil)
+        #expect(PasteboardImageDrop.preflightTIFFProperties(width: 4, height: 4, depth: 0, encodedByteCount: 128) == nil)
+        #expect(PasteboardImageDrop.preflightTIFFProperties(width: 4, height: 4, depth: 1_000_000_000, encodedByteCount: 128)?.contains("300 MiB safety limit") == true)
+        #expect(PasteboardImageDrop.preflightTIFFProperties(width: 4, height: 4, depth: Int.max, encodedByteCount: 128)?.contains("300 MiB safety limit") == true)
+        #expect(PasteboardImageDrop.preflightTIFFProperties(width: 17_000, height: 64, depth: 8, encodedByteCount: 128)?.contains("16384px limit") == true)
+    }
+
     @Test("resolves release-time composer cursor presentation from accessibilityCursor and refuses absent or out-of-range cursors")
     @MainActor
     func transcriptRawImageCursorTargetValidation() {
