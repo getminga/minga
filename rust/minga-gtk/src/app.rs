@@ -1561,17 +1561,6 @@ impl Shell {
             {
                 return propagation;
             }
-            if let Some(codepoint) = minga_gtk::surface::popover_card::float_popup_dismiss_key(
-                shell.chrome.borrow().popover_card(
-                    minga_wire::generated::enums::PopoverCardSurface::FloatPopup,
-                    0,
-                ),
-                keyval,
-                state,
-            ) {
-                shell.send_key(codepoint, 0);
-                return glib::Propagation::Stop;
-            }
             let ctx = shell.window_capture_context();
             let press = keys::WindowKeyPress {
                 controller,
@@ -1697,6 +1686,17 @@ impl Shell {
                         KeyRoute::Ignore => {}
                     }
                 }
+            }
+            if let Some(codepoint) = minga_gtk::surface::popover_card::float_popup_dismiss_key(
+                shell.chrome.borrow().popover_card(
+                    minga_wire::generated::enums::PopoverCardSurface::FloatPopup,
+                    0,
+                ),
+                keyval,
+                state,
+            ) {
+                shell.send_key(codepoint, 0);
+                return glib::Propagation::Stop;
             }
             let mut extra_chat_controls: Vec<gtk::Widget> = Vec::new();
             if let Some(chat) = shell.agent_chat.as_ref().and_then(|s| s.as_chat()) {

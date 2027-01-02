@@ -3351,7 +3351,7 @@ fn test_model_routing_pressure_and_session_details(
             "Escape after close must restore focus from the panel"
         );
 
-        // Re-present Session Details for the provenance checks below.
+        // Re-present Session Details for the picker-precedence and provenance checks below.
         present_card(
             &mut model,
             &mut chrome,
@@ -3360,6 +3360,50 @@ fn test_model_routing_pressure_and_session_details(
             &mut frame_seq,
         );
         settle(&window);
+
+        // Regression: with Session Details open behind the native model picker, overlay capture
+        // runs ahead of float_popup_dismiss_key so plain q proceeds to the native query field
+        // instead of taking the raw BEAM key path.
+        let notice = minga_gtk::overlay::Notice::new();
+        let resync = minga_gtk::overlay::ResyncOverlay::new(|| {});
+        sent_keys.borrow_mut().clear();
+        let picker_route = |picker_owns: bool, keyval: gdk::Key, state: gdk::ModifierType| {
+            if let Some(prop) = minga_gtk::overlay::route_overlay_key_press(
+                false,
+                picker_owns,
+                &notice,
+                &resync,
+                || restored.set(true),
+                keyval,
+                state,
+            ) {
+                return Some(prop);
+            }
+            if let Some(ch) = minga_gtk::surface::popover_card::float_popup_dismiss_key(
+                chrome.popover_card(PopoverCardSurface::FloatPopup, 0),
+                keyval,
+                state,
+            ) {
+                sent_keys.borrow_mut().push(ch);
+                return Some(glib::Propagation::Stop);
+            }
+            None
+        };
+        assert_eq!(
+            picker_route(true, gdk::Key::q, gdk::ModifierType::empty()),
+            Some(glib::Propagation::Proceed),
+            "native picker query field must receive plain q even while Session Details is visible"
+        );
+        assert!(
+            sent_keys.borrow().is_empty(),
+            "picker-owned q must not be sent as a raw Session Details dismissal key"
+        );
+        assert_eq!(
+            picker_route(false, gdk::Key::q, gdk::ModifierType::empty()),
+            Some(glib::Propagation::Stop),
+            "without native picker ownership, plain q still dismisses Session Details"
+        );
+        assert_eq!(sent_keys.borrow().as_slice(), &['q']);
     }
     let mut card_labels = Vec::<gtk::Label>::new();
     collect_descendants(&float_popup.widget(), &mut card_labels);
