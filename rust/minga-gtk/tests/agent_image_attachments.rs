@@ -1075,12 +1075,24 @@ fn child() {
         Some(Outbound::GuiAction(GuiAction::DropImageData { data, .. })) if data.len() == 7_081_647
     ));
 
-    // Oversized (> 25 MB) raw image data is refused locally with flash and zero outbound actions.
+    // Oversized (> 25 MB) raw image data is refused locally with flash, LogMessage warning, and zero DropImageData.
     outbound.borrow_mut().clear();
     let huge = vec![0x89u8; MAX_DROP_IMAGE_BYTES + 1];
     assert!(!chat.commit_drop_raw_image("image/png", "huge.png", "", &huge, None));
-    assert!(outbound.borrow().is_empty());
     assert!(chat.drop_overlay().is_flashing());
+    assert!(
+        outbound
+            .borrow()
+            .iter()
+            .all(|msg| !matches!(msg, Outbound::GuiAction(GuiAction::DropImageData { .. }))),
+        "oversized raw image must never emit DropImageData"
+    );
+    assert!(matches!(
+        outbound.borrow().last(),
+        Some(Outbound::LogMessage(log))
+            if log.level == 1
+                && String::from_utf8_lossy(&log.message) == "Not attached: huge.png is 25.0 MB, the limit is 25 MB"
+    ));
 
     // ── Test 3: Effect::DropResult refusal flash (normal and gtk-enable-animations = false) ──
     let settings = gtk::Settings::default().expect("gtk settings");
@@ -2035,6 +2047,53 @@ fn child() {
             })) if pos.window_id == PROMPT_WINDOW_ID && pos.utf16_offset == 1
         ));
         chat.clear_drop_feedback();
+
+        // Pasting an image captures ConversationDropContext + cursor_text_position and refuses stale target drift.
+        let captured_ctx = chat.drop_context_snapshot();
+        let captured_pos = chat.composer().cursor_text_position();
+        assert!(captured_pos.is_some());
+        outbound.borrow_mut().clear();
+        assert!(chat.commit_pasted_raw_image(
+            &captured_ctx,
+            captured_pos.clone(),
+            "image/png",
+            &png_small
+        ));
+        assert!(matches!(
+            outbound.borrow().last(),
+            Some(Outbound::GuiAction(GuiAction::DropImageData { .. }))
+        ));
+
+        // Switching conversations before the async paste callback completes must reject silently without attaching.
+        stage_split_frame_with_epoch(
+            &mut model,
+            &mut chrome,
+            seq,
+            &frappe,
+            "",
+            Vec::new(),
+            0,
+            1,
+            Vec::new(),
+            None,
+            2,
+        );
+        seq += 1;
+        let p_switched = Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        };
+        editor_surface.present(p_switched);
+        agent_surface.present(p_switched);
+        settle(&window);
+        outbound.borrow_mut().clear();
+        assert!(!chat.commit_pasted_raw_image(
+            &captured_ctx,
+            captured_pos,
+            "image/png",
+            &png_small
+        ));
+        assert!(outbound.borrow().is_empty());
     }
 
     // ── Visual PNG captures across ALL THREE bundled themes (AstroDark, Catppuccin Frappé, Catppuccin Latte) ──

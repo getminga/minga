@@ -109,6 +109,14 @@ impl IntentSink {
         }))
     }
 
+    /// Forwards a frontend log line (`log_message`, 0 error, 1 warn, 2 info, 3 debug) to `*Messages*`.
+    pub fn log_message(&self, level: u8, message: &str) -> bool {
+        self.send(&Outbound::LogMessage(LogMessage {
+            level,
+            message: message.as_bytes().to_vec(),
+        }))
+    }
+
     /// A pointer event on a document's text, naming the presentation the user saw.
     pub fn editor_text(&self, event: EditorTextEvent) -> bool {
         self.send(&Outbound::EditorTextEvent(event))

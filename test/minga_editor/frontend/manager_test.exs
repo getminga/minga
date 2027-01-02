@@ -384,6 +384,49 @@ defmodule MingaEditor.Frontend.ManagerTest do
       assert_receive {:minga_input, {:key_press, ?h, 0, 1}}
     end
 
+    test "drop_image_data prepares oversized PNGs off-Editor before broadcasting to subscribers" do
+      name = unique_name()
+      pid = start_manager(name)
+      :ok = Manager.subscribe(name)
+
+      retina = retina_png(1600, 1200)
+      raw_size = byte_size(retina)
+      assert raw_size > 5 * 1024 * 1024
+
+      packet =
+        <<Minga.Protocol.Opcodes.gui_action(),
+          Minga.Protocol.Opcodes.gui_action_drop_image_data(), 55::32, 1, 9::16, "image/png",
+          10::16, "retina.png", 7::16, "Preview", raw_size::32, retina::binary>>
+
+      send_port_data(pid, nil, packet)
+
+      assert_receive {:minga_input, {:gui_action, {:drop_image_data, 55, :transcript, payload}}}
+
+      assert payload.display_name == "retina.png"
+      assert payload.source_label == "Preview"
+      assert {:ok, prepared} = payload.result
+      assert prepared.resized?
+      assert prepared.byte_size <= MingaAgent.ImageInput.max_bytes()
+      assert byte_size(prepared.bytes) == prepared.byte_size
+      refute Map.has_key?(payload, :data)
+
+      bad = "BMnotanimage"
+
+      bad_packet =
+        <<Minga.Protocol.Opcodes.gui_action(),
+          Minga.Protocol.Opcodes.gui_action_drop_image_data(), 56::32, 1, 9::16, "image/bmp",
+          9::16, "notes.bmp", 0::16, byte_size(bad)::32, bad::binary>>
+
+      send_port_data(pid, nil, bad_packet)
+
+      assert_receive {:minga_input,
+                      {:gui_action, {:drop_image_data, 56, :transcript, bad_payload}}}
+
+      assert bad_payload.display_name == "notes.bmp"
+      assert bad_payload.result == {:error, :unsupported}
+      refute Map.has_key?(bad_payload, :data)
+    end
+
     test "reserved sidebar capacity is not delivered to input subscribers" do
       name = unique_name()
       pid = start_manager(name)
@@ -5743,5 +5786,27 @@ defmodule MingaEditor.Frontend.ManagerTest do
     System.cmd(elixir, ["--erl", "+S 1:1" | code_path_args] ++ ["-e", script],
       stderr_to_stdout: true
     )
+  end
+
+  defp retina_png(width, height) do
+    row_bytes = width * 3
+
+    scanlines =
+      for _y <- 0..(height - 1), into: <<>> do
+        <<0, :crypto.strong_rand_bytes(row_bytes)::binary>>
+      end
+
+    ihdr = <<width::32, height::32, 8, 2, 0, 0, 0>>
+    idat = :zlib.compress(scanlines)
+
+    <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A>> <>
+      png_chunk("IHDR", ihdr) <>
+      png_chunk("IDAT", idat) <>
+      png_chunk("IEND", <<>>)
+  end
+
+  defp png_chunk(type, data) do
+    crc = :erlang.crc32([type, data])
+    <<byte_size(data)::32, type::binary-size(4), data::binary, crc::32>>
   end
 end

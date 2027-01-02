@@ -239,6 +239,34 @@ struct RawImageDropTests {
         #expect(extracted == .tooLarge(byteCount: DroppedImageData.maxBytes + 1, suggestedName: "huge.png"))
     }
 
+    @Test("over-limit raw pasteboard drop logs warning to Messages and flashes refusal")
+    @MainActor
+    func overLimitRawDropLogsWarning() throws {
+        _ = NSApplication.shared
+        let spy = SpyEncoder()
+        let guiState = GUIState()
+        let disp = CommandDispatcher(cols: 80, rows: 24, guiState: guiState)
+        let fm = FontManager(name: "Menlo", size: 13.0, scale: 1.0)
+        let ctRenderer = try #require(makeOffscreenRenderer(factories: offscreenNativeTestFactories(), fontManager: fm))
+        let editor = EditorNSView(
+            encoder: spy,
+            dispatcher: disp,
+            coreTextRenderer: ctRenderer,
+            fontManager: fm
+        )
+        let pb = Self.makePasteboard()
+        let huge = Data(repeating: 0x42, count: DroppedImageData.maxBytes + 1)
+        pb.declareTypes([.png, NSPasteboard.PasteboardType("public.url-name")], owner: nil)
+        pb.setData(huge, forType: .png)
+        pb.setString("huge.png", forType: NSPasteboard.PasteboardType("public.url-name"))
+
+        #expect(!editor.handleRawImageDrop(from: pb, sourceLabel: "Safari", target: .agentTranscript, acceptable: true))
+        #expect(guiState.conversationDropState.refusalFlashes == 1)
+        #expect(spy.logCalls.count == 1)
+        #expect(spy.logCalls[0].level == PortLogger.Level.warning.rawValue)
+        #expect(spy.logCalls[0].message == "Not attached: huge.png is 25.0 MB, the limit is 25 MB")
+    }
+
     @Test("resolves release-time composer cursor presentation from accessibilityCursor and refuses absent or out-of-range cursors")
     @MainActor
     func transcriptRawImageCursorTargetValidation() {

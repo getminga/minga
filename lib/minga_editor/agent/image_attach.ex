@@ -172,23 +172,20 @@ defmodule MingaEditor.Agent.ImageAttach do
   @spec drop_data(
           State.t(),
           non_neg_integer(),
-          ProtocolGUI.dropped_image_data(),
+          ImageInput.drop_or_paste_payload(),
           Buffer.position() | :cursor
         ) :: State.t()
   def drop_data(
         %State{} = state,
         drop_id,
-        %{
-          media_type: media_type,
-          suggested_name: suggested_name,
-          source_label: source_label,
-          data: data
-        } = image_data,
+        %{media_type: media_type, suggested_name: suggested_name, source_label: source_label} =
+          image_data,
         at
       )
       when is_integer(drop_id) and is_binary(media_type) and is_binary(suggested_name) and
-             is_binary(source_label) and is_binary(data) do
-    display_name = ImageInput.raw_display_name(suggested_name, media_type, data)
+             is_binary(source_label) and
+             (is_map_key(image_data, :result) or is_map_key(image_data, :data)) do
+    display_name = ImageInput.raw_display_name(image_data)
     drop = %{id: drop_id, skipped: [], source: {:data, source_label}}
 
     case SessionsSidebarWorkflow.read_only_peek_notice(state) do
@@ -201,23 +198,19 @@ defmodule MingaEditor.Agent.ImageAttach do
   end
 
   @doc """
-  Starts attaching raw image bytes pasted from the system clipboard into the composer at its cursor.
+  Starts attaching raw or already-prepared image bytes pasted from the system clipboard into the composer at its cursor.
 
-  Follows the same off-editor preparation and refusal path as `drop_data/4`, without sending a `gui_drop_result` acknowledgement.
+  Follows the same preparation and refusal path as `drop_data/4`, without sending a `gui_drop_result` acknowledgement.
   """
-  @spec paste_data(State.t(), ProtocolGUI.dropped_image_data()) :: State.t()
+  @spec paste_data(State.t(), ImageInput.drop_or_paste_payload()) :: State.t()
   def paste_data(
         %State{} = state,
-        %{
-          media_type: media_type,
-          suggested_name: suggested_name,
-          source_label: source_label,
-          data: data
-        } = image_data
+        %{media_type: media_type, suggested_name: suggested_name, source_label: source_label} =
+          image_data
       )
       when is_binary(media_type) and is_binary(suggested_name) and is_binary(source_label) and
-             is_binary(data) do
-    display_name = ImageInput.raw_display_name(suggested_name, media_type, data)
+             (is_map_key(image_data, :result) or is_map_key(image_data, :data)) do
+    display_name = ImageInput.raw_display_name(image_data)
 
     case SessionsSidebarWorkflow.read_only_peek_notice(state) do
       {:read_only, message} ->
@@ -239,7 +232,7 @@ defmodule MingaEditor.Agent.ImageAttach do
   @spec start_data_drop(
           State.t(),
           String.t(),
-          ProtocolGUI.dropped_image_data(),
+          ImageInput.drop_or_paste_payload(),
           drop() | nil,
           Buffer.position() | :cursor
         ) :: State.t()
@@ -251,22 +244,24 @@ defmodule MingaEditor.Agent.ImageAttach do
          owner when is_binary(owner) <- DraftWorkflow.front_owner(state),
          position = resolve_data_position(state, buffer, mode, drop, at),
          {:ok, mark} <- mark_drop_point(buffer, position) do
-      validate_data_off_editor(
-        state,
-        %{
-          owner: owner,
-          buffer: buffer,
-          mark: mark,
-          text: "",
-          paths: [display_name],
-          mode: mode,
-          drop: drop
-        },
-        display_name,
-        image_data
-      )
+      attempt = %{
+        owner: owner,
+        buffer: buffer,
+        mark: mark,
+        text: "",
+        paths: [display_name],
+        mode: mode,
+        drop: drop
+      }
 
-      state
+      case image_data do
+        %{result: result} ->
+          read(state, attempt, [{display_name, result}])
+
+        %{data: _} ->
+          validate_data_off_editor(state, attempt, display_name, image_data)
+          state
+      end
     else
       :read_only ->
         report(state, {:images_not_attached, [%{path: display_name}], :read_only, drop})

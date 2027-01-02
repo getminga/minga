@@ -11,13 +11,15 @@ defmodule Minga.Clipboard do
   """
   use GenServer
 
+  alias MingaAgent.ImageInput
+
   @typedoc "Result of a clipboard read."
   @type read_result :: String.t() | nil
 
-  @typedoc "Result of a composer clipboard read that may fall back to an image-only item."
+  @typedoc "Result of a composer clipboard read that may fall back to a prepared image-only item."
   @type composer_read_result ::
           {:text, String.t()}
-          | {:image, Minga.Clipboard.System.image_payload()}
+          | {:image, ImageInput.prepared_payload()}
           | {:image_too_large, non_neg_integer()}
           | :empty
 
@@ -159,7 +161,7 @@ defmodule Minga.Clipboard do
 
       _no_text ->
         case image_reader.() do
-          {:ok, image} -> {:image, image}
+          {:ok, image} -> {:image, ImageInput.prepare_raw(image)}
           {:too_large, size} -> {:image_too_large, size}
           _none -> :empty
         end

@@ -1622,6 +1622,7 @@ impl Shell {
                 }
                 KeyRoute::Paste => {
                     let weak_shell = Rc::downgrade(&shell);
+                    let initiated_paste = shell.capture_composer_paste_target();
                     let clipboard = shell.window.widget().clipboard();
                     let clipboard_for_img = clipboard.clone();
                     clipboard.read_text_async(None::<&gio::Cancellable>, move |text| {
@@ -1634,7 +1635,11 @@ impl Shell {
                             shell.sink.paste(&text);
                             return;
                         }
-                        if !shell.composer_focused() {
+                        let Some((release_ctx, expected_pos)) = initiated_paste else {
+                            return;
+                        };
+                        if !shell.composer_paste_target_matches(&release_ctx, expected_pos.as_ref())
+                        {
                             return;
                         }
                         let formats = clipboard_for_img.formats();
@@ -1653,16 +1658,18 @@ impl Shell {
                                         let Some(shell) = weak_for_img.upgrade() else {
                                             return;
                                         };
+                                        if !shell.composer_focused() {
+                                            return;
+                                        }
                                         if let Ok(bytes) = bytes_res
                                             && let Some(chat) =
                                                 shell.agent_chat.as_ref().and_then(|s| s.as_chat())
                                         {
-                                            chat.commit_drop_raw_image(
+                                            chat.commit_pasted_raw_image(
+                                                &release_ctx,
+                                                expected_pos,
                                                 &media_type,
-                                                "",
-                                                "",
                                                 &bytes,
-                                                None,
                                             );
                                         }
                                     });
@@ -1765,6 +1772,37 @@ impl Shell {
         let model = self.model.borrow();
         let chat = model.committed().conversation().chat();
         focus_is_agent && chat.visible && chat.input_focused
+    }
+
+    fn capture_composer_paste_target(
+        &self,
+    ) -> Option<(
+        agent::ConversationDropContext,
+        Option<minga_wire::outbound::TextPosition>,
+    )> {
+        if !self.composer_focused() {
+            return None;
+        }
+        let chat = self.agent_chat.as_ref().and_then(|s| s.as_chat())?;
+        Some((
+            chat.drop_context_snapshot(),
+            chat.composer().cursor_text_position(),
+        ))
+    }
+
+    fn composer_paste_target_matches(
+        &self,
+        release_ctx: &agent::ConversationDropContext,
+        expected_pos: Option<&minga_wire::outbound::TextPosition>,
+    ) -> bool {
+        if !self.composer_focused() {
+            return false;
+        }
+        let Some(chat) = self.agent_chat.as_ref().and_then(|s| s.as_chat()) else {
+            return false;
+        };
+        chat.drop_context_snapshot().matches_release(release_ctx)
+            && chat.composer().cursor_text_position().as_ref() == expected_pos
     }
 
     fn update_im_cursor_for(

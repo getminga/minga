@@ -5,14 +5,13 @@ defmodule MingaEditor.Effects.HomeImageDrop do
   alias MingaAgent.ImageInput
   alias MingaEditor.Commands.Launchpad
   alias MingaEditor.Effect.{Outcome, Policy, Request}
-  alias MingaEditor.Frontend.Protocol.GUI, as: ProtocolGUI
   alias MingaEditor.State
 
   @derive {Inspect, except: [:source]}
   @enforce_keys [:offer, :drop_id, :source]
   defstruct @enforce_keys
 
-  @type source :: {:paths, [String.t(), ...]} | {:data, ProtocolGUI.dropped_image_data()}
+  @type source :: {:paths, [String.t(), ...]} | {:data, ImageInput.drop_or_paste_payload()}
   @type provenance :: :files | {:data, display_name :: String.t(), source_label :: String.t()}
   @type t :: %__MODULE__{
           offer: non_neg_integer(),
@@ -34,11 +33,11 @@ defmodule MingaEditor.Effects.HomeImageDrop do
     )
   end
 
-  @doc "Builds a validation request for raw image bytes dropped on the admitted offer."
+  @doc "Builds a validation request for raw or prepared image bytes dropped on the admitted offer."
   @spec request_data(
           non_neg_integer(),
           non_neg_integer(),
-          ProtocolGUI.dropped_image_data()
+          ImageInput.drop_or_paste_payload()
         ) :: Request.t()
   def request_data(offer, drop_id, image_data) do
     Request.new(
@@ -54,16 +53,9 @@ defmodule MingaEditor.Effects.HomeImageDrop do
   def provenance(%__MODULE__{source: {:paths, _paths}}), do: :files
 
   def provenance(%__MODULE__{
-        source:
-          {:data,
-           %{
-             media_type: media_type,
-             suggested_name: suggested_name,
-             source_label: source_label,
-             data: data
-           }}
+        source: {:data, %{source_label: source_label} = image_data}
       }) do
-    display_name = ImageInput.raw_display_name(suggested_name, media_type, data)
+    display_name = ImageInput.raw_display_name(image_data)
     {:data, display_name, source_label}
   end
 
@@ -84,6 +76,14 @@ defmodule MingaEditor.Effects.HomeImageDrop do
       {:ok, images} -> {:ok, Enum.reverse(images)}
       {:error, _} = error -> error
     end
+  end
+
+  def run(%__MODULE__{source: {:data, %{result: {:ok, image}}}}) do
+    {:ok, [image]}
+  end
+
+  def run(%__MODULE__{source: {:data, %{result: {:error, reason}}}}) do
+    {:error, {:refusal, reason}}
   end
 
   def run(%__MODULE__{

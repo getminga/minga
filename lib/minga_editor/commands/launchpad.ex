@@ -251,15 +251,10 @@ defmodule MingaEditor.Commands.Launchpad do
           state(),
           non_neg_integer(),
           non_neg_integer(),
-          MingaEditor.Frontend.Protocol.GUI.dropped_image_data()
+          ImageInput.drop_or_paste_payload()
         ) :: state()
   def drop_composer_image_data(state, offer, drop_id, image_data) do
-    display_name =
-      ImageInput.raw_display_name(
-        image_data.suggested_name,
-        image_data.media_type,
-        image_data.data
-      )
+    display_name = ImageInput.raw_display_name(image_data)
 
     provenance = {:data, display_name, image_data.source_label}
 

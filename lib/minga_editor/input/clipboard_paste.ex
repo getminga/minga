@@ -3,6 +3,7 @@ defmodule MingaEditor.Input.ClipboardPaste do
 
   alias Minga.Buffer
   alias Minga.Mode.VisualState
+  alias MingaAgent.ImageInput
   alias MingaEditor.Agent.ImageAttach
   alias MingaEditor.FocusOwner
   alias MingaEditor.Input.Ordered
@@ -129,7 +130,7 @@ defmodule MingaEditor.Input.ClipboardPaste do
     end)
   end
 
-  @spec apply_image(State.t(), tuple() | :unavailable, Minga.Clipboard.System.image_payload()) ::
+  @spec apply_image(State.t(), tuple() | :unavailable, ImageInput.drop_or_paste_payload()) ::
           State.t()
   defp apply_image(state, source, image_data) do
     if source != :unavailable and source == target(state) and

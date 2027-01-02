@@ -9,6 +9,7 @@ defmodule MingaAgent.ImageInput do
 
   @max_raw_bytes 25 * 1024 * 1024
   @max_bytes 7 * 512 * 1024
+  @max_stored_bytes 5 * 1024 * 1024
   @max_long_edge 1568
   @max_label_bytes 255
   # The native reader exits independently after three seconds.
@@ -50,9 +51,33 @@ defmodule MingaAgent.ImageInput do
           optional(:resized?) => boolean()
         }
 
+  @typedoc "Raw image bytes and metadata received from a frontend drop or clipboard read."
+  @type raw_payload :: %{
+          required(:media_type) => String.t(),
+          required(:suggested_name) => String.t(),
+          required(:source_label) => String.t(),
+          required(:data) => binary()
+        }
+
+  @typedoc "Prepared image drop or clipboard result delivered to the Editor without oversized raw bytes."
+  @type prepared_payload :: %{
+          required(:display_name) => String.t(),
+          required(:suggested_name) => String.t(),
+          required(:media_type) => String.t(),
+          required(:source_label) => String.t(),
+          required(:result) => {:ok, image()} | {:error, refusal()}
+        }
+
+  @typedoc "Either a prepared image result or a raw image payload."
+  @type drop_or_paste_payload :: raw_payload() | prepared_payload()
+
   @doc "Returns the largest prepared image an agent message can carry, in bytes (3.5 MB)."
   @spec max_bytes() :: pos_integer()
   def max_bytes, do: @max_bytes
+
+  @doc "Returns the largest previously stored remote image that can be read back (5 MB)."
+  @spec max_stored_bytes() :: pos_integer()
+  def max_stored_bytes, do: @max_stored_bytes
 
   @doc "Returns the largest raw input image accepted before downscaling, in bytes (25 MB)."
   @spec max_raw_bytes() :: pos_integer()
@@ -157,6 +182,47 @@ defmodule MingaAgent.ImageInput do
         name
     end
   end
+
+  @doc """
+  Prepares a raw dropped or pasted image payload off the Editor process.
+
+  Always returns a bounded `prepared_payload` holding either the downscaled image (<= 3.5 MB)
+  or a refusal tuple with zero retained image bytes.
+  """
+  @spec prepare_raw(raw_payload()) :: prepared_payload()
+  def prepare_raw(%{
+        media_type: media_type,
+        suggested_name: suggested_name,
+        source_label: source_label,
+        data: data
+      })
+      when is_binary(media_type) and is_binary(suggested_name) and is_binary(source_label) and
+             is_binary(data) do
+    display_name = raw_display_name(suggested_name, media_type, data)
+
+    result =
+      try do
+        from_bytes(data, suggested_name: suggested_name, media_type: media_type)
+      rescue
+        _error -> {:error, {:unreadable, "image preparation failed"}}
+      end
+
+    %{
+      display_name: display_name,
+      suggested_name: suggested_name,
+      media_type: media_type,
+      source_label: source_label,
+      result: result
+    }
+  end
+
+  @doc "Returns the display name for a prepared or raw image payload."
+  @spec raw_display_name(drop_or_paste_payload()) :: String.t()
+  def raw_display_name(%{display_name: display_name}) when is_binary(display_name),
+    do: display_name
+
+  def raw_display_name(%{suggested_name: suggested_name, media_type: media_type, data: data}),
+    do: raw_display_name(suggested_name, media_type, data)
 
   @doc """
   Formats the `*Messages*` provenance name for raw dropped image data.

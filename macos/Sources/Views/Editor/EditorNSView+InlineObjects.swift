@@ -240,20 +240,36 @@ extension EditorNSView {
             }
 
             let sourceLabel = Self.draggingSourceLabel(for: sender)
-            switch PasteboardImageDrop.extract(from: sender.draggingPasteboard, sourceLabel: sourceLabel) {
-            case .none:
-                return false
-            case .tooLarge(let byteCount, let suggestedName):
-                let name = suggestedName.isEmpty ? "image" : suggestedName
-                let megabytes = String(format: "%.1f MB", Double(byteCount) / (1024.0 * 1024.0))
-                if acceptable {
-                    dispatcher.guiState.conversationDropState.flashRefusal()
-                }
-                announce("Not attached: \(name) is \(megabytes), the limit is 25 MB")
-                return false
-            case .image(let image):
-                return sendRawImageDrop(image, target: target, acceptable: acceptable)
+            return handleRawImageDrop(
+                from: sender.draggingPasteboard,
+                sourceLabel: sourceLabel,
+                target: target,
+                acceptable: acceptable
+            )
+        }
+    }
+
+    package func handleRawImageDrop(
+        from pasteboard: NSPasteboard,
+        sourceLabel: String,
+        target: DropFilesTarget,
+        acceptable: Bool
+    ) -> Bool {
+        switch PasteboardImageDrop.extract(from: pasteboard, sourceLabel: sourceLabel) {
+        case .none:
+            return false
+        case .tooLarge(let byteCount, let suggestedName):
+            let name = suggestedName.isEmpty ? "image" : suggestedName
+            let megabytes = String(format: "%.1f MB", Double(byteCount) / (1024.0 * 1024.0))
+            let message = "Not attached: \(name) is \(megabytes), the limit is 25 MB"
+            if acceptable {
+                dispatcher.guiState.conversationDropState.flashRefusal()
             }
+            _ = encoder.send(.log(level: PortLogger.Level.warning.rawValue, message: message))
+            announce(message)
+            return false
+        case .image(let image):
+            return sendRawImageDrop(image, target: target, acceptable: acceptable)
         }
     }
 

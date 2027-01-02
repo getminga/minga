@@ -4420,12 +4420,11 @@ defmodule MingaEditor.Agent.DraftWorkflow do
   defp report_inactive(state, _outcome, _label), do: state
 
   @spec report(State.t(), term()) :: State.t()
-  defp report(state, {:mention_failed, message}),
-    do:
-      NoticeWorkflow.publish(
-        state,
-        not_sent(message)
-      )
+  defp report(state, {:mention_failed, message}) do
+    full = not_sent(message)
+    Minga.Log.message(:warning, :agent, full)
+    NoticeWorkflow.publish(state, full)
+  end
 
   defp report(state, :failed_with_press) do
     message =

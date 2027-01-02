@@ -5653,7 +5653,26 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
                :erpc.call(server, RemoteAPI, :read_image_bytes, [record, token, session, text_ref])
 
       %Reference{} = image_ref = image.reference
-      oversized = %Reference{image_ref | bytes: ImageInput.max_bytes() + 1}
+
+      legacy_png =
+        <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A, :binary.copy(<<0x42>>, 4_457_523 - 8)::binary>>
+
+      {:ok, legacy_stored, _key} =
+        :erpc.call(server, DraftAttachment, :capture_bytes, [
+          remote_store,
+          legacy_png,
+          "image/png"
+        ])
+
+      assert {:ok, ^legacy_png} =
+               :erpc.call(server, RemoteAPI, :read_image_bytes, [
+                 record,
+                 token,
+                 session,
+                 legacy_stored
+               ])
+
+      oversized = %Reference{image_ref | bytes: ImageInput.max_stored_bytes() + 1}
 
       assert {:error, :image_too_large} =
                :erpc.call(server, RemoteAPI, :read_image_bytes, [

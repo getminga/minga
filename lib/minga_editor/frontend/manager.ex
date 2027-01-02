@@ -36,8 +36,8 @@ defmodule MingaEditor.Frontend.Manager do
 
   alias Minga.Protocol.Opcodes
   alias Minga.Telemetry
-  alias Minga.Protocol.Opcodes
   alias Minga.Telemetry.StartupTimer
+  alias MingaAgent.ImageInput
   alias MingaEditor.Extension.NativeFocus
   alias MingaEditor.Frontend.Manager.OutputHandler
   alias MingaEditor.Frontend.Manager.OutputPressure
@@ -574,6 +574,15 @@ defmodule MingaEditor.Frontend.Manager do
 
   def handle_info({:write_due_reset_probe, epoch, generation, frame_seq}, state) do
     {:noreply, OutputHandler.write_due_reset_probe(state, epoch, generation, frame_seq)}
+  end
+
+  def handle_info({:drop_image_prepared, drop_id, target, prepared_payload}, state) do
+    broadcast(
+      state.subscribers,
+      {:minga_input, {:gui_action, {:drop_image_data, drop_id, target, prepared_payload}}}
+    )
+
+    {:noreply, state}
   end
 
   def handle_info({:asset_bytes_loaded, _load_ref, sha256, media_type, bytes}, state) do
@@ -1178,9 +1187,56 @@ defmodule MingaEditor.Frontend.Manager do
     {:noreply, state}
   end
 
+  defp handle_decoded_event(
+         {:gui_action, {:drop_image_data, drop_id, target, image_data}},
+         state
+       ) do
+    start_drop_image_preparer(self(), drop_id, target, image_data)
+    {:noreply, state}
+  end
+
   defp handle_decoded_event(event, state) do
     broadcast(state.subscribers, {:minga_input, seal_onboarding_credentials(event)})
     {:noreply, state}
+  end
+
+  @spec start_drop_image_preparer(
+          pid(),
+          non_neg_integer(),
+          MingaEditor.Frontend.Protocol.GUI.drop_target(),
+          ImageInput.raw_payload()
+        ) :: :ok
+  defp start_drop_image_preparer(manager, drop_id, target, image_data) do
+    preparer = fn ->
+      prepared = ImageInput.prepare_raw(image_data)
+      send(manager, {:drop_image_prepared, drop_id, target, prepared})
+    end
+
+    case Process.whereis(Minga.Eval.TaskSupervisor) do
+      nil ->
+        {:ok, _pid} = Task.start(preparer)
+
+      supervisor ->
+        case Task.Supervisor.start_child(supervisor, preparer) do
+          {:ok, _pid} ->
+            :ok
+
+          {:error, _reason} ->
+            fallback = %{
+              display_name: ImageInput.raw_display_name(image_data),
+              suggested_name: image_data.suggested_name,
+              media_type: image_data.media_type,
+              source_label: image_data.source_label,
+              result: {:error, {:unreadable, "image preparation could not start"}}
+            }
+
+            send(manager, {:drop_image_prepared, drop_id, target, fallback})
+        end
+    end
+
+    :ok
+  catch
+    :exit, _reason -> :ok
   end
 
   @spec seal_onboarding_credentials(term()) :: term()

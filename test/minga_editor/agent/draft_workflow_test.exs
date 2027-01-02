@@ -1405,4 +1405,49 @@ defmodule MingaEditor.Agent.DraftWorkflowTest do
     _state = DraftWorkflow.handle_result(state, session, id, id, attach2_ref, attach2_reply)
     assert Buffer.content(restored_buffer) =~ DraftImages.marker(oid2)
   end
+
+  test "mentions_resolved error publishes both a notice and a *Messages* warning" do
+    Minga.Events.subscribe(:log_message)
+    on_exit(fn -> Minga.Events.unsubscribe(:log_message) end)
+
+    id = "conv-mention-fail"
+    buffer = start_supervised!({Buffer, content: "see @huge.png"}, id: {:draft, id})
+    ref = make_ref()
+
+    resolving =
+      {:send, :steering, {:resolving, ref}, {"see @huge.png", "see @huge.png", {0, {0, 13}}}}
+
+    save =
+      %DraftSave{target: {self(), id}, buffer: buffer, request: {:ready, 1, ""}}
+      |> DraftSave.hold_resolving(resolving)
+
+    ui =
+      UIState.new()
+      |> UIState.attach_prompt_buffer(buffer)
+      |> UIState.project_draft_save(save)
+
+    state =
+      %State{workspace: %Workspace{agent_ui: ui}}
+      |> Conversations.open(Conversation.new(id, ui))
+      |> Conversations.remember(id)
+
+    updated =
+      DraftWorkflow.mentions_resolved(
+        state,
+        id,
+        ref,
+        {:error, "huge.png is 26 MB, the limit is 25 MB"}
+      )
+
+    expected =
+      "huge.png is 26 MB, the limit is 25 MB. The message was not sent; it is still in the composer."
+
+    assert updated.shell_runtime.state.notice.message == expected
+
+    assert_receive {:minga_event, :log_message,
+                    %Minga.Events.LogMessageEvent{
+                      level: :warning,
+                      text: "[agent/warning] " <> ^expected
+                    }}
+  end
 end
