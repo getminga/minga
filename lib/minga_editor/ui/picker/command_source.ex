@@ -11,6 +11,7 @@ defmodule MingaEditor.UI.Picker.CommandSource do
   @behaviour MingaEditor.UI.Picker.Source
 
   alias Minga.Keymap
+  alias Minga.LiveDefinition.Admission
   alias Minga.Project
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.Item
@@ -45,7 +46,11 @@ defmodule MingaEditor.UI.Picker.CommandSource do
 
   @impl true
   @spec candidates(Context.t()) :: [Item.t()]
-  def candidates(_ctx) do
+  def candidates(%Context{project_root: project}) do
+    registered_items() ++ live_items(project)
+  end
+
+  defp registered_items do
     keybind_map = build_keybind_map()
 
     try do
@@ -62,7 +67,11 @@ defmodule MingaEditor.UI.Picker.CommandSource do
           description: ":" <> name_str,
           search_text: name_str,
           annotation: annotation,
-          group: group
+          group: group,
+          meta: %{
+            native_only?:
+              cmd.name in [:inspect_review_check, :try_review_check, :manage_review_checks]
+          }
         }
       end)
     catch
@@ -70,6 +79,20 @@ defmodule MingaEditor.UI.Picker.CommandSource do
         Minga.Log.warning(:editor, "Command registry not available")
         []
     end
+  end
+
+  defp live_items(project) do
+    Enum.map(Admission.offers(project), fn offer ->
+      %Item{
+        id: {:run_review_check, offer},
+        label: offer.description,
+        description: offer.name,
+        search_text: offer.name,
+        annotation: "Trial",
+        group: "Review checks",
+        meta: %{native_only?: true}
+      }
+    end)
   end
 
   @doc """
@@ -91,6 +114,9 @@ defmodule MingaEditor.UI.Picker.CommandSource do
 
   @impl true
   @spec on_select(Item.t(), term()) :: term()
+  def on_select(%Item{id: {:run_review_check, _offer} = command}, state),
+    do: Map.put(state, :pending_command, command)
+
   def on_select(%Item{id: command_name}, state) do
     case lookup_command(command_name) do
       %Command{option_toggle: opt} = cmd when opt != nil ->

@@ -41,7 +41,7 @@ defmodule Minga.Extension.SourceSnapshot do
     with :ok <- validate_count(files, max_files),
          {:ok, dir} <- make_private_dir(opts),
          {:ok, copied, payload} <-
-           copy_files(Path.expand(root), files, dir, max_file_bytes, max_total_bytes) do
+           copy_files(Path.expand(root), files, dir, max_file_bytes, max_total_bytes, opts) do
       case verify_snapshot(root, files, copied, max_file_bytes, opts) do
         :ok ->
           fingerprint =
@@ -153,13 +153,18 @@ defmodule Minga.Extension.SourceSnapshot do
     end
   end
 
-  @spec copy_files(String.t(), [String.t()], String.t(), pos_integer(), pos_integer()) ::
+  @spec copy_files(String.t(), [String.t()], String.t(), pos_integer(), pos_integer(), keyword()) ::
           {:ok, [String.t()], iodata()} | {:error, error()}
-  defp copy_files(root, files, dir, max_file_bytes, max_total_bytes) do
+  defp copy_files(root, files, dir, max_file_bytes, max_total_bytes, opts) do
+    read =
+      if Keyword.get(opts, :exact_paths, false),
+        do: &SecureFile.read_exact_path/2,
+        else: &SecureFile.read/2
+
     files
     |> Enum.reduce_while({:ok, [], [], 0}, fn file, {:ok, copied, payload, total} ->
       with {:ok, relative} <- safe_relative(root, file),
-           {:ok, binary} <- SecureFile.read(file, max_file_bytes),
+           {:ok, binary} <- read.(file, max_file_bytes),
            :ok <- validate_total(total + byte_size(binary), max_total_bytes),
            {:ok, destination} <- write_snapshot_file(dir, relative, binary) do
         next_payload = [payload, relative, 0, binary, 0]

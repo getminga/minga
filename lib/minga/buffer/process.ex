@@ -1092,6 +1092,20 @@ defmodule Minga.Buffer.Process do
     GenServer.call(server, {:save_if_snapshot, identity, opts}, @file_io_call_timeout)
   end
 
+  @doc "Saves an exact local snapshot and returns the persisted path and content digest."
+  @spec save_if_snapshot_with_receipt(
+          GenServer.server(),
+          Minga.Buffer.TextSnapshot.identity(),
+          keyword()
+        ) :: {:ok, {String.t(), binary()}} | {:error, term()}
+  def save_if_snapshot_with_receipt(server, identity, opts) do
+    GenServer.call(
+      server,
+      {:save_if_snapshot_with_receipt, identity, opts},
+      @file_io_call_timeout
+    )
+  end
+
   @doc "Force-saves the buffer, skipping mtime conflict detection."
   @spec force_save(GenServer.server()) :: :ok | {:error, term()}
   def force_save(server) do
@@ -3818,6 +3832,19 @@ defmodule Minga.Buffer.Process do
   end
 
   def handle_call(
+        {:save_if_snapshot_with_receipt, identity, opts},
+        _from,
+        %{storage: :local} = state
+      ) do
+    state
+    |> run_checked_save(file_snapshot_identity(state) == identity, opts)
+    |> saved_snapshot_receipt()
+  end
+
+  def handle_call({:save_if_snapshot_with_receipt, _identity, _opts}, _from, state),
+    do: {:reply, {:error, :expected_local_buffer}, state}
+
+  def handle_call(
         {:save_task_reject, _, _, _} = request,
         from,
         %{storage: {:remote, _, _}} = state
@@ -6068,6 +6095,16 @@ defmodule Minga.Buffer.Process do
   defp origin_path_matches?(%{file_path: current_path} = state, origin_path) do
     Persistence.same_file?(state, current_path, origin_path)
   end
+
+  defp saved_snapshot_receipt({:reply, :ok, %{file_path: path} = state, continuation} = reply)
+       when is_binary(path) do
+    case BufState.file_hash(state) do
+      digest when is_binary(digest) -> {:reply, {:ok, {path, digest}}, state, continuation}
+      _other -> reply
+    end
+  end
+
+  defp saved_snapshot_receipt(reply), do: reply
 
   @spec run_checked_save(state(), boolean(), keyword()) :: tuple()
   defp run_checked_save(state, true, opts) do

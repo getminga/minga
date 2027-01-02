@@ -22,6 +22,68 @@ defmodule Minga.SecureFile do
     end
   end
 
+  @doc "Reads an absolute path without following symlinks in any component."
+  @spec read_exact_path(String.t(), pos_integer()) :: {:ok, binary()} | {:error, read_error()}
+  def read_exact_path(path, max_bytes) when is_binary(path) and max_bytes in 1..4_294_967_295 do
+    reader = Path.join(:code.priv_dir(:minga), "minga-read-file")
+
+    port =
+      Port.open({:spawn_executable, reader}, [
+        :binary,
+        :exit_status,
+        packet: 4,
+        args: ["--absolute-no-symlinks"]
+      ])
+
+    try do
+      if Port.command(port, [<<max_bytes::32>>, path], [:nosuspend]),
+        do: exact_reply(port, path, max_bytes),
+        else: {:error, {:file_read_failed, path, :reader_busy}}
+    after
+      close_exact_reader(port)
+    end
+  rescue
+    _error in [ArgumentError, ErlangError] ->
+      {:error, {:file_read_failed, path, :reader_unavailable}}
+  end
+
+  @spec exact_reply(port(), String.t(), pos_integer()) :: {:ok, binary()} | {:error, read_error()}
+  defp exact_reply(port, path, max_bytes) do
+    receive do
+      {^port, {:data, <<?R, bytes::binary>>}} when byte_size(bytes) <= max_bytes ->
+        {:ok, bytes}
+
+      {^port, {:data, <<?L, size::64>>}} ->
+        {:error, {:file_too_large, path, size, max_bytes}}
+
+      {^port, {:data, <<?N>>}} ->
+        {:error, {:file_read_failed, path, :enoent}}
+
+      {^port, {:data, <<?C>>}} ->
+        {:error, {:file_changed_during_read, path}}
+
+      {^port, _result} ->
+        {:error, {:file_read_failed, path, :unsafe_or_unreadable_path}}
+    after
+      @open_timeout -> {:error, {:file_read_failed, path, :open_timeout}}
+    end
+  end
+
+  @spec close_exact_reader(port()) :: :ok
+  defp close_exact_reader(port) do
+    try do
+      Port.close(port)
+    rescue
+      ArgumentError -> :ok
+    end
+
+    receive do
+      {^port, _message} -> close_exact_reader(port)
+    after
+      0 -> :ok
+    end
+  end
+
   @spec do_read(String.t(), pos_integer()) :: {:ok, binary()} | {:error, read_error()}
   defp do_read(path, max_bytes) do
     with {:ok, before_stat} <- lstat_regular(path),

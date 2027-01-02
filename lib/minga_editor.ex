@@ -764,7 +764,7 @@ defmodule MingaEditor do
     origin = CommandFacts.capture(state, pane)
 
     reply =
-      with {:ok, snapshot} <- CommandFacts.read(state, origin, :native, selection) do
+      with {:ok, snapshot} <- CommandFacts.read(state, origin, :external, selection) do
         {:ok, Enum.map(snapshot.commands, &CommandFacts.public_fact/1)}
       end
 
@@ -2663,6 +2663,21 @@ defmodule MingaEditor do
         %{session: %{mcp_server: %{pid: pid, monitor: ref}}} = state
       ) do
     {:noreply, state |> EditorState.clear_mcp_server() |> schedule_render(16)}
+  end
+
+  def handle_info({:review_check_inspection, request, scope, result}, state) do
+    next = MingaEditor.LiveDefinitionWorkflow.inspected(state, request, scope, result)
+    {:noreply, schedule_render(next, 16)}
+  end
+
+  def handle_info({:live_definition_notice, message}, state) do
+    next = MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, message)
+    {:noreply, schedule_render(next, 16)}
+  end
+
+  def handle_info({:live_definition_retired, list}, state) do
+    next = MingaEditor.LiveDefinitionWorkflow.retired(state, list)
+    {:noreply, schedule_render(next, 16)}
   end
 
   def handle_info({ref, {:command_findings, id, result}}, state) when is_reference(ref) do

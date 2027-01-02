@@ -930,6 +930,16 @@ defmodule MingaEditor.MCP.Tools do
   @spec active_buffer_context(EditorState.t()) :: {map() | nil, map() | nil, map() | nil}
   defp active_buffer_context(%EditorState{workspace: %{buffers: %{active: buf}}} = state)
        when is_pid(buf) do
+    if MingaEditor.LiveDefinitionWorkflow.private_buffer?(buf),
+      do: {nil, nil, nil},
+      else: public_buffer_context(state, buf)
+  catch
+    :exit, _reason -> {nil, nil, nil}
+  end
+
+  defp active_buffer_context(%EditorState{}), do: {nil, nil, nil}
+
+  defp public_buffer_context(state, buf) do
     info = Buffer.listing_info(buf)
     buf_type = Buffer.buffer_type(buf)
     {line, byte_col} = Buffer.cursor(buf)
@@ -956,8 +966,6 @@ defmodule MingaEditor.MCP.Tools do
   catch
     :exit, _reason -> {nil, nil, nil}
   end
-
-  defp active_buffer_context(%EditorState{}), do: {nil, nil, nil}
 
   @doc "Converts a buffer line and byte column to a 0-based UTF-16 column."
   @spec utf16_column_for_line(pid(), non_neg_integer(), non_neg_integer()) :: non_neg_integer()

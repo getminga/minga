@@ -62,7 +62,13 @@ defmodule MingaEditor.Control.Screen do
     ui =
       UIBuilder.build_ui(ctx, ctx.intent.frame.status_bar_data, MinibufferData.from_state(state))
 
-    project(ui, picker_entries(state, Keyword.get(opts, :bodies) == true), opts)
+    case Control.current_picker(state) do
+      {:ok, %Picker{source: MingaEditor.UI.Picker.ReviewCheckSource}} ->
+        project(%{ui | picker: nil}, nil, opts)
+
+      _other ->
+        project(ui, picker_entries(state, Keyword.get(opts, :bodies) == true), opts)
+    end
   end
 
   @doc """
@@ -268,10 +274,16 @@ defmodule MingaEditor.Control.Screen do
   @spec picker_entries(EditorState.t(), boolean()) :: [map()] | nil
   def picker_entries(%EditorState{} = state, bodies? \\ false) do
     case Control.current_picker(state) do
+      {:ok, %Picker{source: MingaEditor.UI.Picker.ReviewCheckSource}} ->
+        nil
+
       {:ok, %Picker{activation_offer: %ActivationOffer{} = offer}} ->
         offer
         |> ActivationOffer.offered_items()
         |> Enum.with_index()
+        |> Enum.reject(fn {{_activation_id, _index, item}, _position} ->
+          Item.native_only?(item)
+        end)
         |> Enum.map(fn {{_activation_id, _index, %Item{} = item}, position} ->
           %{
             "index" => position,

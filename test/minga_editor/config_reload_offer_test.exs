@@ -1,6 +1,8 @@
 defmodule MingaEditor.ConfigReloadOfferTest do
   use Minga.Test.EditorCase, async: true, rendering: :disabled
 
+  alias Minga.Buffer
+  alias Minga.LiveDefinition.Admission
   alias MingaEditor.UI.NotificationCenter
 
   @tag :tmp_dir
@@ -25,6 +27,86 @@ defmodule MingaEditor.ConfigReloadOfferTest do
     send_keys_sync(ctx, ":w<CR>")
 
     assert offers(ctx) == []
+  end
+
+  @tag :tmp_dir
+  test "Save All on one review source activates it without requesting a config reload", %{
+    tmp_dir: root
+  } do
+    {:ok, root} = Minga.Project.Root.canonical_path(root)
+    file = Path.join(root, "revision.ex")
+    declaration = Path.join(root, "revision.review.json")
+    first_source = review_source("DROP")
+    File.write!(file, first_source)
+
+    File.write!(
+      declaration,
+      JSON.encode!(%{
+        kind: "buffer_check",
+        command: "reload_offer_review",
+        description: "Review saved source revision",
+        files: ["revision.ex"],
+        modules: ["Elixir.Minga.LiveDefinition.Units.ReloadOfferReview"],
+        entry: ["Elixir.Minga.LiveDefinition.Units.ReloadOfferReview", "check", 1]
+      })
+    )
+
+    ctx = start_editor(first_source, file_path: file, project_root: root)
+    admit_from_editor(ctx, root, declaration)
+    first = active_trial(ctx, root, nil)
+    :ok = Buffer.replace_content(ctx.buffer, review_source("TRUNCATE"))
+    send_keys_sync(ctx, ":wall<CR>")
+    assert File.read!(file) == review_source("TRUNCATE")
+    second = active_trial(ctx, root, first.revision)
+    refute second.revision == first.revision
+    assert offers(ctx) == []
+  end
+
+  defp review_source(needle) do
+    """
+    defmodule Minga.LiveDefinition.Units.ReloadOfferReview do
+      def check(text) do
+        if String.contains?(text, "#{needle}") do
+          {:ok, "Migration findings", [%{line: 0, column: 0, message: "#{needle}"}]}
+        else
+          {:ok, "Migration findings", []}
+        end
+      end
+    end
+    """
+  end
+
+  defp admit_from_editor(ctx, root, declaration) do
+    :sys.replace_state(ctx.editor, fn state ->
+      scope = %{editor: self(), session: self(), workspace: root, origin: "Editor test"}
+      assert {:ok, %{ref: ref}} = Admission.inspect_source(scope, declaration)
+      assert :ok = Admission.authorize(ref)
+      state
+    end)
+  end
+
+  defp active_trial(ctx, root, previous) do
+    parent = self()
+    ref = make_ref()
+
+    wait_until(ctx, fn _state ->
+      :sys.replace_state(ctx.editor, fn state ->
+        send(parent, {ref, Admission.offers(root)})
+        state
+      end)
+
+      receive do
+        {^ref, [%{revision: revision} = offer]} when revision != previous ->
+          send(parent, {:active_trial, ref, offer})
+          true
+
+        {^ref, _other} ->
+          false
+      end
+    end)
+
+    assert_receive {:active_trial, ^ref, offer}
+    offer
   end
 
   defp offers(%{editor: editor}) do

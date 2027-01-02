@@ -108,6 +108,14 @@ defmodule MingaEditor.Commands.Help do
     show_in_buffer(state, "*Help*", content, default_help_options(opts))
   end
 
+  @doc "Opens the local-only, read-only review source and permission summary."
+  @spec show_review_source(state(), String.t()) :: state()
+  def show_review_source(state, content) do
+    name = MingaEditor.LiveDefinitionWorkflow.inspection_buffer_name()
+    {state, buffer} = ensure_named_buffer(state, name)
+    show_generated_pane(state, name, buffer, content, filetype: :text)
+  end
+
   @doc "Shows a complete read-only comparison in the ordinary popup pane."
   @spec show_comparison(state(), String.t(), String.t(), String.t()) :: state()
   def show_comparison(state, label, before, comparison) do
@@ -1099,7 +1107,10 @@ defmodule MingaEditor.Commands.Help do
         content = format_describe_command(detail)
         changed? = not is_nil(registration) and registration != detail.registration
         notice = if changed?, do: "\nThis command changed since Help opened.\n", else: ""
-        show_in_help_buffer(state, content <> notice)
+
+        if Map.get(detail, :trial),
+          do: show_review_source(state, content <> notice),
+          else: show_in_help_buffer(state, content <> notice)
 
       {:ok, %{commands: []}} when is_reference(registration) ->
         show_in_help_buffer(
@@ -1132,9 +1143,12 @@ defmodule MingaEditor.Commands.Help do
       "Origin:      #{detail.origin}",
       "Keybinding:  #{bindings}",
       "Scope:       #{CommandFacts.scope_name(detail)}",
-      "Dispatch:    #{CommandFacts.explain_eligibility(detail.eligibility)}",
+      "Dispatch:    #{CommandFacts.dispatch(detail)}",
       "",
-      Lookup.command_customization(),
+      if(Map.get(detail, :trial),
+        do: "Manage or remove the trial with Manage review check trials.",
+        else: Lookup.command_customization()
+      ),
       ""
     ]
     |> Enum.join("\n")

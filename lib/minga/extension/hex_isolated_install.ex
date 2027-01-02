@@ -794,9 +794,13 @@ defmodule Minga.Extension.HexIsolatedInstall do
 
   @spec host_module?(String.t(), String.t()) :: boolean()
   defp host_module?(name, install_dir) do
-    case :code.where_is_file(String.to_charlist(name <> ".beam")) do
-      :non_existing -> loaded_host_module?(existing_atom(name), install_dir)
-      path -> not within?(path, install_dir)
+    if Minga.LiveDefinition.Syntax.reserved?(name) do
+      true
+    else
+      case :code.where_is_file(String.to_charlist(name <> ".beam")) do
+        :non_existing -> loaded_host_module?(existing_atom(name), install_dir)
+        path -> not within?(path, install_dir)
+      end
     end
   end
 

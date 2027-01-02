@@ -38,10 +38,12 @@ defmodule MingaEditor.UI.Picker.CommandHelpSource do
   @impl true
   @spec candidates(Context.t()) :: [Item.t()]
   def candidates(%Context{command_help: {origin, {:ok, %{commands: commands}}}}) do
-    commands
-    |> CommandSource.grouped_commands("All Commands", "All Commands")
-    |> Enum.map(fn {command, group} ->
-      name = Atom.to_string(command.name)
+    {trials, registered} = Enum.split_with(commands, &Map.get(&1, :trial, false))
+    groups = CommandSource.grouped_commands(registered, "All Commands", "All Commands")
+    groups = groups ++ Enum.map(trials, &{&1, "Review checks"})
+
+    Enum.map(groups, fn {command, group} ->
+      name = to_string(command.name)
       annotation = if is_list(command.keys), do: Enum.join(command.keys, ", "), else: ""
 
       %Item{
@@ -51,7 +53,11 @@ defmodule MingaEditor.UI.Picker.CommandHelpSource do
         search_text: String.trim("#{name} #{annotation}"),
         annotation: annotation,
         group: group,
-        meta: %{origin: origin, registration: command.registration}
+        meta: %{
+          origin: origin,
+          registration: command.registration,
+          native_only?: Map.get(command, :trial, false)
+        }
       }
     end)
   end

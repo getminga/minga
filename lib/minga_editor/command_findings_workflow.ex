@@ -5,9 +5,11 @@ defmodule MingaEditor.CommandFindingsWorkflow do
   alias Minga.Buffer.TextSnapshot
   alias Minga.Command.Registry
   alias Minga.Config.{CommandFindings, CommandInput}
+  alias Minga.LiveDefinition.Admission
   alias MingaEditor.FocusOwner
   alias MingaEditor.Frontend.Capabilities
   alias MingaEditor.Input.Ordered
+  alias MingaEditor.LiveDefinitionWorkflow
   alias MingaEditor.MCP.Operations, as: MCPOperations
   alias MingaEditor.PresentationTarget
   alias MingaEditor.QuickfixWorkflow
@@ -29,6 +31,39 @@ defmodule MingaEditor.CommandFindingsWorkflow do
           keyword()
         ) :: State.t()
   def start(state, command, registration, callback, opts \\ []) do
+    schedule(state, command, registration, opts, fn _id, _snapshot, _buffer ->
+      {:ok, callback, nil}
+    end)
+  end
+
+  @doc "Captures the normal command input and acquires a local trial invocation for that exact input."
+  @spec start_live(State.t(), Admission.offer()) :: State.t()
+  def start_live(state, offer) do
+    workspace = SessionState.project_root(state.workspace)
+
+    schedule(state, offer.name, offer.epoch, [trial_workspace: workspace], fn id,
+                                                                              snapshot,
+                                                                              buffer ->
+      with :ok <- permitted_snapshot(snapshot, buffer, workspace),
+           {:ok, ticket} <- Admission.reserve(offer, workspace, id) do
+        {:ok, &live_result(&1, ticket), ticket}
+      end
+    end)
+  end
+
+  defp permitted_snapshot(%TextSnapshot{file_path: path}, buffer, workspace),
+    do: LiveDefinitionWorkflow.input_scope(buffer, path, workspace)
+
+  defp permitted_snapshot(_snapshot, _buffer, _workspace), do: {:error, :no_buffer}
+
+  defp live_result(input, ticket) do
+    with {:ok, text} <- CommandInput.content(input),
+         {:ok, title, rows} <- Admission.run(ticket, text) do
+      CommandFindings.new(input, title, rows)
+    end
+  end
+
+  defp schedule(state, command, registration, opts, admit) do
     state = retire(state, {:stale, :superseded, "superseded by a newer command"})
 
     state =
@@ -50,16 +85,17 @@ defmodule MingaEditor.CommandFindingsWorkflow do
       display_name: display_name(buffer, snapshot),
       prior_list: state.interaction.quickfix.id,
       focus: Ordered.focus_stamp(state),
-      waiter: waiter
+      waiter: waiter,
+      trial_workspace: Keyword.get(opts, :trial_workspace)
     }
 
-    case start_worker(request.id, input, callback) do
-      {:ok, task} ->
-        State.put_command_findings(state, Map.put(request, :task, task))
-
+    with {:ok, callback, ticket} <- admit.(id, snapshot, buffer),
+         {:ok, task} <- start_worker(request.id, input, callback) do
+      State.put_command_findings(state, Map.merge(request, %{task: task, trial_ticket: ticket}))
+    else
       {:error, reason} ->
         notify_waiter(waiter, {:failed, :worker_down, "command worker could not start"})
-        announce(state, "Command #{command} failed: #{describe_failure({:worker_down, reason})}")
+        announce(state, "Command #{command} failed: #{describe_failure(reason)}")
     end
   end
 
@@ -208,11 +244,7 @@ defmodule MingaEditor.CommandFindingsWorkflow do
   @spec current(State.t(), request()) :: :current | :superseded | {:obsolete, String.t()}
   defp current(state, %{editor: editor, prior_list: prior} = request) do
     if editor == self() and state.interaction.quickfix.id == prior do
-      if Registry.current_registration?(
-           state.interaction.command_registry,
-           request.command,
-           request.registration
-         ) do
+      if registration_current?(state, request) do
         current_buffer(state, request)
       else
         {:obsolete, "the command was replaced or removed"}
@@ -222,8 +254,24 @@ defmodule MingaEditor.CommandFindingsWorkflow do
     end
   end
 
+  defp registration_current?(_state, %{trial_ticket: ticket}) when is_reference(ticket), do: true
+
+  defp registration_current?(state, request) do
+    Registry.current_registration?(
+      state.interaction.command_registry,
+      request.command,
+      request.registration
+    )
+  end
+
   @spec current_buffer(State.t(), request()) :: :current | {:obsolete, String.t()}
   defp current_buffer(_state, %{revision: :no_buffer}), do: :current
+
+  defp current_buffer(state, %{trial_workspace: workspace} = request) when is_binary(workspace) do
+    if SessionState.project_root(state.workspace) == workspace,
+      do: current_buffer(state, Map.delete(request, :trial_workspace)),
+      else: {:obsolete, "the original review workspace changed"}
+  end
 
   defp current_buffer(state, %{pane: pane, buffer: buffer, revision: revision}) do
     with {:ok, %Window{content: {:buffer, ^buffer}}} <-
@@ -255,8 +303,41 @@ defmodule MingaEditor.CommandFindingsWorkflow do
     origin = "#{title} · #{name} · revision #{sequence}"
     locations = Enum.map(rows, &{{path || name, {&1.line, &1.column}, destination}, &1.message})
 
-    installed =
-      QuickfixWorkflow.install(state, {:command_findings, request.command}, origin, locations)
+    source =
+      if Map.get(request, :trial_ticket),
+        do: :review_check,
+        else: {:command_findings, request.command}
+
+    installed = QuickfixWorkflow.install(state, source, origin, locations)
+
+    case admit_publication(state, installed, request) do
+      :ok -> present(state, installed, request, title, rows, sequence)
+      {:error, _reason} -> announce(state, "The review check or its captured input has changed")
+    end
+  end
+
+  defp admit_publication(state, installed, %{trial_ticket: ticket, id: invocation} = request)
+       when is_reference(ticket) do
+    with :current <- current_buffer(state, request),
+         :ok <-
+           Admission.commit_findings(
+             ticket,
+             invocation,
+             installed.interaction.quickfix.id,
+             {request.buffer, request.revision},
+             Admission
+           ) do
+      :ok
+    else
+      _other -> {:error, :obsolete_trial}
+    end
+  end
+
+  defp admit_publication(_state, _installed, _request), do: :ok
+
+  defp present(state, installed, request, title, rows, sequence) do
+    name = request.display_name
+    notice_title = if Map.get(request, :trial_ticket), do: "Review check", else: title
 
     final_state =
       case rows do
@@ -268,7 +349,7 @@ defmodule MingaEditor.CommandFindingsWorkflow do
               QuickfixDrawerWorkflow.close_empty(installed)
             end
 
-          announce(presented, "#{title}: 0 findings in #{name} (revision #{sequence})")
+          announce(presented, "#{notice_title}: 0 findings in #{name} (revision #{sequence})")
 
         _ ->
           if foreground?(state, request) do
@@ -276,7 +357,7 @@ defmodule MingaEditor.CommandFindingsWorkflow do
           else
             announce(
               installed,
-              "#{title}: #{length(rows)} findings in #{name} (revision #{sequence})"
+              "#{notice_title}: #{length(rows)} findings in #{name} (revision #{sequence})"
             )
           end
       end
@@ -381,6 +462,17 @@ defmodule MingaEditor.CommandFindingsWorkflow do
   defp announce(state, message), do: NoticeWorkflow.publish(state, message)
 
   @spec describe_failure(term()) :: String.t()
+  defp describe_failure(:outside_trial_workspace),
+    do: "the buffer is outside the review check workspace"
+
+  defp describe_failure(:obsolete_trial), do: "the review check is no longer active here"
+  defp describe_failure(:callback_terminated), do: "the review check reached its execution limit"
+  defp describe_failure(:obsolete_or_busy_trial), do: "the review check is obsolete or busy"
+
+  defp describe_failure(:input_too_large),
+    do: "the captured text exceeds the review check input limit"
+
+  defp describe_failure(:result_too_large), do: "the check returned too many findings"
   defp describe_failure(:no_buffer), do: "no active buffer was available"
   defp describe_failure(:wrong_input), do: "the findings use a different command input"
   defp describe_failure(:invalid_title), do: "the title must be nonblank single-line text"

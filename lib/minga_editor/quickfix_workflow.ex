@@ -3,6 +3,7 @@ defmodule MingaEditor.QuickfixWorkflow do
 
   alias Minga.Buffer
   alias Minga.Command.Parser
+  alias Minga.LiveDefinition.Admission
   alias MingaEditor.Commands.BufferManagement
   alias MingaEditor.Handlers.BufferRegistry
   alias MingaEditor.Input.Ordered
@@ -72,15 +73,24 @@ defmodule MingaEditor.QuickfixWorkflow do
   end
 
   @spec visit_selected(State.t(), Quickfix.entry(), Quickfix.t(), keyword()) :: visit_result()
-  defp visit_selected(state, {_, _, {:live_buffer, _, _, _}} = entry, list, opts) do
+  defp visit_selected(state, entry, %{source: :review_check, id: id} = list, opts) do
+    if current_trial_list?(state, id),
+      do: visit_live(state, entry, list, opts),
+      else: {:obsolete, state}
+  end
+
+  defp visit_selected(state, {_, _, {:live_buffer, _, _, _}} = entry, list, opts),
+    do: visit_live(state, entry, list, opts)
+
+  defp visit_selected(state, entry, list, opts),
+    do: visit(State.put_quickfix(state, list), entry, opts)
+
+  defp visit_live(state, entry, list, opts) do
     case visit(state, entry, opts) do
       {:ok, focused} -> {:ok, State.put_quickfix(focused, list)}
       unvisited -> unvisited
     end
   end
-
-  defp visit_selected(state, entry, list, opts),
-    do: visit(State.put_quickfix(state, list), entry, opts)
 
   @spec clear_quickfix_selection(visit_result()) :: visit_result()
   defp clear_quickfix_selection({:ok, state}) do
@@ -122,6 +132,9 @@ defmodule MingaEditor.QuickfixWorkflow do
   end
 
   @spec each_item(State.t(), Parser.parsed()) :: State.t()
+  defp each_item(%{interaction: %{quickfix: %{source: :review_check}}} = state, _parsed),
+    do: NoticeWorkflow.publish(state, "Review check findings can be visited one at a time")
+
   defp each_item(state, parsed) do
     list = state.interaction.quickfix
 
@@ -245,7 +258,18 @@ defmodule MingaEditor.QuickfixWorkflow do
 
   @doc "Checks an exact finding before a row action that does not move the cursor."
   @spec check_action(State.t(), Quickfix.entry()) :: :ok | {:error, State.t()}
-  def check_action(state, {_path, _position, {:live_buffer, pane, buffer, revision}}) do
+  def check_action(%{interaction: %{quickfix: %{source: :review_check, id: id}}} = state, entry) do
+    if current_trial_list?(state, id),
+      do: check_entry(state, entry),
+      else: {:error, announce_visit({:obsolete, state})}
+  end
+
+  def check_action(state, entry), do: check_entry(state, entry)
+
+  defp current_trial_list?(state, id),
+    do: Admission.current_list?(id, SessionState.project_root(state.workspace))
+
+  defp check_entry(state, {_path, _position, {:live_buffer, pane, buffer, revision}}) do
     with :ok <- live_buffer_available(state, pane, buffer),
          ^revision <- Buffer.file_sync_revision(buffer) do
       :ok
@@ -257,7 +281,7 @@ defmodule MingaEditor.QuickfixWorkflow do
     :exit, _reason -> {:error, announce_visit({:obsolete, state})}
   end
 
-  def check_action(_state, _entry), do: :ok
+  defp check_entry(_state, _entry), do: :ok
 
   @spec visit_file_path(State.t(), Path.t(), (-> {:ok | :error, State.t()})) ::
           {:ok | :error, State.t()}

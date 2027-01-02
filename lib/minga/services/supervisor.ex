@@ -91,6 +91,10 @@ defmodule Minga.Services.Supervisor do
         :svc_artifact_admission,
         Minga.Extension.ArtifactAdmission
       ),
+      StartupTimer.timed_child_spec(
+        :svc_live_definition_admission,
+        Minga.LiveDefinition.Admission
+      ),
       StartupTimer.timed_child_spec(:svc_code_lease, Minga.Extension.CodeLease),
       StartupTimer.timed_child_spec(:svc_callback_registry, Minga.Extension.CallbackRegistry),
       StartupTimer.timed_child_spec(:svc_instance_registry, Minga.Extension.InstanceRegistry),

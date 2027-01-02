@@ -498,6 +498,8 @@ defmodule Minga.Config do
   @doc """
   Defines a named command in trusted `config.exs`.
 
+  For a proposed review check that the reviewer can inspect, try, correct and restore in the current session, use the live review check guide in `Minga.API.findings/3`.
+
   Add `use Minga.Config` to import the macro.
   After loading your configuration, run the command from the command palette (`SPC :`).
   Use `bind/4` or `bind/5` to assign it to a key.
@@ -506,7 +508,7 @@ defmodule Minga.Config do
   `Minga.API.content(input)` returns `{:ok, text}` or `{:error, :no_buffer}`.
   A `do` block also works for commands that don't need a captured input.
 
-  Use `Minga.API.message/1` to show text from a command. Config commands cannot publish selectable locations tied to the captured buffer revision yet.
+  Use `Minga.API.message/1` to show text from a command or `Minga.API.findings/3` to publish selectable locations tied to the captured buffer revision.
 
   The callback runs in a supervised task. Exceptions appear in `*Messages*`.
 
@@ -549,6 +551,8 @@ defmodule Minga.Config do
 
   @doc """
   Defines a command with explicit dispatch requirements and optional agent Help visibility.
+
+  For a proposed review check that the reviewer can inspect, try, correct and restore in the current session, use the live review check guide in `Minga.API.findings/3`.
 
   Set `requires_buffer: true` to require an active buffer. Set `scope` to a registered keymap scope to restrict dispatch to that scope. The defaults allow any scope and do not require a buffer.
 

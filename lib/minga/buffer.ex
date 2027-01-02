@@ -1510,6 +1510,11 @@ defmodule Minga.Buffer do
   @spec save_if_snapshot(t(), TextSnapshot.identity(), keyword()) :: :ok | {:error, term()}
   defdelegate save_if_snapshot(server, identity, opts \\ []), to: BufferProcess
 
+  @doc "Saves an exact local snapshot and returns the persisted path and content digest."
+  @spec save_if_snapshot_with_receipt(t(), TextSnapshot.identity(), keyword()) ::
+          {:ok, {String.t(), binary()}} | {:error, term()}
+  defdelegate save_if_snapshot_with_receipt(server, identity, opts), to: BufferProcess
+
   @spec prepare_save_as(t(), String.t(), boolean()) ::
           {:ok, save_intent()} | {:error, term()}
   defdelegate prepare_save_as(server, target, overwrite), to: BufferProcess

@@ -24,6 +24,20 @@ defmodule MingaEditor.Commands.UI do
     execute: fn state -> PickerUI.open(state, MingaEditor.UI.Picker.CommandSource) end
   )
 
+  command(:inspect_review_check, "Inspect saved review check",
+    execute: &MingaEditor.LiveDefinitionWorkflow.inspect_check/1
+  )
+
+  command(:try_review_check, "Try inspected review check",
+    requires_buffer: false,
+    execute: &MingaEditor.LiveDefinitionWorkflow.decide/1
+  )
+
+  command(:manage_review_checks, "Manage review check trials",
+    requires_buffer: false,
+    execute: &MingaEditor.LiveDefinitionWorkflow.manage/1
+  )
+
   # The mode pill's click: the mouse's front door to every leader group (docs/design/surfaces.md, Mouse).
   command(:which_key_open, "Show keys",
     requires_buffer: false,

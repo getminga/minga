@@ -203,6 +203,9 @@ defmodule MingaEditor.Commands do
   # ── Tuple commands (parameterized, not registry-dispatched) ───────────────
 
   # Dot-repeat: return a tagged tuple so the GenServer can call replay_last_change/2.
+  def execute(state, {:run_review_check, offer}),
+    do: CommandFindingsWorkflow.start_live(state, offer)
+
   def execute(state, {:dot_repeat, count}) do
     {state, {:dot_repeat, count}}
   end
