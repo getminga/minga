@@ -19,6 +19,7 @@ defmodule MingaAgent.RemoteAPI do
   alias MingaAgent.EventLog
   alias MingaAgent.ImageInput
   alias MingaAgent.ModelDiscovery
+  alias MingaAgent.OAuth
   alias MingaAgent.OAuth.Flow, as: OAuthFlow
   alias MingaAgent.RemoteAPI.AttachResult
   alias MingaAgent.RemoteAPI.CatalogSubscriber
@@ -601,17 +602,20 @@ defmodule MingaAgent.RemoteAPI do
     end
   end
 
-  @doc "Begins a server-side manual OAuth flow through the broker."
+  @doc "Begins a server-side manual or browser-assisted OAuth flow through the broker, returning typed errors."
   @spec begin_oauth(String.t(), String.t(), pid()) ::
           {:ok, String.t(), String.t()} | {:error, term()}
-  def begin_oauth(session_id, token, client_pid)
-      when is_binary(session_id) and is_binary(token) and is_pid(client_pid) do
-    with :ok <- authorize_driver(session_id, token, client_pid) do
-      OAuthFlow.begin_manual(session_id: session_id, client_pid: client_pid)
+  @spec begin_oauth(String.t(), String.t(), pid(), keyword()) ::
+          {:ok, String.t(), String.t()} | {:error, term()}
+  def begin_oauth(session_id, token, client_pid, opts \\ [])
+      when is_binary(session_id) and is_binary(token) and is_pid(client_pid) and is_list(opts) do
+    with :ok <- authorize_driver(session_id, token, client_pid),
+         {:ok, port} <- validate_oauth_port(opts) do
+      OAuthFlow.begin_remote_manual(session_id, client_pid, port)
     end
   end
 
-  @doc "Completes a server-side manual OAuth flow through the broker."
+  @doc "Completes a server-side manual or browser-assisted OAuth flow through the broker, returning typed atom errors without leaking raw provider responses."
   @spec complete_oauth(String.t(), String.t(), pid(), String.t(), String.t()) ::
           {:ok, :openai} | {:error, term()}
   def complete_oauth(session_id, token, client_pid, ref, pasted)
@@ -620,6 +624,28 @@ defmodule MingaAgent.RemoteAPI do
     with :ok <- authorize_driver(session_id, token, client_pid) do
       complete_authorized_oauth(session_id, client_pid, ref, pasted)
     end
+  end
+
+  @doc "Begins a host-level OpenAI OAuth flow bound to `client_pid`, keeping the PKCE verifier on this daemon."
+  @spec begin_host_oauth(pid()) ::
+          {:ok, String.t(), String.t()}
+          | {:error, :invalid_oauth_port | OAuthFlow.remote_begin_error()}
+  @spec begin_host_oauth(pid(), keyword()) ::
+          {:ok, String.t(), String.t()}
+          | {:error, :invalid_oauth_port | OAuthFlow.remote_begin_error()}
+  def begin_host_oauth(client_pid, opts \\ [])
+      when is_pid(client_pid) and is_list(opts) do
+    with {:ok, port} <- validate_oauth_port(opts) do
+      OAuthFlow.begin_remote_manual(nil, client_pid, port)
+    end
+  end
+
+  @doc "Completes a host-level OpenAI OAuth flow bound to `client_pid` and refreshes live sessions, returning typed atom errors without leaking raw provider responses."
+  @spec complete_host_oauth(pid(), String.t(), String.t()) ::
+          {:ok, :openai} | {:error, OAuthFlow.remote_complete_error()}
+  def complete_host_oauth(client_pid, ref, pasted)
+      when is_pid(client_pid) and is_binary(ref) and is_binary(pasted) do
+    complete_authorized_oauth(nil, client_pid, ref, pasted)
   end
 
   @doc "Returns secret-free credential readiness for one provider on this daemon."
@@ -1012,16 +1038,27 @@ defmodule MingaAgent.RemoteAPI do
     end
   end
 
-  @spec complete_authorized_oauth(String.t(), pid(), String.t(), String.t()) ::
-          {:ok, :openai} | {:error, String.t()}
+  @spec complete_authorized_oauth(String.t() | nil, pid(), String.t(), String.t()) ::
+          {:ok, :openai} | {:error, OAuthFlow.remote_complete_error()}
   defp complete_authorized_oauth(session_id, client_pid, ref, pasted) do
-    case OAuthFlow.complete_manual(ref, pasted, session_id: session_id, client_pid: client_pid) do
+    case OAuthFlow.complete_remote_manual(session_id, client_pid, ref, pasted) do
       {:ok, :openai} ->
         refresh_all_session_credentials()
         {:ok, :openai}
 
       {:error, reason} ->
         {:error, reason}
+    end
+  end
+
+  @spec validate_oauth_port(keyword()) :: {:ok, pos_integer()} | {:error, :invalid_oauth_port}
+  defp validate_oauth_port(opts) do
+    %{port: default_port, fallback_port: fallback_port} = OAuth.openai_config()
+
+    case Keyword.get(opts, :port) do
+      nil -> {:ok, default_port}
+      port when port in [default_port, fallback_port] -> {:ok, port}
+      _other -> {:error, :invalid_oauth_port}
     end
   end
 

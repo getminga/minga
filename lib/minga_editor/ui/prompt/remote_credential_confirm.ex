@@ -12,9 +12,7 @@ defmodule MingaEditor.UI.Prompt.RemoteCredentialConfirm do
   alias MingaEditor.PromptUI
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
-
-  @max_prompt_bytes 255
-  @ellipsis "…"
+  alias MingaEditor.UI.Prompt.Handler
 
   @impl true
   @spec label() :: String.t()
@@ -26,7 +24,7 @@ defmodule MingaEditor.UI.Prompt.RemoteCredentialConfirm do
     existing =
       if plan.existing_in_file?, do: "existing remote key present", else: "no remote key yet"
 
-    fit_with_server(
+    Handler.fit_with_name(
       "Send #{plan.label} API key to ",
       plan.host_trust.server_name,
       " (#{plan.host_trust.primary_fingerprint}; #{existing})? Grants API access; local login unchanged."
@@ -34,7 +32,7 @@ defmodule MingaEditor.UI.Prompt.RemoteCredentialConfirm do
   end
 
   def label(%Plan{state: :pending_replacement} = plan) do
-    fit_with_server(
+    Handler.fit_with_name(
       "Replace existing #{plan.label} credential on ",
       plan.host_trust.server_name,
       " (#{plan.host_trust.primary_fingerprint})? Overwrites remote copy only."
@@ -42,7 +40,7 @@ defmodule MingaEditor.UI.Prompt.RemoteCredentialConfirm do
   end
 
   def label(%Plan{state: :pending_removal} = plan) do
-    fit_with_server(
+    Handler.fit_with_name(
       "Remove stored #{plan.label} credential from ",
       plan.host_trust.server_name,
       " (#{plan.host_trust.primary_fingerprint})? Local login unchanged."
@@ -59,7 +57,7 @@ defmodule MingaEditor.UI.Prompt.RemoteCredentialConfirm do
   @impl true
   @spec on_submit(String.t(), EditorState.t(), map() | nil) :: EditorState.t()
   def on_submit(text, state, %{plan: %Plan{} = plan} = ctx) do
-    if confirmed?(text) do
+    if Handler.review_confirmed?(text) do
       advance_plan(state, plan, Map.get(ctx, :transfer_opts, []))
     else
       cancel_plan(state, plan)
@@ -129,43 +127,5 @@ defmodule MingaEditor.UI.Prompt.RemoteCredentialConfirm do
       end
 
     NoticeWorkflow.publish(state, msg)
-  end
-
-  # In PromptUI `kind: :review_confirm`, activating "Yes" invokes `on_submit` with `""`.
-  @spec confirmed?(String.t()) :: boolean()
-  defp confirmed?(text) when is_binary(text) do
-    normalized = text |> String.trim() |> String.downcase()
-    normalized in ["", "y", "yes"]
-  end
-
-  @spec fit_with_server(String.t(), String.t(), String.t()) :: String.t()
-  defp fit_with_server(prefix, server_name, suffix) do
-    full = prefix <> server_name <> suffix
-
-    if byte_size(full) <= @max_prompt_bytes do
-      full
-    else
-      budget = @max_prompt_bytes - byte_size(prefix) - byte_size(suffix)
-
-      if budget > byte_size(@ellipsis) do
-        prefix <>
-          truncate_bytes(server_name, budget - byte_size(@ellipsis)) <> @ellipsis <> suffix
-      else
-        truncate_bytes(full, @max_prompt_bytes - byte_size(@ellipsis)) <> @ellipsis
-      end
-    end
-  end
-
-  @spec truncate_bytes(String.t(), non_neg_integer()) :: String.t()
-  defp truncate_bytes(text, budget) do
-    {kept, _used} =
-      text
-      |> String.graphemes()
-      |> Enum.reduce_while({"", 0}, fn grapheme, {acc, used} ->
-        next = used + byte_size(grapheme)
-        if next <= budget, do: {:cont, {acc <> grapheme, next}}, else: {:halt, {acc, used}}
-      end)
-
-    kept
   end
 end

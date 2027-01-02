@@ -788,7 +788,12 @@ impl Shell {
                 // The window and editor backgrounds come from the theme's roles and editor slots, which carry this colour too.
                 Effect::WindowBackground(_) => {}
                 Effect::Clipboard { target, text } => match target {
-                    ClipboardTarget::General => self.window.widget().clipboard().set_text(&text),
+                    ClipboardTarget::General => {
+                        self.window.widget().clipboard().set_text(&text);
+                        if let Some(chat) = self.agent_chat.as_ref().and_then(|s| s.as_chat()) {
+                            chat.transcript_view().confirm_pending_copy();
+                        }
+                    }
                     // Linux has no find pasteboard.
                     ClipboardTarget::Find => {}
                 },
@@ -1636,7 +1641,9 @@ impl Shell {
                     }
                 }
                 KeyRoute::Copy => {
-                    shell.sink.action(GuiAction::CmdCopy);
+                    if !shell.copy_selected_transcript_text() {
+                        shell.sink.action(GuiAction::CmdCopy);
+                    }
                 }
                 KeyRoute::Paste => {
                     shell.paste_from_clipboard();
@@ -1835,6 +1842,32 @@ impl Shell {
         } else if let Some(view) = self.editor.active_view() {
             self.update_im_cursor_for(&view, view.caret_rect());
         }
+    }
+
+    fn copy_selected_transcript_text(&self) -> bool {
+        let focused = GtkWindowExt::focus(self.window.widget());
+        let mut transcripts: Vec<&Rc<agent::transcript::TranscriptView>> = Vec::new();
+        if let Some(chat) = self
+            .agent_chat
+            .as_ref()
+            .filter(|s| s.widget().is_visible())
+            .and_then(|s| s.as_chat())
+        {
+            transcripts.push(chat.transcript_view());
+        }
+        if let Some(peek) = self
+            .agent_peek
+            .as_ref()
+            .filter(|s| s.widget().is_visible())
+            .and_then(|s| s.as_subagent_peek())
+        {
+            transcripts.push(peek.transcript_view());
+        }
+        agent::transcript::copy_selected_transcript_text(
+            &transcripts,
+            focused.as_ref(),
+            &self.window.widget().clipboard(),
+        )
     }
 
     fn ime(&self) -> &Ime {

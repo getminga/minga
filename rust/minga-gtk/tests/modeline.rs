@@ -645,21 +645,55 @@ fn child() {
         "custom segment rendered pixels must match BEAM fg"
     );
 
+    // Built-in icon segment ("change") keeps its label neutral while the icon carries BEAM fg.
     let edit_label = labels
         .iter()
         .filter_map(|w| w.downcast_ref::<gtk::Label>())
         .find(|l| l.text() == "edit")
         .expect("edit label");
-    assert_eq!(label_fg_color(edit_label), Some(rgb24(edit_fg)));
+    assert!(edit_label.has_css_class("minga-modeline-fg"));
+    assert_eq!(label_fg_color(edit_label), None);
+    let edit_icon = edit_label.prev_sibling().expect("edit icon");
+    let edit_icon_bounds = edit_icon
+        .compute_bounds(&container)
+        .expect("edit icon bounds");
+    let (ex0, ey0) = (
+        edit_icon_bounds.x().round() as i32,
+        edit_icon_bounds.y().round() as i32,
+    );
+    let (ew, eh) = (
+        edit_icon_bounds.width().round() as i32,
+        edit_icon_bounds.height().round() as i32,
+    );
+    let edit_rgb = rgb24(edit_fg);
+    let bar_rgb = rgb24(frappe.bar.0);
+    let icon_tinted = (ey0..(ey0 + eh)).any(|y| {
+        (ex0..(ex0 + ew)).any(|x| {
+            let (px, a) = pixel_at(&focused_pixels, focused_stride, x, y);
+            let dist_sq = |c: Rgb| {
+                let dr = i32::from(px.0) - i32::from(c.0);
+                let dg = i32::from(px.1) - i32::from(c.1);
+                let db = i32::from(px.2) - i32::from(c.2);
+                dr * dr + dg * dg + db * db
+            };
+            a == 255 && px != bar_rgb && dist_sq(edit_rgb) < dist_sq(bar_rgb)
+        })
+    });
+    assert!(
+        icon_tinted,
+        "edit icon rendered pixels must carry BEAM fg while label stays neutral"
+    );
 
-    // State segment ("Minga working") keeps its state role class rather than Pango BEAM fg.
+    // State segment ("Minga working") keeps its label neutral while its state mark carries the role class.
     let minga_label = labels
         .iter()
         .filter_map(|w| w.downcast_ref::<gtk::Label>())
         .find(|l| l.text() == "Minga working")
         .expect("minga state label");
-    assert!(minga_label.has_css_class("minga-role-minga"));
+    assert!(minga_label.has_css_class("minga-modeline-fg"));
     assert_eq!(label_fg_color(minga_label), None);
+    let minga_mark = minga_label.prev_sibling().expect("minga state mark");
+    assert!(minga_mark.has_css_class("minga-role-minga"));
 
     // Focus-lost (:backdrop) preserves dimming on the mode pill and segments.
     container.set_state_flags(gtk::StateFlags::BACKDROP, false);

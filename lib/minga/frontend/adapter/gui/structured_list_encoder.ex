@@ -178,7 +178,7 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoder do
      model.height_percent, model.selected_id, model.current_id, model.marked_id, model.anchor_id,
      model.resume_generation, model.scroll_sequence, model.title, model.subtitle,
      model.footer_caption, model.hints, model.controls, model.banner, model.empty,
-     model.first_retained_id}
+     model.first_retained_id, model.chrome_anchor}
   end
 
   @spec encode_command(StructuredList.t(), 0 | 1 | 2, [Row.t()]) :: binary()
@@ -210,7 +210,8 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoder do
           empty: EmptyListWire.to_wire(nil),
           replace_rows: 1,
           first_retained_id: 0,
-          rows: []
+          rows: [],
+          chrome_anchor: :none
         }
       else
         %{
@@ -238,7 +239,8 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoder do
           empty: EmptyListWire.to_wire(model.empty),
           replace_rows: replace_mode,
           first_retained_id: model.first_retained_id,
-          rows: Enum.map(rows, &row/1)
+          rows: Enum.map(rows, &row/1),
+          chrome_anchor: model.chrome_anchor
         }
       end
 

@@ -456,7 +456,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   defp dispatch_action(state, {:surface_action, 198, offer, action_id, row_id}),
     do: AgentCommands.run_send_error_recovery(state, offer, action_id, row_id)
 
-  defp dispatch_action(state, {:surface_action, 200, offer, "remove_snapshot", row_id})
+  defp dispatch_action(state, {:surface_action, 201, offer, "remove_snapshot", row_id})
        when offer > 0 and row_id > 0,
        do: MingaEditor.Agent.DraftWorkflow.remove_snapshot_by_offer(state, offer, row_id)
 
@@ -1218,6 +1218,38 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
   defp dispatch_action(state, {:execute_command, "inspect_modeline_notice:" <> target}),
     do: ModelineInspection.open_with_notice(state, target)
+
+  defp dispatch_action(state, {:execute_command, "agent_copy_code_block:" <> target}) do
+    with [epoch_text, entry_text, block_text] <- String.split(target, ":", parts: 3),
+         {:ok, epoch} <- parse_strict_u32(epoch_text, 0),
+         {:ok, entry_id} <- parse_strict_u32(entry_text, 1),
+         {:ok, block_index} <- parse_strict_u32(block_text, 0) do
+      AgentCommands.copy_code_block_at(state, epoch, entry_id, block_index)
+    else
+      _malformed -> state
+    end
+  end
+
+  defp dispatch_action(state, {:execute_command, "agent_apply_code_block:" <> target}) do
+    with [epoch_text, entry_text, block_text] <- String.split(target, ":", parts: 3),
+         {:ok, epoch} <- parse_strict_u32(epoch_text, 0),
+         {:ok, entry_id} <- parse_strict_u32(entry_text, 1),
+         {:ok, block_index} <- parse_strict_u32(block_text, 0) do
+      AgentCommands.apply_code_block_at(state, epoch, entry_id, block_index)
+    else
+      _malformed -> state
+    end
+  end
+
+  defp dispatch_action(state, {:execute_command, "agent_copy_message:" <> target}) do
+    with [epoch_text, entry_text] <- String.split(target, ":", parts: 2),
+         {:ok, epoch} <- parse_strict_u32(epoch_text, 0),
+         {:ok, entry_id} <- parse_strict_u32(entry_text, 1) do
+      AgentCommands.copy_message_at(state, epoch, entry_id)
+    else
+      _malformed -> state
+    end
+  end
 
   defp dispatch_action(state, {:execute_command, name_str}) do
     execute_modeline_target(state, String.to_existing_atom(name_str))
@@ -2200,4 +2232,17 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   end
 
   defp handle_edit_timeline_surface_action(state, _timeline, _action_id, _row_id), do: state
+
+  @spec parse_strict_u32(String.t(), non_neg_integer()) :: {:ok, non_neg_integer()} | :error
+  defp parse_strict_u32(text, min) when byte_size(text) in 1..10 do
+    case Integer.parse(text) do
+      {value, ""} when value >= min and value <= 0xFFFF_FFFF ->
+        if Integer.to_string(value) == text, do: {:ok, value}, else: :error
+
+      _other ->
+        :error
+    end
+  end
+
+  defp parse_strict_u32(_text, _min), do: :error
 end

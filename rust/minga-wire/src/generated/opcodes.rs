@@ -5,7 +5,7 @@
 use crate::framing::Framing;
 
 /// The exact wire-contract version the frontend sends in `ready`. The BEAM admits only an exact match.
-pub const PROTOCOL_VERSION: u16 = 160;
+pub const PROTOCOL_VERSION: u16 = 161;
 
 /// `key_press`, frontend_to_beam.
 pub const KEY_PRESS: u8 = 0x01;
@@ -281,6 +281,8 @@ pub const GUI_MESSAGE_IMAGES: u8 = 0xC3;
 pub const GUI_SUBAGENT_PEEK_DETAILS: u8 = 0xC4;
 /// `gui_sidebar_layout_context`, beam_to_frontend.
 pub const GUI_SIDEBAR_LAYOUT_CONTEXT: u8 = 0xC5;
+/// `gui_header_bar`, beam_to_frontend.
+pub const GUI_HEADER_BAR: u8 = 0xC7;
 
 /// The `toggle_panel` GUI action.
 pub const GUI_ACTION_TOGGLE_PANEL: u8 = 0x07;
@@ -446,7 +448,7 @@ pub const GUI_ACTION_ONBOARDING_AI_INPUT_FOCUS: u8 = 0xAE;
 pub const GUI_ACTION_DROP_IMAGE_DATA: u8 = 0xB1;
 
 /// Every `beam_to_frontend` opcode, in numeric order. `minga-wire` consumes each one: `Command` has a variant for every entry.
-pub const BEAM_TO_FRONTEND: [u8; 73] = [
+pub const BEAM_TO_FRONTEND: [u8; 74] = [
     BEGIN_FRAME,
     COMMIT_FRAME,
     RENDERER_SHUTDOWN,
@@ -520,6 +522,7 @@ pub const BEAM_TO_FRONTEND: [u8; 73] = [
     GUI_MESSAGE_IMAGES,
     GUI_SUBAGENT_PEEK_DETAILS,
     GUI_SIDEBAR_LAYOUT_CONTEXT,
+    GUI_HEADER_BAR,
 ];
 
 /// The `beam_to_frontend` opcodes whose decoder is hand-written, in a module under `crate::hand`. The rest are decoded by generated code.
@@ -647,6 +650,7 @@ pub fn beam_to_frontend_name(opcode: u8) -> Option<&'static str> {
         GUI_MESSAGE_IMAGES => Some("gui_message_images"),
         GUI_SUBAGENT_PEEK_DETAILS => Some("gui_subagent_peek_details"),
         GUI_SIDEBAR_LAYOUT_CONTEXT => Some("gui_sidebar_layout_context"),
+        GUI_HEADER_BAR => Some("gui_header_bar"),
         _ => None,
     }
 }
@@ -727,6 +731,7 @@ pub fn framing_of(opcode: u8) -> Option<Framing> {
         GUI_MESSAGE_IMAGES => Some(Framing::Len32),
         GUI_SUBAGENT_PEEK_DETAILS => Some(Framing::Len32),
         GUI_SIDEBAR_LAYOUT_CONTEXT => Some(Framing::Len16),
+        GUI_HEADER_BAR => Some(Framing::Len32),
         _ => None,
     }
 }

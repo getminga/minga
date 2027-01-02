@@ -1277,6 +1277,7 @@ final class CoreFrameHarness {
             body.append(0) // samples
             body.append(0) // actions
         }
+        body.append(0) // chrome_anchor
         return length32(OP_GUI_STRUCTURED_LIST, body)
     }
 
@@ -1341,6 +1342,7 @@ final class CoreFrameHarness {
             body.append(0)
             body.append(0)
         }
+        body.append(0) // chrome_anchor
         return length32(OP_GUI_STRUCTURED_LIST, body)
     }
 
@@ -1393,6 +1395,7 @@ final class CoreFrameHarness {
                 appendString16(cell, to: &body)
             }
         }
+        body.append(0) // chrome_anchor
         if !declarations.isEmpty {
             body.append(UInt8(declarations.count))
             for (index, declaration) in declarations {

@@ -3,8 +3,15 @@ defmodule Minga.RenderModel.UI.PopoverCard do
 
   import Bitwise, only: [bor: 2]
 
-  @type surface_id :: :hover | :signature_help | :float_popup | :extension_panel
-  @type placement :: :anchored_above | :anchored_below | :floating | :dock_bottom | :dock_right
+  @type surface_id :: :hover | :signature_help | :float_popup | :extension_panel | :mcp_status
+  @type placement ::
+          :anchored_above
+          | :anchored_below
+          | :floating
+          | :dock_bottom
+          | :dock_right
+          | :anchored_chrome
+  @type chrome_anchor :: :none | :modeline_mcp | :header_nodes | :modeline_nodes
   @type size_hint :: :compact | :medium | :large
   @type extent_kind :: :auto | :percent | :lines
   @type tone ::
@@ -147,7 +154,8 @@ defmodule Minga.RenderModel.UI.PopoverCard do
             subtitle: "",
             badge: "",
             actions: [],
-            blocks: []
+            blocks: [],
+            chrome_anchor: :none
 
   @type t :: %__MODULE__{
           surface_id: surface_id(),
@@ -166,7 +174,8 @@ defmodule Minga.RenderModel.UI.PopoverCard do
           subtitle: String.t(),
           badge: String.t(),
           actions: [Action.t()],
-          blocks: [Block.t()]
+          blocks: [Block.t()],
+          chrome_anchor: chrome_anchor()
         }
 
   @doc "Returns the hidden model for `(surface_id, card_id)`."

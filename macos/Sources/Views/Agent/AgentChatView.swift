@@ -981,10 +981,34 @@ struct AgentConversationList: View {
                     EmptyView()
                 }
                 if isUserFocused {
+                    let userEntryID: Int = {
+                        if case .message(let offset) = segment.kind {
+                            return messages[offset].id
+                        }
+                        return 0
+                    }()
+                    let epoch = state.transcriptEpoch
                     AgentFocusedMetaStrip(
                         occurredAtUnixMs: segment.occurredAtUnixMs,
                         usage: nil,
-                        keys: ["Y copy", "i compose"]
+                        actions: [
+                            AgentMetaAction(
+                                id: "copy-message",
+                                label: "Y copy",
+                                accessibleName: "Copy message",
+                                isEnabled: userEntryID > 0 && sendAction != nil
+                            ) {
+                                sendAction?(.executeCommand(name: "agent_copy_message:\(epoch):\(userEntryID)"))
+                            },
+                            AgentMetaAction(
+                                id: "compose",
+                                label: "i compose",
+                                accessibleName: "Compose",
+                                isEnabled: sendAction != nil
+                            ) {
+                                sendAction?(.executeCommand(name: "agent_focus_input"))
+                            },
+                        ]
                     )
                 }
             }
@@ -1130,10 +1154,52 @@ struct AgentConversationList: View {
                     )
                 }
                 if isReplyFocused {
+                    let replyEntryID: Int = {
+                        if case .message(let offset) = segment.kind {
+                            return messages[offset].id
+                        }
+                        return 0
+                    }()
+                    let epoch = state.transcriptEpoch
+                    let actions: [AgentMetaAction] = {
+                        var list = [
+                            AgentMetaAction(
+                                id: "copy-reply",
+                                label: "Y copy",
+                                accessibleName: "Copy reply",
+                                isEnabled: replyEntryID > 0 && sendAction != nil
+                            ) {
+                                sendAction?(.executeCommand(name: "agent_copy_message:\(epoch):\(replyEntryID)"))
+                            },
+                        ]
+                        if replyHasCode {
+                            list.append(
+                                AgentMetaAction(
+                                    id: "copy-code",
+                                    label: "y copy code",
+                                    accessibleName: "Copy code block",
+                                    isEnabled: replyEntryID > 0 && sendAction != nil
+                                ) {
+                                    sendAction?(.executeCommand(name: "agent_copy_code_block:\(epoch):\(replyEntryID):0"))
+                                }
+                            )
+                        }
+                        list.append(
+                            AgentMetaAction(
+                                id: "compose",
+                                label: "i compose",
+                                accessibleName: "Compose",
+                                isEnabled: sendAction != nil
+                            ) {
+                                sendAction?(.executeCommand(name: "agent_focus_input"))
+                            }
+                        )
+                        return list
+                    }()
                     AgentFocusedMetaStrip(
                         occurredAtUnixMs: segment.occurredAtUnixMs,
                         usage: segment.usage,
-                        keys: replyHasCode ? ["Y copy", "y copy code", "i compose"] : ["Y copy", "i compose"]
+                        actions: actions
                     )
                 }
                 if let footer = segment.footer {
@@ -1509,12 +1575,8 @@ struct AgentConversationList: View {
 
     @ViewBuilder
     private func styledAssistantBlock(_ lines: [[Wire.StyledTextRun]]) -> some View {
-        VStack(alignment: .leading, spacing: ConversationMetrics.proseLineSpacing) {
-            ForEach(Array(lines.enumerated()), id: \.offset) { _, runs in
-                styledLineView(runs, baseFontSize: ConversationMetrics.proseFontSize, monospaced: false, softenProse: true)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        AgentStyledBlock(lines: lines, baseFontSize: ConversationMetrics.proseFontSize, monospaced: false, softenProse: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     enum MarkdownLayoutItem: Identifiable {
@@ -1649,11 +1711,15 @@ struct AgentConversationList: View {
         case .spacer:
             EmptyView()
         case .codeBlock:
-            agentCodeCard(
-                block,
+            AgentCodeCardView(
+                block: block,
+                transcriptEpoch: state.transcriptEpoch,
+                entryID: entryID,
+                codeBlockIndex: codeBlockIndex,
                 isFocused: isFocusedCode,
                 parentOccurredAtUnixMs: parentOccurredAtUnixMs,
-                parentUsage: parentUsage
+                parentUsage: parentUsage,
+                sendAction: sendAction
             )
             .background {
                 if let id = UInt32(exactly: entryID), id > 0, let codeIdx = codeBlockIndex {
@@ -1833,89 +1899,7 @@ struct AgentConversationList: View {
 
     @ViewBuilder
     private func markdownLines(_ lines: [[Wire.StyledTextRun]], baseFontSize: CGFloat, monospaced: Bool, softenProse: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: monospaced ? Spacing.hairline : ConversationMetrics.proseLineSpacing) {
-            ForEach(Array(lines.enumerated()), id: \.offset) { _, runs in
-                styledLineView(runs, baseFontSize: baseFontSize, monospaced: monospaced, softenProse: softenProse)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func agentCodeCard(
-        _ block: Wire.AgentMarkdownBlock,
-        isFocused: Bool = false,
-        parentOccurredAtUnixMs: UInt64 = 0,
-        parentUsage: AgentTurnUsage? = nil
-    ) -> some View {
-        let shape = RoundedRectangle(cornerRadius: Radius.lg)
-        VStack(alignment: .leading, spacing: Spacing.sm) {
-            HStack(spacing: Spacing.sm) {
-                Text(block.label.isEmpty ? "Code" : block.label)
-                    .font(Typography.font(.caption, weight: .medium, design: .monospaced))
-                    .foregroundStyle(theme.agentTextFg.opacity(0.55))
-                if !block.targetPath.isEmpty {
-                    Text(block.targetPath)
-                        .font(Typography.font(.caption, design: .monospaced))
-                        .foregroundStyle(theme.agentTextFg.opacity(0.38))
-                }
-                if !block.isComplete {
-                    Text("streaming")
-                        .font(Typography.font(.caption, design: .monospaced))
-                        .foregroundStyle(theme.agentTextFg.opacity(0.38))
-                }
-                Spacer(minLength: 0)
-            }
-
-            ScrollView(.horizontal) {
-                VStack(alignment: .leading, spacing: Spacing.hairline) {
-                    ForEach(Array(block.lines.enumerated()), id: \.offset) { _, runs in
-                        styledLineView(runs, baseFontSize: Typography.Step.body.rawValue, monospaced: true, allowHorizontalScroll: false)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                }
-                .padding(.vertical, Spacing.hairline)
-                .modernOverlayScrollbars()
-            }
-
-            if isFocused {
-                AgentFocusedMetaStrip(
-                    occurredAtUnixMs: parentOccurredAtUnixMs,
-                    usage: parentUsage,
-                    keys: ["y copy code", "ga apply", "Y copy reply", "i compose"]
-                )
-            }
-        }
-        .padding(.horizontal, Spacing.lg)
-        .padding(.vertical, Spacing.md + Spacing.hairline)
-        .background {
-            shape.fill(theme.agentCodeBg)
-                .overlay {
-                    if isFocused {
-                        shape.fill(theme.roleColor(.focus).opacity(ConversationMetrics.focusWashOpacity))
-                    }
-                }
-        }
-        .overlay(
-            shape.strokeBorder(
-                isFocused
-                    ? theme.roleColor(.focus).opacity(ConversationMetrics.focusBorderOpacity)
-                    : theme.agentTextFg.opacity(0.09),
-                lineWidth: Spacing.pixel
-            )
-        )
-        .overlay(alignment: .leading) {
-            if isFocused {
-                Rectangle()
-                    .fill(theme.roleColor(.focus))
-                    .frame(width: ConversationMetrics.focusBarWidth)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
-        }
-        .clipShape(shape)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(codeBlockAccessibilityLabel(block))
-        .accessibilityHint("Horizontally scrolls code content.")
+        AgentStyledBlock(lines: lines, baseFontSize: baseFontSize, monospaced: monospaced, softenProse: softenProse)
     }
 
     private static func messageHasCodeBlocks(_ message: ChatMessageEntry) -> Bool {
@@ -1927,12 +1911,6 @@ struct AgentConversationList: View {
         default:
             return false
         }
-    }
-
-    private func codeBlockAccessibilityLabel(_ block: Wire.AgentMarkdownBlock) -> String {
-        let language = block.label.isEmpty ? "Code" : block.label
-        let state = block.isComplete ? "complete" : "streaming"
-        return "Code block, \(language), \(block.lines.count) lines, \(state)"
     }
 
     private func styledLineView(_ runs: [Wire.StyledTextRun], baseFontSize: CGFloat, monospaced: Bool, allowHorizontalScroll: Bool = true, softenProse: Bool = false) -> AgentStyledLine {
@@ -2672,40 +2650,350 @@ private struct AgentHoverMetaPill: View {
     }
 }
 
+private struct AgentMetaAction: Identifiable {
+    let id: String
+    let label: String
+    let accessibleName: String
+    var isEnabled: Bool = true
+    let action: () -> Void
+}
+
+private struct AgentCodeCardView: View {
+    let block: Wire.AgentMarkdownBlock
+    let transcriptEpoch: UInt32
+    let entryID: Int
+    let codeBlockIndex: Int?
+    let isFocused: Bool
+    let parentOccurredAtUnixMs: UInt64
+    let parentUsage: AgentTurnUsage?
+    let sendAction: ViewActionHandler<AgentChatView.Action>?
+
+    @Environment(\.themeColors) private var theme
+    @State private var copied = false
+    @State private var copiedTask: Task<Void, Never>?
+    @State private var applied = false
+    @State private var appliedTask: Task<Void, Never>?
+
+    private var canTargetBlock: Bool {
+        entryID > 0 && codeBlockIndex != nil && sendAction != nil
+    }
+
+    private var hasTargetPath: Bool {
+        !block.targetPath.isEmpty
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Radius.lg)
+        VStack(alignment: .leading, spacing: Spacing.sm) {
+            HStack(spacing: Spacing.sm) {
+                Text(block.label.isEmpty ? "Code" : block.label)
+                    .font(Typography.font(.caption, weight: .medium, design: .monospaced))
+                    .foregroundStyle(theme.agentTextFg.opacity(0.55))
+                    .fixedSize()
+                if hasTargetPath {
+                    Text(block.targetPath)
+                        .font(Typography.font(.caption, design: .monospaced))
+                        .foregroundStyle(theme.agentTextFg.opacity(0.38))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                if !block.isComplete {
+                    Text("streaming")
+                        .font(Typography.font(.caption, design: .monospaced))
+                        .foregroundStyle(theme.agentTextFg.opacity(0.38))
+                        .fixedSize()
+                }
+                Spacer(minLength: Spacing.xs)
+                if hasTargetPath {
+                    codeActionButton(
+                        title: applied ? "Sent" : "Apply",
+                        systemImage: applied ? "checkmark" : "arrow.right.doc.on.clipboard",
+                        accessibleName: applied ? "Apply requested" : "Apply code block",
+                        helpText: "Compare proposed code (ga)",
+                        isConfirmed: applied,
+                        isEnabled: canTargetBlock && block.isComplete,
+                        anatomyPart: "agentCodeCard.applyButton",
+                        action: triggerApply
+                    )
+                }
+                codeActionButton(
+                    title: copied ? "Copied" : "Copy",
+                    systemImage: copied ? "checkmark" : "doc.on.doc",
+                    accessibleName: copied ? "Copied code block" : "Copy code block",
+                    helpText: "Copy code block (y)",
+                    isConfirmed: copied,
+                    isEnabled: canTargetBlock,
+                    anatomyPart: "agentCodeCard.copyButton",
+                    action: triggerCopy
+                )
+            }
+
+            ScrollView(.horizontal) {
+                AgentStyledBlock(
+                    lines: block.lines,
+                    baseFontSize: Typography.Step.body.rawValue,
+                    monospaced: true,
+                    allowHorizontalScroll: false
+                )
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.vertical, Spacing.hairline)
+                .modernOverlayScrollbars()
+            }
+
+            if isFocused {
+                AgentFocusedMetaStrip(
+                    occurredAtUnixMs: parentOccurredAtUnixMs,
+                    usage: parentUsage,
+                    actions: [
+                        AgentMetaAction(
+                            id: "copy-code",
+                            label: "y copy code",
+                            accessibleName: "Copy code block",
+                            isEnabled: canTargetBlock,
+                            action: triggerCopy
+                        ),
+                        AgentMetaAction(
+                            id: "apply-code",
+                            label: "ga apply",
+                            accessibleName: "Apply code block",
+                            isEnabled: canTargetBlock && block.isComplete,
+                            action: triggerApply
+                        ),
+                        AgentMetaAction(
+                            id: "copy-reply",
+                            label: "Y copy reply",
+                            accessibleName: "Copy reply",
+                            isEnabled: entryID > 0 && sendAction != nil
+                        ) {
+                            sendAction?(.executeCommand(name: "agent_copy_message:\(transcriptEpoch):\(entryID)"))
+                        },
+                        AgentMetaAction(
+                            id: "compose",
+                            label: "i compose",
+                            accessibleName: "Compose",
+                            isEnabled: sendAction != nil
+                        ) {
+                            sendAction?(.executeCommand(name: "agent_focus_input"))
+                        },
+                    ]
+                )
+            }
+        }
+        .padding(.horizontal, Spacing.lg)
+        .padding(.vertical, Spacing.md + Spacing.hairline)
+        .background {
+            shape.fill(theme.agentCodeBg)
+                .overlay {
+                    if isFocused {
+                        shape.fill(theme.roleColor(.focus).opacity(ConversationMetrics.focusWashOpacity))
+                    }
+                }
+        }
+        .overlay(
+            shape.strokeBorder(
+                isFocused
+                    ? theme.roleColor(.focus).opacity(ConversationMetrics.focusBorderOpacity)
+                    : theme.agentTextFg.opacity(0.09),
+                lineWidth: Spacing.pixel
+            )
+        )
+        .overlay(alignment: .leading) {
+            if isFocused {
+                Rectangle()
+                    .fill(theme.roleColor(.focus))
+                    .frame(width: ConversationMetrics.focusBarWidth)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        .clipShape(shape)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(codeBlockAccessibilityLabel)
+        .accessibilityHint("Horizontally scrolls code content.")
+        .onDisappear {
+            copiedTask?.cancel()
+            copiedTask = nil
+            appliedTask?.cancel()
+            appliedTask = nil
+        }
+    }
+
+    private func codeActionButton(
+        title: String,
+        systemImage: String,
+        accessibleName: String,
+        helpText: String,
+        isConfirmed: Bool,
+        isEnabled: Bool,
+        anatomyPart: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        let fgColor = isConfirmed ? theme.roleColor(.done) : theme.agentTextFg.opacity(0.68)
+        let borderColor = isConfirmed ? theme.roleColor(.done).opacity(0.35) : theme.agentTextFg.opacity(0.14)
+        return Button(action: action) {
+            HStack(spacing: Spacing.xs) {
+                Image(systemName: systemImage)
+                    .font(Typography.font(.micro, weight: .medium))
+                Text(title)
+                    .font(Typography.font(.caption, weight: .medium, design: .monospaced))
+            }
+            .foregroundStyle(isEnabled ? fgColor : theme.agentTextFg.opacity(0.32))
+            .padding(.horizontal, Spacing.sm)
+            .padding(.vertical, Spacing.hairline)
+            .background(RoundedRectangle(cornerRadius: Radius.sm).fill(theme.agentTextFg.opacity(isConfirmed ? 0.06 : 0.03)))
+            .overlay(RoundedRectangle(cornerRadius: Radius.sm).strokeBorder(borderColor, lineWidth: Spacing.pixel))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .disabled(!isEnabled)
+        .fixedSize()
+        .help(helpText)
+        .accessibilityLabel(accessibleName)
+        .anatomyPart(anatomyPart, text: title)
+    }
+
+    private func triggerCopy() {
+        guard let codeIdx = codeBlockIndex, entryID > 0 else { return }
+        sendAction?(.executeCommand(name: "agent_copy_code_block:\(transcriptEpoch):\(entryID):\(codeIdx)"))
+        copied = true
+        copiedTask?.cancel()
+        copiedTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(1500))
+            guard !Task.isCancelled else { return }
+            copied = false
+        }
+    }
+
+    private func triggerApply() {
+        guard let codeIdx = codeBlockIndex, entryID > 0 else { return }
+        sendAction?(.executeCommand(name: "agent_apply_code_block:\(transcriptEpoch):\(entryID):\(codeIdx)"))
+        applied = true
+        appliedTask?.cancel()
+        appliedTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(1500))
+            guard !Task.isCancelled else { return }
+            applied = false
+        }
+    }
+
+    private var codeBlockAccessibilityLabel: String {
+        let language = block.label.isEmpty ? "Code" : block.label
+        let state = block.isComplete ? "complete" : "streaming"
+        return "Code block, \(language), \(block.lines.count) lines, \(state)"
+    }
+}
+
 private struct AgentFocusedMetaStrip: View {
     let occurredAtUnixMs: UInt64
     let usage: AgentTurnUsage?
-    let keys: [String]
+    let actions: [AgentMetaAction]
     @Environment(\.themeColors) private var theme
 
     var body: some View {
         let meta = AgentConversationTime.hoverMetadataParts(occurredAtUnixMs: occurredAtUnixMs, usage: usage)
-        if !meta.isEmpty || !keys.isEmpty {
+        if !meta.isEmpty || !actions.isEmpty {
             VStack(alignment: .leading, spacing: Spacing.sm) {
                 Rectangle()
                     .fill(theme.roleColor(.focus).opacity(0.16))
                     .frame(height: Spacing.pixel)
-                HStack(alignment: .firstTextBaseline, spacing: Spacing.md) {
-                    if !keys.isEmpty {
-                        Text(keys.joined(separator: "  ·  "))
-                            .font(Typography.font(.caption, design: .monospaced))
-                            .foregroundStyle(theme.roleColor(.focus))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: Spacing.xs) {
+                        actionRow
+                        Spacer(minLength: Spacing.sm)
+                        metadataText
                     }
-                    Spacer(minLength: Spacing.sm)
-                    if !meta.isEmpty {
-                        Text(meta.joined(separator: " · "))
-                            .font(Typography.font(.caption, design: .monospaced).monospacedDigit())
-                            .foregroundStyle(theme.roleColor(.textMuted))
-                            .lineLimit(1)
-                            .fixedSize()
+                    VStack(alignment: .leading, spacing: Spacing.hairline) {
+                        actionRow
+                        metadataText
                     }
                 }
             }
             .padding(.top, Spacing.sm)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+        }
+    }
+
+    @ViewBuilder
+    private var actionRow: some View {
+        if !actions.isEmpty {
+            AgentMetaWrapLayout(spacing: Spacing.xs, rowGap: Spacing.hairline) {
+                ForEach(Array(actions.enumerated()), id: \.element.id) { index, item in
+                    HStack(alignment: .firstTextBaseline, spacing: Spacing.xs) {
+                        Button(action: item.action) {
+                            Text(item.label)
+                                .font(Typography.font(.caption, design: .monospaced))
+                                .foregroundStyle(item.isEnabled ? theme.roleColor(.focus) : theme.roleColor(.focus).opacity(0.42))
+                                .lineLimit(1)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .focusable(false)
+                        .disabled(!item.isEnabled)
+                        .fixedSize()
+                        .accessibilityLabel(item.accessibleName)
+                        if index + 1 < actions.count {
+                            Text("·")
+                                .font(Typography.font(.caption, design: .monospaced))
+                                .foregroundStyle(theme.roleColor(.focus).opacity(0.55))
+                                .accessibilityHidden(true)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var metadataText: some View {
+        let meta = AgentConversationTime.hoverMetadataParts(occurredAtUnixMs: occurredAtUnixMs, usage: usage)
+        if !meta.isEmpty {
+            Text(meta.joined(separator: " · "))
+                .font(Typography.font(.caption, design: .monospaced).monospacedDigit())
+                .foregroundStyle(theme.roleColor(.textMuted))
+                .lineLimit(1)
+                .fixedSize()
+        }
+    }
+}
+
+private struct AgentMetaWrapLayout: Layout {
+    let spacing: CGFloat
+    let rowGap: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        var usedWidth: CGFloat = 0
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > 0 && x + size.width > maxWidth {
+                x = 0
+                y += rowHeight + rowGap
+                rowHeight = 0
+            }
+            x += size.width + spacing
+            usedWidth = max(usedWidth, x - spacing)
+            rowHeight = max(rowHeight, size.height)
+        }
+        return CGSize(width: usedWidth, height: y + rowHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        var y = bounds.minY
+        var rowHeight: CGFloat = 0
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > bounds.minX && x + size.width > bounds.maxX {
+                x = bounds.minX
+                y += rowHeight + rowGap
+                rowHeight = 0
+            }
+            subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
         }
     }
 }

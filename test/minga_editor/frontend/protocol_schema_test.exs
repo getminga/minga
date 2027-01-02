@@ -211,7 +211,8 @@ defmodule MingaEditor.Frontend.ProtocolSchemaTest do
       gui_inline_object_preview: 0xC2,
       gui_message_images: 0xC3,
       gui_subagent_peek_details: 0xC4,
-      gui_sidebar_layout_context: 0xC5
+      gui_sidebar_layout_context: 0xC5,
+      gui_header_bar: 0xC7
     )
   end
 
@@ -356,7 +357,8 @@ defmodule MingaEditor.Frontend.ProtocolSchemaTest do
              "observatory" => 4,
              "edit_timeline" => 5,
              "extension_sidebar" => 7,
-             "snapshot_drawer" => 8
+             "snapshot_drawer" => 8,
+             "remote_nodes_popover" => 9
            }
   end
 

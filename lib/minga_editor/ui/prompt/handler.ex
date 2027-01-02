@@ -62,7 +62,35 @@ defmodule MingaEditor.UI.Prompt.Handler do
   @optional_callbacks [on_submit: 3, on_cancel: 1, on_cancel: 2, on_tab: 1]
 
   @max_title_graphemes 60
+  @max_prompt_bytes 255
   @ellipsis "…"
+
+  @doc "Returns true when `text` confirms a `:review_confirm` prompt (activating Yes passes `\"\"`)."
+  @spec review_confirmed?(String.t()) :: boolean()
+  def review_confirmed?(text) when is_binary(text) do
+    normalized = text |> String.trim() |> String.downcase()
+    normalized in ["", "y", "yes"]
+  end
+
+  @doc "Formats `prefix <> name <> suffix` within `max_bytes` UTF-8 bytes, truncating `name` first so surrounding details stay intact."
+  @spec fit_with_name(String.t(), String.t(), String.t(), pos_integer()) :: String.t()
+  def fit_with_name(prefix, name, suffix, max_bytes \\ @max_prompt_bytes)
+      when is_binary(prefix) and is_binary(name) and is_binary(suffix) and
+             is_integer(max_bytes) and max_bytes > 0 do
+    full = prefix <> name <> suffix
+
+    if byte_size(full) <= max_bytes do
+      full
+    else
+      budget = max_bytes - byte_size(prefix) - byte_size(suffix)
+
+      if budget > byte_size(@ellipsis) do
+        prefix <> take_bytes(name, budget - byte_size(@ellipsis)) <> @ellipsis <> suffix
+      else
+        take_bytes(full, max(0, max_bytes - byte_size(@ellipsis))) <> @ellipsis
+      end
+    end
+  end
 
   @doc "Truncates `title` at #{@max_title_graphemes} graphemes for prompt notices."
   @spec short_title(String.t(), pos_integer()) :: String.t()

@@ -442,13 +442,15 @@ defmodule MingaEditor.Input.HoverTest do
       buffer = state.workspace.buffers.active
       cursor = Buffer.cursor(buffer)
 
-      assert %{target: :parser_restart, key: ""} =
-               Enum.find(modeline_segments(state), &(&1.text == "Parser failed"))
+      assert %{target: :inspect_modeline, key: ""} =
+               Enum.find(modeline_segments(state), &(&1.text == "2 notices"))
 
       assert Data.with_modeline_segments(Data.from_state(state), state.appearance.theme).common.status.modeline_segments.inspection_key ==
                ""
 
-      opened = ModelineInspection.open(state)
+      opened =
+        MingaEditor.Handlers.GuiActionHandler.execute_modeline_target(state, :inspect_modeline)
+
       offer = inspection(opened)
       parser_id = link_id(offer, :parser_restart)
       assert is_integer(parser_id)

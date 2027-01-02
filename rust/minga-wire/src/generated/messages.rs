@@ -1097,6 +1097,17 @@ pub struct BriefMarkdownBlock {
     pub rows: Vec<BriefTableRow>,
 }
 
+/// The `header_bar_agent_item` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HeaderBarAgentItem {
+    pub item_id: u64,
+    pub state: HeaderBarAgentState,
+    pub label: Vec<u8>,
+    pub compact_label: Vec<u8>,
+    pub count: u32,
+    pub command: Vec<u8>,
+}
+
 /// Section 1 (`header`) of `gui_window_content`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiWindowContentHeader {
@@ -1831,6 +1842,7 @@ pub struct GuiStructuredList {
     pub replace_rows: u8,
     pub first_retained_id: u64,
     pub rows: Vec<StructuredListRow>,
+    pub chrome_anchor: ChromeAnchor,
 }
 
 /// The `gui_popover_card` command.
@@ -1853,6 +1865,7 @@ pub struct GuiPopoverCard {
     pub badge: Vec<u8>,
     pub actions: Vec<PopoverAction>,
     pub blocks: Vec<PopoverBlock>,
+    pub chrome_anchor: ChromeAnchor,
     pub payload_actions: Vec<PopoverPayloadAction>,
 }
 
@@ -2012,6 +2025,20 @@ pub struct GuiMessageImages {
 pub struct GuiSidebarLayoutContext {
     pub window_token: u64,
     pub layout_epoch: u64,
+}
+
+/// The `gui_header_bar` command.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiHeaderBar {
+    pub offer: u64,
+    pub hide_interactive_controls: u8,
+    pub project_kind: HeaderBarProjectKind,
+    pub project_label: Vec<u8>,
+    pub agent_items: Vec<HeaderBarAgentItem>,
+    pub connected_count: u16,
+    pub degraded_severity: HeaderBarNodesSeverity,
+    pub has_configured_hosts: u8,
+    pub pane_toggle_flags: u8,
 }
 
 /// The `gui_subagent_peek_details` command.

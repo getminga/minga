@@ -50,6 +50,7 @@ SUITE_NAMES = {
     TRANSCRIPT_COPY: "Agent transcript copy routing",
 }
 TRANSCRIPT_COPY_FUNCTIONS = {
+    "multilineCodeBlockSelectionCopiesNewlines",
     "transcriptCopyMatchesContextMenu",
     "transcriptSelectionHandsOffCleanly",
     "transcriptSelectionReleasesOnKeyAndDeselect",

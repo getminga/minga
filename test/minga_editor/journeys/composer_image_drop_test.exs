@@ -1385,7 +1385,7 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       assert_logged(:warning, "Not attached: #{bmp}")
     end
 
-    test "surface_action 200 remove_snapshot removes only the matching offer and row_id", %{
+    test "surface_action 201 remove_snapshot removes only the matching offer and row_id", %{
       editor_ctx: ctx,
       dir: dir
     } do
@@ -1407,7 +1407,7 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       Call.replace_state(ctx.editor, fn state ->
         GuiActionHandler.dispatch(
           state,
-          {:surface_action, 200, offer + 999, "remove_snapshot", 1}
+          {:surface_action, 201, offer + 999, "remove_snapshot", 1}
         )
       end)
 
@@ -1415,7 +1415,7 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
 
       # Matching offer and row_id removes that snapshot.
       Call.replace_state(ctx.editor, fn state ->
-        GuiActionHandler.dispatch(state, {:surface_action, 200, offer, "remove_snapshot", 1})
+        GuiActionHandler.dispatch(state, {:surface_action, 201, offer, "remove_snapshot", 1})
       end)
 
       wait_until(ctx, fn state ->

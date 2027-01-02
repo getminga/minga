@@ -523,7 +523,7 @@ public struct StatusBarView: View {
                     .frame(width: Spacing.sm, height: Spacing.sm)
                 Text("recording @\(String(reg))")
                     .font(Typography.font(ModelineMetrics.detailStep))
-                    .foregroundStyle(theme.modelineBarFg.opacity(0.8))
+                    .foregroundStyle(theme.roleColor(.textMuted))
             }
         } else if !state.message.isEmpty {
             HStack(spacing: Spacing.xs) {

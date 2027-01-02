@@ -2990,6 +2990,7 @@ extension CoreCommittedStateTests {
             body.append(0) // samples
             body.append(0) // actions
         }
+        body.append(0) // chrome_anchor
         return len32Command(OP_GUI_STRUCTURED_LIST, body)
     }
 

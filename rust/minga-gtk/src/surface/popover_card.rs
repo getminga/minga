@@ -343,6 +343,11 @@ impl PopoverCardSurfaceView {
                         self.root.set_halign(gtk::Align::Start);
                         self.root.set_valign(gtk::Align::Start);
                     }
+                    #[allow(unreachable_patterns)]
+                    _ => {
+                        self.root.set_halign(gtk::Align::Start);
+                        self.root.set_valign(gtk::Align::Start);
+                    }
                 }
                 self.root.set_visible(true);
             }
@@ -701,6 +706,8 @@ fn build_card_parts(
         PopoverCardSurface::SignatureHelp => "minga-popover-signature",
         PopoverCardSurface::FloatPopup => "minga-popover-float",
         PopoverCardSurface::ExtensionPanel => "minga-popover-extension-panel",
+        #[allow(unreachable_patterns)]
+        _ => "minga-popover-chrome",
     });
     container.add_css_class(match card.size_hint {
         PopoverSize::Compact => "minga-popover-compact",

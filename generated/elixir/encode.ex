@@ -228,6 +228,7 @@ defmodule Minga.Protocol.Encode do
   def encode_structured_list_surface(:edit_timeline), do: 5
   def encode_structured_list_surface(:extension_sidebar), do: 7
   def encode_structured_list_surface(:snapshot_drawer), do: 8
+  def encode_structured_list_surface(:remote_nodes_popover), do: 9
   def encode_structured_list_surface(_), do: 0
 
   @spec encode_structured_list_placement(atom()) :: non_neg_integer()
@@ -235,7 +236,15 @@ defmodule Minga.Protocol.Encode do
   def encode_structured_list_placement(:sidebar), do: 1
   def encode_structured_list_placement(:strip), do: 2
   def encode_structured_list_placement(:sidebar_right), do: 3
+  def encode_structured_list_placement(:popover), do: 4
   def encode_structured_list_placement(_), do: 0
+
+  @spec encode_chrome_anchor(atom()) :: non_neg_integer()
+  def encode_chrome_anchor(:none), do: 0
+  def encode_chrome_anchor(:modeline_mcp), do: 1
+  def encode_chrome_anchor(:header_nodes), do: 2
+  def encode_chrome_anchor(:modeline_nodes), do: 3
+  def encode_chrome_anchor(_), do: 0
 
   @spec encode_structured_list_status(atom()) :: non_neg_integer()
   def encode_structured_list_status(:ready), do: 0
@@ -311,6 +320,7 @@ defmodule Minga.Protocol.Encode do
   def encode_popover_card_surface(:signature_help), do: 129
   def encode_popover_card_surface(:float_popup), do: 130
   def encode_popover_card_surface(:extension_panel), do: 131
+  def encode_popover_card_surface(:mcp_status), do: 132
   def encode_popover_card_surface(_), do: 128
 
   @spec encode_popover_placement(atom()) :: non_neg_integer()
@@ -319,6 +329,7 @@ defmodule Minga.Protocol.Encode do
   def encode_popover_placement(:floating), do: 2
   def encode_popover_placement(:dock_bottom), do: 3
   def encode_popover_placement(:dock_right), do: 4
+  def encode_popover_placement(:anchored_chrome), do: 5
   def encode_popover_placement(_), do: 0
 
   @spec encode_popover_size(atom()) :: non_neg_integer()
@@ -578,6 +589,26 @@ defmodule Minga.Protocol.Encode do
   def encode_brief_table_alignment(:center), do: 2
   def encode_brief_table_alignment(:right), do: 3
   def encode_brief_table_alignment(_), do: 0
+
+  @spec encode_header_bar_project_kind(atom()) :: non_neg_integer()
+  def encode_header_bar_project_kind(:none), do: 0
+  def encode_header_bar_project_kind(:project), do: 1
+  def encode_header_bar_project_kind(:folder), do: 2
+  def encode_header_bar_project_kind(_), do: 0
+
+  @spec encode_header_bar_agent_state(atom()) :: non_neg_integer()
+  def encode_header_bar_agent_state(:needs_you), do: 0
+  def encode_header_bar_agent_state(:working), do: 1
+  def encode_header_bar_agent_state(:failed), do: 2
+  def encode_header_bar_agent_state(:waiting), do: 3
+  def encode_header_bar_agent_state(:to_review), do: 4
+  def encode_header_bar_agent_state(_), do: 0
+
+  @spec encode_header_bar_nodes_severity(atom()) :: non_neg_integer()
+  def encode_header_bar_nodes_severity(:healthy), do: 0
+  def encode_header_bar_nodes_severity(:warning), do: 1
+  def encode_header_bar_nodes_severity(:failure), do: 2
+  def encode_header_bar_nodes_severity(_), do: 0
 
   @spec encode_thinking_option(map()) :: iodata()
   def encode_thinking_option(model), do: encode_thinking_option(model, :thinking_option, [])
@@ -2105,6 +2136,21 @@ defmodule Minga.Protocol.Encode do
     ]
   end
 
+  @spec encode_header_bar_agent_item(map()) :: iodata()
+  def encode_header_bar_agent_item(model), do: encode_header_bar_agent_item(model, :header_bar_agent_item, [])
+
+  @spec encode_header_bar_agent_item(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_header_bar_agent_item(model, command, path) do
+    [
+      (fn value -> validate_uint!(command, [:item_id | path], value, 18446744073709551615); <<value::64>> end).(Map.fetch!(model, :item_id)),
+      (fn value -> validate_uint!(command, [:state | path], value, 255); <<value::8>> end).(encode_header_bar_agent_state(Map.fetch!(model, :state))),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :label)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:compact_label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :compact_label)),
+      (fn value -> validate_uint!(command, [:count | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :count)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:command | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :command)),
+    ]
+  end
+
   @spec encode_gui_window_content_header(map()) :: iodata()
   def encode_gui_window_content_header(model), do: encode_gui_window_content_header(model, :gui_window_content, [:header])
 
@@ -3482,6 +3528,7 @@ defmodule Minga.Protocol.Encode do
       (fn value -> validate_uint!(command, [:replace_rows | path], value, 255); <<value::8>> end).(Map.fetch!(model, :replace_rows)),
       (fn value -> validate_uint!(command, [:first_retained_id | path], value, 18446744073709551615); <<value::64>> end).(Map.fetch!(model, :first_retained_id)),
       (fn items -> count = Enum.count(items); validate_uint!(command, [:rows | path], count, 4294967295); [<<count::32>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_structured_list_row(value, command, [index | [:rows | path]]) end)] end).(Map.fetch!(model, :rows)),
+      (fn value -> validate_uint!(command, [:chrome_anchor | path], value, 255); <<value::8>> end).(encode_chrome_anchor(Map.fetch!(model, :chrome_anchor))),
     ]
   end
 
@@ -3508,6 +3555,7 @@ defmodule Minga.Protocol.Encode do
       (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:badge | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :badge)),
       (fn items -> count = Enum.count(items); validate_uint!(command, [:actions | path], count, 255); [<<count::8>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_popover_action(value, command, [index | [:actions | path]]) end)] end).(Map.fetch!(model, :actions)),
       (fn items -> count = Enum.count(items); validate_uint!(command, [:blocks | path], count, 4294967295); [<<count::32>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_popover_block(value, command, [index | [:blocks | path]]) end)] end).(Map.fetch!(model, :blocks)),
+      (fn value -> validate_uint!(command, [:chrome_anchor | path], value, 255); <<value::8>> end).(encode_chrome_anchor(Map.fetch!(model, :chrome_anchor))),
       if Map.fetch!(model, :flags) >= 128 do
         [
           (fn items -> count = Enum.count(items); validate_uint!(command, [:payload_actions | path], count, 255); [<<count::8>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_popover_payload_action(value, command, [index | [:payload_actions | path]]) end)] end).(Map.fetch!(model, :payload_actions)),
@@ -3745,6 +3793,24 @@ defmodule Minga.Protocol.Encode do
     [
       (fn value -> validate_uint!(command, [:window_token | path], value, 18446744073709551615); <<value::64>> end).(Map.fetch!(model, :window_token)),
       (fn value -> validate_uint!(command, [:layout_epoch | path], value, 18446744073709551615); <<value::64>> end).(Map.fetch!(model, :layout_epoch)),
+    ]
+  end
+
+  @spec encode_gui_header_bar(map()) :: iodata()
+  def encode_gui_header_bar(model), do: encode_gui_header_bar(model, :gui_header_bar, [])
+
+  @spec encode_gui_header_bar(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_gui_header_bar(model, command, path) do
+    [
+      (fn value -> validate_uint!(command, [:offer | path], value, 18446744073709551615); <<value::64>> end).(Map.fetch!(model, :offer)),
+      (fn value -> validate_uint!(command, [:hide_interactive_controls | path], value, 255); <<value::8>> end).(Map.fetch!(model, :hide_interactive_controls)),
+      (fn value -> validate_uint!(command, [:project_kind | path], value, 255); <<value::8>> end).(encode_header_bar_project_kind(Map.fetch!(model, :project_kind))),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:project_label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :project_label)),
+      (fn items -> count = Enum.count(items); validate_uint!(command, [:agent_items | path], count, 255); [<<count::8>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_header_bar_agent_item(value, command, [index | [:agent_items | path]]) end)] end).(Map.fetch!(model, :agent_items)),
+      (fn value -> validate_uint!(command, [:connected_count | path], value, 65535); <<value::16>> end).(Map.fetch!(model, :connected_count)),
+      (fn value -> validate_uint!(command, [:degraded_severity | path], value, 255); <<value::8>> end).(encode_header_bar_nodes_severity(Map.fetch!(model, :degraded_severity))),
+      (fn value -> validate_uint!(command, [:has_configured_hosts | path], value, 255); <<value::8>> end).(Map.fetch!(model, :has_configured_hosts)),
+      (fn value -> validate_uint!(command, [:pane_toggle_flags | path], value, 255); <<value::8>> end).(Map.fetch!(model, :pane_toggle_flags)),
     ]
   end
 

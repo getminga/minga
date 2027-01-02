@@ -112,9 +112,11 @@ Provider credentials live on the server. For a quick local setup you can put key
 
 ## Sign in on a headless server
 
-Use `minga login --manual` on the server when OAuth needs a browser but the daemon host has none. Minga prints an authorize URL, waits for one pasted value, and writes the resulting tokens to the server's `oauth.json`. Open the URL on your laptop, approve the request, then paste either the full failed redirect URL, the bare authorization code, or the `code#state` value back into the terminal.
+From an attached GUI session, run `/login` (or `/login openai`) to sign that remote server into OpenAI using your local browser. Minga starts its local OAuth callback listener (`localhost:1455`, falling back to `1457`), asks the remote server to generate its own PKCE authorize URL for that port, opens your local browser, catches the redirect automatically, and sends only the one-time authorization code back to the server. The PKCE verifier and the resulting access and refresh tokens never leave the remote host, so each server mints its own independent refresh token instead of sharing rotating refresh tokens across machines. If both local callback ports are busy or the local browser cannot be opened, `/login` falls back automatically to the manual paste-back flow.
 
-From an attached GUI, use `/login --manual`. The server creates the PKCE verifier and returns only the authorize URL and flow ref through `MingaAgent.RemoteAPI`. After approval, paste the redirect back with `/login --complete <ref> <redirect-url-or-code>`. The PKCE verifier never leaves the server.
+When you finish signing into OpenAI locally while one or more remote servers are already connected, Minga prompts you to sign them in too (a single confirmation prompt when one server is connected, or a picker offering "All connected servers" plus each host individually when two or more are connected). Disconnected servers in `servers.exs` are never dialed or included. Multi-server sign-ins run sequentially, one browser tab per server, so each host mints its own token; immediate per-host failures (such as a disconnect or an older daemon that needs `minga remote upgrade`) move on to the next server, while a browser timeout or cancellation stops the remaining queue.
+
+For explicit manual paste-back without a local browser callback, use `minga login --manual` directly on the server or `/login --manual` in an attached GUI. Minga prints an authorize URL and waits for one pasted value (the full failed redirect URL, the bare authorization code, or `code#state`) via `/login --complete <ref> <redirect-url-or-code>`, then writes the resulting tokens to the server's `oauth.json`. The PKCE verifier never leaves the server.
 
 ## Send provider credentials to a trusted headless server
 
@@ -147,7 +149,7 @@ Connecting to a remote server, attaching to a session, or retrying a prompt neve
 | --- | --- | --- |
 | Hosted API keys stored in local `credentials.json` (`anthropic`, `openai`, `google`, `openrouter`, `groq`, `mistral`, `deepseek`) | Yes | Stateless bearer keys owned by Minga's local credential store; copying one key does not invalidate the local login. |
 | API keys present only in local environment variables (`:env`) | No | Ambient shell/secret-manager variables live outside Minga's credential store. Configure the environment variable directly on the remote host or save a key with `/auth <provider>` first. |
-| OpenAI Codex OAuth (`openai_codex` / ChatGPT) | No | Uses rotating refresh tokens bound to one machine; copying them risks invalidating your local sign-in on refresh. Sign in directly on the remote host via `/login --manual` or `minga login --manual` to mint a distinct remote credential. |
+| OpenAI Codex OAuth (`openai_codex` / ChatGPT) | No | Uses rotating refresh tokens bound to one machine; copying them risks invalidating your local sign-in on refresh. Sign in directly on the remote host via `/login` (local-browser-assisted), the post-reauth prompt for connected servers, or `/login --manual` / `minga login --manual` to mint a distinct remote credential. |
 | Model gateway credentials (`routes.gateway:*`) | No | Tied to gateway route configuration in `config.exs`; configure the gateway route and token directly on the remote host. |
 | Route-owned external logins (`minga-antigravity` / `agy`, `claude_code`, Apple Intelligence) | No | Minga never reads or copies external tool logins or keychains. Install the extension/tool on the host (setup sync) and sign in directly with that tool on the remote host. |
 

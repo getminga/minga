@@ -307,7 +307,7 @@ pub fn needs_you_announcement(previous: Option<&str>, current: Option<&str>) -> 
         .map(ToOwned::to_owned)
 }
 
-/// The 15 segment icons (`docs/GUI_PROTOCOL.md`, `ModelineSegments`) plus compact review icons.
+/// The 16 segment icons (`docs/GUI_PROTOCOL.md`, `ModelineSegments`) plus compact review icons.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SegmentIcon {
     File,
@@ -317,6 +317,7 @@ pub enum SegmentIcon {
     Error,
     Warning,
     Problem,
+    Notices,
     Filetype,
     Mcp,
     BackgroundAgents,
@@ -338,6 +339,7 @@ impl SegmentIcon {
             "error" => Some(SegmentIcon::Error),
             "warning" => Some(SegmentIcon::Warning),
             "problem" => Some(SegmentIcon::Problem),
+            "notices" => Some(SegmentIcon::Notices),
             "filetype" => Some(SegmentIcon::Filetype),
             "mcp" => Some(SegmentIcon::Mcp),
             "background_agents" => Some(SegmentIcon::BackgroundAgents),
@@ -370,10 +372,29 @@ pub fn icon_color_kind(icon: SegmentIcon) -> IconColorKind {
     match icon {
         SegmentIcon::Error => IconColorKind::Role(ColorRole::Failure),
         SegmentIcon::Warning => IconColorKind::Role(ColorRole::Warning),
-        SegmentIcon::Problem | SegmentIcon::MingaEdit | SegmentIcon::PlanLimit => {
-            IconColorKind::InheritSegment
-        }
+        SegmentIcon::Problem
+        | SegmentIcon::Notices
+        | SegmentIcon::MingaEdit
+        | SegmentIcon::PlanLimit => IconColorKind::InheritSegment,
         _ => IconColorKind::Role(ColorRole::TextMuted),
+    }
+}
+
+/// Resolves an icon's colour role for a specific segment, distinguishing failure vs warning
+/// grouped `notices` and `MCP control` from quiet `MCP on` (`ModelineSegmentView.iconColor`).
+pub fn icon_color_kind_for_segment(icon: SegmentIcon, segment: &Segment) -> IconColorKind {
+    match icon {
+        SegmentIcon::Notices => {
+            if segment.drop == 0 {
+                IconColorKind::Role(ColorRole::Failure)
+            } else {
+                IconColorKind::Role(ColorRole::Warning)
+            }
+        }
+        SegmentIcon::Mcp if segment.kind == "mcp" && segment.drop == 0 => {
+            IconColorKind::Role(ColorRole::Warning)
+        }
+        other => icon_color_kind(other),
     }
 }
 
@@ -893,10 +914,59 @@ pub enum SegmentForeground {
     BeamRgb(Rgb),
 }
 
-/// Resolves a non-mode segment's foreground colour strictly from its state or BEAM-sent RGB.
+/// Resolves a non-mode segment's semantic/icon foreground colour strictly from its state or BEAM-sent RGB.
 pub fn resolve_segment_foreground(segment: &Segment) -> SegmentForeground {
     if let Some(state) = segment.state {
         SegmentForeground::Role(state.token().role)
+    } else {
+        SegmentForeground::BeamRgb(rgb24(segment.fg))
+    }
+}
+
+/// True for quiet metadata segments whose label text uses `text_muted`
+/// (`ModelineSegmentView.isQuietMetadata`).
+pub fn is_quiet_metadata(segment: &Segment) -> bool {
+    matches!(
+        segment.kind.as_str(),
+        "git" | "filetype" | "position" | "installing"
+    )
+}
+
+/// True for built-in chrome/semantic segments whose label text stays neutral `text` while only
+/// their mark or icon carries semantic colour (`ModelineSegmentView.isNeutralLabelSegment`).
+pub fn is_neutral_label_segment(segment: &Segment) -> bool {
+    segment.state.is_some()
+        || matches!(
+            segment.kind.as_str(),
+            "filename"
+                | "result_list_hint"
+                | "change"
+                | "needs_you"
+                | "minga"
+                | "minga_failed"
+                | "minga_waiting"
+                | "errors"
+                | "warnings"
+                | "problem"
+                | "notices"
+                | "lsp"
+                | "parser"
+                | "plan_limit"
+                | "mcp"
+                | "background_agent"
+                | "percent"
+                | "indent"
+                | "merge_conflict"
+        )
+}
+
+/// Resolves a non-mode segment's label text foreground so busy modelines stay calm and AA-legible
+/// across all themes while user custom segments retain their BEAM-sent colour.
+pub fn resolve_label_foreground(segment: &Segment) -> SegmentForeground {
+    if is_quiet_metadata(segment) {
+        SegmentForeground::Role(ColorRole::TextMuted)
+    } else if is_neutral_label_segment(segment) {
+        SegmentForeground::Role(ColorRole::Text)
     } else {
         SegmentForeground::BeamRgb(rgb24(segment.fg))
     }
@@ -1091,6 +1161,38 @@ fn build_icon_area_with_color(
     area
 }
 
+fn draw_segment_icon_variant(cr: &cairo::Context, icon: SegmentIcon, emphasized: bool) {
+    match icon {
+        SegmentIcon::Notices => {
+            if emphasized {
+                draw_segment_icon(cr, SegmentIcon::Problem);
+            } else {
+                draw_segment_icon(cr, SegmentIcon::Warning);
+            }
+        }
+        SegmentIcon::Mcp if emphasized => {
+            cr.set_line_width(1.4);
+            cr.move_to(5.5, 1.5);
+            cr.line_to(5.5, 5.0);
+            let _ = cr.stroke();
+            cr.move_to(10.5, 1.5);
+            cr.line_to(10.5, 5.0);
+            let _ = cr.stroke();
+            cr.move_to(3.5, 5.0);
+            cr.line_to(12.5, 5.0);
+            cr.line_to(12.5, 7.0);
+            cr.arc(8.0, 7.0, 4.5, 0.0, PI);
+            cr.close_path();
+            let _ = cr.fill_preserve();
+            let _ = cr.stroke();
+            cr.move_to(8.0, 11.5);
+            cr.line_to(8.0, 14.5);
+            let _ = cr.stroke();
+        }
+        other => draw_segment_icon(cr, other),
+    }
+}
+
 fn draw_segment_icon(cr: &cairo::Context, icon: SegmentIcon) {
     cr.set_line_cap(cairo::LineCap::Round);
     cr.set_line_join(cairo::LineJoin::Round);
@@ -1214,6 +1316,9 @@ fn draw_segment_icon(cr: &cairo::Context, icon: SegmentIcon) {
             let _ = cr.fill();
             let _ = cr.pop_group_to_source();
             let _ = cr.paint();
+        }
+        SegmentIcon::Notices => {
+            draw_segment_icon(cr, SegmentIcon::Problem);
         }
         SegmentIcon::Filetype => {
             cr.set_line_width(1.4);
@@ -1568,33 +1673,39 @@ impl ModelineInner {
         } else {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, spacing::SM as i32);
             row.set_valign(gtk::Align::Center);
-            let fg = resolve_segment_foreground(segment);
+            let mark_fg = resolve_segment_foreground(segment);
+            let label_fg = resolve_label_foreground(segment);
 
             if let Some(state) = segment.state {
                 let mark = build_state_mark(state);
                 mark.add_css_class(&role_class(state.token().role));
                 row.append(&mark);
             } else if let Some(icon) = SegmentIcon::from_name(&segment.icon) {
-                let icon_area = match icon_color_kind(icon) {
+                let emphasized_icon = match icon {
+                    SegmentIcon::Notices => segment.drop == 0,
+                    SegmentIcon::Mcp => segment.kind == "mcp" && segment.drop == 0,
+                    _ => false,
+                };
+                let icon_area = match icon_color_kind_for_segment(icon, segment) {
                     IconColorKind::Role(role) => {
                         let area = build_icon_area(
-                            move |cr| draw_segment_icon(cr, icon),
+                            move |cr| draw_segment_icon_variant(cr, icon, emphasized_icon),
                             MARK_SIZE as i32,
                         );
                         area.add_css_class(&role_class(role));
                         area
                     }
-                    IconColorKind::InheritSegment => match fg {
+                    IconColorKind::InheritSegment => match mark_fg {
                         SegmentForeground::Role(role) => {
                             let area = build_icon_area(
-                                move |cr| draw_segment_icon(cr, icon),
+                                move |cr| draw_segment_icon_variant(cr, icon, emphasized_icon),
                                 MARK_SIZE as i32,
                             );
                             area.add_css_class(&role_class(role));
                             area
                         }
                         SegmentForeground::BeamRgb(rgb) => build_icon_area_with_color(
-                            move |cr| draw_segment_icon(cr, icon),
+                            move |cr| draw_segment_icon_variant(cr, icon, emphasized_icon),
                             MARK_SIZE as i32,
                             Some(rgb),
                         ),
@@ -1625,7 +1736,10 @@ impl ModelineInner {
                 if segment.is_italic() {
                     word_label.add_css_class("minga-italic");
                 }
-                match fg {
+                match label_fg {
+                    SegmentForeground::Role(ColorRole::Text) => {
+                        word_label.add_css_class("minga-modeline-fg")
+                    }
                     SegmentForeground::Role(role) => word_label.add_css_class(&role_class(role)),
                     SegmentForeground::BeamRgb(rgb) => {
                         apply_fg_attr(&word_label, display_words, rgb)
@@ -1634,7 +1748,7 @@ impl ModelineInner {
                 row.append(&word_label);
             }
             if is_unsaved {
-                let fixed_rgb = match fg {
+                let fixed_rgb = match label_fg {
                     SegmentForeground::BeamRgb(rgb) => Some(rgb),
                     SegmentForeground::Role(_) => None,
                 };
@@ -1647,8 +1761,12 @@ impl ModelineInner {
                     fixed_rgb,
                 );
                 dot.add_css_class("minga-modeline-unsaved-dot");
-                if let SegmentForeground::Role(role) = fg {
-                    dot.add_css_class(&role_class(role));
+                if let SegmentForeground::Role(role) = label_fg {
+                    if role == ColorRole::Text {
+                        dot.add_css_class("minga-modeline-fg");
+                    } else {
+                        dot.add_css_class(&role_class(role));
+                    }
                 }
                 row.append(&dot);
             }
@@ -1727,7 +1845,7 @@ impl ModelineInner {
                 .single_line_mode(true)
                 .ellipsize(pango::EllipsizeMode::End)
                 .valign(gtk::Align::Center)
-                .css_classes(["minga-modeline-body", "minga-modeline-echo"])
+                .css_classes(["minga-modeline-body", "minga-muted"])
                 .build();
             box_row.append(&dot);
             box_row.append(&text);
@@ -2620,6 +2738,7 @@ mod tests {
             ("error", IconColorKind::Role(ColorRole::Failure)),
             ("warning", IconColorKind::Role(ColorRole::Warning)),
             ("problem", IconColorKind::InheritSegment),
+            ("notices", IconColorKind::InheritSegment),
             ("filetype", IconColorKind::Role(ColorRole::TextMuted)),
             ("mcp", IconColorKind::Role(ColorRole::TextMuted)),
             (
@@ -2858,6 +2977,66 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn grouped_notices_and_mcp_control_resolve_icon_and_label_colors() {
+        let mut fail_notices = seg("notices", "3 notices");
+        fail_notices.icon = "notices".into();
+        fail_notices.drop = 0;
+        assert_eq!(
+            icon_color_kind_for_segment(SegmentIcon::Notices, &fail_notices),
+            IconColorKind::Role(ColorRole::Failure)
+        );
+        assert_eq!(
+            resolve_label_foreground(&fail_notices),
+            SegmentForeground::Role(ColorRole::Text)
+        );
+
+        let mut warn_notices = seg("notices", "2 notices");
+        warn_notices.icon = "notices".into();
+        warn_notices.drop = 1;
+        assert_eq!(
+            icon_color_kind_for_segment(SegmentIcon::Notices, &warn_notices),
+            IconColorKind::Role(ColorRole::Warning)
+        );
+        assert_eq!(
+            resolve_label_foreground(&warn_notices),
+            SegmentForeground::Role(ColorRole::Text)
+        );
+
+        let mut mcp_ctrl = seg("mcp", "MCP control");
+        mcp_ctrl.icon = "mcp".into();
+        mcp_ctrl.drop = 0;
+        assert_eq!(
+            icon_color_kind_for_segment(SegmentIcon::Mcp, &mcp_ctrl),
+            IconColorKind::Role(ColorRole::Warning)
+        );
+        assert_eq!(
+            resolve_label_foreground(&mcp_ctrl),
+            SegmentForeground::Role(ColorRole::Text)
+        );
+
+        let mut git = seg("git", "main");
+        git.icon = "branch".into();
+        assert_eq!(
+            resolve_label_foreground(&git),
+            SegmentForeground::Role(ColorRole::TextMuted)
+        );
+
+        let mut state_seg = seg("needs_you", "1 needs you");
+        state_seg.state = Some(SpineState::NeedsYou);
+        assert_eq!(
+            resolve_label_foreground(&state_seg),
+            SegmentForeground::Role(ColorRole::Text)
+        );
+
+        let mut custom = seg("custom_badge", "OK");
+        custom.fg = 0x12_34_56;
+        assert_eq!(
+            resolve_label_foreground(&custom),
+            SegmentForeground::BeamRgb(Rgb(0x12, 0x34, 0x56))
+        );
     }
 
     #[test]

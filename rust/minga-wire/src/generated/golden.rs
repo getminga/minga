@@ -1111,6 +1111,17 @@ pub fn golden_brief_markdown_block(value: &BriefMarkdownBlock) -> GoldenValue {
     ])
 }
 
+pub fn golden_header_bar_agent_item(value: &HeaderBarAgentItem) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("ItemID", GoldenValue::Int(value.item_id)),
+        ("State", GoldenValue::Int(u64::from(value.state.to_wire()))),
+        ("Label", GoldenValue::Bytes(value.label.clone())),
+        ("CompactLabel", GoldenValue::Bytes(value.compact_label.clone())),
+        ("Count", GoldenValue::Int(u64::from(value.count))),
+        ("Command", GoldenValue::Bytes(value.command.clone())),
+    ])
+}
+
 pub fn golden_gui_window_content_header(value: &GuiWindowContentHeader) -> GoldenValue {
     GoldenValue::Map(vec![
         ("WindowID", GoldenValue::Int(u64::from(value.window_id))),
@@ -1844,6 +1855,7 @@ pub fn golden_gui_structured_list(value: &GuiStructuredList) -> GoldenValue {
         ("ReplaceRows", GoldenValue::Int(u64::from(value.replace_rows))),
         ("FirstRetainedID", GoldenValue::Int(value.first_retained_id)),
         ("Rows", GoldenValue::List(value.rows.iter().map(golden_structured_list_row).collect())),
+        ("ChromeAnchor", GoldenValue::Int(u64::from(value.chrome_anchor.to_wire()))),
     ])
 }
 
@@ -1866,6 +1878,7 @@ pub fn golden_gui_popover_card(value: &GuiPopoverCard) -> GoldenValue {
         ("Badge", GoldenValue::Bytes(value.badge.clone())),
         ("Actions", GoldenValue::List(value.actions.iter().map(golden_popover_action).collect())),
         ("Blocks", GoldenValue::List(value.blocks.iter().map(golden_popover_block).collect())),
+        ("ChromeAnchor", GoldenValue::Int(u64::from(value.chrome_anchor.to_wire()))),
         ("PayloadActions", GoldenValue::List(value.payload_actions.iter().map(golden_popover_payload_action).collect())),
     ])
 }
@@ -2025,6 +2038,20 @@ pub fn golden_gui_sidebar_layout_context(value: &GuiSidebarLayoutContext) -> Gol
     GoldenValue::Map(vec![
         ("WindowToken", GoldenValue::Int(value.window_token)),
         ("LayoutEpoch", GoldenValue::Int(value.layout_epoch)),
+    ])
+}
+
+pub fn golden_gui_header_bar(value: &GuiHeaderBar) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Offer", GoldenValue::Int(value.offer)),
+        ("HideInteractiveControls", GoldenValue::Int(u64::from(value.hide_interactive_controls))),
+        ("ProjectKind", GoldenValue::Int(u64::from(value.project_kind.to_wire()))),
+        ("ProjectLabel", GoldenValue::Bytes(value.project_label.clone())),
+        ("AgentItems", GoldenValue::List(value.agent_items.iter().map(golden_header_bar_agent_item).collect())),
+        ("ConnectedCount", GoldenValue::Int(u64::from(value.connected_count))),
+        ("DegradedSeverity", GoldenValue::Int(u64::from(value.degraded_severity.to_wire()))),
+        ("HasConfiguredHosts", GoldenValue::Int(u64::from(value.has_configured_hosts))),
+        ("PaneToggleFlags", GoldenValue::Int(u64::from(value.pane_toggle_flags))),
     ])
 }
 
@@ -2199,6 +2226,7 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
         "GuiGutterReviewMarks" => decode_gui_gutter_review_marks(&mut cursor).map(|v| GoldenValue::List(v.iter().map(golden_gutter_review_mark).collect())),
         "GuiGutterSepFields" => decode_gui_gutter_sep(&mut cursor).map(|v| golden_gui_gutter_sep(&v)),
         "GuiGutterWindow" => decode_gui_gutter_window(&mut cursor).map(|v| golden_gui_gutter_window(&v)),
+        "GuiHeaderBarFields" => decode_gui_header_bar(&mut cursor).map(|v| golden_gui_header_bar(&v)),
         "GuiInlineObjectAssetsFields" => decode_gui_inline_object_assets(&mut cursor).map(|v| golden_gui_inline_object_assets(&v)),
         "GuiInlineObjectPreviewFields" => decode_gui_inline_object_preview(&mut cursor).map(|v| golden_gui_inline_object_preview(&v)),
         "GuiMessageImagesFields" => decode_gui_message_images(&mut cursor).map(|v| golden_gui_message_images(&v)),
@@ -2840,6 +2868,18 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
                 } else {
                     let mut again = Cursor::new(&out);
                     decode_gui_gutter_window(&mut again) == Ok(v) && again.is_at_end()
+                }
+            }
+            Err(_) => false,
+        }),
+        "GuiHeaderBarFields" => Some(match decode_gui_header_bar(&mut Cursor::new(bytes)) {
+            Ok(v) => {
+                let mut out = Vec::new();
+                if encode_gui_header_bar(&v, &mut out).is_err() {
+                    false
+                } else {
+                    let mut again = Cursor::new(&out);
+                    decode_gui_header_bar(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,

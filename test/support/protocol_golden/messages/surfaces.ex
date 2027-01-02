@@ -64,6 +64,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
       act_menu_fixtures() ++
       structured_list_fixtures() ++
       popover_card_fixtures() ++
+      header_bar_fixtures() ++
       new_project_modal_fixtures() ++
       onboarding_fixtures() ++
       task_review_fixtures() ++
@@ -1456,7 +1457,8 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
       footer_caption: "",
       controls: [],
       banner: blank_banner,
-      first_retained_id: 0
+      first_retained_id: 0,
+      chrome_anchor: 0
     }
 
     diagnostic_rows = [
@@ -1693,10 +1695,12 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
              empty: blank_empty(),
              replace_rows: 2,
              first_retained_id: 40,
-             rows: output_append_rows
+             rows: output_append_rows,
+             chrome_anchor: 0
            }}
           | snapshot_drawer_cases(default_list, default_row) ++
-              sidebar_pair_cases(default_list, default_row)
+              sidebar_pair_cases(default_list, default_row) ++
+              remote_nodes_popover_cases(default_list, default_row)
         ] do
       Messages.documented_inbound(
         "gui_structured_list",
@@ -1835,6 +1839,108 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
     ]
   end
 
+  defp remote_nodes_popover_cases(default_list, default_row) do
+    connected_row =
+      Map.merge(default_row, %{
+        id: 1,
+        glyph: 8,
+        tone: 6,
+        flags: 0x10,
+        icon: "server",
+        title: "prod-beam-01",
+        subtitle: "12 ms",
+        badge: "Connected",
+        meta: "ssh://prod-beam-01",
+        actions: [
+          %{
+            kind: 3,
+            key: "",
+            label: "Open file",
+            value: "",
+            action_id: "open_file",
+            accessibility_label: "Open file on prod-beam-01",
+            tone: 1,
+            flags: 0
+          },
+          %{
+            kind: 3,
+            key: "",
+            label: "New agent",
+            value: "",
+            action_id: "new_agent",
+            accessibility_label: "New agent on prod-beam-01",
+            tone: 0,
+            flags: 0
+          }
+        ]
+      })
+
+    failed_row =
+      Map.merge(default_row, %{
+        id: 2,
+        glyph: 9,
+        tone: 2,
+        flags: 0x1C,
+        icon: "server",
+        title: "staging-02",
+        subtitle: "unreachable",
+        badge: "Failed",
+        meta: "ssh://staging-02",
+        actions: [
+          %{
+            kind: 3,
+            key: "",
+            label: "Retry",
+            value: "",
+            action_id: "retry_host",
+            accessibility_label: "Retry staging-02",
+            tone: 2,
+            flags: 0
+          }
+        ]
+      })
+
+    [
+      {"remote_nodes_popover",
+       Map.merge(default_list, %{
+         surface_id: 9,
+         placement: 4,
+         offer: 0x1_0000_0091,
+         focused: 1,
+         flags: 0x00,
+         selected_id: 1,
+         current_id: 0,
+         title: "Connected Nodes",
+         subtitle: "1 connected",
+         footer_caption: "SPC a h",
+         hints: [
+           %{
+             key: "esc",
+             label: "dismiss",
+             action_id: "dismiss",
+             accessibility_label: "Dismiss Connected Nodes"
+           }
+         ],
+         controls: [
+           %{
+             kind: 2,
+             key: "SPC a h",
+             label: "Manage all hosts…",
+             value: "",
+             action_id: "manage_all_hosts",
+             accessibility_label: "Manage all hosts",
+             tone: 0,
+             flags: 0
+           }
+         ],
+         empty: blank_empty(),
+         replace_rows: 1,
+         rows: [connected_row, failed_row],
+         chrome_anchor: 2
+       })}
+    ]
+  end
+
   # ── gui_popover_card ──────────────────────────────────────────────────────
 
   defp popover_card_fixtures do
@@ -1888,7 +1994,8 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
              subtitle: "",
              badge: "",
              actions: [],
-             blocks: []
+             blocks: [],
+             chrome_anchor: 0
            }},
           {"hover_rich_links",
            %{
@@ -1964,7 +2071,8 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
                  ],
                  cells: []
                }
-             ]
+             ],
+             chrome_anchor: 0
            }},
           {"signature_help",
            %{
@@ -1999,7 +2107,8 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
                  spans: [],
                  cells: []
                }
-             ]
+             ],
+             chrome_anchor: 0
            }},
           {"float_popup",
            %{
@@ -2065,7 +2174,8 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
                  spans: [],
                  cells: []
                }
-             ]
+             ],
+             chrome_anchor: 0
            }},
           {"extension_panel_blocks",
            %{
@@ -2180,13 +2290,148 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
                  spans: [],
                  cells: []
                }
-             ]
+             ],
+             chrome_anchor: 0
+           }},
+          {"mcp_status",
+           %{
+             surface_id: 132,
+             card_id: 0,
+             offer: 88,
+             placement: 5,
+             size_hint: 0,
+             extent_kind: 0,
+             extent_value: 0,
+             anchor_row: 0,
+             anchor_col: 0,
+             focused: 1,
+             # no_shadow (0x10) | dismiss_on_outside_click (0x04)
+             flags: 0x14,
+             scroll_offset: 0,
+             title: "MCP Server",
+             subtitle: "1 client connected",
+             badge: "MCP control",
+             actions: [
+               %{
+                 action_id: "mcp_setup",
+                 label: "MCP Setup…",
+                 key: "",
+                 accessibility_label: "Open MCP Setup",
+                 tone: 0
+               },
+               %{
+                 action_id: "mcp_stop",
+                 label: "Stop MCP",
+                 key: ":mcp-stop",
+                 accessibility_label: "Stop MCP server",
+                 tone: 4
+               },
+               %{
+                 action_id: "dismiss",
+                 label: "Dismiss",
+                 key: "esc",
+                 accessibility_label: "Dismiss MCP popover",
+                 tone: 2
+               }
+             ],
+             blocks: [
+               %{
+                 kind: 0,
+                 tone: 4,
+                 flags: 0,
+                 level: 0,
+                 value: 0,
+                 id: 0,
+                 label: "",
+                 text: "An outside tool can run commands in Minga.",
+                 spans: [],
+                 cells: []
+               }
+             ],
+             chrome_anchor: 1
            }}
         ] do
       Messages.documented_inbound(
         "gui_popover_card",
         label,
         Schema.command_fields("gui_popover_card", value)
+      )
+    end
+  end
+
+  # ── gui_header_bar ────────────────────────────────────────────────────────
+
+  defp header_bar_fixtures do
+    for {label, value} <- [
+          {"populated",
+           %{
+             offer: 0x1_0000_00C7,
+             hide_interactive_controls: 0,
+             project_kind: 1,
+             project_label: "minga",
+             agent_items: [
+               %{
+                 item_id: 1,
+                 state: 0,
+                 label: "1 needs you",
+                 compact_label: "1",
+                 count: 1,
+                 command: "SPC a l"
+               },
+               %{
+                 item_id: 2,
+                 state: 1,
+                 label: "2 working",
+                 compact_label: "2",
+                 count: 2,
+                 command: "SPC a l"
+               }
+             ],
+             connected_count: 2,
+             degraded_severity: 1,
+             has_configured_hosts: 1,
+             # left_sidebar (0x01) | agent_split (0x04)
+             pane_toggle_flags: 0x05
+           }},
+          {"onboarding_hidden_controls",
+           %{
+             offer: 2,
+             hide_interactive_controls: 1,
+             project_kind: 0,
+             project_label: "",
+             agent_items: [],
+             connected_count: 0,
+             degraded_severity: 0,
+             has_configured_hosts: 0,
+             pane_toggle_flags: 0
+           }},
+          {"folder_idle",
+           %{
+             offer: 3,
+             hide_interactive_controls: 0,
+             project_kind: 2,
+             project_label: "scratch",
+             agent_items: [
+               %{
+                 item_id: 10,
+                 state: 4,
+                 label: "3 to review",
+                 compact_label: "3",
+                 count: 3,
+                 command: "SPC a l"
+               }
+             ],
+             connected_count: 0,
+             degraded_severity: 0,
+             has_configured_hosts: 1,
+             # bottom_drawer (0x02)
+             pane_toggle_flags: 0x02
+           }}
+        ] do
+      Messages.documented_inbound(
+        "gui_header_bar",
+        label,
+        Schema.command_fields("gui_header_bar", value)
       )
     end
   end

@@ -1184,6 +1184,33 @@ struct StatusBarViewViewTests {
         }
         let file = boardLeft[1]
         #expect(ModelineMetrics.width(file, compact: false) > ModelineMetrics.width(file, compact: true))
+
+        // Grouped notices switch symbol and tint between failure octagon (drop 0) and warning triangle (drop > 0).
+        #expect(ModelineSegmentView.symbol(for: "notices", drop: 0) == "exclamationmark.octagon.fill")
+        #expect(ModelineSegmentView.symbol(for: "notices", drop: 1) == "exclamationmark.triangle.fill")
+        #expect(ModelineSegmentView.symbol(for: "mcp", drop: 0, kind: "mcp") == "powerplug.fill")
+        #expect(ModelineSegmentView.symbol(for: "mcp", drop: 1, kind: "mcp") == "powerplug")
+
+        // Calm busy modeline: semantic roles tint marks only while built-in labels stay neutral text / text_muted.
+        let theme = ThemeColors()
+        let needsYou = segment(10, "1 needs you", kind: "needs_you", state: .needsYou)
+        let working = segment(11, "2 working", kind: "minga", state: .working)
+        let gitSeg = segment(12, "main", kind: "git", icon: "branch")
+        let noticeFail = segment(13, "3 notices", kind: "notices", drop: 0, icon: "notices")
+        let noticeWarn = segment(14, "2 notices", kind: "notices", drop: 1, icon: "notices")
+        let mcpCtrl = segment(15, "MCP control", kind: "mcp", drop: 0, icon: "mcp")
+        let custom = Wire.StatusBarSegment(id: 16, kind: "custom_user", text: "OK", fgColor: 0x123456, bgColor: 0, attrs: 0, command: "", drop: 1, compact: nil, state: nil, key: "", label: "", icon: "", detail: "")
+
+        #expect(ModelineSegmentView.labelForeground(for: needsYou, theme: theme) == theme.roleColor(.text))
+        #expect(ModelineSegmentView.labelForeground(for: working, theme: theme) == theme.roleColor(.text))
+        #expect(ModelineSegmentView.labelForeground(for: gitSeg, theme: theme) == theme.roleColor(.textMuted))
+        #expect(ModelineSegmentView.labelForeground(for: noticeFail, theme: theme) == theme.roleColor(.text))
+        #expect(ModelineSegmentView.iconColor(for: noticeFail, theme: theme) == theme.roleColor(.failure))
+        #expect(ModelineSegmentView.labelForeground(for: noticeWarn, theme: theme) == theme.roleColor(.text))
+        #expect(ModelineSegmentView.iconColor(for: noticeWarn, theme: theme) == theme.roleColor(.warning))
+        #expect(ModelineSegmentView.labelForeground(for: mcpCtrl, theme: theme) == theme.roleColor(.text))
+        #expect(ModelineSegmentView.iconColor(for: mcpCtrl, theme: theme) == theme.roleColor(.warning))
+        #expect(ModelineSegmentView.labelForeground(for: custom, theme: theme) == Color(red: Double(0x12) / 255.0, green: Double(0x34) / 255.0, blue: Double(0x56) / 255.0))
     }
 
     @Test("The modeline keeps the BEAM's order and draws its words")
@@ -2700,10 +2727,11 @@ struct AgentChatViewTests {
             .environment(\.themeColors, ThemeColors())
         let body = try sut.inspect()
         let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        let lines = strings.flatMap { $0.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) }
 
-        #expect(strings.contains("┌─ python"))
-        #expect(strings.contains("└"))
-        #expect(!strings.contains("python"))
+        #expect(lines.contains("┌─ python"))
+        #expect(lines.contains("└"))
+        #expect(!lines.contains("python"))
     }
 
     @Test("Plain, styled, and Markdown replies expose their author without hiding response content")
@@ -2776,11 +2804,12 @@ struct AgentChatViewTests {
             .environment(\.themeColors, ThemeColors())
         let body = try sut.inspect()
         let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        let lines = strings.flatMap { $0.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) }
 
         #expect(strings.contains("Swift"))
         #expect(strings.contains("macos/App.swift"))
         #expect(strings.contains("streaming"))
-        #expect(strings.contains("print(\"hi\")"))
+        #expect(lines.contains("print(\"hi\")"))
         #expect(try body.findAll(ViewType.ScrollView.self).count == 2)
     }
 

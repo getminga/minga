@@ -16,11 +16,11 @@ defmodule MingaAgent.InferenceRouteSessionTest do
 
   @moduletag :tmp_dir
   @moduletag share_session_artifacts: true
-  @source {:extension, :fixture_session_bridge}
 
   setup %{tmp_dir: dir} do
     suffix = System.unique_integer([:positive])
     registry = :"session_inference_routes_#{suffix}"
+    source = {:extension, :"fixture_session_bridge_#{suffix}"}
     start_supervised!({InferenceRouteRegistry, name: registry})
 
     route_id = "fixture#{suffix}"
@@ -36,7 +36,7 @@ defmodule MingaAgent.InferenceRouteSessionTest do
       InferenceRouteRegistry.register(
         registry,
         [
-          source: @source,
+          source: source,
           id: route_id,
           module: FixtureInferenceRoute,
           display_name: "Fixture (subscription)",
@@ -48,6 +48,7 @@ defmodule MingaAgent.InferenceRouteSessionTest do
     %{
       dir: dir,
       registry: registry,
+      source: source,
       reporter: reporter,
       route_id: route_id,
       model_id: model_id,
@@ -194,6 +195,7 @@ defmodule MingaAgent.InferenceRouteSessionTest do
     first_request = assert_request(ctx.model_id)
     second_request = assert_request(ctx.model_id)
     assert_receive {:agent_event, ^session, {:text_delta, "tool finished"}}
+    await_turn_complete()
 
     assert %Message{role: :assistant, content: assistant} =
              Enum.find(second_request.messages, &(&1.role == :assistant))
@@ -356,7 +358,7 @@ defmodule MingaAgent.InferenceRouteSessionTest do
     assert_receive {:agent_event, ^session, {:text_delta, "first"}}
     await_turn_complete()
 
-    :ok = InferenceRouteRegistry.unregister_source(ctx.registry, @source)
+    :ok = InferenceRouteRegistry.unregister_source(ctx.registry, ctx.source)
 
     assert :ok = Session.send_prompt(session, "second")
     assert_receive {:agent_event, ^session, {:error, message}}
@@ -380,7 +382,7 @@ defmodule MingaAgent.InferenceRouteSessionTest do
     assert_receive {:agent_event, ^session, {:error, "Agent provider crashed. Retrying in " <> _}}
 
     {_timer_ref, token} = ProviderLifecycle.retry_timer(Call.state(session).provider)
-    :ok = InferenceRouteRegistry.unregister_source(ctx.registry, @source)
+    :ok = InferenceRouteRegistry.unregister_source(ctx.registry, ctx.source)
     send(session, {:start_provider, token})
 
     explanation = InferenceRouteRegistry.unregistered_message(ctx.route_id)
@@ -519,7 +521,7 @@ defmodule MingaAgent.InferenceRouteSessionTest do
 
       refute Enum.any?(Session.messages(session), &match?({:system, _, :error}, &1))
       assert {:assistant, "Buffered reply finished."} in Session.messages(session)
-      assert Minga.Extension.CodeLease.active_leases(source: @source) == []
+      assert Minga.Extension.CodeLease.active_leases(source: ctx.source) == []
     end
 
     test "route declaring stall_handling: :route surfaces route :timeout without automatic retry, names the route, and Retry recovers",
@@ -553,13 +555,11 @@ defmodule MingaAgent.InferenceRouteSessionTest do
       await_turn_complete()
 
       assert :ok = Session.send_prompt(session, "Second turn that stalls")
-      assert_receive {:fixture_mailbox_owner, ^model_id, route_owner}
       second_request = assert_request(model_id)
+      assert_receive {:fixture_mailbox_owner, ^model_id, route_owner}
       assert_receive {:fixture_mailbox_waiting, ^model_id, ^route_owner}
       assert {:queued, :follow_up} = Session.queue_follow_up(session, "Queued after stall")
-      send(route_owner, {:fixture_mailbox_event, route_owner, {:finish, {:error, :timeout}}})
-      assert_receive {:fixture_mailbox_waiting, ^model_id, ^route_owner}
-      send(route_owner, {:fixture_mailbox_done, route_owner})
+      finish_mailbox_route(model_id, route_owner, {:finish, {:error, :timeout}})
 
       assert_receive {:agent_event, ^session,
                       {:send_error_recovery_changed,
@@ -570,7 +570,9 @@ defmodule MingaAgent.InferenceRouteSessionTest do
                          message_id: msg_id
                        }}}
 
-      assert Minga.Extension.CodeLease.active_leases(source: @source) == []
+      await_failed_turn_settled(session)
+
+      assert Minga.Extension.CodeLease.active_leases(source: ctx.source) == []
 
       assert {^msg_id, {:system, error_text, :error}} =
                List.keyfind(Session.messages_with_ids(session), msg_id, 0)
@@ -596,7 +598,7 @@ defmodule MingaAgent.InferenceRouteSessionTest do
                "Queued follow-up reply."
              ]
 
-      assert Minga.Extension.CodeLease.active_leases(source: @source) == []
+      assert Minga.Extension.CodeLease.active_leases(source: ctx.source) == []
     end
 
     test "route declaring stall_handling: :route keeps tool history and partial reply and Continue sends queued follow-up once",
@@ -623,11 +625,7 @@ defmodule MingaAgent.InferenceRouteSessionTest do
              {:tool_call, %ToolCall{id: "tc_1", name: "fixture_echo", arguments: %{}}},
              {:finish, :tool_calls}
            ]},
-          {:events,
-           [
-             {:text, "Partial after tool."},
-             {:finish, {:error, :timeout}}
-           ]},
+          {:mailbox, [{:text, "Partial after tool."}]},
           text("Continued after tool."),
           text("Follow-up done.")
         ])
@@ -649,9 +647,12 @@ defmodule MingaAgent.InferenceRouteSessionTest do
       assert :ok = Session.send_prompt(session, "Run tool then answer")
       assert_request(model_id)
       assert_request(model_id)
+      assert_receive {:fixture_mailbox_owner, ^model_id, route_owner}
       assert_receive {:agent_event, ^session, {:text_delta, "Partial after tool."}}
+      assert_receive {:fixture_mailbox_waiting, ^model_id, ^route_owner}
 
       assert {:queued, :follow_up} = Session.queue_follow_up(session, "Then follow up")
+      finish_mailbox_route(model_id, route_owner, {:finish, {:error, :timeout}})
 
       assert_receive {:agent_event, ^session,
                       {:send_error_recovery_changed,
@@ -760,12 +761,13 @@ defmodule MingaAgent.InferenceRouteSessionTest do
       assert_request(model_id)
       assert_receive {:fixture_route_blocked, ^model_id}
 
+      source = ctx.source
       drain_ref = make_ref()
-      assert :ok = Minga.Extension.CodeLease.notify_when_drained(@source, self(), drain_ref)
+      assert :ok = Minga.Extension.CodeLease.notify_when_drained(source, self(), drain_ref)
 
       assert advance_session_stream_clock(turn, clock, 1_000) == :expired
       assert_receive {:fixture_route_cancelled, ^model_id}
-      assert_receive {Minga.Extension.CodeLease, :drained, @source, ^drain_ref}
+      assert_receive {Minga.Extension.CodeLease, :drained, ^source, ^drain_ref}
 
       assert_receive {:agent_event, ^session,
                       {:send_error_recovery_changed,
@@ -775,6 +777,8 @@ defmodule MingaAgent.InferenceRouteSessionTest do
                          offer: offer,
                          message_id: msg_id
                        }}}
+
+      await_failed_turn_settled(session)
 
       assert {^msg_id, {:system, error_text, :error}} =
                List.keyfind(Session.messages_with_ids(session), msg_id, 0)
@@ -814,19 +818,20 @@ defmodule MingaAgent.InferenceRouteSessionTest do
       assert_receive {:agent_event, ^session, {:text_delta, "Before stop."}}
       assert_receive {:fixture_route_blocked, ^model_id}
 
+      source = ctx.source
       assert {:queued, :follow_up} = Session.queue_follow_up(session, "After continue")
-      assert [_lease] = Minga.Extension.CodeLease.active_leases(source: @source)
+      assert [_lease] = Minga.Extension.CodeLease.active_leases(source: source)
 
       %{stop_target: stop_target} = Session.editor_snapshot(session)
       assert {_sid, _rid} = stop_target
 
       drain_ref = make_ref()
-      assert :ok = Minga.Extension.CodeLease.notify_when_drained(@source, self(), drain_ref)
+      assert :ok = Minga.Extension.CodeLease.notify_when_drained(source, self(), drain_ref)
 
       assert :ok = Session.stop_turn(session, stop_target)
       assert_receive {:fixture_route_cancelled, ^model_id}
-      assert_receive {Minga.Extension.CodeLease, :drained, @source, ^drain_ref}
-      assert Minga.Extension.CodeLease.active_leases(source: @source) == []
+      assert_receive {Minga.Extension.CodeLease, :drained, ^source, ^drain_ref}
+      assert Minga.Extension.CodeLease.active_leases(source: source) == []
 
       assert %{status: :stopped, continue_target: {_, _} = continue_target} =
                Session.editor_snapshot(session)
@@ -893,7 +898,7 @@ defmodule MingaAgent.InferenceRouteSessionTest do
       assert [_, {:user, "Hello mailbox route"}, {:assistant, "Healthy mailbox reply."}] =
                Session.messages(session)
 
-      assert Minga.Extension.CodeLease.active_leases(source: @source) == []
+      assert Minga.Extension.CodeLease.active_leases(source: ctx.source) == []
     end
 
     test "released claude_bridge declaration via ModelRoutes preserves self-managed stall handling without stall_handling field",
@@ -971,6 +976,8 @@ defmodule MingaAgent.InferenceRouteSessionTest do
                          message_id: msg_id
                        }}}
 
+      await_failed_turn_settled(session)
+
       assert {^msg_id, {:system, error_text, :error}} =
                List.keyfind(Session.messages_with_ids(session), msg_id, 0)
 
@@ -1047,6 +1054,8 @@ defmodule MingaAgent.InferenceRouteSessionTest do
                          message_id: msg_id
                        }}}
 
+      await_failed_turn_settled(session)
+
       assert {^msg_id, {:system, error_text, :error}} =
                List.keyfind(Session.messages_with_ids(session), msg_id, 0)
 
@@ -1071,7 +1080,7 @@ defmodule MingaAgent.InferenceRouteSessionTest do
     models = [FixtureInferenceRoute.model(id: model_id, display_name: "Fixture Model")]
 
     {:ok, _reporter} =
-      InvocationContext.with_source(@source, fn ->
+      InvocationContext.with_source(ctx.source, fn ->
         ModelRoutes.register(
           [
             id: route_id,
@@ -1086,6 +1095,20 @@ defmodule MingaAgent.InferenceRouteSessionTest do
       end)
 
     %{ctx | route_id: route_id, model_id: model_id}
+  end
+
+  defp finish_mailbox_route(model_id, route_owner, finish_event) do
+    send(route_owner, {:fixture_mailbox_event, route_owner, finish_event})
+    assert_receive {:fixture_mailbox_waiting, ^model_id, ^route_owner}
+    send(route_owner, {:fixture_mailbox_done, route_owner})
+    :ok
+  end
+
+  defp await_failed_turn_settled(session) do
+    # Synchronize with Native so retire_turn has sent both Event.Error and Event.AgentEnd,
+    # then confirm through Session's public query that the turn has left :active.
+    Call.state(Session.get_provider(session))
+    refute Session.active?(session)
   end
 
   defp advance_session_stream_clock(consumer, clock, now) do

@@ -2,6 +2,7 @@ import Foundation
 import MingaProtocol
 @testable import MingaUI
 import Testing
+import ViewInspector
 
 @Suite("Agent transcript focus and rail toggle baseline")
 struct AgentTranscriptFocusTests {
@@ -394,5 +395,87 @@ struct AgentTranscriptFocusTests {
         #expect(!AgentTranscriptSegmentation.shouldRestorePreFocus(from: match, to: zero, inputFocused: true, hasSavedPreFocus: true))
         #expect(!AgentTranscriptSegmentation.shouldRestorePreFocus(from: zero, to: zero, inputFocused: false, hasSavedPreFocus: true))
         #expect(!AgentTranscriptSegmentation.shouldRestorePreFocus(from: match, to: .init(entryID: 12, blockIndex: -1), inputFocused: false, hasSavedPreFocus: true))
+    }
+
+    @MainActor
+    @Test("AgentStyledBlock joins multi-line code blocks and blank lines into one AttributedString with newlines")
+    func styledBlockJoinsMultilineCode() {
+        let lines: [[Wire.StyledTextRun]] = [
+            [Wire.StyledTextRun(text: "defmodule Demo do", fgR: 0, fgG: 0, fgB: 0, bgR: 0, bgG: 0, bgB: 0, bold: true, italic: false, underline: false, code: false, linkURL: nil)],
+            [],
+            [Wire.StyledTextRun(text: "  def ok, do: :ok", fgR: 0, fgG: 0, fgB: 0, bgR: 0, bgG: 0, bgB: 0, bold: false, italic: false, underline: false, code: false, linkURL: nil)],
+            [Wire.StyledTextRun(text: "end", fgR: 0, fgG: 0, fgB: 0, bgR: 0, bgG: 0, bgB: 0, bold: true, italic: false, underline: false, code: false, linkURL: nil)],
+        ]
+        let combined = AgentStyledBlock.buildMonospacedBlock(
+            lines,
+            baseFontSize: Typography.Step.body.rawValue,
+            theme: ThemeColors(),
+            softenProse: false
+        )
+        #expect(String(combined.characters) == "defmodule Demo do\n\n  def ok, do: :ok\nend")
+    }
+
+    @MainActor
+    @Test("Code card Copy/Apply buttons and focused metadata strip emit exact transcript commands")
+    func codeCardButtonsAndMetaStripEmitCommands() throws {
+        let state = AgentChatState()
+        state.visible = true
+        state.model = "claude-sonnet-4"
+        state.status = .idle
+        let codeNoTarget = Wire.AgentMarkdownBlock(
+            id: 1,
+            kind: .codeBlock,
+            flags: 0x01,
+            lines: [
+                [Wire.StyledTextRun(text: "IO.puts(:one)", fgR: 0, fgG: 0, fgB: 0, bgR: 0, bgG: 0, bgB: 0, bold: false, italic: false, underline: false, code: false, linkURL: nil)],
+            ],
+            level: 0, indent: 0, ordered: false, ordinal: 0, height: 1,
+            language: "elixir", label: "Elixir", targetPath: "", capabilityFlags: 1
+        )
+        let codeWithTarget = Wire.AgentMarkdownBlock(
+            id: 2,
+            kind: .codeBlock,
+            flags: 0x01,
+            lines: [
+                [Wire.StyledTextRun(text: "defmodule Demo do", fgR: 0, fgG: 0, fgB: 0, bgR: 0, bgG: 0, bgB: 0, bold: false, italic: false, underline: false, code: false, linkURL: nil)],
+                [Wire.StyledTextRun(text: "  def ok, do: :ok", fgR: 0, fgG: 0, fgB: 0, bgR: 0, bgG: 0, bgB: 0, bold: false, italic: false, underline: false, code: false, linkURL: nil)],
+                [Wire.StyledTextRun(text: "end", fgR: 0, fgG: 0, fgB: 0, bgR: 0, bgG: 0, bgB: 0, bold: false, italic: false, underline: false, code: false, linkURL: nil)],
+            ],
+            level: 0, indent: 0, ordered: false, ordinal: 0, height: 1,
+            language: "elixir", label: "Elixir", targetPath: "lib/demo.ex", capabilityFlags: 1
+        )
+        state.publishTranscript(AgentTranscriptMessages(entries: [.assistantMarkdown(id: 42, blocks: [codeNoTarget, codeWithTarget])]), epoch: 7, truncated: false)
+        state.setTranscriptFocus(entryID: 42, blockIndex: 1, railToggleEntryID: 0, railToggleGen: 0)
+
+        var actions: [AgentChatView.Action] = []
+        let view = AgentConversationList(state: state) { actions.append($0) }
+        let buttons = try view.inspect().findAll(ViewType.Button.self)
+        let labels = buttons.compactMap { try? $0.accessibilityLabel().string() }
+        // Card 0 has Copy only (no Apply); Card 1 has Apply + Copy + 4 focused metadata strip buttons
+        // (ViewThatFits keeps both wide and narrow strip candidates in the inspected hierarchy).
+        #expect(labels.filter { $0 == "Copy code block" }.count == 4)
+        #expect(labels.filter { $0 == "Apply code block" }.count == 3)
+        #expect(labels.filter { $0 == "Copy reply" }.count == 2)
+        #expect(labels.filter { $0 == "Compose" }.count == 2)
+
+        for btn in buttons {
+            let label = (try? btn.accessibilityLabel().string()) ?? ""
+            if ["Copy code block", "Apply code block", "Copy reply", "Compose"].contains(label) {
+                try btn.tap()
+            }
+        }
+        #expect(actions == [
+            .executeCommand(name: "agent_copy_code_block:7:42:0"),
+            .executeCommand(name: "agent_apply_code_block:7:42:1"),
+            .executeCommand(name: "agent_copy_code_block:7:42:1"),
+            .executeCommand(name: "agent_copy_code_block:7:42:1"),
+            .executeCommand(name: "agent_apply_code_block:7:42:1"),
+            .executeCommand(name: "agent_copy_message:7:42"),
+            .executeCommand(name: "agent_focus_input"),
+            .executeCommand(name: "agent_copy_code_block:7:42:1"),
+            .executeCommand(name: "agent_apply_code_block:7:42:1"),
+            .executeCommand(name: "agent_copy_message:7:42"),
+            .executeCommand(name: "agent_focus_input"),
+        ])
     }
 }

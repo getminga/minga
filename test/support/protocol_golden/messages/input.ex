@@ -179,6 +179,44 @@ defmodule Minga.Test.ProtocolGolden.Messages.Input do
     }
   end
 
+  # Capability format 4 adds chrome_flags (bit 0 = 0x01 has_header_bar).
+  defp caps_v4(chrome_flags) do
+    record(
+      frontend_type: u8(1),
+      color_depth: u8(2),
+      unicode_width: u8(0),
+      image_support: u8(3),
+      float_support: u8(1),
+      text_rendering: u8(1),
+      semantic_ui: u8(1),
+      resource_policy_version: u8(1),
+      max_frame_bytes: u32(0xFFFF_FFFF),
+      max_frame_commands: u32(1),
+      max_window_rows: u32(2),
+      platform: u8(1),
+      presentation_boundary: u8(2),
+      focus_evidence: u8(1),
+      chrome_flags: u8(chrome_flags)
+    )
+  end
+
+  defp caps_v4_term(has_header_bar?) do
+    %Capabilities{
+      frontend_type: :native_gui,
+      color_depth: :rgb,
+      unicode_width: :wcwidth,
+      image_support: :native,
+      float_support: :native,
+      text_rendering: :proportional,
+      semantic_ui: true,
+      resource_policy: ResourcePolicy.new(1, 0xFFFF_FFFF, 1, 2),
+      platform: :macos,
+      presentation_boundary: :metal_drawable_completed,
+      focus_evidence: :native_app_focus,
+      has_header_bar: has_header_bar?
+    }
+  end
+
   defp caps(version, node), do: [caps_version: u8(version), capabilities: sized(8, node)]
 
   defp ready do
@@ -221,6 +259,25 @@ defmodule Minga.Test.ProtocolGolden.Messages.Input do
       ),
       fixture(
         "ready",
+        "caps_v4_header_bar",
+        record(
+          [width: u16(120), height: u16(40)] ++
+            caps(4, caps_v4(0x01)) ++ [protocol_version: u16(160)]
+        ),
+        {:ready, 120, 40, caps_v4_term(true), 160}
+      ),
+      fixture(
+        "ready",
+        "caps_v4_no_header_bar",
+        record(
+          [width: u16(120), height: u16(40)] ++
+            caps(4, caps_v4(0x00)) ++
+            [protocol_version: u16(160), text_inset: u8(2), conn_epoch: u32(9)]
+        ),
+        {:ready, 120, 40, caps_v4_term(false), 160, 2, 9}
+      ),
+      fixture(
+        "ready",
         "caps_unversioned",
         record([width: u16(80), height: u16(24)] ++ caps(2, caps_v2())),
         {:ready, 80, 24, caps_v2_term(), 0}
@@ -247,6 +304,12 @@ defmodule Minga.Test.ProtocolGolden.Messages.Input do
         "caps_v3",
         record(caps(3, caps_v3())),
         {:capabilities_updated, caps_v3_term()}
+      ),
+      fixture(
+        "capabilities_updated",
+        "caps_v4_header_bar",
+        record(caps(4, caps_v4(0x01))),
+        {:capabilities_updated, caps_v4_term(true)}
       )
     ]
   end

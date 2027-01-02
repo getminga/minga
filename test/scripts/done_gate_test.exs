@@ -587,7 +587,7 @@ defmodule Minga.DoneGateTest do
 
     transcript_copy =
       Enum.map(
-        ~w(transcriptCopyMatchesContextMenu transcriptSelectionHandsOffCleanly transcriptSelectionReleasesOnKeyAndDeselect),
+        ~w(multilineCodeBlockSelectionCopiesNewlines transcriptCopyMatchesContextMenu transcriptSelectionHandsOffCleanly transcriptSelectionReleasesOnKeyAndDeselect),
         &test_case("AgentTranscriptCopyTests/#{&1}()")
       )
 

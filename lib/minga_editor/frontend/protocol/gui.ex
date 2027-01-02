@@ -284,7 +284,8 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
              {:click, row_id :: String.t(), action :: String.t()}
              | {:key, codepoint :: non_neg_integer(), modifiers :: byte()},
              {offer :: non_neg_integer(), target_visible? :: boolean()}}
-          | {:surface_action, 0..5 | 7..8 | 128 | 129 | 130 | 131 | 192 | 193 | 194 | 196 | 198,
+          | {:surface_action,
+             0..5 | 7..9 | 128 | 129 | 130 | 131 | 132 | 192 | 193 | 194 | 196 | 198 | 200,
              pos_integer(), binary(), non_neg_integer()}
           | {:extension_focus, :card | :rail, :enter | :leave, pos_integer()}
           | {:surface_action_payload, 0..2 | 4..5 | 7..8 | 128..131 | 192 | 193 | 194 | 195,
@@ -995,6 +996,23 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
 
   def decode_gui_action(
         @gui_action_surface_action,
+        <<9, offer::64, action_len::8, action_id::binary-size(action_len), row_id::64>>
+      )
+      when offer > 0 and action_len > 0 do
+    cond do
+      action_id in ["manage_all_hosts", "dismiss"] and row_id != 0 ->
+        :error
+
+      action_id in ["open_file", "new_agent", "retry_host", "connect_host"] and row_id == 0 ->
+        :error
+
+      true ->
+        {:ok, {:surface_action, 9, offer, action_id, row_id}}
+    end
+  end
+
+  def decode_gui_action(
+        @gui_action_surface_action,
         <<surface_id::8, offer::64, action_len::8, action_id::binary-size(action_len),
           row_id::64>>
       )
@@ -1008,6 +1026,18 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
 
       true ->
         {:ok, {:surface_action, surface_id, offer, action_id, row_id}}
+    end
+  end
+
+  def decode_gui_action(
+        @gui_action_surface_action,
+        <<132, offer::64, action_len::8, action_id::binary-size(action_len), row_id::64>>
+      )
+      when offer > 0 and action_len > 0 do
+    if action_id in ["mcp_setup", "mcp_stop", "dismiss"] and row_id != 0 do
+      :error
+    else
+      {:ok, {:surface_action, 132, offer, action_id, row_id}}
     end
   end
 
@@ -1051,6 +1081,25 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   def decode_gui_action(@gui_action_surface_action, <<199, offer::64, 10, "rail_leave", 0::64>>)
       when offer > 0,
       do: {:ok, {:extension_focus, :rail, :leave, offer}}
+
+  def decode_gui_action(
+        @gui_action_surface_action,
+        <<200, offer::64, action_len::8, action_id::binary-size(action_len), row_id::64>>
+      )
+      when offer > 0 and action_len > 0 do
+    if action_id in [
+         "toggle_which_key",
+         "open_project_switcher",
+         "toggle_nodes_popover",
+         "toggle_left_sidebar",
+         "toggle_bottom_drawer",
+         "toggle_right_sidebar"
+       ] and row_id != 0 do
+      :error
+    else
+      {:ok, {:surface_action, 200, offer, action_id, row_id}}
+    end
+  end
 
   def decode_gui_action(
         @gui_action_surface_action_payload,
