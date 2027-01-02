@@ -15,10 +15,10 @@ defmodule MingaAgent.TurnUsage do
           cache_read: non_neg_integer(),
           cache_write: non_neg_integer(),
           cost: float(),
-          tokens_provenance: provenance(),
-          cost_provenance: provenance(),
-          cache_read_reported?: boolean(),
-          cache_write_reported?: boolean(),
+          tokens_provenance: provenance() | nil,
+          cost_provenance: provenance() | nil,
+          cache_read_reported?: boolean() | nil,
+          cache_write_reported?: boolean() | nil,
           missing_usage?: boolean()
         }
 
@@ -27,10 +27,10 @@ defmodule MingaAgent.TurnUsage do
             cache_read: 0,
             cache_write: 0,
             cost: 0.0,
-            tokens_provenance: :unknown,
-            cost_provenance: :unknown,
-            cache_read_reported?: false,
-            cache_write_reported?: false,
+            tokens_provenance: nil,
+            cost_provenance: nil,
+            cache_read_reported?: nil,
+            cache_write_reported?: nil,
             missing_usage?: false
 
   @doc "Creates a new empty usage record with `:unknown` provenance."

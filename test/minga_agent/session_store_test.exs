@@ -70,11 +70,11 @@ defmodule MingaAgent.SessionStoreTest do
            duration_ms: 42
          }},
         {:thinking, "Let me think about this...", true, 4_200},
-        {:usage, %TurnUsage{input: 100, output: 50, cache_read: 200, cache_write: 0, cost: 0.003}}
+        {:usage, TurnUsage.new(100, 50, 200, 0, 0.003, cache_write_reported?: false)}
       ],
       message_ids: [10, 20, 30, 40, 50, 60],
       pinned_ids: MapSet.new([20, 50]),
-      usage: %TurnUsage{input: 100, output: 50, cache_read: 200, cache_write: 0, cost: 0.003},
+      usage: TurnUsage.new(100, 50, 200, 0, 0.003, cache_write_reported?: false),
       continuation: Continuation.new(),
       branches: [
         Branch.new(

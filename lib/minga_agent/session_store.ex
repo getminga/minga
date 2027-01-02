@@ -3494,6 +3494,8 @@ defmodule MingaAgent.SessionStore do
 
   @spec serialize_usage(MingaAgent.TurnUsage.t()) :: map()
   defp serialize_usage(%MingaAgent.TurnUsage{} = usage) do
+    usage = MingaAgent.TurnUsage.normalize(usage)
+
     %{
       "input" => usage.input,
       "output" => usage.output,

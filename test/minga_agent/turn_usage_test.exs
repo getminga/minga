@@ -203,6 +203,46 @@ defmodule MingaAgent.TurnUsageTest do
                cache_write_reported?: false
              } = TurnUsage.normalize(legacy_zero)
     end
+
+    test "direct literal struct preserves reported inference while explicit unknown stays unknown" do
+      literal = %TurnUsage{input: 10, output: 5, cache_read: 3, cost: 0.001}
+
+      assert %TurnUsage{
+               input: 10,
+               output: 5,
+               cache_read: 3,
+               cache_write: 0,
+               cost: 0.001,
+               tokens_provenance: :reported,
+               cost_provenance: :reported,
+               cache_read_reported?: true,
+               cache_write_reported?: false
+             } = normalized = TurnUsage.normalize(literal)
+
+      assert TurnUsage.format_cost(normalized) == "$0.0010"
+
+      explicit_unknown = %TurnUsage{
+        input: 10,
+        output: 5,
+        cache_read: 3,
+        cost: 0.001,
+        tokens_provenance: :unknown,
+        cost_provenance: :unknown
+      }
+
+      assert %TurnUsage{
+               input: 10,
+               output: 5,
+               cache_read: 3,
+               cost: 0.001,
+               tokens_provenance: :unknown,
+               cost_provenance: :unknown,
+               cache_read_reported?: true,
+               cache_write_reported?: false
+             } = TurnUsage.normalize(explicit_unknown)
+
+      assert TurnUsage.format_cost(explicit_unknown) == "Unknown (partial: $0.0010)"
+    end
   end
 
   describe "unknown_round/0" do
