@@ -12,10 +12,21 @@ defmodule MingaAgent.InferenceRoute.Spec do
   alias MingaAgent.InferenceRoute.SetupAction
 
   @enforce_keys [:source, :id, :module, :display_name]
-  defstruct [:source, :id, :module, :display_name, short_name: nil, setup_action: nil]
+  defstruct [
+    :source,
+    :id,
+    :module,
+    :display_name,
+    short_name: nil,
+    setup_action: nil,
+    stall_handling: :host
+  ]
 
   @typedoc "Source that owns the route declaration."
   @type source :: {:extension, atom()} | {:bundle, atom()}
+
+  @typedoc "Whether Minga monitors stream idle progress (`:host`) or the route owns its own stall timer (`:route`)."
+  @type stall_handling :: :host | :route
 
   @type t :: %__MODULE__{
           source: source(),
@@ -23,7 +34,8 @@ defmodule MingaAgent.InferenceRoute.Spec do
           module: module(),
           display_name: String.t(),
           short_name: String.t() | nil,
-          setup_action: SetupAction.t() | nil
+          setup_action: SetupAction.t() | nil,
+          stall_handling: stall_handling()
         }
 
   @type error ::
@@ -34,6 +46,7 @@ defmodule MingaAgent.InferenceRoute.Spec do
           | :invalid_display_name
           | :invalid_short_name
           | :invalid_setup_action
+          | :invalid_stall_handling
 
   @id_pattern ~r/\A[a-z][a-z0-9_-]{0,63}\z/
   @reserved_ids ~w(anthropic openai openai_codex google openrouter groq mistral deepseek apple native contributed)
@@ -48,7 +61,8 @@ defmodule MingaAgent.InferenceRoute.Spec do
          {:ok, module} <- validate_module(Map.get(attrs, :module)),
          {:ok, display_name} <- validate_display_name(Map.get(attrs, :display_name)),
          {:ok, short_name} <- validate_short_name(Map.get(attrs, :short_name)),
-         {:ok, setup_action} <- validate_setup_action(Map.get(attrs, :setup_action)) do
+         {:ok, setup_action} <- validate_setup_action(Map.get(attrs, :setup_action)),
+         {:ok, stall_handling} <- validate_stall_handling(Map.get(attrs, :stall_handling)) do
       {:ok,
        %__MODULE__{
          source: source,
@@ -56,7 +70,8 @@ defmodule MingaAgent.InferenceRoute.Spec do
          module: module,
          display_name: display_name,
          short_name: short_name,
-         setup_action: setup_action
+         setup_action: setup_action,
+         stall_handling: stall_handling
        }}
     end
   end
@@ -123,4 +138,10 @@ defmodule MingaAgent.InferenceRoute.Spec do
           {:ok, SetupAction.t() | nil} | {:error, :invalid_setup_action}
   defp validate_setup_action(nil), do: {:ok, nil}
   defp validate_setup_action(attrs), do: SetupAction.new(attrs)
+
+  @spec validate_stall_handling(term()) ::
+          {:ok, stall_handling()} | {:error, :invalid_stall_handling}
+  defp validate_stall_handling(nil), do: {:ok, :host}
+  defp validate_stall_handling(mode) when mode in [:host, :route], do: {:ok, mode}
+  defp validate_stall_handling(_mode), do: {:error, :invalid_stall_handling}
 end

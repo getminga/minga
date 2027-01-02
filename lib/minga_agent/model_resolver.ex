@@ -11,6 +11,7 @@ defmodule MingaAgent.ModelResolver do
   alias MingaAgent.Credentials
   alias MingaAgent.Credentials.Snapshot
   alias MingaAgent.InferenceRoute.Model, as: RouteModel
+  alias MingaAgent.InferenceRoute.Spec, as: RouteSpec
   alias MingaAgent.InferenceRoute.Status, as: RouteStatus
   alias MingaAgent.InferenceRouteRegistry
   alias MingaAgent.InferenceRouteRegistry.Entry, as: RouteEntry
@@ -519,8 +520,8 @@ defmodule MingaAgent.ModelResolver do
     with {:ok, %Spec{id: ^backend_id} = spec} <-
            backend_spec(Keyword.put(opts, :backend_id, backend_id)),
          :ok <- credential_available(stored.credential, snapshot, opts),
-         {:ok, route} <- validate_stored_source(stored, snapshot, spec, opts),
-         {:ok, selection} <- materialize_stored(stored, route, spec, snapshot),
+         {:ok, route, stall_handling} <- validate_stored_source(stored, snapshot, spec, opts),
+         {:ok, selection} <- materialize_stored(stored, route, stall_handling, spec, snapshot),
          :ok <- validate_streaming(selection) do
       {:ok, selection}
     else
@@ -540,9 +541,15 @@ defmodule MingaAgent.ModelResolver do
     end
   end
 
-  @spec materialize_stored(Stored.t(), Route.t(), Spec.t(), Snapshot.t()) ::
+  @spec materialize_stored(
+          Stored.t(),
+          Route.t(),
+          Policy.stall_handling(),
+          Spec.t(),
+          Snapshot.t()
+        ) ::
           {:ok, ModelSelection.t()} | {:error, resolution_error()}
-  defp materialize_stored(stored, route, spec, snapshot) do
+  defp materialize_stored(stored, route, stall_handling, spec, snapshot) do
     credential =
       case stored.credential do
         %OAuth{} -> Snapshot.oauth_ref(snapshot)
@@ -553,7 +560,7 @@ defmodule MingaAgent.ModelResolver do
            spec,
            route,
            credential,
-           stored_policy(stored, route),
+           stored_policy(stored, route, stall_handling),
            stored.evidence
          ) do
       {:ok, selection} ->
@@ -566,9 +573,9 @@ defmodule MingaAgent.ModelResolver do
     end
   end
 
-  # Returns the route to materialize; a contributed route takes its source's current presentation.
+  # Returns the route and its current stall policy; a contributed route takes its source's current presentation.
   @spec validate_stored_source(Stored.t(), Snapshot.t(), Spec.t(), keyword()) ::
-          {:ok, Route.t()} | {:error, resolution_error()}
+          {:ok, Route.t(), Policy.stall_handling()} | {:error, resolution_error()}
   defp validate_stored_source(%Stored{credential: :none} = stored, _snapshot, spec, opts) do
     saved_limit = stored.policy.limits.context
 
@@ -581,7 +588,7 @@ defmodule MingaAgent.ModelResolver do
          true <- stored_policy_matches?(stored.policy, source),
          true <- stored.policy.limits.request_output <= @apple_request_output,
          true <- stored.policy.cost == %{} do
-      {:ok, expected}
+      {:ok, expected, :host}
     else
       {:error, {:route_unavailable, _message}} = error ->
         error
@@ -643,7 +650,7 @@ defmodule MingaAgent.ModelResolver do
          when observed_metadata == saved_metadata <-
            build_route(Map.put(input, :source, source), context),
          true <- stored_policy_matches?(stored.policy, source) do
-      {:ok, Route.with_provider_label(saved_route, label)}
+      {:ok, Route.with_provider_label(saved_route, label), :host}
     else
       _changed ->
         correction(
@@ -653,12 +660,12 @@ defmodule MingaAgent.ModelResolver do
   end
 
   @spec validate_contributed_stored_entry(Stored.t(), RouteEntry.t(), String.t()) ::
-          {:ok, Route.t()} | {:error, resolution_error()}
+          {:ok, Route.t(), Policy.stall_handling()} | {:error, resolution_error()}
   defp validate_contributed_stored_entry(stored, entry, model_id) do
     with {:ok, model} <- RouteEntry.model(entry, model_id),
          {:ok, expected} <- contributed_route(entry.spec, model),
-         :ok <- contributed_declaration_unchanged(stored, expected, model) do
-      {:ok, expected}
+         :ok <- contributed_declaration_unchanged(stored, expected, entry.spec, model) do
+      {:ok, expected, entry.spec.stall_handling}
     else
       {:error, :model_not_found} ->
         correction(
@@ -675,12 +682,15 @@ defmodule MingaAgent.ModelResolver do
   @spec contributed_declaration_unchanged(
           Stored.t() | ModelSelection.t(),
           Route.t(),
+          RouteSpec.t(),
           RouteModel.t()
         ) ::
           :ok | {:error, :declaration_changed}
-  defp contributed_declaration_unchanged(%{route: route, policy: policy}, expected, model) do
+  defp contributed_declaration_unchanged(%{route: route, policy: policy}, expected, spec, model) do
     with :ok <- route_declaration_unchanged(expected, route) do
-      if contributed_policy_matches?(policy, model), do: :ok, else: {:error, :declaration_changed}
+      if contributed_policy_matches?(policy, spec, model),
+        do: :ok,
+        else: {:error, :declaration_changed}
     end
   end
 
@@ -696,7 +706,7 @@ defmodule MingaAgent.ModelResolver do
       ) do
     with {:ok, model} <- RouteEntry.model(entry, model_id),
          {:ok, route} <- contributed_route(entry.spec, model),
-         :ok <- contributed_declaration_unchanged(selection, route, model) do
+         :ok <- contributed_declaration_unchanged(selection, route, entry.spec, model) do
       validate_contributed_account(route_id, account, entry.status)
     else
       {:error, :model_not_found} ->
@@ -778,14 +788,21 @@ defmodule MingaAgent.ModelResolver do
   end
 
   # Apple selections saved before its route behavior was declared carry the catalog defaults.
-  # Behavior is not part of the selection identity, so the current declaration applies.
-  @spec stored_policy(Stored.t(), Route.t()) :: Policy.t()
-  defp stored_policy(%Stored{policy: policy}, %Route{request_provider: :apple}) do
+  # Pre-change selections without stall_handling adopt the current route's stall setting.
+  @spec stored_policy(Stored.t(), Route.t(), Policy.stall_handling()) :: Policy.t()
+  defp stored_policy(%Stored{policy: policy}, %Route{request_provider: :apple}, stall_handling) do
     {:ok, policy} = Policy.with_behavior(policy, route_behavior(apple_source()))
-    policy
+    resolve_stored_stall_handling(policy, stall_handling)
   end
 
-  defp stored_policy(%Stored{policy: policy}, _route), do: policy
+  defp stored_policy(%Stored{policy: policy}, _route, stall_handling),
+    do: resolve_stored_stall_handling(policy, stall_handling)
+
+  @spec resolve_stored_stall_handling(Policy.t(), Policy.stall_handling()) :: Policy.t()
+  defp resolve_stored_stall_handling(%Policy{stall_handling: nil} = policy, stall_handling),
+    do: Policy.with_stall_handling(policy, stall_handling)
+
+  defp resolve_stored_stall_handling(%Policy{} = policy, _stall_handling), do: policy
 
   @spec stored_policy_matches?(Policy.t(), source()) :: boolean()
   defp stored_policy_matches?(policy, source) do
@@ -897,7 +914,7 @@ defmodule MingaAgent.ModelResolver do
     credential = RouteOwned.new(entry.spec.id, RouteStatus.account_label(entry.status))
 
     with {:ok, route} <- contributed_route(entry.spec, model),
-         {:ok, policy} <- contributed_policy(model, intent, context.config.max_tokens),
+         {:ok, policy} <- contributed_policy(entry.spec, model, intent, context.config.max_tokens),
          {:ok, selection} <-
            ModelSelection.build(context.spec, route, credential, policy, Evidence.new()) do
       {:ok, selection}
@@ -954,9 +971,9 @@ defmodule MingaAgent.ModelResolver do
     }
   end
 
-  @spec contributed_policy(RouteModel.t(), map(), pos_integer()) ::
+  @spec contributed_policy(RouteSpec.t(), RouteModel.t(), map(), pos_integer()) ::
           {:ok, Policy.t()} | {:error, resolution_error()}
-  defp contributed_policy(%RouteModel{} = model, intent, max_tokens) do
+  defp contributed_policy(%RouteSpec{} = spec, %RouteModel{} = model, intent, max_tokens) do
     options = model.reasoning_levels
 
     requested =
@@ -975,7 +992,8 @@ defmodule MingaAgent.ModelResolver do
         cost: %{},
         compaction: model.compaction,
         usage: model.usage,
-        cost_mode: model.cost
+        cost_mode: model.cost,
+        stall_handling: spec.stall_handling
       }
       |> Policy.new()
       |> case do
@@ -1002,15 +1020,16 @@ defmodule MingaAgent.ModelResolver do
     }
   end
 
-  @spec contributed_policy_matches?(Policy.t(), RouteModel.t()) :: boolean()
-  defp contributed_policy_matches?(%Policy{} = policy, %RouteModel{} = model) do
+  @spec contributed_policy_matches?(Policy.t(), RouteSpec.t(), RouteModel.t()) :: boolean()
+  defp contributed_policy_matches?(%Policy{} = policy, %RouteSpec{} = spec, %RouteModel{} = model) do
     policy.reasoning.options == model.reasoning_levels and
       policy.limits.context == model.context_window and
       policy.limits.output == model.max_output and
       policy.limits.request_output <= model.max_output and
       Map.from_struct(policy.capabilities) == contributed_capabilities(model) and
       policy.compaction == model.compaction and policy.usage == model.usage and
-      policy.cost_mode == model.cost
+      policy.cost_mode == model.cost and
+      policy.stall_handling in [nil, spec.stall_handling]
   end
 
   @spec fetch_route(String.t(), keyword()) :: {:ok, RouteEntry.t()} | {:error, resolution_error()}

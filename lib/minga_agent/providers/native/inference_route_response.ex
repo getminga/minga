@@ -158,7 +158,10 @@ defmodule MingaAgent.Providers.Native.InferenceRouteResponse do
     {[chunk], %{state | index: state.index + 1}}
   end
 
-  defp valid_chunks({:usage, usage}, state), do: {[], %{state | usage: usage}}
+  # Emit a stream-only meta chunk for usage so idle-stream monitors see live progress without adding response content.
+  defp valid_chunks({:usage, usage}, state),
+    do: {[StreamChunk.meta(%{stream_only?: true})], %{state | usage: usage}}
+
   defp valid_chunks({:finish, reason}, state), do: {[], %{state | finish: reason}}
 
   # A route's `input_tokens` excludes the cached part of the prompt (see `MingaAgent.InferenceRoute.Usage`),

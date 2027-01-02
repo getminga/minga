@@ -137,6 +137,8 @@ defmodule MingaAgent.Providers.Native do
           selection: ModelSelection.t(),
           session_manager: pid() | nil,
           tool_deadline_clock: tool_deadline_clock(),
+          stream_idle_clock: ReqLLMAdapter.stream_idle_clock(),
+          stream_idle_timeout_ms: ReqLLMAdapter.stream_idle_timeout(),
           execution: ExecutionState.t(),
           tools: [term()],
           project_root: String.t(),
@@ -479,6 +481,9 @@ defmodule MingaAgent.Providers.Native do
       mcp_registry: mcp_registry,
       session_manager: Keyword.get(opts, :session_manager),
       tool_deadline_clock: Keyword.get(opts, :tool_deadline_clock),
+      stream_idle_clock: Keyword.get(opts, :stream_idle_clock),
+      stream_idle_timeout_ms:
+        Keyword.get(opts, :stream_idle_timeout_ms, config.stream_idle_timeout_ms),
       read_only?: read_only?,
       tool_allowlist: tool_allowlist,
       tool_metadata: tool_metadata
@@ -1329,6 +1334,8 @@ defmodule MingaAgent.Providers.Native do
       max_cost: state.max_cost,
       session_cost: state.session_cost,
       tool_deadline_clock: state.tool_deadline_clock,
+      stream_idle_clock: state.stream_idle_clock,
+      stream_idle_timeout_ms: state.stream_idle_timeout_ms,
       inference_routes: state.inference_routes
     }
 
@@ -1953,32 +1960,301 @@ defmodule MingaAgent.Providers.Native do
            | {:turn_result, Context.t(), ReqLLMAdapter.turn_result()}}
           | {:error, term()}
   defp dispatch_and_consume_stream(lctx, source) do
-    case dispatch_stream(lctx, source) do
-      {:ok, {:yield, messages}} ->
+    case begin_native_dispatch(lctx, source) do
+      {:yield, messages} ->
         {:ok, {:yield, messages}}
 
-      {:ok, {context, stream_response}} ->
-        consume_stream(lctx, context, stream_response)
+      {:ok, _attempt, _canonical_messages} = begun ->
+        turn_pid = self()
+        worker_tag = make_ref()
+
+        worker =
+          spawn_link(fn ->
+            run_stream_worker(lctx, begun, turn_pid, worker_tag)
+          end)
+
+        monitor = Process.monitor(worker)
+        await_stream_worker_start(lctx, worker, monitor, worker_tag)
 
       {:error, _reason} = error ->
         error
     end
   end
 
-  # Session answers `{:yield, messages}` between tool rounds when the conversation must change before
-  # the next model request: it would pass the compaction threshold, or the user switched models. The
-  # request then ends at the completed round, and Session compacts or switches and resumes the task.
-  @spec dispatch_stream(loop_ctx(), Dispatch.source()) ::
-          {:ok, {Context.t(), ReqLLM.StreamResponse.t()} | {:yield, [ReqLLM.Message.t()]}}
+  @spec run_stream_worker(
+          loop_ctx(),
+          {:ok, Dispatch.t(), [ReqLLM.Message.t()]},
+          pid(),
+          reference()
+        ) :: :ok
+  defp run_stream_worker(lctx, begun, turn_pid, worker_tag) do
+    case dispatch_begun_stream(lctx, begun) do
+      {:ok, {context, stream_response}} ->
+        send(turn_pid, {worker_tag, :stream_started, stream_response.cancel})
+        result = consume_stream(lctx, context, stream_response, turn_pid, worker_tag)
+        send(turn_pid, {worker_tag, :consumed, result})
+        :ok
+
+      {:error, reason} ->
+        send(turn_pid, {worker_tag, :error, reason})
+        :ok
+    end
+  rescue
+    exception ->
+      send(turn_pid, {worker_tag, :worker_raise, exception, __STACKTRACE__})
+      :ok
+  catch
+    kind, reason ->
+      send(turn_pid, {worker_tag, :worker_catch, kind, reason})
+      :ok
+  end
+
+  @spec await_stream_worker_start(loop_ctx(), pid(), reference(), reference()) ::
+          {:ok, {:turn_result, Context.t(), ReqLLMAdapter.turn_result()}}
           | {:error, term()}
-  defp dispatch_stream(lctx, source) do
-    case begin_native_dispatch(lctx, source) do
-      {:yield, messages} -> {:ok, {:yield, messages}}
-      begun -> dispatch_begun_stream(lctx, begun)
+  defp await_stream_worker_start(lctx, worker, monitor, worker_tag) do
+    receive do
+      {^worker_tag, :error, reason} ->
+        await_worker_normal_down(worker, monitor)
+        {:error, reason}
+
+      {^worker_tag, :stream_started, cancel_fn} ->
+        deadline =
+          native_stream_deadline(effective_stream_idle_timeout(lctx), lctx.stream_idle_clock)
+
+        if is_tuple(lctx.stream_idle_clock) do
+          {owner, clock_ref} = lctx.stream_idle_clock
+          send(owner, {clock_ref, :stream_clock_ready, self()})
+        end
+
+        await_stream_worker_progress(
+          lctx,
+          worker,
+          monitor,
+          worker_tag,
+          cancel_fn,
+          deadline,
+          [],
+          false
+        )
+
+      {^worker_tag, :worker_raise, exception, stacktrace} ->
+        await_worker_normal_down(worker, monitor)
+        reraise exception, stacktrace
+
+      {^worker_tag, :worker_catch, :exit, reason} ->
+        await_worker_normal_down(worker, monitor)
+        exit(reason)
+
+      {^worker_tag, :worker_catch, :throw, value} ->
+        await_worker_normal_down(worker, monitor)
+        throw(value)
+
+      {:DOWN, ^monitor, :process, ^worker, reason} ->
+        {:error, {:stream_worker_down, reason}}
     end
   end
 
-  @spec dispatch_begun_stream(loop_ctx(), term()) ::
+  @spec await_stream_worker_progress(
+          loop_ctx(),
+          pid(),
+          reference(),
+          reference(),
+          (-> term()),
+          integer() | :infinity,
+          [String.t()],
+          boolean()
+        ) ::
+          {:ok, {:turn_result, Context.t(), ReqLLMAdapter.turn_result()}} | {:error, term()}
+  defp await_stream_worker_progress(
+         lctx,
+         worker,
+         monitor,
+         worker_tag,
+         cancel_fn,
+         deadline,
+         partial_chunks,
+         already_published?
+       ) do
+    clock = lctx.stream_idle_clock
+    timeout = native_stream_receive_timeout(deadline, clock)
+
+    receive do
+      {^worker_tag, :progress, progress_at} ->
+        next_deadline =
+          native_stream_deadline_at(effective_stream_idle_timeout(lctx), progress_at)
+
+        await_stream_worker_progress(
+          lctx,
+          worker,
+          monitor,
+          worker_tag,
+          cancel_fn,
+          next_deadline,
+          partial_chunks,
+          already_published?
+        )
+
+      {^worker_tag, :text, text, progress_at} ->
+        next_deadline =
+          native_stream_deadline_at(effective_stream_idle_timeout(lctx), progress_at)
+
+        published? = already_published? or (is_binary(text) and text != "")
+
+        next_chunks =
+          if is_binary(text) and text != "", do: [text | partial_chunks], else: partial_chunks
+
+        await_stream_worker_progress(
+          lctx,
+          worker,
+          monitor,
+          worker_tag,
+          cancel_fn,
+          next_deadline,
+          next_chunks,
+          published?
+        )
+
+      {^worker_tag, :consumed, result} ->
+        await_worker_normal_down(worker, monitor)
+        result
+
+      {^worker_tag, :worker_raise, exception, stacktrace} ->
+        await_worker_normal_down(worker, monitor)
+        reraise exception, stacktrace
+
+      {^worker_tag, :worker_catch, :exit, reason} ->
+        await_worker_normal_down(worker, monitor)
+        exit(reason)
+
+      {^worker_tag, :worker_catch, :throw, value} ->
+        await_worker_normal_down(worker, monitor)
+        throw(value)
+
+      {:advance_stream_clock, owner, now, ack}
+      when is_tuple(clock) and owner == elem(clock, 0) ->
+        if deadline != :infinity and now >= deadline do
+          send(owner, {ack, :stream_clock_advanced, :expired})
+
+          expire_stream_worker(
+            lctx,
+            worker,
+            monitor,
+            cancel_fn,
+            partial_chunks,
+            already_published?
+          )
+        else
+          remaining = if deadline == :infinity, do: :infinity, else: deadline - now
+          send(owner, {ack, :stream_clock_advanced, remaining})
+
+          await_stream_worker_progress(
+            lctx,
+            worker,
+            monitor,
+            worker_tag,
+            cancel_fn,
+            deadline,
+            partial_chunks,
+            already_published?
+          )
+        end
+
+      {:DOWN, ^monitor, :process, ^worker, reason} ->
+        safe_cancel_stream(cancel_fn)
+        {:error, {:stream_worker_down, reason}}
+    after
+      timeout ->
+        expire_stream_worker(lctx, worker, monitor, cancel_fn, partial_chunks, already_published?)
+    end
+  end
+
+  @spec await_worker_normal_down(pid(), reference()) :: :ok
+  defp await_worker_normal_down(worker, monitor) do
+    receive do
+      {:DOWN, ^monitor, :process, ^worker, _reason} -> :ok
+    end
+  end
+
+  @spec expire_stream_worker(
+          loop_ctx(),
+          pid(),
+          reference(),
+          (-> term()),
+          [String.t()],
+          boolean()
+        ) :: {:error, term()}
+  defp expire_stream_worker(lctx, worker, monitor, cancel_fn, partial_chunks, already_published?) do
+    Process.unlink(worker)
+    Process.exit(worker, :kill)
+
+    receive do
+      {:DOWN, ^monitor, :process, ^worker, _reason} -> :ok
+    end
+
+    safe_cancel_stream(cancel_fn)
+    partial_text = partial_chunks |> Enum.reverse() |> IO.iodata_to_binary()
+    published? = already_published? or partial_text != ""
+
+    {:error,
+     {:no_retry_stream_error, partial_text, published?,
+      {:stream_idle_timeout, effective_stream_idle_timeout(lctx)}}}
+  end
+
+  # Routes declaring `stall_handling: :route` buffer fragments locally and own their stall timers.
+  # Every other route keeps Minga's host idle watchdog and retryable transport timeouts.
+  @spec effective_stream_idle_timeout(loop_ctx()) :: ReqLLMAdapter.stream_idle_timeout()
+  defp effective_stream_idle_timeout(lctx) do
+    if self_managed_stall?(lctx), do: :infinity, else: lctx.stream_idle_timeout_ms
+  end
+
+  @spec self_managed_stall?(loop_ctx()) :: boolean()
+  defp self_managed_stall?(%{selection: %{policy: %{stall_handling: :route}}}), do: true
+  defp self_managed_stall?(_lctx), do: false
+
+  @spec safe_cancel_stream((-> term())) :: :ok
+  defp safe_cancel_stream(cancel_fn) when is_function(cancel_fn, 0) do
+    cancel_fn.()
+    :ok
+  rescue
+    _exception -> :ok
+  catch
+    _kind, _reason -> :ok
+  end
+
+  @spec native_stream_deadline(
+          ReqLLMAdapter.stream_idle_timeout(),
+          ReqLLMAdapter.stream_idle_clock()
+        ) ::
+          integer() | :infinity
+  defp native_stream_deadline(:infinity, _clock), do: :infinity
+
+  defp native_stream_deadline(timeout_ms, clock) when is_integer(timeout_ms),
+    do: native_stream_clock_now(clock) + timeout_ms
+
+  @spec native_stream_deadline_at(ReqLLMAdapter.stream_idle_timeout(), integer()) ::
+          integer() | :infinity
+  defp native_stream_deadline_at(:infinity, _now), do: :infinity
+
+  defp native_stream_deadline_at(timeout_ms, now) when is_integer(timeout_ms),
+    do: now + timeout_ms
+
+  @spec native_stream_clock_now(ReqLLMAdapter.stream_idle_clock()) :: integer()
+  defp native_stream_clock_now(nil), do: System.monotonic_time(:millisecond)
+  defp native_stream_clock_now({_owner, clock}), do: :atomics.get(clock, 1)
+
+  @spec native_stream_receive_timeout(integer() | :infinity, ReqLLMAdapter.stream_idle_clock()) ::
+          timeout()
+  defp native_stream_receive_timeout(:infinity, _clock), do: :infinity
+  defp native_stream_receive_timeout(_deadline, {_owner, _clock}), do: :infinity
+
+  defp native_stream_receive_timeout(deadline, nil),
+    do: max(deadline - System.monotonic_time(:millisecond), 0)
+
+  # Session answers `{:yield, messages}` between tool rounds when the conversation must change before
+  # the next model request: it would pass the compaction threshold, or the user switched models. The
+  # request then ends at the completed round, and Session compacts or switches and resumes the task.
+  @spec dispatch_begun_stream(loop_ctx(), {:ok, Dispatch.t(), [ReqLLM.Message.t()]}) ::
           {:ok, {Context.t(), ReqLLM.StreamResponse.t()}} | {:error, term()}
   defp dispatch_begun_stream(lctx, begun) do
     with {:ok, attempt, canonical_messages} <- begun,
@@ -2115,8 +2391,18 @@ defmodule MingaAgent.Providers.Native do
       )
 
     # A cache hit would skip the HTTP hook, so hosted requests never read the response cache.
-    opts |> Keyword.delete(:cache) |> Keyword.put(:on_finch_request, hook)
+    opts
+    |> Keyword.delete(:cache)
+    |> Keyword.put(:on_finch_request, hook)
+    |> apply_hosted_idle_budget(lctx)
   end
+
+  @spec apply_hosted_idle_budget(keyword(), loop_ctx()) :: keyword()
+  defp apply_hosted_idle_budget(opts, %{stream_idle_clock: {_, _}}),
+    do: ReqLLMAdapter.put_idle_budget(opts, :infinity)
+
+  defp apply_hosted_idle_budget(opts, lctx),
+    do: ReqLLMAdapter.put_idle_budget(opts, effective_stream_idle_timeout(lctx))
 
   # A hosted request is admitted inside the Finch hook, so its transport must be one that runs it.
   @spec admission_transport(LLMDB.Model.t(), keyword()) :: :ok | {:error, term()}
@@ -2249,24 +2535,33 @@ defmodule MingaAgent.Providers.Native do
 
   # Consumes a stream response inside the retry boundary so transient failures before any answer
   # delta is published retry the same model round without repeating completed tools.
-  @spec consume_stream(loop_ctx(), Context.t(), ReqLLM.StreamResponse.t()) ::
+  @spec consume_stream(loop_ctx(), Context.t(), ReqLLM.StreamResponse.t(), pid(), reference()) ::
           {:ok, {:turn_result, Context.t(), ReqLLMAdapter.turn_result()}}
           | {:error, term()}
-  defp consume_stream(lctx, context, stream_response) do
+  defp consume_stream(lctx, context, stream_response, turn_pid, worker_tag) do
     published_text? = :atomics.new(1, [])
 
-    callbacks = [
-      on_text: fn text ->
-        if is_binary(text) and text != "" do
-          :atomics.put(published_text?, 1, 1)
-        end
+    callbacks =
+      [
+        on_text: fn text ->
+          send(
+            turn_pid,
+            {worker_tag, :text, text, native_stream_clock_now(lctx.stream_idle_clock)}
+          )
 
-        emit(lctx, %Event.TextDelta{delta: text})
-      end,
-      on_thinking: fn text ->
-        emit(lctx, %Event.ThinkingDelta{delta: text})
-      end
-    ]
+          if is_binary(text) and text != "" do
+            :atomics.put(published_text?, 1, 1)
+          end
+
+          emit(lctx, %Event.TextDelta{delta: text})
+        end,
+        on_thinking: fn text ->
+          emit(lctx, %Event.ThinkingDelta{delta: text})
+        end,
+        idle_timeout_ms: :infinity,
+        idle_clock: nil
+      ]
+      |> maybe_put_progress_callback(lctx, turn_pid, worker_tag)
 
     case ReqLLMAdapter.process_stream(stream_response, callbacks) do
       {:ok, %ReqLLMAdapter.TurnResult{} = turn_result} ->
@@ -2275,7 +2570,7 @@ defmodule MingaAgent.Providers.Native do
       {:error, reason, partial_text} ->
         already_published? = :atomics.get(published_text?, 1) == 1 or partial_text != ""
 
-        if already_published? or not retryable_stream_failure?(reason) do
+        if already_published? or not retryable_stream_failure?(lctx, reason) do
           {:error, {:no_retry_stream_error, partial_text, already_published?, reason}}
         else
           {:error, reason}
@@ -2283,15 +2578,54 @@ defmodule MingaAgent.Providers.Native do
     end
   end
 
-  @spec retryable_stream_failure?(term()) :: boolean()
-  defp retryable_stream_failure?({:incomplete_response, _finish_reason}), do: false
+  @spec maybe_put_progress_callback(keyword(), loop_ctx(), pid(), reference()) :: keyword()
+  defp maybe_put_progress_callback(callbacks, lctx, turn_pid, worker_tag) do
+    case effective_stream_idle_timeout(lctx) do
+      :infinity ->
+        callbacks
 
-  defp retryable_stream_failure?(%ReqLLM.Error.API.Stream{
+      _timeout_ms ->
+        Keyword.put(callbacks, :on_chunk, fn chunk ->
+          if ReqLLMAdapter.semantic_progress_chunk?(chunk) do
+            send(
+              turn_pid,
+              {worker_tag, :progress, native_stream_clock_now(lctx.stream_idle_clock)}
+            )
+          end
+        end)
+    end
+  end
+
+  # Routes declaring `stall_handling: :route` own their stall signals; distinct stall results never auto-retry.
+  @spec retryable_stream_failure?(loop_ctx(), term()) :: boolean()
+  defp retryable_stream_failure?(lctx, %ReqLLM.Error.API.Stream{cause: :timeout}) do
+    not self_managed_stall?(lctx)
+  end
+
+  defp retryable_stream_failure?(lctx, :timeout) do
+    not self_managed_stall?(lctx)
+  end
+
+  defp retryable_stream_failure?(_lctx, {:incomplete_response, _finish_reason}), do: false
+  defp retryable_stream_failure?(_lctx, {:stream_idle_timeout, _timeout_ms}), do: false
+  defp retryable_stream_failure?(_lctx, :stream_idle_timeout), do: false
+
+  defp retryable_stream_failure?(_lctx, %ReqLLM.Error.API.Stream{
+         cause: {:stream_idle_timeout, _}
+       }),
+       do: false
+
+  defp retryable_stream_failure?(_lctx, %ReqLLM.Error.API.Stream{
+         cause: :stream_idle_timeout
+       }),
+       do: false
+
+  defp retryable_stream_failure?(_lctx, %ReqLLM.Error.API.Stream{
          cause: {:request_admission_refused, _reason}
        }),
        do: false
 
-  defp retryable_stream_failure?(reason), do: Retry.retryable?(reason)
+  defp retryable_stream_failure?(_lctx, reason), do: Retry.retryable?(reason)
 
   # Streamed text is already projected to the user. Do not append an incomplete
   # assistant response to the model context as if it were a completed turn.
@@ -4795,6 +5129,15 @@ defmodule MingaAgent.Providers.Native do
     %Event.Error{kind: :request_admission_refused, message: message}
   end
 
+  defp error_event(
+         message,
+         {:stream_idle_timeout, _timeout_ms} = reason,
+         %ModelSelection{} = selection
+       ) do
+    provider = Atom.to_string(selection.route.request_provider)
+    classified_error_event(message, reason, provider)
+  end
+
   defp error_event(_message, {:apple_unavailable, reason}, %ModelSelection{
          route: %{request_provider: :apple}
        }) do
@@ -4893,7 +5236,10 @@ defmodule MingaAgent.Providers.Native do
       {%Event.Error{kind: :overloaded}, _} ->
         %{event | provider: route_id}
 
-      {%Event.Error{kind: :timeout}, :timeout} ->
+      {%Event.Error{kind: :timeout}, route_reason}
+      when route_reason in [:timeout, :stream_idle_timeout] or
+             (is_tuple(route_reason) and tuple_size(route_reason) == 2 and
+                elem(route_reason, 0) == :stream_idle_timeout) ->
         %{event | provider: route_id}
 
       _route_failure ->
@@ -5010,6 +5356,11 @@ defmodule MingaAgent.Providers.Native do
   defp error_event_message(:overloaded, _message, _provider, _reason),
     do: Event.Error.overload_message()
 
+  defp error_event_message(:timeout, _message, _provider, {:stream_idle_timeout, timeout_ms})
+       when is_integer(timeout_ms) do
+    "The model stream stalled without progress for #{format_idle_duration(timeout_ms)}."
+  end
+
   defp error_event_message(:timeout, _message, _provider, _reason) do
     "The model response timed out. Try again when you're ready."
   end
@@ -5035,6 +5386,12 @@ defmodule MingaAgent.Providers.Native do
 
   defp error_event_message(:invalid_model, message, _provider, _reason), do: message
 
+  @spec format_idle_duration(pos_integer()) :: String.t()
+  defp format_idle_duration(timeout_ms) when rem(timeout_ms, 1_000) == 0 and timeout_ms >= 1_000,
+    do: "#{div(timeout_ms, 1_000)}s"
+
+  defp format_idle_duration(timeout_ms), do: "#{timeout_ms}ms"
+
   @spec classify_error_reason(term()) :: Event.Error.kind()
   defp classify_error_reason(:invalid_format), do: :invalid_model
 
@@ -5054,6 +5411,8 @@ defmodule MingaAgent.Providers.Native do
     do: classify_error_reason(cause)
 
   defp classify_error_reason(%ReqLLM.Error.API.Timeout{}), do: :timeout
+  defp classify_error_reason({:stream_idle_timeout, _timeout_ms}), do: :timeout
+  defp classify_error_reason(:stream_idle_timeout), do: :timeout
 
   defp classify_error_reason(reason) when is_map(reason), do: classify_map_error_reason(reason)
 

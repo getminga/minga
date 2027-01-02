@@ -19,6 +19,7 @@ defmodule MingaAgent.Test.FixtureInferenceRoute do
   @type step ::
           {:events, [term()]}
           | {:block_after, [term()]}
+          | {:mailbox, [term()]}
           | {:raise_after, [term()]}
           | {:error, term()}
           | {:respond, (Request.t() -> step())}
@@ -166,6 +167,33 @@ defmodule MingaAgent.Test.FixtureInferenceRoute do
     respond({{:events, Stream.concat(events, blocking)}, observer}, model_id)
   end
 
+  defp respond({{:mailbox, initial_events}, observer}, model_id) when is_list(initial_events) do
+    owner = self()
+    send(observer, {:fixture_mailbox_owner, model_id, owner})
+
+    cancel = fn ->
+      send(owner, {:fixture_mailbox_cancel, owner})
+      send(observer, {:fixture_route_cancelled, model_id})
+      :ok
+    end
+
+    events =
+      Stream.resource(
+        fn -> initial_events end,
+        fn
+          [next | rest] ->
+            {[next], rest}
+
+          [] ->
+            send(observer, {:fixture_mailbox_waiting, model_id, owner})
+            receive_mailbox_event(owner)
+        end,
+        fn _state -> :ok end
+      )
+
+    {:ok, %Response{events: events, cancel: cancel}}
+  end
+
   defp respond({{:raise_after, events}, observer}, model_id) do
     failing = Stream.map([:boom], fn :boom -> raise "fixture events failed" end)
     respond({{:events, Stream.concat(events, failing)}, observer}, model_id)
@@ -173,6 +201,20 @@ defmodule MingaAgent.Test.FixtureInferenceRoute do
 
   defp respond({{:error, reason}, _observer}, _model_id), do: {:error, reason}
   defp respond({:exhausted, _observer}, _model_id), do: {:error, :fixture_script_exhausted}
+
+  @spec receive_mailbox_event(pid()) :: {[term()], []} | {:halt, []}
+  defp receive_mailbox_event(owner) do
+    receive do
+      {:fixture_mailbox_event, ^owner, event} ->
+        {[event], []}
+
+      {:fixture_mailbox_done, ^owner} ->
+        {:halt, []}
+
+      {:fixture_mailbox_cancel, ^owner} ->
+        {:halt, []}
+    end
+  end
 
   @spec script_name(String.t()) :: atom()
   defp script_name(model_id), do: :"fixture_inference_route_script_#{model_id}"

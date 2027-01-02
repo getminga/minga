@@ -51,12 +51,35 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapter do
           optional(:cost) => number()
         }
 
-  @typedoc "Callbacks used while streaming a provider response."
+  @default_stream_idle_timeout_ms 300_000
+  @idle_receive_grace_ms 5_000
+  @watchdog_open 0
+  @watchdog_finished 1
+  @watchdog_timed_out 2
+
+  @typedoc "Idle stream timeout in milliseconds, or `:infinity` to disable."
+  @type stream_idle_timeout :: pos_integer() | :infinity
+
+  @typedoc "Deterministic clock handle `{owner_pid, atomics_ref}` used in tests."
+  @type stream_idle_clock :: {pid(), :atomics.atomics_ref()} | nil
+
+  @typedoc "Callbacks and stream timeout options used while streaming a provider response."
   @type stream_callbacks :: [
+          on_chunk: (ReqLLM.StreamChunk.t() -> term()),
           on_text: (String.t() -> term()),
           on_thinking: (String.t() -> term()),
-          on_tool_call: (tool_call() -> term())
+          on_tool_call: (tool_call() -> term()),
+          idle_timeout_ms: stream_idle_timeout(),
+          idle_clock: stream_idle_clock()
         ]
+
+  @typep idle_watchdog :: %{
+           pid: pid(),
+           monitor: reference(),
+           tag: reference(),
+           state_cell: :atomics.atomics_ref(),
+           clock: stream_idle_clock()
+         }
 
   @typep content_event ::
            {:text | :thinking, [String.t()], map()} | {:content_part, ContentPart.t()}
@@ -238,6 +261,20 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapter do
     {:ok, opts}
   end
 
+  @doc "Applies stream idle and socket receive timeout budgets to hosted ReqLLM options."
+  @spec put_idle_budget(keyword(), stream_idle_timeout()) :: keyword()
+  def put_idle_budget(opts, :infinity) do
+    opts
+    |> Keyword.put(:stream_idle_timeout, :infinity)
+    |> Keyword.put(:receive_timeout, :infinity)
+  end
+
+  def put_idle_budget(opts, timeout_ms) when is_integer(timeout_ms) and timeout_ms > 0 do
+    opts
+    |> Keyword.put(:stream_idle_timeout, :infinity)
+    |> Keyword.put(:receive_timeout, timeout_ms + @idle_receive_grace_ms)
+  end
+
   @doc "Runs one ReqLLM streaming request attempt. Retry ownership stays in Native."
   @spec stream(llm_client(), LLMDB.Model.t(), [ReqLLM.Message.t()], keyword()) ::
           {:ok, StreamResponse.t()} | {:error, term()}
@@ -298,21 +335,18 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapter do
   @spec process_stream(StreamResponse.t(), stream_callbacks()) ::
           {:ok, turn_result()} | {:error, term(), String.t()}
   def process_stream(%StreamResponse{} = stream_response, callbacks \\ []) do
+    idle_timeout_ms = Keyword.get(callbacks, :idle_timeout_ms, @default_stream_idle_timeout_ms)
+    idle_clock = Keyword.get(callbacks, :idle_clock)
+    watchdog = start_idle_watchdog(stream_response.cancel, idle_timeout_ms, idle_clock)
     {:ok, accumulator} = Agent.start_link(fn -> [] end)
 
     try do
       result =
         StreamResponse.process_stream(stream_response,
-          on_chunk: fn
-            %ReqLLM.StreamChunk{metadata: %{stream_only?: true}} ->
-              :ok
-
-            %ReqLLM.StreamChunk{type: type} = chunk
-            when type in [:content, :thinking, :content_part] ->
-              Agent.update(accumulator, &accumulate_content_chunk(&1, chunk))
-
-            _chunk ->
-              :ok
+          on_chunk: fn chunk ->
+            if semantic_progress_chunk?(chunk), do: notify_watchdog_progress(watchdog)
+            run_callback(callbacks, :on_chunk, chunk)
+            record_content_chunk(accumulator, chunk)
           end,
           on_result: fn text ->
             run_callback(callbacks, :on_text, text)
@@ -326,23 +360,260 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapter do
         )
 
       content_events = Agent.get(accumulator, & &1)
-
-      case result do
-        {:ok, response} ->
-          case response_to_turn_result(response, content_events) do
-            {:ok, turn_result} -> {:ok, turn_result}
-            {:error, reason} -> {:error, reason, partial_text(content_events)}
-          end
-
-        {:error, reason} ->
-          {:error, reason, partial_text(content_events)}
-      end
+      finalize_stream_result(result, content_events, watchdog, idle_timeout_ms)
     after
+      stop_idle_watchdog(watchdog)
+
       if Process.alive?(accumulator) do
         Agent.stop(accumulator)
       end
     end
   end
+
+  @doc "Returns true when a ReqLLM stream chunk represents semantic model progress."
+  @spec semantic_progress_chunk?(term()) :: boolean()
+  def semantic_progress_chunk?(%ReqLLM.StreamChunk{type: type})
+      when type in [:content, :content_part, :thinking, :tool_call],
+      do: true
+
+  def semantic_progress_chunk?(%ReqLLM.StreamChunk{type: :meta, metadata: metadata})
+      when is_map(metadata) do
+    map_size(metadata) > 0 and
+      Map.get(metadata, :keepalive?) != true and Map.get(metadata, "keepalive?") != true
+  end
+
+  def semantic_progress_chunk?(_chunk), do: false
+
+  @spec record_content_chunk(pid(), ReqLLM.StreamChunk.t()) :: :ok
+  defp record_content_chunk(_accumulator, %ReqLLM.StreamChunk{metadata: %{stream_only?: true}}),
+    do: :ok
+
+  defp record_content_chunk(accumulator, %ReqLLM.StreamChunk{type: type} = chunk)
+       when type in [:content, :thinking, :content_part] do
+    Agent.update(accumulator, &accumulate_content_chunk(&1, chunk))
+  end
+
+  defp record_content_chunk(_accumulator, _chunk), do: :ok
+
+  @spec finalize_stream_result(
+          {:ok, Response.t()} | {:error, term()},
+          [content_event()],
+          idle_watchdog() | nil,
+          stream_idle_timeout()
+        ) :: {:ok, turn_result()} | {:error, term(), String.t()}
+  defp finalize_stream_result(result, content_events, watchdog, idle_timeout_ms) do
+    if watchdog_timed_out?(watchdog),
+      do: {:error, {:stream_idle_timeout, idle_timeout_ms}, partial_text(content_events)},
+      else: finalize_completed_stream(result, content_events)
+  end
+
+  @spec finalize_completed_stream(
+          {:ok, Response.t()} | {:error, term()},
+          [content_event()]
+        ) :: {:ok, turn_result()} | {:error, term(), String.t()}
+  defp finalize_completed_stream({:ok, response}, content_events) do
+    case response_to_turn_result(response, content_events) do
+      {:ok, turn_result} -> {:ok, turn_result}
+      {:error, reason} -> {:error, reason, partial_text(content_events)}
+    end
+  end
+
+  defp finalize_completed_stream({:error, reason}, content_events),
+    do: {:error, reason, partial_text(content_events)}
+
+  @spec start_idle_watchdog((-> term()), stream_idle_timeout(), stream_idle_clock()) ::
+          idle_watchdog() | nil
+  defp start_idle_watchdog(_cancel, :infinity, nil), do: nil
+
+  defp start_idle_watchdog(cancel, timeout_ms, clock) when is_function(cancel, 0) do
+    consumer = self()
+    tag = make_ref()
+    state_cell = :atomics.new(1, [])
+
+    pid =
+      spawn(fn ->
+        consumer_ref = Process.monitor(consumer)
+        deadline = stream_deadline(timeout_ms, clock)
+
+        if is_tuple(clock) do
+          {owner, clock_ref} = clock
+          send(owner, {clock_ref, :stream_clock_ready, self()})
+        end
+
+        watchdog_loop(
+          consumer_ref,
+          consumer,
+          tag,
+          cancel,
+          state_cell,
+          timeout_ms,
+          clock,
+          deadline
+        )
+      end)
+
+    %{pid: pid, monitor: Process.monitor(pid), tag: tag, state_cell: state_cell, clock: clock}
+  end
+
+  @spec notify_watchdog_progress(idle_watchdog() | nil) :: :ok
+  defp notify_watchdog_progress(nil), do: :ok
+
+  defp notify_watchdog_progress(%{pid: pid, tag: tag, clock: nil}) do
+    send(pid, {tag, :progress, stream_clock_now(nil)})
+    :ok
+  end
+
+  defp notify_watchdog_progress(%{pid: pid, monitor: monitor, tag: tag, clock: clock}) do
+    ack = make_ref()
+    send(pid, {tag, :progress, stream_clock_now(clock), self(), ack})
+
+    receive do
+      {^ack, :progress_recorded} -> :ok
+      {:DOWN, ^monitor, :process, ^pid, _reason} -> :ok
+    end
+  end
+
+  @spec watchdog_timed_out?(idle_watchdog() | nil) :: boolean()
+  defp watchdog_timed_out?(nil), do: false
+
+  defp watchdog_timed_out?(%{state_cell: cell}),
+    do: :atomics.get(cell, 1) == @watchdog_timed_out
+
+  @spec stop_idle_watchdog(idle_watchdog() | nil) :: :ok
+  defp stop_idle_watchdog(nil), do: :ok
+
+  defp stop_idle_watchdog(%{pid: pid, monitor: monitor, tag: tag, state_cell: cell}) do
+    _won? = :atomics.compare_exchange(cell, 1, @watchdog_open, @watchdog_finished)
+    send(pid, {tag, :done})
+
+    receive do
+      {:DOWN, ^monitor, :process, ^pid, _reason} -> :ok
+    end
+  end
+
+  @spec watchdog_loop(
+          reference(),
+          pid(),
+          reference(),
+          (-> term()),
+          :atomics.atomics_ref(),
+          stream_idle_timeout(),
+          stream_idle_clock(),
+          integer() | :infinity
+        ) :: :ok
+  defp watchdog_loop(
+         consumer_ref,
+         consumer,
+         tag,
+         cancel,
+         state_cell,
+         timeout_ms,
+         clock,
+         deadline
+       ) do
+    timeout = stream_receive_timeout(deadline, clock)
+
+    receive do
+      {^tag, :progress, progress_at} ->
+        next_deadline = stream_deadline_at(timeout_ms, progress_at)
+
+        watchdog_loop(
+          consumer_ref,
+          consumer,
+          tag,
+          cancel,
+          state_cell,
+          timeout_ms,
+          clock,
+          next_deadline
+        )
+
+      {^tag, :progress, progress_at, caller, ack} ->
+        next_deadline = stream_deadline_at(timeout_ms, progress_at)
+        send(caller, {ack, :progress_recorded})
+
+        watchdog_loop(
+          consumer_ref,
+          consumer,
+          tag,
+          cancel,
+          state_cell,
+          timeout_ms,
+          clock,
+          next_deadline
+        )
+
+      {^tag, :done} ->
+        :ok
+
+      {:DOWN, ^consumer_ref, :process, ^consumer, _reason} ->
+        :ok
+
+      {:advance_stream_clock, owner, now, ack}
+      when is_tuple(clock) and owner == elem(clock, 0) ->
+        if deadline != :infinity and now >= deadline do
+          send(owner, {ack, :stream_clock_advanced, :expired})
+          expire_idle_watchdog(state_cell, cancel)
+        else
+          remaining = if deadline == :infinity, do: :infinity, else: deadline - now
+          send(owner, {ack, :stream_clock_advanced, remaining})
+
+          watchdog_loop(
+            consumer_ref,
+            consumer,
+            tag,
+            cancel,
+            state_cell,
+            timeout_ms,
+            clock,
+            deadline
+          )
+        end
+    after
+      timeout ->
+        expire_idle_watchdog(state_cell, cancel)
+    end
+  end
+
+  @spec expire_idle_watchdog(:atomics.atomics_ref(), (-> term())) :: :ok
+  defp expire_idle_watchdog(state_cell, cancel) do
+    if :atomics.compare_exchange(state_cell, 1, @watchdog_open, @watchdog_timed_out) == :ok do
+      safe_cancel(cancel)
+    end
+
+    :ok
+  end
+
+  @spec safe_cancel((-> term())) :: :ok
+  defp safe_cancel(cancel) do
+    cancel.()
+    :ok
+  rescue
+    _exception -> :ok
+  catch
+    _kind, _reason -> :ok
+  end
+
+  @spec stream_deadline(stream_idle_timeout(), stream_idle_clock()) :: integer() | :infinity
+  defp stream_deadline(:infinity, _clock), do: :infinity
+
+  defp stream_deadline(timeout_ms, clock) when is_integer(timeout_ms),
+    do: stream_clock_now(clock) + timeout_ms
+
+  @spec stream_deadline_at(stream_idle_timeout(), integer()) :: integer() | :infinity
+  defp stream_deadline_at(:infinity, _now), do: :infinity
+  defp stream_deadline_at(timeout_ms, now) when is_integer(timeout_ms), do: now + timeout_ms
+
+  @spec stream_clock_now(stream_idle_clock()) :: integer()
+  defp stream_clock_now(nil), do: System.monotonic_time(:millisecond)
+  defp stream_clock_now({_owner, clock}), do: :atomics.get(clock, 1)
+
+  @spec stream_receive_timeout(integer() | :infinity, stream_idle_clock()) :: timeout()
+  defp stream_receive_timeout(:infinity, _clock), do: :infinity
+  defp stream_receive_timeout(_deadline, {_owner, _clock}), do: :infinity
+
+  defp stream_receive_timeout(deadline, nil),
+    do: max(deadline - System.monotonic_time(:millisecond), 0)
 
   @spec accumulate_content_chunk(stream_accumulator(), ReqLLM.StreamChunk.t()) ::
           stream_accumulator()
