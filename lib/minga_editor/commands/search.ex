@@ -889,7 +889,7 @@ defmodule MingaEditor.Commands.Search do
         }
 
       state ->
-        NoticeWorkflow.publish(state, "No file open")
+        state
     end
   )
 

@@ -17,6 +17,8 @@ defmodule MingaEditor.Commands.AgentTranscriptSearchTest do
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.Workflow
+  alias MingaEditor.State.Conversation
+  alias MingaEditor.State.Conversations
   alias MingaEditor.State.Search, as: SearchData
   alias MingaEditor.State.Windows
   alias MingaEditor.Viewport
@@ -348,6 +350,54 @@ defmodule MingaEditor.Commands.AgentTranscriptSearchTest do
 
       stepped1 = stepped0 |> Router.route_key(?], 0) |> Router.route_key(?c, 0)
       assert stepped1.workspace.agent_ui.panel.focused_transcript_item == {2, 1}
+    end
+
+    @tag :tmp_dir
+    test "open and apply target the highlighted indented or fenced code card in render order", %{
+      tmp_dir: tmp_dir
+    } do
+      first_path = Path.join(tmp_dir, "first.ex")
+      second_path = Path.join(tmp_dir, "second.ex")
+      third_path = Path.join(tmp_dir, "third.ex")
+
+      state =
+        conversation_state(
+          with_file_buffer?: false,
+          messages: [
+            {:user, "Show examples"},
+            {:assistant,
+             "Indented `#{first_path}`:\n\n    first = :indented\n\nFenced `#{second_path}`:\n```elixir\ndef second, do: :needle\n```\nLater mention `#{third_path}`"}
+          ]
+        )
+
+      # Focus card 0 (indented) and verify Open code opens the indented content.
+      focused_indented = state |> Router.route_key(?], 0) |> Router.route_key(?c, 0)
+      assert focused_indented.workspace.agent_ui.panel.focused_transcript_item == {2, 0}
+
+      opened_indented = MingaEditor.Commands.Agent.scope_open_code_block(focused_indented)
+      assert Buffer.content(opened_indented.workspace.buffers.active) == "first = :indented"
+
+      # Focus card 1 (fenced) and verify Open code opens the fenced content with elixir filetype.
+      focused_fenced = focused_indented |> Router.route_key(?], 0) |> Router.route_key(?c, 0)
+      assert focused_fenced.workspace.agent_ui.panel.focused_transcript_item == {2, 1}
+
+      opened_fenced = MingaEditor.Commands.Agent.scope_open_code_block(focused_fenced)
+      assert Buffer.content(opened_fenced.workspace.buffers.active) == "def second, do: :needle"
+      assert Buffer.filetype(opened_fenced.workspace.buffers.active) == :elixir
+
+      # Apply reads the focused conversation's transcript from Conversations.
+      register_conv = fn st ->
+        conv = Conversation.new("conv-1", st.workspace.agent_ui)
+        st |> Conversations.open(conv) |> Conversations.remember("conv-1")
+      end
+
+      MingaEditor.Commands.Agent.scope_apply_code_block(register_conv.(focused_indented))
+      assert File.read!(first_path) == "first = :indented"
+      refute File.exists?(second_path)
+
+      MingaEditor.Commands.Agent.scope_apply_code_block(register_conv.(focused_fenced))
+      assert File.read!(second_path) == "def second, do: :needle"
+      refute File.exists?(third_path)
     end
   end
 

@@ -3061,6 +3061,8 @@ enum AgentTranscriptSegmentation {
         in segments: [AgentTranscriptSegment],
         messages: AgentTranscriptMessages
     ) -> FocusScrollDecision {
+        // A specific code card can have trailing prose or exceed the viewport height, so always scroll to the card instead of pinning to the bottom of the transcript.
+        guard blockIndex < 0 else { return .pauseFollowAndCenter }
         if let latest = latestNavigableTarget(in: segments, messages: messages),
            latest.entryID == entryID && latest.blockIndex == blockIndex {
             return following ? .keepFollowing : .resumeFollowAndScrollToBottom

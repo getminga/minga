@@ -23,14 +23,13 @@ defmodule MingaEditor.Input.AgentNav do
 
   @type state :: MingaEditor.Input.Handler.handler_state()
   @typep navigation :: {:step, :next | :prev} | :bottom | {:page, :page_down | :page_up}
-  @typep route :: navigation() | :consume | :passthrough | :start_search_passthrough
+  @typep route :: navigation() | :consume | :passthrough
 
   import Bitwise
 
   alias MingaEditor.Agent.TranscriptNav
   alias MingaEditor.Agent.UIState
   alias MingaEditor.Agent.UIState.TranscriptProjection
-  alias MingaEditor.Commands.AgentSubStates
   alias MingaEditor.State, as: EditorState
 
   @ctrl MingaEditor.Input.mod_ctrl()
@@ -46,8 +45,7 @@ defmodule MingaEditor.Input.AgentNav do
 
   @doc "Checks whether transcript navigation prevents a key from reaching the mode FSM."
   @spec consumes_key?(EditorState.t(), Minga.Keymap.Bindings.key()) :: boolean()
-  def consumes_key?(state, key),
-    do: route_key(state, key) not in [:passthrough, :start_search_passthrough]
+  def consumes_key?(state, key), do: route_key(state, key) != :passthrough
 
   # ── Chat navigation ─────────────────────────────────────────────────────
 
@@ -71,7 +69,6 @@ defmodule MingaEditor.Input.AgentNav do
   defp route_key(_state, _key), do: :passthrough
 
   @spec transcript_route(:normal | :cua, Minga.Keymap.Bindings.key()) :: route()
-  defp transcript_route(:normal, {?/, 0}), do: :start_search_passthrough
   defp transcript_route(:normal, key) when key in @mode_fsm_entry_keys, do: :passthrough
 
   # CUA editing shortcuts (Cmd+Z and friends) stop here too. Cmd+S still saves through the macOS menu.
@@ -91,9 +88,6 @@ defmodule MingaEditor.Input.AgentNav do
   defp apply_route(state, {:page, fun}), do: {:handled, page_chat(state, fun)}
   defp apply_route(state, :consume), do: {:handled, state}
   defp apply_route(state, :passthrough), do: {:passthrough, state}
-
-  defp apply_route(state, :start_search_passthrough),
-    do: {:passthrough, AgentSubStates.start_search(state)}
 
   @spec step_transcript_item(EditorState.t(), :next | :prev) :: EditorState.t()
   defp step_transcript_item(state, direction) do

@@ -7,7 +7,7 @@ defmodule MingaEditor.Agent.TranscriptNav do
   - `{:usage, _}` entries flush any open activity rail and are skipped, matching macOS `AgentChatView.swift` and GTK `rust/minga-gtk/src/surface/agent/transcript.rs`.
   - Consecutive `{:thinking, ...}` and `{:tool_call, _}` (or `{:styled_tool_call, _, _}`) entries collapse into a single `:rail` item anchored at the first entry's stable id.
   - `{:user, ...}` entries become standalone `:user` items.
-  - `{:assistant, text}` entries become a `:reply` item followed by one `:code_block` item per fenced code block returned by `MingaAgent.Markdown.extract_code_blocks/1` (0-based `block_index`).
+  - `{:assistant, text}` entries become a `:reply` item followed by one `:code_block` item per code block returned by `MingaAgent.Markdown.parse_blocks/1` (0-based `block_index`, counting both indented and fenced blocks).
   - Synthetic `{:system, _, _}` notices/dividers and any other non-navigable entries flush any open rail and are skipped.
   """
 

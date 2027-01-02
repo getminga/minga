@@ -634,6 +634,20 @@ defmodule MingaAgent.Markdown do
     |> Enum.reverse()
   end
 
+  @doc "Extracts code blocks in rendered order (matching `parse_blocks/1`, including both indented and fenced blocks)."
+  @spec extract_rendered_code_blocks(String.t()) :: [code_block()]
+  def extract_rendered_code_blocks(text) when is_binary(text) do
+    text
+    |> parse_blocks()
+    |> Enum.flat_map(fn
+      %{kind: :code_block, language: language, lines: lines} ->
+        [%{language: language, content: Enum.join(lines, "\n")}]
+
+      _other ->
+        []
+    end)
+  end
+
   @doc """
   Returns 0-based `{start_line, end_line, block_index}` ranges for every code block
   produced by `parse_blocks/1` (both fenced and indented blocks) in render order.
@@ -805,6 +819,25 @@ defmodule MingaAgent.Markdown do
     lines = String.split(text, "\n")
     text_before = text_before_nth_code_block(lines, code_block_index)
     extract_last_file_path(text_before)
+  end
+
+  @doc "Infers the target file path for the 0-based rendered code block ordinal (counting both indented and fenced blocks as in `parse_blocks/1`)."
+  @spec infer_rendered_target_path(String.t(), non_neg_integer()) :: String.t() | nil
+  def infer_rendered_target_path(text, code_block_index)
+      when is_binary(text) and is_integer(code_block_index) and code_block_index >= 0 do
+    case Enum.find(code_block_line_ranges(text), fn {_start_line, _end_line, idx} ->
+           idx == code_block_index
+         end) do
+      nil ->
+        nil
+
+      {start_line, _end_line, _idx} ->
+        text
+        |> String.split("\n")
+        |> Enum.take(start_line)
+        |> Enum.join("\n")
+        |> extract_last_file_path()
+    end
   end
 
   @spec text_before_nth_code_block([String.t()], non_neg_integer()) :: String.t()

@@ -3008,4 +3008,139 @@ fn transcript_search_focus_highlights_code_block_and_system_notice_and_scrolls_i
     );
 
     window.destroy();
+
+    // 6. Focusing a code card inside the latest assistant reply must scroll the card into view
+    // even when several screens of explanation follow it.
+    let long_explanation = (0..60)
+        .map(|i| {
+            format!("Trailing explanation line {i} pushing the bottom far below the code card.")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let latest_code_window = gtk::Window::new();
+    latest_code_window.set_decorated(false);
+    latest_code_window.set_default_size(640, 180);
+    let latest_code_surface = AgentSurface::new(SurfaceKind::AgentChat, IntentSink::new(|_| true));
+    latest_code_window.set_child(Some(&latest_code_surface.widget()));
+    latest_code_window.present();
+    settle(&latest_code_window);
+
+    let mut lc_model = Model::new();
+    let mut lc_chrome = Chrome::default();
+    publish_frame(
+        &mut lc_model,
+        &mut lc_chrome,
+        1,
+        frappe_roles,
+        vec![
+            chat_with_focus(0, -1),
+            Command::GuiAgentTranscript(Transcript {
+                epoch: 1,
+                truncated: false,
+                update: TranscriptUpdate::FullReplace,
+                messages: vec![
+                    TranscriptMessage {
+                        id: 1,
+                        body: MessageBody::User {
+                            text: b"Show example".to_vec(),
+                        },
+                    },
+                    TranscriptMessage {
+                        id: 2,
+                        body: MessageBody::AssistantMarkdown {
+                            blocks: vec![
+                                MarkdownBlock {
+                                    block_id: 200,
+                                    flags: 1,
+                                    content: MarkdownContent::CodeBlock {
+                                        language: b"elixir".to_vec(),
+                                        label: b"Elixir".to_vec(),
+                                        target_path: Vec::new(),
+                                        capability_flags: 0,
+                                        lines: vec![line(vec![run(
+                                            "def latest_needle, do: :ok",
+                                            0,
+                                            0,
+                                            None,
+                                        )])],
+                                    },
+                                },
+                                MarkdownBlock {
+                                    block_id: 201,
+                                    flags: 1,
+                                    content: MarkdownContent::Paragraph {
+                                        lines: long_explanation
+                                            .lines()
+                                            .map(|l| line(vec![run(l, 0, 0, None)]))
+                                            .collect(),
+                                    },
+                                },
+                            ],
+                        },
+                    },
+                ],
+            }),
+        ],
+    );
+    latest_code_surface.present(Presented {
+        committed: lc_model.committed(),
+        chrome: &lc_chrome,
+    });
+    settle(&latest_code_window);
+
+    let lc_tv = latest_code_surface
+        .as_chat()
+        .expect("AgentChat has chat surface")
+        .transcript_view();
+    let lc_vadj = lc_tv.scroll_adjustment();
+    lc_vadj.set_value((lc_vadj.upper() - lc_vadj.page_size()).max(0.0));
+    settle(&latest_code_window);
+    let lc_bottom = lc_vadj.value();
+    assert!(
+        lc_bottom > lc_vadj.page_size() * 2.0,
+        "trailing explanation must push code card far above bottom ({lc_bottom} vs {})",
+        lc_vadj.page_size()
+    );
+
+    publish_frame(
+        &mut lc_model,
+        &mut lc_chrome,
+        2,
+        frappe_roles,
+        vec![chat_with_focus(2, 0)],
+    );
+    latest_code_surface.present(Presented {
+        committed: lc_model.committed(),
+        chrome: &lc_chrome,
+    });
+    settle(&latest_code_window);
+
+    let lc_card: gtk::Box = find_descendant(&latest_code_surface.widget(), |b: &gtk::Box| {
+        b.has_css_class("minga-agent-code-card")
+    })
+    .expect("latest reply code card present");
+    assert!(lc_card.has_css_class("minga-agent-item-focused"));
+
+    let lc_scroller: gtk::ScrolledWindow =
+        find_descendant(&latest_code_surface.widget(), |s: &gtk::ScrolledWindow| {
+            s.vadjustment() == lc_vadj
+        })
+        .expect("transcript scroller present");
+    let card_bounds = lc_card
+        .compute_bounds(&lc_scroller)
+        .expect("code card bounds in scroller");
+    assert!(
+        card_bounds.y() >= -1.0
+            && card_bounds.y() + card_bounds.height() <= lc_scroller.height() as f32 + 1.0,
+        "focused code card in latest reply must be visible inside scroller viewport (y={}, h={}, view_h={}, page={}, upper={}, scroll={}, bottom={lc_bottom})",
+        card_bounds.y(),
+        card_bounds.height(),
+        lc_scroller.height(),
+        lc_vadj.page_size(),
+        lc_vadj.upper(),
+        lc_vadj.value()
+    );
+
+    latest_code_window.destroy();
 }

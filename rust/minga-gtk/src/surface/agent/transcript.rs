@@ -2699,7 +2699,7 @@ impl TranscriptView {
                 self.pre_focus_scroll_y
                     .set(Some(self.scroller.vadjustment().value()));
             }
-            if self.is_latest_focus_target(next_focus) {
+            if next_focus.block_index < 0 && self.is_latest_focus_target(next_focus) {
                 if self.is_following() {
                     self.last_scrolled_focus.set(next_focus);
                 } else {
@@ -2713,6 +2713,7 @@ impl TranscriptView {
                 self.set_following(false);
                 if self.scroll_to_focused_item(next_focus) {
                     self.last_scrolled_focus.set(next_focus);
+                    self.schedule_post_layout_focus_scroll(next_focus);
                 }
             }
         }
@@ -2911,22 +2912,55 @@ impl TranscriptView {
         let Some(widget) = self.find_focused_widget(focus) else {
             return false;
         };
-        let origin = graphene::Point::new(0.0, 0.0);
-        let Some(pt) = widget.compute_point(&self.list_box, &origin) else {
+        // Compute in the scrolled content coordinate space so CSS padding on `list_box` does not shift focused items downward by the top padding height, and use `compute_bounds` so card borders and padding are included in the centered box.
+        let scroll_content = self
+            .scroller
+            .child()
+            .and_then(|child| child.downcast::<gtk::Viewport>().ok())
+            .and_then(|vp| vp.child());
+        let target_widget = scroll_content
+            .as_ref()
+            .unwrap_or_else(|| self.list_box.upcast_ref());
+        let Some(bounds) = widget.compute_bounds(target_widget) else {
             return false;
         };
         let vadj = self.scroller.vadjustment();
         let page = vadj.page_size();
         let max_val = (vadj.upper() - page).max(0.0);
-        let h = f64::from(widget.height());
+        let h = f64::from(bounds.height());
         let center_pad = ((page - h) * 0.5).max(0.0);
-        let target = (f64::from(pt.y()) - center_pad).clamp(0.0, max_val);
+        let target = (f64::from(bounds.y()) - center_pad).clamp(0.0, max_val);
         let mut state = self.follow.borrow_mut();
         state.programmatic_scroll = true;
         drop(state);
         vadj.set_value(target);
         self.follow.borrow_mut().programmatic_scroll = false;
         true
+    }
+
+    fn schedule_post_layout_focus_scroll(self: &Rc<Self>, focus: TranscriptFocusState) {
+        let Some(clock) = self.scroller.frame_clock() else {
+            return;
+        };
+        let weak = Rc::downgrade(self);
+        let initial_y = self.scroller.vadjustment().value();
+        let handler: Rc<RefCell<Option<glib::SignalHandlerId>>> = Rc::new(RefCell::new(None));
+        let handler_ref = Rc::clone(&handler);
+        let id = clock.connect_after_paint(move |clock| {
+            if let Some(sig) = handler_ref.borrow_mut().take() {
+                clock.disconnect(sig);
+            }
+            if let Some(view) = weak.upgrade()
+                && view.focus_state.get() == focus
+                && view.last_scrolled_focus.get() == focus
+                && !view.is_following()
+                && (view.scroller.vadjustment().value() - initial_y).abs() <= 1.0
+            {
+                view.scroll_to_focused_item(focus);
+            }
+        });
+        *handler.borrow_mut() = Some(id);
+        clock.request_phase(gdk::FrameClockPhase::PAINT);
     }
 
     fn find_focused_widget(&self, focus: TranscriptFocusState) -> Option<gtk::Widget> {

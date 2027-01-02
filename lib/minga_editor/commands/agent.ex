@@ -2471,7 +2471,7 @@ defmodule MingaEditor.Commands.Agent do
          %Panel{focused_transcript_item: {entry_id, block_index}} = panel
        ) do
     case focused_code_block(panel, entry_id, block_index) do
-      {:ok, _msg, text, block, idx} -> apply_code_block(state, text, block, idx)
+      {:ok, _msg, text, block, idx} -> apply_code_block(state, text, block, idx, :rendered)
       :none -> state
     end
   end
@@ -2481,7 +2481,7 @@ defmodule MingaEditor.Commands.Agent do
   defp focused_code_block(panel, entry_id, block_index) do
     case TranscriptNav.resolve_entry(panel.transcript, entry_id) do
       {^entry_id, {:assistant, text} = msg} when is_binary(text) ->
-        blocks = Markdown.extract_code_blocks(text)
+        blocks = Markdown.extract_rendered_code_blocks(text)
         idx = if block_index >= 0, do: block_index, else: 0
 
         case Enum.at(blocks, idx) do
@@ -2517,9 +2517,21 @@ defmodule MingaEditor.Commands.Agent do
     end
   end
 
-  @spec apply_code_block(state(), String.t(), Markdown.code_block(), non_neg_integer()) :: state()
-  defp apply_code_block(state, message_text, block, block_index) do
-    case Markdown.infer_target_path(message_text, block_index) do
+  @spec apply_code_block(
+          state(),
+          String.t(),
+          Markdown.code_block(),
+          non_neg_integer(),
+          :fenced | :rendered
+        ) :: state()
+  defp apply_code_block(state, message_text, block, block_index, ordering \\ :fenced) do
+    inferred_path =
+      case ordering do
+        :rendered -> Markdown.infer_rendered_target_path(message_text, block_index)
+        :fenced -> Markdown.infer_target_path(message_text, block_index)
+      end
+
+    case inferred_path do
       nil ->
         NoticeWorkflow.publish(
           state,
