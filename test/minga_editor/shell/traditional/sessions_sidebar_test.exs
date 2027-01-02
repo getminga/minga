@@ -7939,7 +7939,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
       child_pid = child_entry.pid
       assert_receive {:fake_task_stopped, ^child_pid, {"fake", "request-1"}}
 
-      assert_receive msg, 2_000
+      assert_receive msg
       assert {:handled, _settled} = MingaEditor.Agent.TurnRequest.response(stopped, msg)
 
       # A parent-managed child without a local stop_target stops via Session.stop_child on the parent.
@@ -7957,7 +7957,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
       child_id = child_entry.spawn.child_id
       assert_receive {:fake_child_stopped, ^parent, ^child_id}
 
-      assert_receive reply_msg, 2_000
+      assert_receive reply_msg
       assert {:handled, settled} = MingaEditor.Agent.TurnRequest.response(confirmed, reply_msg)
       assert settled.shell_runtime.state.notice.message == "Stopping #{child_id}..."
     end
@@ -8112,14 +8112,10 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
 
       send(slow_parent, :release_child_stop)
 
-      settled_child =
-        receive do
-          msg ->
-            {:handled, next} = MingaEditor.Agent.TurnRequest.response(asked_child, msg)
-            next
-        after
-          2_000 -> flunk("expected nonblocking stop_child reply")
-        end
+      assert_receive child_reply_msg
+
+      assert {:handled, settled_child} =
+               MingaEditor.Agent.TurnRequest.response(asked_child, child_reply_msg)
 
       assert settled_child.agent_connection.turn_requests == %{}
       assert settled_child.shell_runtime.state.notice.message == "Stopping child-async-1..."
