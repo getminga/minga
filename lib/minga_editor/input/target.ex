@@ -248,6 +248,12 @@ defmodule MingaEditor.Input.Target do
     do: {event, {:pane, pane(state, id)}}
 
   def capture(state, {:paste_event, _} = event), do: {event, {:paste, paste(state)}}
+  def capture(state, {:paste_event, _, _} = event), do: {event, {:paste, paste(state)}}
+
+  def capture(state, {:gui_action, {:witnessed, _witness, action}} = event) do
+    {_inner, stamp} = capture(state, {:gui_action, action})
+    {event, stamp}
+  end
 
   def capture(state, {:gui_action, {:text_commit, _origin, _}} = event),
     do: {event, {:paste, paste(state)}}

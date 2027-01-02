@@ -62,6 +62,8 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
   alias MingaEditor.Handlers.GuiActionHandler.Admission
   alias MingaEditor.Input.CUA.SpaceLeader
+  alias MingaEditor.Input.SnapshotDrawer, as: InputSnapshotDrawer
+  alias MingaEditor.Input.SnapshotDrawer.KeyBinding
 
   alias MingaAgent.Session, as: AgentSession
 
@@ -87,18 +89,83 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   """
   @spec dispatch(
           state(),
-          Protocol.GUI.gui_action() | {:space_leader_gesture, SpaceLeader.admitted_gesture()},
+          Protocol.GUI.gui_action()
+          | {:space_leader_gesture, SpaceLeader.admitted_gesture()}
+          | {:witnessed, KeyBinding.displayed(), Protocol.GUI.gui_action()},
           keyword()
         ) :: state()
   def dispatch(state, action, opts \\ [])
 
   def dispatch(state, action, _opts) do
     if Admission.admits?(state, action) do
-      dispatch_action(state, action)
+      dispatch_witnessed_action(state, action)
     else
       refuse_covered_drop(state, action)
     end
   end
+
+  @spec dispatch_witnessed_action(state(), term()) :: state()
+  defp dispatch_witnessed_action(state, {:witnessed, witness, action})
+       when witness in [:legacy, :unowned] do
+    dispatch_action(state, action)
+  end
+
+  defp dispatch_witnessed_action(state, {:witnessed, :unknown, {:space_leader_gesture, :cancel}}) do
+    SpaceLeader.clear_held_space(state)
+  end
+
+  defp dispatch_witnessed_action(state, {:witnessed, :unknown, {:space_leader_gesture, _gesture}}) do
+    state
+    |> SpaceLeader.clear_held_space()
+    |> NoticeWorkflow.publish("Key not accepted yet; waiting for display focus after restart")
+  end
+
+  defp dispatch_witnessed_action(state, {:witnessed, :unknown, _action}) do
+    NoticeWorkflow.publish(
+      state,
+      "Key not accepted yet; waiting for display focus after restart"
+    )
+  end
+
+  defp dispatch_witnessed_action(
+         state,
+         {:witnessed, %KeyBinding{offer: offer}, {:space_leader_gesture, gesture} = action}
+       ) do
+    cond do
+      InputSnapshotDrawer.focused_offer?(state, offer) ->
+        dispatch_action(state, action)
+
+      gesture == :cancel ->
+        SpaceLeader.clear_held_space(state)
+
+      true ->
+        state
+        |> SpaceLeader.clear_held_space()
+        |> NoticeWorkflow.publish("Key not accepted; its drawer is no longer open")
+    end
+  end
+
+  defp dispatch_witnessed_action(
+         state,
+         {:witnessed, %KeyBinding{},
+          {:surface_action_payload, 8, filter_offer, "set_query", 0, 0, _text} = action}
+       ) do
+    if InputSnapshotDrawer.focused_filter_offer?(state, filter_offer) do
+      dispatch_action(state, action)
+    else
+      NoticeWorkflow.publish(state, "Key not accepted; its drawer is no longer open")
+    end
+  end
+
+  defp dispatch_witnessed_action(state, {:witnessed, %KeyBinding{} = witness, action}) do
+    if InputSnapshotDrawer.admits_gui_action?(state, witness) do
+      dispatch_action(state, action)
+    else
+      NoticeWorkflow.publish(state, "Key not accepted; its drawer is no longer open")
+    end
+  end
+
+  defp dispatch_witnessed_action(state, action), do: dispatch_action(state, action)
 
   @spec refuse_covered_drop(state(), ProtocolGUI.gui_action()) :: state()
   defp refuse_covered_drop(state, {:drop_files, drop_id, {:home, offer}, _paths}) do

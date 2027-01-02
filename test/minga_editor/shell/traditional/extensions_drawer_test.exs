@@ -79,6 +79,128 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerTest do
     end)
   end
 
+  @tag :tmp_dir
+  test "focused Extensions drawer does not swallow global Ctrl+S Save", %{tmp_dir: dir} do
+    path = Path.join(dir, "ext_save.txt")
+    File.write!(path, "original")
+
+    RecoveryDriver.with_driver([], fn driver ->
+      initial = open_native_extensions(driver, 20)
+      {:ok, buf} = Minga.Buffer.start_link(file_path: path)
+
+      Call.replace_state(driver.editor, fn state ->
+        MingaEditor.Handlers.BufferRegistry.add_buffer(state, buf)
+      end)
+
+      assert :ok = Buffer.insert_text(buf, "edited ")
+      assert Buffer.dirty?(buf)
+
+      _saved = native_key(driver, ?s, 1, 0x02)
+      refute Buffer.dirty?(buf)
+      assert File.read!(path) == "edited original"
+      assert ExtensionsDrawerWorkflow.shown(initial) != nil
+    end)
+  end
+
+  test "focused Extensions drawer consumes unbound v without entering Visual mode" do
+    RecoveryDriver.with_driver([], fn driver ->
+      _initial = open_native_extensions(driver, 20)
+      after_v = native_key(driver, ?v, 1)
+
+      assert Minga.Editing.mode(after_v) == :normal
+      assert ExtensionsDrawerWorkflow.shown(after_v) != nil
+    end)
+  end
+
+  @tag :tmp_dir
+  test "closing acknowledged Extensions drawer with q passes Ctrl+S and colon before close ACK",
+       %{tmp_dir: dir} do
+    path = Path.join(dir, "ext_close_save.txt")
+    File.write!(path, "original")
+
+    RecoveryDriver.with_driver([], fn driver ->
+      _initial = open_native_extensions(driver, 20)
+      {:ok, buf} = Minga.Buffer.start_link(file_path: path)
+
+      Call.replace_state(driver.editor, fn state ->
+        MingaEditor.Handlers.BufferRegistry.add_buffer(state, buf)
+      end)
+
+      assert :ok = Buffer.insert_text(buf, "edited ")
+      assert Buffer.dirty?(buf)
+
+      after_q = native_key(driver, ?q, 1)
+      refute ExtensionsDrawerWorkflow.shown(after_q)
+
+      after_save = native_key(driver, ?s, 2, 0x02)
+      refute Buffer.dirty?(buf)
+      assert File.read!(path) == "edited original"
+      assert Minga.Editing.mode(after_save) == :normal
+
+      after_colon = native_key(driver, ?:, 3)
+      assert Minga.Editing.mode(after_colon) == :command
+    end)
+  end
+
+  @tag :tmp_dir
+  test "closing acknowledged Extensions drawer with q passes Edit Undo and clipboard paste before close ACK",
+       %{tmp_dir: dir} do
+    path = Path.join(dir, "ext_close_edit_menu.txt")
+    File.write!(path, "original")
+    test_pid = self()
+    clipboard = Minga.Test.ClipboardFixture.start!()
+
+    Mox.stub(Minga.Clipboard.Mock, :read, fn ->
+      send(test_pid, {:clipboard_reader, self()})
+
+      receive do
+        :release -> "pasted"
+      end
+    end)
+
+    RecoveryDriver.with_driver([], fn driver ->
+      _initial = open_native_extensions(driver, 20)
+      {:ok, buf} = Minga.Buffer.start_link(file_path: path)
+
+      Call.replace_state(driver.editor, fn state ->
+        state = MingaEditor.Handlers.BufferRegistry.add_buffer(state, buf)
+        %{state | interaction: %{state.interaction | clipboard_server: clipboard}}
+      end)
+
+      assert :ok = Buffer.insert_text(buf, "edited ")
+      assert Buffer.content(buf) == "edited original"
+
+      after_q = native_key(driver, ?q, 1)
+      refute ExtensionsDrawerWorkflow.shown(after_q)
+
+      undo_packet =
+        <<Opcodes.gui_action(), Opcodes.gui_action_execute_command(), 4::16, "undo"::binary>>
+
+      send(driver.manager, {driver.port, {:data, undo_packet}})
+      _ = Manager.output_pressure(driver.manager)
+      after_undo = Call.state(driver.editor)
+      assert Buffer.content(buf) == "original"
+
+      refute (MingaEditor.Shell.Traditional.NoticeWorkflow.message(after_undo) || "") =~
+               "not accepted"
+
+      paste_packet =
+        <<Opcodes.gui_action(), Opcodes.gui_action_execute_command(), 22::16,
+          "paste_system_clipboard"::binary>>
+
+      send(driver.manager, {driver.port, {:data, paste_packet}})
+      assert_receive {:clipboard_reader, reader}
+      _ = Manager.output_pressure(driver.manager)
+      after_paste = Call.state(driver.editor)
+      assert after_paste.interaction.clipboard_paste != nil
+
+      refute (MingaEditor.Shell.Traditional.NoticeWorkflow.message(after_paste) || "") =~
+               "not accepted"
+
+      send(reader, :release)
+    end)
+  end
+
   test "a native Extensions key parked behind Ordered keeps its admitted command across unbind" do
     RecoveryDriver.with_driver([], fn driver ->
       initial = open_native_extensions(driver, 20)

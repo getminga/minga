@@ -14,6 +14,8 @@ defmodule MingaEditor.Input.Ordered do
   alias MingaEditor.Extension.NativeFocus
   alias MingaEditor.Input.ExtensionShortcuts
   alias MingaEditor.Input.Router
+  alias MingaEditor.Input.SnapshotDrawer
+  alias MingaEditor.Input.SnapshotDrawer.KeyBinding
   alias MingaEditor.Input.Target
   alias MingaEditor.State
   alias MingaEditor.State.Interaction
@@ -97,6 +99,19 @@ defmodule MingaEditor.Input.Ordered do
 
       true ->
         event
+    end
+  end
+
+  defp capture_shortcut(state, {:gui_action, {:witnessed, witness, action}} = event) do
+    verified? =
+      witness in [:legacy, :unowned] or
+        (match?(%KeyBinding{}, witness) and SnapshotDrawer.focused_offer?(state, witness.offer))
+
+    if verified? do
+      {:gui_action, captured} = capture_shortcut(state, {:gui_action, action})
+      {:gui_action, {:witnessed, witness, captured}}
+    else
+      event
     end
   end
 

@@ -198,29 +198,41 @@ defmodule MingaEditor.Input.Router do
   @doc """
   Dispatches a decoded paste event to the focused input owner and runs universal post-action housekeeping.
   """
-  @spec dispatch_paste(EditorState.t(), String.t()) :: EditorState.t()
-  def dispatch_paste(state, text) do
+  @spec dispatch_paste(
+          EditorState.t(),
+          String.t(),
+          MingaEditor.Input.SnapshotDrawer.KeyBinding.displayed()
+        ) :: EditorState.t()
+  def dispatch_paste(state, text, drawer_binding \\ :legacy) do
     snapshot = capture_snapshot(state)
 
     state
-    |> route_paste(text)
+    |> route_paste(text, drawer_binding)
     |> post_action_housekeeping(snapshot)
   end
 
   @doc """
   Routes a decoded paste event through shell-provided handlers without universal housekeeping.
   """
-  @spec route_paste(EditorState.t(), String.t()) :: EditorState.t()
-  def route_paste(state, text),
-    do: state |> NoticeWorkflow.acknowledge() |> route_replay_paste(text)
+  @spec route_paste(
+          EditorState.t(),
+          String.t(),
+          MingaEditor.Input.SnapshotDrawer.KeyBinding.displayed()
+        ) :: EditorState.t()
+  def route_paste(state, text, drawer_binding \\ :legacy),
+    do: state |> NoticeWorkflow.acknowledge() |> route_replay_paste(text, drawer_binding)
 
   @doc "Routes an admitted paste without acknowledging a later notice."
-  @spec route_replay_paste(EditorState.t(), String.t()) :: EditorState.t()
-  def route_replay_paste(state, text) do
+  @spec route_replay_paste(
+          EditorState.t(),
+          String.t(),
+          MingaEditor.Input.SnapshotDrawer.KeyBinding.displayed()
+        ) :: EditorState.t()
+  def route_replay_paste(state, text, drawer_binding \\ :legacy) do
     if state.session.pending_quit != nil and not conflict_or_picker_active?(state) do
       state
     else
-      dispatch_paste_split(state, text)
+      dispatch_paste_split(state, text, drawer_binding)
     end
   end
 
@@ -236,11 +248,12 @@ defmodule MingaEditor.Input.Router do
           EditorState.t(),
           non_neg_integer(),
           non_neg_integer(),
-          {non_neg_integer(), boolean()}
+          {non_neg_integer(), boolean()},
+          MingaEditor.Input.SnapshotDrawer.KeyBinding.displayed()
         ) ::
           EditorState.t()
-  def route_key(state, codepoint, modifiers, tasks_offer),
-    do: route_key_with_shortcut(state, codepoint, modifiers, tasks_offer, nil)
+  def route_key(state, codepoint, modifiers, tasks_offer, drawer_binding \\ :legacy),
+    do: route_key_with_shortcut(state, codepoint, modifiers, tasks_offer, nil, drawer_binding)
 
   @doc "Routes a native gesture's physical key with its existing scoped shortcut capture, if any."
   @spec route_admitted_key(
@@ -477,9 +490,28 @@ defmodule MingaEditor.Input.Router do
       not MingaEditor.Editing.owns_escape?(state)
   end
 
-  @spec dispatch_paste_split(EditorState.t(), String.t()) :: EditorState.t()
-  defp dispatch_paste_split(%EditorState{} = state, text) do
-    dispatch_to_handlers(state, &invoke_paste_handler(&1, &2, text), :paste)
+  @spec dispatch_paste_split(
+          EditorState.t(),
+          String.t(),
+          MingaEditor.Input.SnapshotDrawer.KeyBinding.displayed()
+        ) :: EditorState.t()
+  defp dispatch_paste_split(%EditorState{} = state, text, drawer_binding) do
+    dispatch_to_handlers(
+      state,
+      fn
+        MingaEditor.Input.SnapshotDrawer, state ->
+          MingaEditor.Input.SnapshotDrawer.handle_native_paste(state, text, drawer_binding)
+
+        {MingaEditor.Input.SnapshotDrawer, source}, state ->
+          InvocationContext.with_source(source, fn ->
+            MingaEditor.Input.SnapshotDrawer.handle_native_paste(state, text, drawer_binding)
+          end)
+
+        handler, state ->
+          invoke_paste_handler(handler, state, text)
+      end,
+      :paste
+    )
   end
 
   @typep handler_invocation ::

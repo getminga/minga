@@ -8,7 +8,15 @@ defmodule MingaEditor.Frontend.Manager.PendingFrame do
   @begin_frame Opcodes.begin_frame()
 
   @enforce_keys [:batch, :frame_seq, :base_frame_seq, :generation]
-  defstruct [:batch, :frame_seq, :base_frame_seq, :generation, :panel_binding, :drawer_binding]
+  defstruct [
+    :batch,
+    :frame_seq,
+    :base_frame_seq,
+    :generation,
+    :panel_binding,
+    :drawer_binding,
+    editor_epoch: 0
+  ]
 
   @type t :: %__MODULE__{
           batch: binary(),
@@ -16,16 +24,23 @@ defmodule MingaEditor.Frontend.Manager.PendingFrame do
           base_frame_seq: non_neg_integer(),
           generation: non_neg_integer(),
           panel_binding: MingaEditor.Extension.PanelOffers.frame_binding(),
-          drawer_binding: KeyBinding.frame_binding()
+          drawer_binding: KeyBinding.frame_binding(),
+          editor_epoch: non_neg_integer()
         }
 
   @doc "Builds retained frame metadata from one complete encoded transaction."
   @spec from_commands(
           [binary()],
           MingaEditor.Extension.PanelOffers.frame_binding(),
-          KeyBinding.frame_binding()
+          KeyBinding.frame_binding(),
+          non_neg_integer()
         ) :: {:ok, t()} | {:error, FrameTransaction.validation_error()}
-  def from_commands(commands, panel_binding \\ nil, drawer_binding \\ :unchanged)
+  def from_commands(
+        commands,
+        panel_binding \\ nil,
+        drawer_binding \\ :unchanged,
+        editor_epoch \\ 0
+      )
       when is_list(commands) do
     with :ok <- FrameTransaction.validate(commands),
          {:ok, frame_seq, base_frame_seq, generation} <- transaction_header(commands) do
@@ -36,7 +51,8 @@ defmodule MingaEditor.Frontend.Manager.PendingFrame do
          base_frame_seq: base_frame_seq,
          generation: generation,
          panel_binding: panel_binding,
-         drawer_binding: drawer_binding
+         drawer_binding: drawer_binding,
+         editor_epoch: editor_epoch
        }}
     end
   end

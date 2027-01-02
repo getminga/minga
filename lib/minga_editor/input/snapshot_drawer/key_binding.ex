@@ -7,7 +7,7 @@ defmodule MingaEditor.Input.SnapshotDrawer.KeyBinding do
   alias Minga.RenderModel.UI.StructuredList.{Control, Row}
 
   @enforce_keys [:offer, :selected_id, :row, :controls, :empty, :policy, :mode]
-  defstruct @enforce_keys ++ [:scoped_key]
+  defstruct @enforce_keys ++ [:scoped_key, restarted?: false]
 
   @type policy ::
           {:visit | :first_action, %{non_neg_integer() => String.t()}}
@@ -20,7 +20,8 @@ defmodule MingaEditor.Input.SnapshotDrawer.KeyBinding do
           empty: Minga.RenderModel.UI.EmptyList.t() | nil,
           policy: policy(),
           mode: atom(),
-          scoped_key: Scope.resolve_result() | nil
+          scoped_key: Scope.resolve_result() | nil,
+          restarted?: boolean()
         }
   @type frame_binding :: t() | :unowned | :unchanged
   @type displayed :: t() | :unowned | :unknown | :legacy
@@ -60,15 +61,14 @@ defmodule MingaEditor.Input.SnapshotDrawer.KeyBinding do
     end
   end
 
-  @doc "Keys that can act in an unknown surviving snapshot drawer, outside established modal input."
-  @spec ambiguous?(non_neg_integer(), non_neg_integer()) :: boolean()
-  def ambiguous?(cp, 0)
-      when cp in [9, 13, 27, 57_352, 57_353, 0xF700, 0xF701] or cp in ?1..?4 or
-             cp in ~c"/aAcdefgijkmopqrRsuxU.",
-      do: true
+  @doc "Marks a displayed drawer binding from a prior Editor generation as pre-restart input."
+  @spec for_editor_epoch(displayed(), non_neg_integer() | nil, non_neg_integer()) :: displayed()
+  def for_editor_epoch(%__MODULE__{} = binding, drawer_epoch, editor_epoch)
+      when is_integer(drawer_epoch) and drawer_epoch != editor_epoch do
+    %{binding | restarted?: true}
+  end
 
-  def ambiguous?(cp, 0x02) when cp in [?j, ?k, ?n, ?p], do: true
-  def ambiguous?(_cp, _mods), do: false
+  def for_editor_epoch(displayed, _drawer_epoch, _editor_epoch), do: displayed
 
   @doc "Passive navigation advances the ordered selection without acting on a row."
   @spec navigation?(non_neg_integer(), non_neg_integer()) :: boolean()
@@ -91,9 +91,15 @@ defmodule MingaEditor.Input.SnapshotDrawer.KeyBinding do
   @spec owns_key?(t(), non_neg_integer(), non_neg_integer()) :: boolean()
   def owns_key?(binding, cp, mods) do
     binding.scoped_key not in [nil, :not_found] or active_filter?(binding.controls) or
-      navigation?(cp, mods) or binding.mode not in [:normal, :cua] or
-      (mods == 0 and cp != ?\s and (cp != ?: or binding.mode != :normal))
+      drawer_key?(cp, mods, binding.mode)
   end
+
+  @spec drawer_key?(non_neg_integer(), non_neg_integer(), atom()) :: boolean()
+  defp drawer_key?(?:, 0, :normal), do: false
+  defp drawer_key?(_cp, _mods, mode) when mode not in [:normal, :cua], do: true
+  defp drawer_key?(cp, 0, _mode) when cp != ?\s, do: true
+  defp drawer_key?(cp, 0x02, _mode) when cp in [?j, ?k, ?n, ?p], do: true
+  defp drawer_key?(_cp, _mods, _mode), do: false
 
   @doc "Allows ordered filter completion only with the archived field's own offer."
   @spec filter_key(t(), non_neg_integer(), non_neg_integer()) :: executable_intent()
