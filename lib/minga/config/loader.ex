@@ -991,6 +991,13 @@ defmodule Minga.Config.Loader do
   defp admit_project({:untrusted, _canonical, _reason} = project, _root, _startup),
     do: {:ok, project}
 
+  defp admit_project(
+         {:ok, %Sources{config: :absent, plugins: :absent}} = project,
+         _root,
+         _startup
+       ),
+       do: {:ok, project}
+
   defp admit_project(project, root, %{root: startup_root, declarations: admitted, admitted?: true}) do
     if project_identity(project, root) == startup_root,
       do: admit_startup_project(project, admitted),
@@ -1922,13 +1929,24 @@ defmodule Minga.Config.Loader do
 
   @spec split_revoked_project_busy([busy_extension()], trusted_project()) ::
           {[busy_extension()], [busy_extension()]}
-  defp split_revoked_project_busy(busy, {:untrusted, canonical, _reason}) do
+  defp split_revoked_project_busy(busy, {:untrusted, canonical, _reason}),
+    do: split_project_busy(busy, canonical)
+
+  defp split_revoked_project_busy(
+         busy,
+         {:ok, %Sources{root: canonical, config: :absent, plugins: :absent}}
+       ),
+       do: split_project_busy(busy, canonical)
+
+  defp split_revoked_project_busy(busy, _trusted_or_other), do: {[], busy}
+
+  @spec split_project_busy([busy_extension()], String.t()) ::
+          {[busy_extension()], [busy_extension()]}
+  defp split_project_busy(busy, canonical) do
     Enum.split_with(busy, fn %{entry: %{command_visibility: visibility}} ->
       visibility == {:project, canonical}
     end)
   end
-
-  defp split_revoked_project_busy(busy, _trusted_or_other), do: {[], busy}
 
   @spec withdraw_revoked_busy_extensions(
           [busy_extension()],

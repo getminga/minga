@@ -4402,6 +4402,47 @@ defmodule Minga.Config.LoaderTest do
       assert Loader.project_config(pid) == {:untrusted, canonical, :never_trusted}
     end
 
+    test "removing the last trusted .minga.exs that declared an extension withdraws its settings and hooks on reload" do
+      {_dir, config_home, cleanup} = make_config_dir("use Minga.Config\nset :tab_width, 2\n")
+      on_exit(cleanup)
+
+      root =
+        Path.join(
+          System.tmp_dir!(),
+          "minga_remove_ext_#{System.unique_integer([:positive])}"
+        )
+
+      ext_dir = Path.join([root, "ext"])
+      File.mkdir_p!(ext_dir)
+      on_exit(fn -> File.rm_rf!(root) end)
+
+      File.write!(Path.join(ext_dir, "ext.ex"), "defmodule RemovedExtProbe, do: :ok\n")
+
+      File.write!(
+        Path.join(root, ".minga.exs"),
+        """
+        use Minga.Config
+        set :tab_width, 8
+        extension :removed_ext_probe, path: "ext"
+        on :after_save, fn _buf -> :ok end
+        """
+      )
+
+      {:ok, canonical} = Minga.Project.Root.canonical_path(root)
+      store = test_consent_store(config_home)
+      {:ok, ^canonical, _digest} = Consent.trust!(root, store_path: store, broadcast?: false)
+
+      pid = start_loader(config_home, root, consent_store: store, trust?: false)
+      assert Options.get(test_options_server(), :tab_width) == 8
+      assert {:loaded, ^canonical, _files, []} = Loader.project_config(pid)
+
+      File.rm!(Path.join(root, ".minga.exs"))
+      assert :ok = Loader.reload(pid)
+      assert Options.get(test_options_server(), :tab_width) == 2
+      assert ExtRegistry.get(:removed_ext_probe) == :error
+      assert {:loaded, ^canonical, [], []} = Loader.project_config(pid)
+    end
+
     test "revoking trust withdraws commands and inference routes from an in-use project extension while its lease drains" do
       ensure_extension_runtime()
       suffix = System.unique_integer([:positive])
