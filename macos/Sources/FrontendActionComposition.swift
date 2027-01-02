@@ -262,6 +262,8 @@ nonisolated public enum FrontendActionComposition {
         switch action {
         case .executeCommand(let name): .executeCommand(name: name)
         case .togglePanel(let panel): .togglePanel(panel: panel)
+        case .mcpPopoverAction(let offer, let actionID):
+            .surfaceAction(surface: .popoverCard(.mcpStatus), offer: offer, actionID: actionID, rowID: 0)
         case .reviewBack(let generation, let itemID):
             .semanticItemActivate(surface: .review, intent: 1, generation: generation, itemID: Data(itemID.utf8))
         case .reviewLatest(let generation, let itemID):

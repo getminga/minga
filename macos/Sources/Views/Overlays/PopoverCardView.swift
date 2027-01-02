@@ -219,6 +219,7 @@ public struct PopoverCardView: View {
         case .signatureHelp: return "Signature help"
         case .floatPopup: return "Popup"
         case .extensionPanel: return "Extension panel"
+        case .mcpStatus: return "MCP Server"
         }
     }
 
@@ -228,6 +229,7 @@ public struct PopoverCardView: View {
         case .signatureHelp: return "editor-signature-help"
         case .floatPopup: return "editor-float-popup"
         case .extensionPanel: return "extension-panel-\(card.cardID)"
+        case .mcpStatus: return "mcp-status-popover"
         }
     }
 

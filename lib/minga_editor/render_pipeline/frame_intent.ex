@@ -110,7 +110,8 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
     active_buffer_path: nil,
     picker_buffer_paths: %{},
     dirty_paths: MapSet.new(),
-    dirty_paths_rev: 0
+    dirty_paths_rev: 0,
+    mcp_grants: []
   ]
 
   @enforce_keys @fields
@@ -214,7 +215,8 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
           active_buffer_path: String.t() | nil,
           picker_buffer_paths: %{optional(pid()) => String.t()},
           dirty_paths: MapSet.t(String.t()),
-          dirty_paths_rev: non_neg_integer()
+          dirty_paths_rev: non_neg_integer(),
+          mcp_grants: [String.t()]
         }
 
   @type home_facts :: %{
@@ -449,7 +451,12 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       active_buffer_path: active_buffer_path(state),
       picker_buffer_paths: picker_buffer_paths(state),
       dirty_paths: BufferLifecycle.dirty_paths(state.buffer_lifecycle),
-      dirty_paths_rev: BufferLifecycle.dirty_paths_rev(state.buffer_lifecycle)
+      dirty_paths_rev: BufferLifecycle.dirty_paths_rev(state.buffer_lifecycle),
+      mcp_grants:
+        if(MingaEditor.State.Session.mcp_server(state.session) != nil,
+          do: MingaEditor.MCP.Control.active_grant_ids(state),
+          else: []
+        )
     }
   end
 

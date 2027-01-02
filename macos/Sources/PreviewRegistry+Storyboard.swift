@@ -232,11 +232,19 @@ enum StoryboardCapture {
         appState.startup = nil
 
         let openWorkingFolderPopover = transcript.scenario.hasPrefix("minga.conversation.working_folder")
+        let storyboardOpenPopover: String? = if openWorkingFolderPopover {
+            "working_folder"
+        } else if transcript.scenario.hasPrefix("windows.mcp_") {
+            "mcp_status"
+        } else {
+            nil
+        }
         let host = NSHostingView(rootView:
             PreviewRegistry.productionContentView(appState)
                 .frame(width: CGFloat(size.width), height: CGFloat(size.height))
                 .environment(\.anatomyPartRecorder, recorder)
                 .environment(\.storyboardWorkingFolderPopoverOpen, openWorkingFolderPopover)
+                .environment(\.storyboardOpenPopover, storyboardOpenPopover)
                 .environment(\.motionPaused, true)
                 .transaction { transaction in
                     transaction.animation = nil
@@ -325,8 +333,8 @@ enum StoryboardCapture {
             try await captureNativeTooltip(window: window, host: host, parts: recorder.frames)
         } else if view.inlineObjectPreviewPopoverWindow != nil || transcript.scenario.hasPrefix("minga.composer.image.preview.") {
             (try await captureWithInlineObjectPopover(window: window, host: host, view: view, scenario: transcript.scenario), nil)
-        } else if openWorkingFolderPopover {
-            (try await captureWithAttachedPopover(window: window, host: host, scenario: transcript.scenario), nil)
+        } else if storyboardOpenPopover != nil {
+            (try await captureWithAttachedPopover(window: window, host: host, scenario: transcript.scenario, label: storyboardOpenPopover ?? "popover"), nil)
         } else {
             (try await settledPNG(window: window, host: host), nil)
         }
@@ -365,7 +373,7 @@ enum StoryboardCapture {
     }
 
     /// Waits for a SwiftUI `.popover` child window attached to `window`, lays it out, and captures the composite window.
-    private static func captureWithAttachedPopover(window: NSWindow, host: NSView, scenario: String) async throws -> Data {
+    private static func captureWithAttachedPopover(window: NSWindow, host: NSView, scenario: String, label: String) async throws -> Data {
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: .seconds(1))
         var popWindow: NSWindow?
@@ -382,7 +390,7 @@ enum StoryboardCapture {
             try await clock.sleep(for: .milliseconds(25))
         }
         guard let popWindow else {
-            throw Failure.notPresented("\(scenario): attached working-folder popover window did not appear")
+            throw Failure.notPresented("\(scenario): attached \(label) popover window did not appear")
         }
         popWindow.contentView?.layoutSubtreeIfNeeded()
         popWindow.contentView?.display()

@@ -743,7 +743,7 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
             },
             _ => return None,
         }),
-        // surface_action: u8s[0] surface_id (0 diagnostics, 1 quickfix, 2 output, 3 install_output, 4 observatory, 5 edit_timeline, 7 extension_sidebar, 128 hover, 129 signature_help, 130 float_popup, 131 extension_panel, 192 empty_state, 193 new_project_modal, 194 onboarding), u64s[0] offer, bytes[0] action_id, u64s[1] row_id.
+        // surface_action: u8s[0] surface_id (0 diagnostics, 1 quickfix, 2 output, 3 install_output, 4 observatory, 5 edit_timeline, 7 extension_sidebar, 128 hover, 129 signature_help, 130 float_popup, 131 extension_panel, 132 mcp_status, 192 empty_state, 193 new_project_modal, 194 onboarding), u64s[0] offer, bytes[0] action_id, u64s[1] row_id.
         op::GUI_ACTION_SURFACE_ACTION => {
             let surface_id = s.u8s[0];
             let offer = s.u64s[0];
@@ -801,6 +801,10 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
                     }
                     (b"link", 0) => return None,
                     _ => {}
+                },
+                132 => match (action_id.as_slice(), row_id) {
+                    (b"mcp_setup" | b"mcp_stop" | b"dismiss", 0) => {}
+                    _ => return None,
                 },
                 SURFACE_EMPTY_STATE => {
                     if offer != SINGLETON_OFFER {

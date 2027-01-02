@@ -2178,6 +2178,14 @@ mod ffi_tests {
         assert!(!valid(128, 7, b"link", 0));
         assert!(valid(131, 42, b"custom_action", 9));
         assert!(!valid(131, 0, b"custom_action", 0));
+        assert!(valid(132, 88, b"mcp_setup", 0));
+        assert!(valid(132, 88, b"mcp_stop", 0));
+        assert!(valid(132, 88, b"dismiss", 0));
+        assert!(!valid(132, 0, b"mcp_stop", 0));
+        assert!(!valid(132, 88, b"mcp_stop", 1));
+        assert!(!valid(132, 88, b"mcp_setup", 2));
+        assert!(!valid(132, 88, b"dismiss", 3));
+        assert!(!valid(132, 88, b"other", 0));
         assert!(!valid(127, 7, b"close", 0));
     }
 

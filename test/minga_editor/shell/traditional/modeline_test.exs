@@ -620,6 +620,10 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
           ] do
         mcp = segment(Map.put(on, :mcp_clients, clients), :mcp)
         assert {mcp.text, mcp.compact, mcp.icon} == {text, "MCP on", :mcp}
+        assert mcp.target == :mcp_popover_toggle
+
+        assert mcp.label ==
+                 "MCP server on · #{text |> String.replace_prefix("MCP on · ", "")} · click for details"
       end
 
       assert segment(on, :mcp).text == "MCP on · no clients"
@@ -745,6 +749,7 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
                data |> segments() |> Enum.filter(&(&1.id == :mcp))
 
       assert segment.fg == Theme.role_color(@theme, :warning)
+      assert segment.target == :mcp_popover_toggle
       assert segment.label =~ ":mcp-stop"
     end
 

@@ -284,6 +284,7 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
                :last_input_seq,
                :layout,
                :line_spacing,
+               :mcp_grants,
                :minga_tasks,
                :minute_bucket,
                :notifications,

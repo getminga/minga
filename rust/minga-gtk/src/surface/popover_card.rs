@@ -706,6 +706,7 @@ fn build_card_parts(
         PopoverCardSurface::SignatureHelp => "minga-popover-signature",
         PopoverCardSurface::FloatPopup => "minga-popover-float",
         PopoverCardSurface::ExtensionPanel => "minga-popover-extension-panel",
+        PopoverCardSurface::McpStatus => "minga-popover-mcp",
         #[allow(unreachable_patterns)]
         _ => "minga-popover-chrome",
     });

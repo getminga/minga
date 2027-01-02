@@ -1199,6 +1199,7 @@ struct StatusBarViewViewTests {
         let noticeFail = segment(13, "3 notices", kind: "notices", drop: 0, icon: "notices")
         let noticeWarn = segment(14, "2 notices", kind: "notices", drop: 1, icon: "notices")
         let mcpCtrl = segment(15, "MCP control", kind: "mcp", drop: 0, icon: "mcp")
+        let mcpOk = segment(17, "MCP on · 1 client", kind: "mcp", drop: 1, compact: "MCP on", icon: "mcp")
         let custom = Wire.StatusBarSegment(id: 16, kind: "custom_user", text: "OK", fgColor: 0x123456, bgColor: 0, attrs: 0, command: "", drop: 1, compact: nil, state: nil, key: "", label: "", icon: "", detail: "")
 
         #expect(ModelineSegmentView.labelForeground(for: needsYou, theme: theme) == theme.roleColor(.text))
@@ -1210,7 +1211,63 @@ struct StatusBarViewViewTests {
         #expect(ModelineSegmentView.iconColor(for: noticeWarn, theme: theme) == theme.roleColor(.warning))
         #expect(ModelineSegmentView.labelForeground(for: mcpCtrl, theme: theme) == theme.roleColor(.text))
         #expect(ModelineSegmentView.iconColor(for: mcpCtrl, theme: theme) == theme.roleColor(.warning))
+        #expect(ModelineSegmentView.isMCPControl(mcpCtrl))
+        #expect(ModelineSegmentView.isProtected(mcpCtrl))
+        #expect(ModelineSegmentView.iconColor(for: mcpOk, theme: theme) == theme.roleColor(.done))
+        #expect(ModelineSegmentView.isCompactMCPIcon(mcpOk))
+        #expect(ModelineMetrics.width(mcpOk, compact: false) == 24)
+        #expect(ModelineMetrics.width(mcpOk, compact: true) == 24)
         #expect(ModelineSegmentView.labelForeground(for: custom, theme: theme) == Color(red: Double(0x12) / 255.0, green: Double(0x34) / 255.0, blue: Double(0x56) / 255.0))
+    }
+
+    @Test("MCP control stays protected in ModelineFit.Result.prefix on narrow widths")
+    @MainActor func mcpControlProtectedInNarrowPrefix() {
+        let mode = segment(0, "NORMAL", kind: "mode")
+        let longFile = segment(1, "very_long_filename_that_would_otherwise_push_mcp_control_out.ex", kind: "filename")
+        let mcpCtrl = segment(2, "MCP control", kind: "mcp", drop: 0, icon: "mcp")
+        let fitted = ModelineFit.fit([mode, longFile, mcpCtrl], leftCount: 3, width: 1000, gap: Spacing.md, measure: ModelineMetrics.width)
+        let prefix = fitted.prefix(width: 180, gap: Spacing.md, measure: ModelineMetrics.width)
+        #expect(prefix.kinds == ["mode", "mcp"])
+    }
+
+    @Test("MCPStatusPopoverView renders status, grants, warning copy, and dispatches actions")
+    @MainActor func mcpStatusPopoverView() throws {
+        var fired: [String] = []
+        let card = Wire.PopoverCard(
+            surface: .mcpStatus,
+            offer: 42,
+            placement: .anchoredChrome,
+            sizeHint: .compact,
+            focused: true,
+            flags: [.dismissOnOutsideClick, .noShadow],
+            title: "MCP Server",
+            subtitle: "1 client connected",
+            badge: "Command control",
+            chromeAnchor: .modelineMcp,
+            actions: [
+                Wire.PopoverAction(actionID: "mcp_setup", label: "MCP Setup…", key: "", accessibilityLabel: "Open MCP Setup", tone: .none),
+                Wire.PopoverAction(actionID: "mcp_stop", label: "Stop MCP", key: ":mcp-stop", accessibilityLabel: "Stop MCP server", tone: .warning),
+                Wire.PopoverAction(actionID: "dismiss", label: "Dismiss", key: "esc", accessibilityLabel: "Dismiss MCP popover", tone: .muted),
+            ],
+            blocks: [
+                Wire.PopoverBlock(kind: .paragraph, tone: .warning, text: "An outside tool can run commands in Minga."),
+                Wire.PopoverBlock(kind: .keyValue, label: "Mode", text: "read_only"),
+                Wire.PopoverBlock(kind: .keyValue, label: "Clients", text: "1 client connected"),
+                Wire.PopoverBlock(kind: .keyValue, label: "Grants", text: "agent_send, file_open"),
+            ]
+        )
+        let sut = MCPStatusPopoverView(card: card) { fired.append($0) }
+            .environment(\.themeColors, ThemeColors())
+        let texts = try sut.inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        for expected in ["MCP Server", "Command control", "An outside tool can run commands in Minga.", "read_only", "1 client connected", "agent_send, file_open", "MCP Setup…", "Stop MCP", ":mcp-stop"] {
+            #expect(texts.contains(expected), "missing \(expected)")
+        }
+        #expect(!texts.contains("Dismiss"))
+        let buttons = try sut.inspect().findAll(ViewType.Button.self)
+        #expect(buttons.count == 2)
+        try buttons[0].tap()
+        try buttons[1].tap()
+        #expect(fired == ["mcp_setup", "mcp_stop"])
     }
 
     @Test("The modeline keeps the BEAM's order and draws its words")

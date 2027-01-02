@@ -1,6 +1,6 @@
 //! The shared popover card surfaces a frame leaves (`gui_popover_card`, 0xBC): hover, signature help, float popup, and extension panels.
 //!
-//! Singleton surfaces (`Hover`, `SignatureHelp`, `FloatPopup`) use `card_id == 0`; `ExtensionPanel` uses a non-zero `card_id` per panel so hiding one panel (`offer == 0`) never hides another panel with a different `card_id`. The payload declaration flag is valid only on visible extension panels. Non-zero `focused` is treated as set, and unknown flag bits are ignored.
+//! Singleton surfaces (`Hover`, `SignatureHelp`, `FloatPopup`, `McpStatus`) use `card_id == 0`; `ExtensionPanel` uses a non-zero `card_id` per panel so hiding one panel (`offer == 0`) never hides another panel with a different `card_id`. The payload declaration flag is valid only on visible extension panels. Non-zero `focused` is treated as set, and unknown flag bits are ignored.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -169,6 +169,10 @@ pub(super) fn stage_popover_card(
         PopoverCardSurface::ExtensionPanel => {
             let open = chrome.extension_open();
             chrome.open.insert(SurfaceKind::Extension, open);
+        }
+        PopoverCardSurface::McpStatus => {
+            let open = chrome.popover_card_count(PopoverCardSurface::McpStatus) > 0;
+            chrome.open.insert(SurfaceKind::McpStatus, open);
         }
         #[allow(unreachable_patterns)]
         _ => {}

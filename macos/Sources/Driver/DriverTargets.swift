@@ -138,6 +138,7 @@ package enum DriverTargets {
         Rule(prefix: "git-file-", surface: "git", role: "file"),
         Rule(prefix: "git-section-", surface: "git", role: "section"),
         Rule(prefix: "resync-retry-button", surface: "resync", role: "button", label: .fixed("retry")),
+        Rule(prefix: "modeline-mcp-button", surface: "modeline", role: "button", label: .fixed("mcp")),
     ]
 
     /// Container identifiers that name the surface of the elements inside them.
