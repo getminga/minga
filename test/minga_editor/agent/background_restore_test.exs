@@ -339,6 +339,136 @@ defmodule MingaEditor.Agent.BackgroundRestoreTest do
   end
 
   @tag :tmp_dir
+  test "reloading an existing conversation ID while switched away preserves newer unsaved composer text on the same saved record without overwriting a newer durable revision",
+       %{tmp_dir: dir} do
+    store_dir = Path.join(dir, "sessions")
+    File.mkdir_p!(store_dir)
+
+    id = "bg-reload-unsaved-same-#{System.unique_integer([:positive])}"
+
+    save_session_record(
+      store_dir,
+      id,
+      [
+        {:user, "stored prompt"},
+        {:assistant, "stored reply"}
+      ],
+      "older stored draft",
+      {0, 5}
+    )
+
+    {base_state, manager, scheduler} = setup_editor_env(dir, store_dir, "same-record-unsaved")
+
+    {:ok, ^id, stale_session} =
+      SessionManager.start_session(manager,
+        session_id: id,
+        provider: Minga.Test.SessionMockProvider,
+        persist?: false,
+        hooks_enabled?: false,
+        start_job_owner?: false
+      )
+
+    {stale_ui, unsaved_buf} =
+      build_bound_ui(
+        stale_session,
+        id,
+        "newer unsaved composer text",
+        ["old prompt"],
+        "/tmp/same_record_stale_edit.ex"
+      )
+
+    :ok = SessionManager.stop_session(manager, id)
+    SessionManager.await_stopped(manager, id)
+
+    {:ok, file_tab_buf} = Minga.Buffer.Process.start_link(content: "ordinary file tab")
+    file_tab_win = Window.new(20, file_tab_buf, 24, 80, {0, 0})
+
+    file_tab_context =
+      TabContext.from_workspace(%{
+        base_state.workspace
+        | buffers: %MingaEditor.State.Buffers{active: file_tab_buf, list: [file_tab_buf]},
+          windows: Windows.new(WindowTree.new(20), 20, 21, %{20 => file_tab_win}),
+          keymap_scope: :editor
+      })
+
+    tab_bar = Runtime.traditional_tab_bar(base_state.shell_runtime)
+    {tab_bar, file_tab} = TabBar.insert(tab_bar, :file, "File Tab")
+    tab_bar = TabBar.update_context(tab_bar, file_tab.id, file_tab_context)
+    tab1_id = tab_bar.active_id
+
+    shell = TraditionalState.install_tab_bar(Runtime.state(base_state.shell_runtime), tab_bar)
+
+    stale_conv =
+      id
+      |> Conversation.new(UIState.transition_chat(stale_ui, :unavailable))
+
+    state =
+      %{
+        base_state
+        | shell_runtime: Runtime.install_traditional_state(base_state.shell_runtime, shell)
+      }
+      |> Conversations.open(stale_conv)
+      |> ConversationWorkflow.open(id)
+
+    reloading = ConversationRestore.schedule_reload(state, id, session_store_dir: store_dir)
+    on_file_tab = TabWorkflow.switch(reloading, file_tab.id)
+    assert on_file_tab.last_conversation == id
+    assert on_file_tab.workspace.buffers.active == file_tab_buf
+
+    assert_receive {:effect_result, ^scheduler,
+                    %Outcome{request: %{effect: %ConversationRestore{key: {^id, nil}}}}} =
+                     restore_msg
+
+    {:noreply, after_bg_reply} = MingaEditor.handle_info(restore_msg, on_file_tab)
+    after_bg_reply = await_connection_and_draft(after_bg_reply, id)
+
+    assert Process.alive?(unsaved_buf)
+    assert after_bg_reply.workspace.buffers.active == file_tab_buf
+
+    assert {:ok, %Conversation{session: new_session}} =
+             Conversations.fetch(after_bg_reply, id)
+
+    returned =
+      after_bg_reply
+      |> TabWorkflow.switch(tab1_id)
+      |> settle_arrival(new_session)
+      |> settle_pending_draft(id)
+
+    assert Conversations.focused_id(returned) == id
+    assert TraditionalState.agent(returned.shell_runtime.state).session == new_session
+    ui = returned.workspace.agent_ui
+    assert ui.chat_lifecycle == {:conversation, new_session}
+    assert ui.panel.transcript.index != nil
+    assert ui.panel.prompt_buffer == unsaved_buf
+    assert PromptBuffer.input_text(ui) == "newer unsaved composer text"
+    assert %DraftSave{target: {^new_session, ^id}, buffer: ^unsaved_buf} = ui.draft_save
+    assert ui.panel.prompt_history == ["stored prompt"]
+    refute EditTimeline.has_entries?(ui.edit_timeline, "/tmp/same_record_stale_edit.ex")
+    assert ui.edit_timeline.entries == %{}
+
+    # Autosave against a higher durable revision marks DraftSave :blocked and keeps live text and disk rev 1.
+    %DraftSave{timer: due_token} = ui.draft_save
+    assert is_reference(due_token)
+    {:noreply, saving} = MingaEditor.handle_info({:composer_draft_due, id, due_token}, returned)
+
+    assert_receive {:composer_draft_result, ^new_session, ^id, _ref,
+                    {:error, {:stale_draft_revision, 1}}} = stale_reply
+
+    {:noreply, blocked} = MingaEditor.handle_info(stale_reply, saving)
+
+    assert %DraftSave{target: {^new_session, ^id}, request: :blocked} =
+             blocked.workspace.agent_ui.draft_save
+
+    assert PromptBuffer.input_text(blocked.workspace.agent_ui) == "newer unsaved composer text"
+
+    read_ref = make_ref()
+    :ok = Session.request_composer_draft(new_session, id, read_ref, :read)
+
+    assert_receive {:composer_draft_result, ^new_session, ^id, ^read_ref,
+                    {:ok, 1, %DraftSnapshot{text: "older stored draft"}}}
+  end
+
+  @tag :tmp_dir
   test "DraftWorkflow.after_reopen updates a background conversation without touching the front workspace, stops its old buffer, resets its edit timeline, and flushes the old draft",
        %{tmp_dir: dir} do
     store_dir = Path.join(dir, "sessions")
@@ -634,12 +764,18 @@ defmodule MingaEditor.Agent.BackgroundRestoreTest do
   defp await_connection_and_draft(state, id) do
     case Conversations.fetch(state, id) do
       {:ok,
-       %Conversation{session: session, ui: %{draft_save: %DraftSave{request: {:ready, _, _}}}}}
+       %Conversation{
+         session: session,
+         ui: %{connection: %{}, draft_save: %DraftSave{request: {:ready, _, _}}}
+       }}
       when is_pid(session) ->
         state
 
       {:ok,
-       %Conversation{session: session, ui: %{draft_save: %DraftSave{request: {:loading, _, _}}}}}
+       %Conversation{
+         session: session,
+         ui: %{connection: %{}, draft_save: %DraftSave{request: {:loading, _, _}}}
+       }}
       when is_pid(session) ->
         await_draft_result(state, session, id)
 

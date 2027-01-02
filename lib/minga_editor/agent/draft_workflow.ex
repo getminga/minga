@@ -747,15 +747,38 @@ defmodule MingaEditor.Agent.DraftWorkflow do
   defp apply_after_reopen(
          state,
          owner,
-         %UIState{draft_save: %DraftSave{target: {_old_session, old_record}} = save} = ui,
+         %UIState{draft_save: %DraftSave{target: {old_session, old_record}} = save} = ui,
          _conv_session,
          session,
          incoming
        ) do
-    if old_record != incoming and unconfirmed?(ui, save) and not local_session_dead?(save.target) do
-      _flushed = persist(state, ui, save, owner)
-    end
+    next_ui =
+      if old_record == incoming and old_session != session and
+           preserve_same_record_draft?(ui, save) do
+        reconcile_same_record_ui(state, owner, ui, {old_session, incoming}, session, [])
+      else
+        maybe_flush_replaced_record(state, owner, ui, save, old_record, incoming)
+        replace_after_reopen_buffer(ui)
+      end
 
+    install_reopened_ui(state, owner, session, next_ui)
+  end
+
+  @spec install_reopened_ui(State.t(), Conversation.id(), pid(), UIState.t()) :: State.t()
+  defp install_reopened_ui(state, owner, session, ui) do
+    if state.last_conversation == owner do
+      state
+      |> Workflow.install_agent_ui(ui)
+      |> MingaEditor.AgentLifecycle.rebuild_agent_from_session(session)
+    else
+      state
+      |> Conversations.put_ui(owner, ui)
+      |> MingaEditor.AgentLifecycle.rebuild_background_conversation(owner, session)
+    end
+  end
+
+  @spec replace_after_reopen_buffer(UIState.t()) :: UIState.t()
+  defp replace_after_reopen_buffer(ui) do
     old_buffer = ui.panel.prompt_buffer
 
     fresh =
@@ -770,16 +793,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
       |> PromptBuffer.ensure()
 
     stop_prompt_buffer(old_buffer, fresh.panel.prompt_buffer)
-
-    if state.last_conversation == owner do
-      state
-      |> Workflow.install_agent_ui(fresh)
-      |> MingaEditor.AgentLifecycle.rebuild_agent_from_session(session)
-    else
-      state
-      |> Conversations.put_ui(owner, fresh)
-      |> MingaEditor.AgentLifecycle.rebuild_background_conversation(owner, session)
-    end
+    fresh
   end
 
   @doc "Resets stale composer, draft-save, and edit-timeline state before attaching a replacement session to an existing conversation."
@@ -808,7 +822,19 @@ defmodule MingaEditor.Agent.DraftWorkflow do
          prompt_history
        )
        when old_session != session or old_record != owner do
-    maybe_flush_replaced_record(state, owner, ui, save, old_record)
+    if old_record == owner and preserve_same_record_draft?(ui, save) do
+      reconcile_same_record_ui(state, owner, ui, {old_session, owner}, session, prompt_history)
+    else
+      maybe_flush_replaced_record(state, owner, ui, save, old_record, owner)
+      replace_reopened_buffer(ui, prompt_history)
+    end
+  end
+
+  defp rebuild_reopened_ui(_state, _owner, ui, _session, prompt_history),
+    do: keep_reopened_buffer(ui, prompt_history)
+
+  @spec replace_reopened_buffer(UIState.t(), [String.t()]) :: UIState.t()
+  defp replace_reopened_buffer(ui, prompt_history) do
     old_buffer = ui.panel.prompt_buffer
 
     rebuilt =
@@ -827,7 +853,8 @@ defmodule MingaEditor.Agent.DraftWorkflow do
     rebuilt
   end
 
-  defp rebuild_reopened_ui(_state, _owner, ui, _session, prompt_history) do
+  @spec keep_reopened_buffer(UIState.t(), [String.t()]) :: UIState.t()
+  defp keep_reopened_buffer(ui, prompt_history) do
     ui
     |> UIState.clear_connection()
     |> PromptBuffer.return_to_draft()
@@ -837,15 +864,39 @@ defmodule MingaEditor.Agent.DraftWorkflow do
     |> PromptBuffer.ensure()
   end
 
+  @spec reconcile_same_record_ui(
+          State.t(),
+          Conversation.id(),
+          UIState.t(),
+          DraftSave.target(),
+          pid(),
+          [String.t()]
+        ) :: UIState.t()
+  defp reconcile_same_record_ui(state, owner, ui, origin, session, prompt_history) do
+    rebuilt = keep_reopened_buffer(ui, prompt_history)
+    {_outcome, reconciled} = reconcile_restarted_draft(rebuilt, state, owner, origin, session)
+    reconciled
+  end
+
+  @spec preserve_same_record_draft?(UIState.t(), DraftSave.t()) :: boolean()
+  defp preserve_same_record_draft?(ui, %DraftSave{buffer: buffer} = save) when is_pid(buffer) do
+    Process.alive?(buffer) and ui.panel.prompt_buffer == buffer and
+      (unconfirmed?(ui, save) or
+         save.request in [:blocked, :recall_conflicted, :attachment_review_required])
+  end
+
+  defp preserve_same_record_draft?(_ui, _save), do: false
+
   @spec maybe_flush_replaced_record(
           State.t(),
           Conversation.id(),
           UIState.t(),
           DraftSave.t(),
+          String.t(),
           String.t()
         ) :: :ok
-  defp maybe_flush_replaced_record(state, owner, ui, save, old_record) do
-    if old_record != owner and unconfirmed?(ui, save) and not local_session_dead?(save.target) do
+  defp maybe_flush_replaced_record(state, owner, ui, save, old_record, incoming) do
+    if old_record != incoming and unconfirmed?(ui, save) and not local_session_dead?(save.target) do
       _flushed = persist(state, ui, save, owner)
     end
 
