@@ -1166,7 +1166,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
 
   @spec child_subtitle(Entry.t(), state_kind(), integer()) :: String.t()
   defp child_subtitle(%Entry{} = child, :waiting, reason_now) do
-    case Entry.reason(child, reason_now) do
+    case Entry.reason(child, reason_now, :countdown_first) do
       reason when is_binary(reason) and reason != "" -> "Waiting · #{reason}"
       _none -> state_label(:waiting)
     end
@@ -1836,7 +1836,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
        do: "Needs you"
 
   defp entry_subtitle(%Entry{} = entry, :waiting, cross?, proj, _saved_meta, _diff, now, _failure) do
-    reason = Entry.reason(entry, now)
+    reason = Entry.reason(entry, now, :countdown_first)
     host_part = if host = remote_host(entry), do: "on #{host}"
     cross_part = if cross?, do: proj
     base = if is_binary(reason) and reason != "", do: "Waiting · #{reason}", else: "Waiting"

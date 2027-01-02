@@ -741,16 +741,37 @@ defmodule MingaEditor.Agent.Tasks.Entry do
 
   @doc "The actual reason a task needs attention, is waiting or failed, without its state word."
   @spec reason(t(), integer()) :: String.t() | nil
-  def reason(%__MODULE__{} = entry, now), do: reason(state(entry), entry, now)
+  def reason(%__MODULE__{} = entry, now), do: state_reason(state(entry), entry, now)
 
-  @spec reason(state() | nil, t(), integer()) :: String.t() | nil
-  defp reason(:needs_you, %__MODULE__{approval: nil, question: nil} = entry, _now),
+  @doc """
+  The actual reason a task needs attention, is waiting or failed, without its state word.
+
+  When `order` is `:countdown_first`, retry waiting rows place `retry in <n> s` before any reason so narrow sidebars never clip the countdown.
+  """
+  @spec reason(t(), integer(), :reason_first | :countdown_first) :: String.t() | nil
+  def reason(%__MODULE__{waiting: {:retry, at, raw_reason}} = entry, now, :countdown_first) do
+    if state(entry) == :waiting do
+      countdown = "retry in #{seconds_until(at, now)} s"
+
+      case retry_reason(raw_reason) do
+        text when is_binary(text) and text != "" -> "#{countdown} · #{text}"
+        _empty -> countdown
+      end
+    else
+      reason(entry, now)
+    end
+  end
+
+  def reason(%__MODULE__{} = entry, now, _order), do: reason(entry, now)
+
+  @spec state_reason(state() | nil, t(), integer()) :: String.t() | nil
+  defp state_reason(:needs_you, %__MODULE__{approval: nil, question: nil} = entry, _now),
     do: save_wait_words(entry)
 
-  defp reason(:needs_you, %__MODULE__{approval: nil}, _now), do: "has a question"
-  defp reason(:needs_you, entry, _now), do: request_words(entry.approval)
+  defp state_reason(:needs_you, %__MODULE__{approval: nil}, _now), do: "has a question"
+  defp state_reason(:needs_you, entry, _now), do: request_words(entry.approval)
 
-  defp reason(:waiting, %__MODULE__{waiting: {:retry, at, reason}}, now) do
+  defp state_reason(:waiting, %__MODULE__{waiting: {:retry, at, reason}}, now) do
     countdown = "retry in #{seconds_until(at, now)} s"
 
     case retry_reason(reason) do
@@ -759,9 +780,9 @@ defmodule MingaEditor.Agent.Tasks.Entry do
     end
   end
 
-  defp reason(:waiting, %__MODULE__{waiting: {:limit, message}}, _now), do: message
-  defp reason(:failed, entry, _now), do: entry.failure
-  defp reason(_state, _entry, _now), do: nil
+  defp state_reason(:waiting, %__MODULE__{waiting: {:limit, message}}, _now), do: message
+  defp state_reason(:failed, entry, _now), do: entry.failure
+  defp state_reason(_state, _entry, _now), do: nil
 
   @doc "What a task that waits for you to save a file says, naming the latest file: \"Waiting for you to save lib/a.ex\", or nil when it does not wait."
   @spec save_wait_words(t()) :: String.t() | nil

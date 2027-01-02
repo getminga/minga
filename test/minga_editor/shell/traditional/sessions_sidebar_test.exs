@@ -7985,7 +7985,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
 
       initial_row = Enum.find(sessions_model(ctx).rows, &(&1.title == "Background retry"))
       assert initial_row != nil
-      assert initial_row.subtitle =~ "Waiting · rate limited, retry in"
+      assert initial_row.subtitle =~ "Waiting · retry in "
       initial_subtitle = initial_row.subtitle
 
       # With zero user input and an idle foreground, the 1-second timer advances the committed frontend frame.
@@ -7994,7 +7994,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
         fn _st ->
           case Enum.find(sessions_model(ctx).rows, &(&1.title == "Background retry")) do
             %{subtitle: sub} ->
-              sub =~ "Waiting · rate limited, retry in" and sub != initial_subtitle
+              sub =~ "Waiting · retry in " and sub != initial_subtitle
 
             _ ->
               false

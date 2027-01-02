@@ -1265,7 +1265,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
             wait_row = Enum.at(sidebar.rows, wait_idx)
             assert wait_row.glyph == :waiting
             assert wait_row.tone == :muted
-            assert wait_row.subtitle =~ "Waiting · rate limited, retry in"
+            assert wait_row.subtitle =~ "Waiting · retry in "
             model
           end)
         ]
@@ -1312,7 +1312,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
               assert wait_row != nil
               assert wait_row.glyph == :waiting
               assert wait_row.tone == :muted
-              assert wait_row.subtitle =~ "Waiting · rate limited, retry in"
+              assert wait_row.subtitle =~ "Waiting · retry in "
 
               model
             end

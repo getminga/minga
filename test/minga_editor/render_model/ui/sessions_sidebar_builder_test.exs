@@ -477,7 +477,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilderTest do
       [wait_row | _] = list.rows
       assert wait_row.glyph == :waiting
       assert wait_row.tone == :muted
-      assert wait_row.subtitle == "Waiting · rate limited, retry in 40 s"
+      assert wait_row.subtitle == "Waiting · retry in 40 s · rate limited"
     end
   end
 end
