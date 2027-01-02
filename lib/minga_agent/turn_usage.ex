@@ -7,59 +7,135 @@ defmodule MingaAgent.TurnUsage do
   into the session's total via `add/2`.
   """
 
+  @typedoc "Provenance of token counts or cost values."
+  @type provenance :: :reported | :estimated | :unknown
+
   @typedoc "Per-turn token usage."
   @type t :: %__MODULE__{
           input: non_neg_integer(),
           output: non_neg_integer(),
           cache_read: non_neg_integer(),
           cache_write: non_neg_integer(),
-          cost: float()
+          cost: float(),
+          tokens_provenance: provenance(),
+          cost_provenance: provenance()
         }
 
   defstruct input: 0,
             output: 0,
             cache_read: 0,
             cache_write: 0,
-            cost: 0.0
+            cost: 0.0,
+            tokens_provenance: :unknown,
+            cost_provenance: :unknown
 
-  @doc "Creates a new empty usage record."
+  @doc "Creates a new empty usage record with `:unknown` provenance."
   @spec new() :: t()
   def new, do: %__MODULE__{}
 
   @doc "Creates a usage record from the given values."
-  @spec new(non_neg_integer(), non_neg_integer(), non_neg_integer(), non_neg_integer(), float()) ::
-          t()
-  def new(input, output, cache_read, cache_write, cost)
-      when is_integer(input) and is_integer(output) do
+  @spec new(
+          non_neg_integer(),
+          non_neg_integer(),
+          non_neg_integer(),
+          non_neg_integer(),
+          float(),
+          keyword()
+        ) :: t()
+  def new(input, output, cache_read, cache_write, cost, opts \\ [])
+      when is_integer(input) and is_integer(output) and is_list(opts) do
+    tokens_provenance = Keyword.get(opts, :tokens_provenance, :reported)
+
+    default_cost_provenance = if cost != 0.0, do: :reported, else: :unknown
+    cost_provenance = Keyword.get(opts, :cost_provenance, default_cost_provenance)
+
     %__MODULE__{
       input: input,
       output: output,
       cache_read: cache_read,
       cache_write: cache_write,
-      cost: cost
+      cost: cost,
+      tokens_provenance: tokens_provenance,
+      cost_provenance: cost_provenance
     }
   end
 
+  @doc "Returns true when no usage or provenance has been recorded."
+  @spec empty?(t()) :: boolean()
+  def empty?(%__MODULE__{
+        input: 0,
+        output: 0,
+        cache_read: 0,
+        cache_write: 0,
+        cost: cost,
+        tokens_provenance: :unknown,
+        cost_provenance: :unknown
+      })
+      when cost == 0.0,
+      do: true
+
+  def empty?(%__MODULE__{}), do: false
+
   @doc """
-  Adds two usage records together, combining all counters.
+  Adds two usage records together, combining all counters and provenance.
 
   Used to accumulate per-turn usage into a session total.
   """
   @spec add(t(), t()) :: t()
   def add(%__MODULE__{} = total, %__MODULE__{} = turn) do
-    %__MODULE__{
-      input: total.input + turn.input,
-      output: total.output + turn.output,
-      cache_read: total.cache_read + turn.cache_read,
-      cache_write: total.cache_write + turn.cache_write,
-      cost: total.cost + turn.cost
-    }
+    cond do
+      empty?(total) ->
+        turn
+
+      empty?(turn) ->
+        total
+
+      true ->
+        %__MODULE__{
+          input: total.input + turn.input,
+          output: total.output + turn.output,
+          cache_read: total.cache_read + turn.cache_read,
+          cache_write: total.cache_write + turn.cache_write,
+          cost: total.cost + turn.cost,
+          tokens_provenance: combine_provenance(total.tokens_provenance, turn.tokens_provenance),
+          cost_provenance: combine_provenance(total.cost_provenance, turn.cost_provenance)
+        }
+    end
   end
+
+  @doc "Formats a token count respecting its provenance."
+  @spec format_tokens(non_neg_integer(), provenance()) :: String.t()
+  def format_tokens(_count, :unknown), do: "Unavailable"
+  def format_tokens(count, :estimated), do: "~" <> delimit(count)
+  def format_tokens(count, :reported), do: delimit(count)
+
+  @doc "Formats a cost value respecting its provenance so unknown prices never collapse to `$0.00`."
+  @spec format_cost(t()) :: String.t()
+  def format_cost(%__MODULE__{cost_provenance: :unknown}), do: "Unknown"
+
+  def format_cost(%__MODULE__{cost_provenance: :estimated, cost: cost}),
+    do: "~" <> format_usd(cost)
+
+  def format_cost(%__MODULE__{cost_provenance: :reported, cost: cost}), do: format_usd(cost)
 
   @doc "Formats the usage as a short summary string for display."
   @spec format_short(t()) :: String.t()
   def format_short(%__MODULE__{} = u) do
-    "↑#{u.input} ↓#{u.output} $#{u.cost}"
+    tokens =
+      if u.tokens_provenance == :unknown and u.input == 0 and u.output == 0 do
+        "tokens unavailable"
+      else
+        "↑#{u.input} ↓#{u.output}"
+      end
+
+    cost =
+      case u.cost_provenance do
+        :unknown -> "cost unknown"
+        :estimated -> "~$#{u.cost}"
+        :reported -> "$#{u.cost}"
+      end
+
+    "#{tokens} #{cost}"
   end
 
   @doc "Returns the share of input tokens served from prompt cache."
@@ -77,5 +153,35 @@ defmodule MingaAgent.TurnUsage do
 
     "input=#{u.input} output=#{u.output} cache_read=#{u.cache_read} " <>
       "cache_write=#{u.cache_write} cache_hit_rate=#{rate}% cost=$#{u.cost}"
+  end
+
+  @spec combine_provenance(provenance(), provenance()) :: provenance()
+  defp combine_provenance(:reported, :reported), do: :reported
+  defp combine_provenance(:unknown, _other), do: :unknown
+  defp combine_provenance(_other, :unknown), do: :unknown
+  defp combine_provenance(_left, _right), do: :estimated
+
+  @spec format_usd(float()) :: String.t()
+  defp format_usd(cost) when is_number(cost) do
+    abs_cost = abs(cost)
+    sign = if cost < 0, do: "-", else: ""
+
+    formatted =
+      cond do
+        abs_cost == 0.0 -> "0.00"
+        abs_cost < 0.01 -> :erlang.float_to_binary(abs_cost * 1.0, decimals: 4)
+        true -> :erlang.float_to_binary(abs_cost * 1.0, decimals: 2)
+      end
+
+    "#{sign}$#{formatted}"
+  end
+
+  @spec delimit(non_neg_integer()) :: String.t()
+  defp delimit(n) do
+    n
+    |> Integer.to_string()
+    |> String.reverse()
+    |> String.replace(~r/(\d{3})(?=\d)/, "\\1,")
+    |> String.reverse()
   end
 end

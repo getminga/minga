@@ -2944,6 +2944,72 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
            ]
   end
 
+  describe "model routing and ambient pressure" do
+    test "projects secret-free route, credential profile, capabilities, and >= 75% high-pressure flag" do
+      session = fake_session_pid()
+      selection = ModelSelectionFixture.selection()
+
+      conn = %ConnectionSnapshot{
+        target: ConnectionTarget.new(session, "sess-1", nil, make_ref()),
+        credential_readiness: :configured,
+        model_selection: selection,
+        provider_id: "native",
+        provider_display_name: "Native",
+        provider_model_name: selection.route.model_id,
+        provider_model_label: selection.route.display_name,
+        provider_thinking_level: selection.policy.reasoning.effort,
+        provider_thinking_levels: selection.policy.reasoning.options,
+        provider_phase: :running,
+        operation: :idle,
+        problem: nil
+      }
+
+      below_threshold =
+        synced_panel([])
+        |> Map.put(:context_estimate, 74_000)
+        |> Map.put(:context_window, 100_000)
+
+      model_below =
+        context(session, below_threshold, connection: conn)
+        |> AgentChatBuilder.build()
+
+      assert model_below.model_routing.route_label =~ "Openai"
+      assert model_below.model_routing.credential_profile == "openai · API key (env)"
+      assert model_below.model_routing.context_pressure_percent == 74
+      assert model_below.model_routing.context_pressure_high? == false
+      assert model_below.model_routing.session_details_hint =~ "u"
+
+      at_threshold = %{below_threshold | context_estimate: 75_000}
+
+      model_high =
+        context(session, at_threshold, connection: conn)
+        |> AgentChatBuilder.build()
+
+      assert model_high.model_routing.context_pressure_percent == 75
+      assert model_high.model_routing.context_pressure_high? == true
+    end
+
+    test "usage_view preserves explicit token and cost provenance" do
+      session = fake_session_pid()
+
+      usage =
+        MingaAgent.TurnUsage.new(100, 50, 0, 0, 0.0,
+          tokens_provenance: :reported,
+          cost_provenance: :unknown
+        )
+
+      panel = synced_panel([{:usage, usage}])
+
+      model = context(session, panel) |> AgentChatBuilder.build()
+
+      [{_id, {:usage, %Minga.RenderModel.UI.AgentChat.Usage{} = view}}] =
+        model.resident_messages
+
+      assert view.tokens_provenance == :reported
+      assert view.cost_provenance == :unknown
+    end
+  end
+
   defp stop_hints(model), do: Enum.filter(model.composer_hints, &match?({_keys, "stop"}, &1))
 
   defp fake_session_pid do

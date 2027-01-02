@@ -44,6 +44,8 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   alias Minga.RenderModel.UI.AgentChat.ToolCallView
   alias Minga.RenderModel.UI.AgentChat.ToolStep
   alias Minga.RenderModel.UI.AgentChat.Usage
+  alias MingaAgent.ModelSelection
+  alias MingaAgent.Session.ConnectionSnapshot
   alias MingaEditor.Frontend.Emit.Context
   alias MingaEditor.UI.Picker.ThinkingLevelSource
 
@@ -221,6 +223,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       session_started_at_unix_ms: session_start(pane_label, agent_ui.connection, session),
       reply_review_key: reply_review_key(ctx, session),
       context_usage: context_usage(panel),
+      model_routing: model_routing(ctx, agent_ui, panel, preview?),
       lifecycle: wire_lifecycle,
       lifecycle_headline: wire_headline,
       draft_note: wire_note,
@@ -381,6 +384,78 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       Minga.Config.get(:space_leader)
     )
   end
+
+  @spec session_details_key_hint(Context.t()) :: String.t()
+  defp session_details_key_hint(%Context{intent: %{frame: frame}}) do
+    AgentScope.session_details_key_hint(
+      Minga.Keymap.leader_trie(frame.keymap_server),
+      frame.editing_model,
+      Minga.Config.get(:space_leader)
+    ) || "/usage"
+  end
+
+  @spec model_routing(Context.t(), UIState.t(), Panel.t(), boolean()) ::
+          AgentChat.model_routing() | nil
+  defp model_routing(_ctx, _agent_ui, _panel, true), do: nil
+
+  defp model_routing(%Context{} = ctx, %UIState{} = agent_ui, %Panel{} = panel, false) do
+    pressure_percent = context_pressure_percent(panel)
+    pressure_high? = is_integer(pressure_percent) and pressure_percent >= 75
+    hint = session_details_key_hint(ctx)
+
+    case agent_ui.connection do
+      %ConnectionSnapshot{model_selection: %ModelSelection{} = selection} ->
+        %{
+          route_label: ModelSelection.route_label(selection),
+          credential_profile: ModelSelection.credential_profile(selection),
+          capabilities_label: ModelSelection.capabilities_label(selection),
+          context_pressure_percent: pressure_percent,
+          context_pressure_high?: pressure_high?,
+          session_details_hint: hint
+        }
+
+      %ConnectionSnapshot{provider_phase: :running, provider_id: provider_id} = snapshot
+      when is_binary(provider_id) and provider_id != "native" ->
+        provider_label = snapshot.provider_display_name || provider_id
+
+        %{
+          route_label: "Extension (#{provider_label})",
+          credential_profile: "Extension-managed",
+          capabilities_label: "Tools",
+          context_pressure_percent: pressure_percent,
+          context_pressure_high?: pressure_high?,
+          session_details_hint: hint
+        }
+
+      _other ->
+        if panel.context_estimate > 0 do
+          %{
+            route_label: if(panel.provider_name != "", do: panel.provider_name, else: "Default"),
+            credential_profile: readiness_label(panel.credential_readiness),
+            capabilities_label: "Unavailable",
+            context_pressure_percent: pressure_percent,
+            context_pressure_high?: pressure_high?,
+            session_details_hint: hint
+          }
+        else
+          nil
+        end
+    end
+  end
+
+  @spec context_pressure_percent(Panel.t()) :: non_neg_integer() | nil
+  defp context_pressure_percent(%Panel{context_estimate: tokens, context_window: window})
+       when is_integer(window) and window > 0 and is_integer(tokens) and tokens >= 0 do
+    min(div(tokens * 100, window), 100)
+  end
+
+  defp context_pressure_percent(_panel), do: nil
+
+  @spec readiness_label(term()) :: String.t()
+  defp readiness_label(:configured), do: "Configured"
+  defp readiness_label(:checking), do: "Checking credentials"
+  defp readiness_label(:unconfigured), do: "Unconfigured"
+  defp readiness_label(_other), do: "Unavailable"
 
   # How full the context is: the short label the chat shows and the detail that separates the
   # provider-reported tokens from the estimated ones. An unknown window stays unknown.
@@ -1476,7 +1551,9 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       output: usage.output,
       cache_read: usage.cache_read,
       cache_write: usage.cache_write,
-      cost: usage.cost
+      cost: usage.cost,
+      tokens_provenance: usage.tokens_provenance,
+      cost_provenance: usage.cost_provenance
     }
   end
 

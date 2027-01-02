@@ -181,6 +181,67 @@ defmodule MingaAgent.ModelSelection do
   def credential_id(%RouteOwned{route_id: route_id, account_ref: account_ref}),
     do: "#{route_id}:#{account_ref}"
 
+  @doc "Returns a human-readable, secret-free description of the active route and wire protocol."
+  @spec route_label(t()) :: String.t()
+  def route_label(%__MODULE__{route: %Route{execution: exec}}) do
+    protocol = format_wire_protocol(exec.wire_protocol)
+
+    case endpoint_detail(exec.base_url, exec.transport) do
+      nil -> protocol
+      detail -> "#{protocol} · #{detail}"
+    end
+  end
+
+  @doc "Returns a human-readable, secret-free credential profile and auth mode."
+  @spec credential_profile(t()) :: String.t()
+  def credential_profile(%__MODULE__{credential: credential}) do
+    case credential do
+      %ApiKey{provider: provider, source: :env} -> "#{provider} · API key (env)"
+      %ApiKey{provider: provider, source: :file} -> "#{provider} · API key (credentials file)"
+      %OAuth{provider_key: key, account_id: account_id} -> "OAuth · #{key} (#{account_id})"
+      %RouteOwned{route_id: route_id, account_ref: nil} -> "Route-owned (#{route_id})"
+      %RouteOwned{route_id: route_id, account_ref: ref} -> "Route-owned (#{route_id} · #{ref})"
+      :none -> "Local (no credentials)"
+    end
+  end
+
+  @doc "Returns a human-readable capability summary derived from policy capability flags."
+  @spec capabilities_label(t()) :: String.t()
+  def capabilities_label(%__MODULE__{policy: %Policy{capabilities: caps}} = selection) do
+    tools = if tools?(selection), do: "Tools", else: "No tools"
+    images = if images?(selection), do: "Vision/Images", else: "No images"
+    streaming = if caps.streaming == true, do: ["Streaming"], else: []
+
+    Enum.join([tools, images | streaming], " · ")
+  end
+
+  @spec format_wire_protocol(String.t() | nil) :: String.t()
+  defp format_wire_protocol("anthropic_messages"), do: "Anthropic Messages"
+  defp format_wire_protocol("openai_responses"), do: "OpenAI Responses"
+  defp format_wire_protocol("openai_codex_responses"), do: "OpenAI Codex Responses"
+  defp format_wire_protocol("openai_chat_completions"), do: "OpenAI Chat Completions"
+  defp format_wire_protocol("google_gemini"), do: "Google Gemini"
+  defp format_wire_protocol("apple_foundation_models"), do: "Apple Foundation Models"
+
+  defp format_wire_protocol(protocol) when is_binary(protocol) and protocol != "" do
+    protocol
+    |> String.split("_", trim: true)
+    |> Enum.map_join(" ", &String.capitalize/1)
+  end
+
+  defp format_wire_protocol(_protocol), do: "Direct"
+
+  @spec endpoint_detail(String.t() | nil, String.t() | nil) :: String.t() | nil
+  defp endpoint_detail(base_url, _transport) when is_binary(base_url) and base_url != "" do
+    case URI.parse(base_url) do
+      %URI{host: host} when is_binary(host) and host != "" -> host
+      _other -> nil
+    end
+  end
+
+  defp endpoint_detail(_base_url, "in_process"), do: "In-process"
+  defp endpoint_detail(_base_url, _transport), do: nil
+
   @doc "Returns true only when tool use is explicitly supported."
   @spec tools?(t()) :: boolean()
   def tools?(%__MODULE__{policy: %Policy{capabilities: %{tools: true}}}), do: true

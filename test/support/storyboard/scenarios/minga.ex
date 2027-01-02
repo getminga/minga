@@ -2304,6 +2304,41 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
               end)
             ]
       ),
+      Entry.built("minga.conversation.session_details",
+        start: [conversation: turn_scene(:working)],
+        reach: "esc esc SPC m u",
+        recognize: fn model ->
+          Enum.any?(model.ui.popover_cards, fn card ->
+            card.surface_id == :float_popup and card.offer > 0 and card.blocks != [] and
+              card.title == "Session Details"
+          end)
+        end,
+        checks: [
+          Check.new(
+            "Session Details opens as a float_popup PopoverCard with routing, usage provenance, and pre-send context budget",
+            fn model ->
+              card =
+                Enum.find(model.ui.popover_cards, fn card ->
+                  card.surface_id == :float_popup and card.offer > 0 and card.blocks != []
+                end)
+
+              assert card != nil
+              assert card.title == "Session Details"
+              assert Enum.any?(card.actions, &(&1.action_id == "close"))
+
+              labels = Enum.map(card.blocks, & &1.label)
+              assert "Session" in labels
+              assert "Turns" in labels
+              assert "Route" in labels
+              assert "Tokens" in labels
+              assert "Cost" in labels
+              assert "System instructions" in labels
+              assert "Remaining headroom" in labels
+              model
+            end
+          )
+        ]
+      ),
       Entry.built("minga.conversation.stopped",
         start: [conversation: turn_scene(:stopped)],
         reach: "esc",

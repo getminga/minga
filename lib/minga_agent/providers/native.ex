@@ -5508,9 +5508,18 @@ defmodule MingaAgent.Providers.Native do
   defp normalize_usage(nil, _selection), do: nil
 
   defp normalize_usage(usage, %ModelSelection{} = selection) when is_map(usage) do
+    raw_input = usage_value(usage, [:input_tokens, :input], nil)
+    raw_output = usage_value(usage, [:output_tokens, :output], nil)
+    raw_cost = usage_value(usage, [:total_cost, :cost], nil)
+
+    tokens_provenance =
+      if is_integer(raw_input) or is_integer(raw_output), do: :reported, else: :unknown
+
+    cost_provenance = if is_number(raw_cost), do: :reported, else: :unknown
+
     normalized = %MingaAgent.TurnUsage{
-      input: usage_value(usage, [:input_tokens, :input], 0),
-      output: usage_value(usage, [:output_tokens, :output], 0),
+      input: if(is_integer(raw_input), do: raw_input, else: 0),
+      output: if(is_integer(raw_output), do: raw_output, else: 0),
       cache_read:
         usage_value(
           usage,
@@ -5523,7 +5532,9 @@ defmodule MingaAgent.Providers.Native do
           [:cache_creation_input_tokens, :cache_creation, :cache_creation_tokens, :cache_write],
           0
         ),
-      cost: usage_value(usage, [:total_cost, :cost], 0.0)
+      cost: if(is_number(raw_cost), do: raw_cost * 1.0, else: 0.0),
+      tokens_provenance: tokens_provenance,
+      cost_provenance: cost_provenance
     }
 
     priced_usage(normalized, selection)
@@ -5532,7 +5543,7 @@ defmodule MingaAgent.Providers.Native do
   # Subscription routes report tokens but no per-request dollar cost.
   @spec priced_usage(MingaAgent.TurnUsage.t(), ModelSelection.t()) :: MingaAgent.TurnUsage.t()
   defp priced_usage(usage, %ModelSelection{policy: %{cost_mode: :subscription}}),
-    do: %{usage | cost: 0.0}
+    do: %{usage | cost: 0.0, cost_provenance: :unknown}
 
   defp priced_usage(usage, %ModelSelection{} = selection) do
     CostCalculator.ensure_cost(usage, selection.route.model_id, selection.route.model_provider)

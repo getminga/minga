@@ -1,6 +1,7 @@
 defmodule MingaEditor.Layout.FooterOverlays do
   @moduledoc "BEAM visibility source for footer-band overlay placement."
 
+  alias MingaEditor.Agent.SessionDetails
   alias MingaEditor.Layout.NotificationCard
   alias MingaEditor.RenderPipeline.Input
   alias MingaEditor.Shell.Traditional.Observatory
@@ -70,8 +71,18 @@ defmodule MingaEditor.Layout.FooterOverlays do
   # popup rule. Mirrors MingaEditor.RenderModel.UI.FloatPopupBuilder.
   @spec float_popup_visible?(map()) :: boolean()
   defp float_popup_visible?(state) do
-    observatory_inspection_visible?(observatory(state)) or float_window_visible?(state)
+    observatory_inspection_visible?(observatory(state)) or
+      session_details_visible?(state) or
+      float_window_visible?(state)
   end
+
+  @spec session_details_visible?(map()) :: boolean()
+  defp session_details_visible?(%{
+         workspace: %{agent_ui: %{panel: %{session_details: %SessionDetails{}}}}
+       }),
+       do: true
+
+  defp session_details_visible?(_state), do: false
 
   @spec observatory_inspection_visible?(Observatory.t() | nil) :: boolean()
   defp observatory_inspection_visible?(%Observatory{} = observatory),

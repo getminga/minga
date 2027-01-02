@@ -241,6 +241,7 @@ Inside an active Agent chat, `SPC m` is labeled **Agent** and holds:
 | `SPC m q` | Focus `*minga-queue*` inside the agent view |
 | `SPC m h` | Read retained messages |
 | `SPC m l` | Pick where the agent runs, on this machine or a remote one |
+| `SPC m u` | Inspect session usage, cost, and pre-send context budget |
 | `SPC m x` | Stop the agent |
 
 In code buffers, `SPC m` holds keys for the language of the current file. Elixir, Ruby, TypeScript, JavaScript, C, C++ and Swift files ship with these, and you can [add your own](CONFIGURATION.md#filetype-scoped-bindings-spc-m).

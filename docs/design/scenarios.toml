@@ -2157,6 +2157,22 @@ exits = [
 notes = "Populated from a long worktree path (../minga-worktrees/fix-6688-skill-completion) inside a 38-column narrow conversation split beside a subagent peek. The popover clamps its width to the narrow split without pushing offscreen while keeping the full path wrapped, selectable, and copyable."
 
 [[scenario]]
+id = "minga.conversation.session_details"
+journey = "minga"
+title = "Session Details popover showing routing, usage provenance, and pre-send context budget"
+surfaces = ["editor", "split:conversation", "composer", "float_popup", "modeline"]
+states = ["working"]
+frontends = ["macos"]
+status = "existing-only"
+transient = true
+reached_by = "pressing SPC m u, running /usage or /session, opening Session Details in the composer overflow menu, or clicking the high-pressure context cue"
+exits = [
+  { key = "esc", click = "click outside", to = "minga.conversation", back = true, note = "Dismisses Session Details and restores focus cleanly without disturbing the composer or editor." },
+  { key = "q", click = "Close", to = "minga.conversation", back = true },
+]
+notes = "Renders in the shared PopoverCard :float_popup archetype (0xBC) with session identity, turn/tool/error counts, active route and credential profile, cumulative tokens and cost with explicit reported/estimated/unknown provenance, and a pre-send context budget breakdown across system instructions, tool declarations, conversation history, unsent draft, output reserve, and remaining headroom."
+
+[[scenario]]
 id = "minga.conversation.provider_overloaded"
 journey = "minga"
 title = "Retry a failed chat message after a provider overload"

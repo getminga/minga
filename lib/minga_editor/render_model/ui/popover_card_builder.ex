@@ -16,6 +16,8 @@ defmodule MingaEditor.RenderModel.UI.PopoverCardBuilder do
   alias Minga.RenderModel.UI.ExtensionPanel.Panel
   alias Minga.RenderModel.UI.PopoverCard
   alias Minga.RenderModel.UI.PopoverCard.{Action, Block, Span}
+  alias MingaAgent.TurnUsage
+  alias MingaEditor.Agent.SessionDetails
   alias MingaEditor.Extension.PanelOffers
   alias MingaEditor.Frontend.Emit.Context
   alias MingaEditor.HoverPopup, as: EditorHoverPopup
@@ -437,15 +439,178 @@ defmodule MingaEditor.RenderModel.UI.PopoverCardBuilder do
 
   @spec build_float_popup(Context.t()) :: PopoverCard.t()
   defp build_float_popup(
-         %Context{intent: %{frame: %{shell_state: %TraditionalState{} = shell_state}}} = ctx
+         %Context{
+           intent: %{frame: %{shell_state: %TraditionalState{} = shell_state}},
+           workspace: %{agent_ui: %{panel: %{session_details: details}}}
+         } = ctx
        ) do
-    case shell_state |> TraditionalState.observatory() |> Observatory.inspection() do
-      %{visible: true} = inspection -> inspection_card(inspection)
-      _hidden -> window_float_card(ctx)
+    case {shell_state |> TraditionalState.observatory() |> Observatory.inspection(), details} do
+      {%{visible: true} = inspection, _details} -> inspection_card(inspection)
+      {_hidden, %SessionDetails{} = details} -> session_details_card(details)
+      {_hidden, nil} -> window_float_card(ctx)
     end
   end
 
+  defp build_float_popup(%Context{
+         workspace: %{agent_ui: %{panel: %{session_details: %SessionDetails{} = details}}}
+       }),
+       do: session_details_card(details)
+
   defp build_float_popup(%Context{} = ctx), do: window_float_card(ctx)
+
+  @spec session_details_card(SessionDetails.t()) :: PopoverCard.t()
+  defp session_details_card(%SessionDetails{offer_id: offer_id, summary: summary}) do
+    %TurnUsage{} = usage = summary.usage
+    context = summary.context
+    routing = summary.model_routing
+
+    total_tokens =
+      usage.input + usage.output + usage.cache_read + usage.cache_write
+
+    tokens_value =
+      case usage.tokens_provenance do
+        :unknown ->
+          "Unknown (no usage reported)"
+
+        prov when prov in [:reported, :estimated] ->
+          base = TurnUsage.format_tokens(total_tokens, prov)
+
+          "#{base} (in #{delimit(usage.input)} · out #{delimit(usage.output)} · cache r #{delimit(usage.cache_read)} / w #{delimit(usage.cache_write)})"
+      end
+
+    cost_value = TurnUsage.format_cost(usage)
+
+    model_label =
+      case routing.thinking_level do
+        level when is_binary(level) and level != "" ->
+          "#{routing.provider_name} / #{routing.model_name} (thinking: #{level})"
+
+        _none ->
+          "#{routing.provider_name} / #{routing.model_name}"
+      end
+
+    headroom_value =
+      case context.headroom_tokens do
+        tokens when is_integer(tokens) -> "#{delimit(tokens)} tokens"
+        nil -> "Unknown (context limit unknown)"
+      end
+
+    progress_blocks =
+      case {context.context_window, context.pressure_percent} do
+        {window, pct} when is_integer(window) and window > 0 and is_integer(pct) ->
+          basis_points = min(div(context.total_estimated_tokens * 10_000, window), 10_000)
+
+          [
+            %Block{
+              kind: :progress,
+              label: "Context window",
+              value: basis_points,
+              text: "#{delimit(context.total_estimated_tokens)} / #{delimit(window)} (#{pct}%)"
+            }
+          ]
+
+        _unknown ->
+          []
+      end
+
+    blocks =
+      [
+        section_heading("Session"),
+        kv_block("Session", summary.session_id),
+        kv_block("Turns", Integer.to_string(summary.turn_count)),
+        kv_block(
+          "Tools",
+          "#{summary.tool_call_count} calls · #{summary.tool_error_count} errors"
+        ),
+        kv_block("Elapsed", format_elapsed_ms(summary.elapsed_ms)),
+        %Block{kind: :rule},
+        section_heading("Model & Routing"),
+        kv_block("Model", model_label),
+        kv_block("Route", routing.route_label),
+        kv_block("Credential", routing.credential_profile),
+        kv_block("Capabilities", routing.capabilities_label),
+        %Block{kind: :rule},
+        section_heading("Usage & Cost"),
+        kv_block("Tokens", tokens_value),
+        kv_block("Cost", cost_value),
+        %Block{kind: :rule},
+        section_heading("Context Budget (Pre-Send)")
+      ] ++
+        progress_blocks ++
+        [
+          kv_block(
+            "System instructions",
+            "#{delimit(context.instructions_tokens)} tokens (est.)"
+          ),
+          kv_block("Tool declarations", "#{delimit(context.tool_schemas_tokens)} tokens (est.)"),
+          kv_block("Conversation history", "#{delimit(context.history_tokens)} tokens (est.)"),
+          kv_block("Unsent draft", "#{delimit(context.draft_tokens)} tokens (est.)"),
+          kv_block("Output reserve", "#{delimit(context.reserve_tokens)} tokens"),
+          kv_block("Remaining headroom", headroom_value)
+        ]
+
+    %PopoverCard{
+      surface_id: :float_popup,
+      card_id: 0,
+      offer: offer_id,
+      focused?: true,
+      placement: :floating,
+      size_hint: :large,
+      extent_kind: :lines,
+      extent_value: length(blocks) + 2,
+      flags: @float_flags,
+      title: "Session Details",
+      subtitle: summary.title || "Active agent session",
+      actions: [
+        %Action{
+          action_id: "close",
+          label: "Close",
+          key: "esc / q",
+          accessibility_label: "Close session details. Shortcut: Escape or q",
+          tone: :accent
+        }
+      ],
+      blocks: blocks
+    }
+  end
+
+  @spec section_heading(String.t()) :: Block.t()
+  defp section_heading(title) do
+    flags = PopoverCard.span_flags([:bold])
+    %Block{kind: :heading, level: 3, spans: [%Span{tone: :none, flags: flags, text: title}]}
+  end
+
+  @spec kv_block(String.t(), String.t()) :: Block.t()
+  defp kv_block(label, value), do: %Block{kind: :key_value, label: label, text: value}
+
+  @spec format_elapsed_ms(non_neg_integer()) :: String.t()
+  defp format_elapsed_ms(ms) when ms < 1_000, do: "0s"
+
+  defp format_elapsed_ms(ms) do
+    total_seconds = div(ms, 1_000)
+    hours = div(total_seconds, 3_600)
+    minutes = div(rem(total_seconds, 3_600), 60)
+    seconds = rem(total_seconds, 60)
+
+    cond do
+      hours > 0 -> "#{hours}h #{pad_two(minutes)}m"
+      minutes > 0 -> "#{minutes}m #{pad_two(seconds)}s"
+      true -> "#{seconds}s"
+    end
+  end
+
+  @spec pad_two(non_neg_integer()) :: String.t()
+  defp pad_two(n) when n < 10, do: "0" <> Integer.to_string(n)
+  defp pad_two(n), do: Integer.to_string(n)
+
+  @spec delimit(non_neg_integer()) :: String.t()
+  defp delimit(n) when is_integer(n) and n >= 0 do
+    n
+    |> Integer.to_string()
+    |> String.reverse()
+    |> String.replace(~r/(\d{3})(?=\d)/, "\\1,")
+    |> String.reverse()
+  end
 
   @spec inspection_card(Inspection.t()) :: PopoverCard.t()
   defp inspection_card(

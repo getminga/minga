@@ -280,6 +280,45 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoderTest do
       assert section!(encode(working), 0x1A) == nil
     end
 
+    test "model routing section (0x1F) encodes route, credentials, capabilities, pressure, and hint, and invalidates cache" do
+      base = %AgentChat{
+        visible?: true,
+        model_routing: %{
+          route_label: "Anthropic Direct",
+          credential_profile: "Personal OAuth",
+          capabilities_label: "Tools · Vision",
+          context_pressure_percent: 82,
+          context_pressure_high?: true,
+          session_details_hint: "SPC m u"
+        }
+      }
+
+      {bin, caches} = AgentChatEncoder.encode(base, Caches.new())
+      section = section!(bin, 0x1F)
+      assert is_binary(section)
+
+      assert <<16::16, "Anthropic Direct", 14::16, "Personal OAuth", 15::16, "Tools · Vision", 82,
+               1, 7::16, "SPC m u">> = section
+
+      assert {nil, ^caches} = AgentChatEncoder.encode(base, caches)
+
+      unknown_pressure = %{
+        base
+        | model_routing: %{
+            base.model_routing
+            | context_pressure_percent: nil,
+              context_pressure_high?: false
+          }
+      }
+
+      {bin2, _caches2} = AgentChatEncoder.encode(unknown_pressure, caches)
+
+      assert <<16::16, "Anthropic Direct", 14::16, "Personal OAuth", 15::16, "Tools · Vision",
+               255, 0, 7::16, "SPC m u">> = section!(bin2, 0x1F)
+
+      assert section!(encode(%AgentChat{visible?: true, model_routing: nil}), 0x1F) == nil
+    end
+
     test "the transcript focus section encodes focus target, rail toggle, and scroll command, and omits when empty" do
       code_block_focus = %{
         focused_entry_id: 42,

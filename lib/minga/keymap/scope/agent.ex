@@ -170,6 +170,14 @@ defmodule Minga.Keymap.Scope.Agent do
   def reply_review_key_hint(leader_trie, _editing_model, _space_leader),
     do: leader_command_hint(leader_trie, :task_review)
 
+  @doc "Returns the current leader binding for inspecting session usage and details, when reachable."
+  @spec session_details_key_hint(Bindings.node_t(), :vim | :cua, :chord | :off) ::
+          String.t() | nil
+  def session_details_key_hint(_leader_trie, :cua, :off), do: nil
+
+  def session_details_key_hint(leader_trie, _editing_model, _space_leader),
+    do: leader_command_hint(leader_trie, :agent_session_details)
+
   @spec leader_command_hint(Bindings.node_t(), atom()) :: String.t() | nil
   defp leader_command_hint(leader_trie, command) do
     case Bindings.sequences_for_command(leader_trie, command) do
@@ -338,6 +346,7 @@ defmodule Minga.Keymap.Scope.Agent do
     |> Bindings.bind(~k(q), :agent_queued_inputs, "Open queue")
     |> Bindings.bind(~k(h), :agent_retained_history, "Read retained messages")
     |> Bindings.bind(~k(l), :agent_start_session_picker, "Pick where it runs")
+    |> Bindings.bind(~k(u), :agent_session_details, "Session usage & details")
     |> Bindings.bind(~k(x), :agent_stop_session, "Stop agent")
   end
 
@@ -605,6 +614,7 @@ defmodule Minga.Keymap.Scope.Agent do
          {"SPC m q", "Inspect queued inputs"},
          {"SPC m h", "Read retained messages"},
          {"SPC m l", "Pick local or remote agent"},
+         {"SPC m u", "Inspect session usage and context"},
          {"SPC m x", "Stop agent"},
          {"SPC f o", "Open remote file"}
        ]},
@@ -698,6 +708,7 @@ defmodule Minga.Keymap.Scope.Agent do
          {"SPC m q", "Inspect queued inputs"},
          {"SPC m h", "Read retained messages"},
          {"SPC m l", "Pick local or remote agent"},
+         {"SPC m u", "Inspect session usage and context"},
          {"SPC m x", "Stop agent"},
          {"SPC f o", "Open remote file"}
        ]},

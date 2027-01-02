@@ -1699,6 +1699,17 @@ pub struct GuiAgentChatStopping {
     pub pending: u8,
 }
 
+/// Section 31 (`model_routing`) of `gui_agent_chat`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiAgentChatModelRouting {
+    pub route_label: Vec<u8>,
+    pub credential_profile: Vec<u8>,
+    pub capabilities_label: Vec<u8>,
+    pub context_pressure_percent: u8,
+    pub context_pressure_high: u8,
+    pub session_details_hint: Vec<u8>,
+}
+
 /// Section 32 (`draft_attachment_items`) of `gui_agent_chat`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiAgentChatDraftAttachmentItems {

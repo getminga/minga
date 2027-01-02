@@ -774,6 +774,7 @@ defmodule MingaEditor.StatusBar.Data do
       not Minga.Editing.owns_next_key?(state) and
       not match?(%{pending: :replace}, Editing.mode_state(state)) and
       not MingaEditor.Input.AgentHelp.active?(state) and
+      not MingaEditor.Input.SessionDetails.active?(state) and
       commands_surface_key?(surface, state)
   end
 

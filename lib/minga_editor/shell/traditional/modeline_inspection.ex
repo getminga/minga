@@ -8,6 +8,7 @@ defmodule MingaEditor.Shell.Traditional.ModelineInspection do
   alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.HoverPopup
   alias MingaEditor.Input.AgentHelp
+  alias MingaEditor.Input.SessionDetails
   alias MingaEditor.Layout
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Runtime
@@ -85,7 +86,8 @@ defmodule MingaEditor.Shell.Traditional.ModelineInspection do
         target
       )
       when captured != nil do
-    if FocusOwner.derive(state).surface == :hover_popup and not AgentHelp.active?(state) do
+    if FocusOwner.derive(state).surface == :hover_popup and not AgentHelp.active?(state) and
+         not SessionDetails.active?(state) do
       source = HoverPopupWorkflow.dismiss(state)
 
       if source_live?(source, captured, target) do

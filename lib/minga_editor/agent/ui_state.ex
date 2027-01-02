@@ -978,7 +978,12 @@ defmodule MingaEditor.Agent.UIState do
   @spec blur_transcript(t()) :: t()
   def blur_transcript(
         %__MODULE__{
-          panel: %{pending_prefix: nil, help_visible: false, focused_transcript_item: nil}
+          panel: %{
+            pending_prefix: nil,
+            help_visible: false,
+            session_details: nil,
+            focused_transcript_item: nil
+          }
         } = state
       ),
       do: state
@@ -990,6 +995,7 @@ defmodule MingaEditor.Agent.UIState do
           panel
           | pending_prefix: nil,
             help_visible: false,
+            session_details: nil,
             focused_transcript_item: nil
         }
     }
@@ -1071,6 +1077,29 @@ defmodule MingaEditor.Agent.UIState do
   @spec dismiss_help(t()) :: t()
   def dismiss_help(%__MODULE__{panel: panel} = state),
     do: %{state | panel: %{panel | help_visible: false}}
+
+  @doc "Opens or updates the on-demand Session Details surface with the given usage summary."
+  @spec open_session_details(t(), MingaAgent.Session.usage_summary()) :: t()
+  def open_session_details(%__MODULE__{panel: panel} = state, %{session_id: _} = summary) do
+    offer_id = panel.next_session_details_offer
+    details = MingaEditor.Agent.SessionDetails.new(offer_id, summary)
+
+    %{
+      state
+      | panel: %{
+          panel
+          | session_details: details,
+            next_session_details_offer: offer_id + 1
+        }
+    }
+  end
+
+  @doc "Dismisses the on-demand Session Details surface."
+  @spec dismiss_session_details(t()) :: t()
+  def dismiss_session_details(%__MODULE__{panel: %{session_details: nil}} = state), do: state
+
+  def dismiss_session_details(%__MODULE__{panel: panel} = state),
+    do: %{state | panel: %{panel | session_details: nil}}
 
   @doc """
   Records the attached conversation's latest context usage: the total, the part the provider

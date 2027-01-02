@@ -3042,6 +3042,36 @@ defmodule MingaEditor.Commands.Agent do
   @spec scope_dismiss_help(state()) :: state()
   def scope_dismiss_help(state), do: update_agent_ui(state, &UIState.dismiss_help/1)
 
+  @doc "Requests a fresh usage and context budget summary to open the on-demand Session Details card."
+  @spec open_session_details(state()) :: state()
+  def open_session_details(state) do
+    case MingaEditor.State.Conversations.session(state) do
+      session when is_pid(session) ->
+        draft = MingaEditor.Agent.SessionDetails.draft_input(state)
+        :ok = MingaAgent.Session.request_usage_summary(session, self(), draft: draft)
+        state
+
+      _other ->
+        MingaEditor.Shell.Traditional.NoticeWorkflow.publish(
+          state,
+          "No active agent session."
+        )
+    end
+  end
+
+  @doc "Applies an asynchronous usage summary from `session` and opens Session Details."
+  @spec apply_usage_summary(state(), pid(), MingaAgent.Session.usage_summary()) :: state()
+  def apply_usage_summary(state, session, summary) when is_pid(session) and is_map(summary) do
+    state
+    |> update_agent_ui(&UIState.dismiss_help/1)
+    |> update_agent_ui(&UIState.open_session_details(&1, summary))
+  end
+
+  @doc "Closes the on-demand Session Details card without disturbing the workspace or composer."
+  @spec close_session_details(state()) :: state()
+  def close_session_details(state),
+    do: update_agent_ui(state, &UIState.dismiss_session_details/1)
+
   # ── Close / dismiss ────────────────────────────────────────────────────────
 
   @doc "Returns from the agent view to the recorded editor context."
@@ -3617,6 +3647,12 @@ defmodule MingaEditor.Commands.Agent do
         description: "Sessions",
         requires_buffer: false,
         execute: &MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.open/1
+      },
+      %Minga.Command{
+        name: :agent_session_details,
+        description: "Inspect session usage, cost, and context budget",
+        requires_buffer: false,
+        execute: &open_session_details/1
       }
     ]
 

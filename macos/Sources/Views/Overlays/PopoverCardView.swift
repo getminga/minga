@@ -198,7 +198,7 @@ public struct PopoverCardView: View {
             .accessibilityIdentifier(accessibilityID)
             .accessibilityFocused($accessibilityFocused)
             .onChange(of: card.focused, initial: true) { _, focused in
-                if card.surface == .hover && focused {
+                if (card.surface == .hover || card.surface == .floatPopup) && focused {
                     accessibilityFocused = true
                 }
             }

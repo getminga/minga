@@ -18,8 +18,11 @@ public struct AgentChatControls: View {
     public let sendAction: ViewActionHandler<Action>?
     @Environment(\.themeColors) private var theme
     @Environment(\.motionPaused) private var motionPaused
+    @Environment(\.editorFocusPolicy) private var editorFocusPolicy
 
     @State private var isModelHovered: Bool = false
+    @State private var isModelPillFocused: Bool = false
+    @State private var isPressureHovered: Bool = false
     @State private var isOverflowHovered: Bool = false
     @State private var showModelPopover: Bool = false
     @State private var hoverTask: Task<Void, Never>?
@@ -42,6 +45,12 @@ public struct AgentChatControls: View {
             }
             modelPill
                 .layoutPriority(-1)
+            if let routing = state.modelRouting,
+               routing.contextPressureHigh,
+               let percent = routing.contextPressurePercent {
+                contextPressureCue(percent: percent, hint: routing.sessionDetailsHint)
+                    .layoutPriority(1)
+            }
             overflowMenu
         }
         .background { Color.clear.anatomyPart("conversation.controls").accessibilityHidden(true).allowsHitTesting(false) }
@@ -69,7 +78,7 @@ public struct AgentChatControls: View {
         .contentShape(Circle())
         .onHover { isOverflowHovered = $0 }
         .modifier(AgentHeaderControlPointingHandModifier(isEnabled: true))
-        .help("More Agent actions: tasks, queue, history, move to project, keys, close")
+        .help("More Agent actions: tasks, queue, history, session details, move to project, keys, close")
         .accessibilityLabel("More Agent actions")
     }
 
@@ -82,6 +91,7 @@ public struct AgentChatControls: View {
         case checklist = "agent_checklist"
         case queuedInputs = "agent_queued_inputs"
         case retainedHistory = "agent_retained_history"
+        case sessionDetails = "agent_session_details"
         case moveToProject = "agent_move_to_project"
         case help = "agent_toggle_help"
         case close = "agent_close"
@@ -91,6 +101,7 @@ public struct AgentChatControls: View {
             case .checklist: "Tasks"
             case .queuedInputs: "Queued Inputs"
             case .retainedHistory: "Retained History"
+            case .sessionDetails: "Session Details"
             case .moveToProject: "Move to Project…"
             case .help: "Keyboard Shortcuts"
             case .close: "Close"
@@ -102,6 +113,7 @@ public struct AgentChatControls: View {
             case .checklist: "checklist"
             case .queuedInputs: "list.bullet.rectangle"
             case .retainedHistory: "clock.arrow.circlepath"
+            case .sessionDetails: "chart.bar.doc.horizontal"
             case .moveToProject: "folder.badge.plus"
             case .help: "questionmark.circle"
             case .close: "xmark"
@@ -113,6 +125,7 @@ public struct AgentChatControls: View {
             case .checklist: "Inspect Agent checklist (SPC m k)"
             case .queuedInputs: "Inspect queued Agent inputs (SPC m q)"
             case .retainedHistory: "Read retained messages (SPC m h)"
+            case .sessionDetails: "Inspect session usage, cost, and context budget (SPC m u)"
             case .moveToProject: "Move chat to project (SPC m p)"
             case .help: "Keyboard shortcuts (?)"
             case .close: "Close conversation (q)"
@@ -123,7 +136,7 @@ public struct AgentChatControls: View {
         var accessibilityHint: String {
             switch self {
             case .help: "Shows keybinding cheatsheet"
-            case .checklist, .queuedInputs, .retainedHistory, .moveToProject, .close: ""
+            case .checklist, .queuedInputs, .retainedHistory, .sessionDetails, .moveToProject, .close: ""
             }
         }
 
@@ -132,6 +145,7 @@ public struct AgentChatControls: View {
             case .checklist: "Agent checklist"
             case .queuedInputs: "Queued Agent inputs"
             case .retainedHistory: "Retained Agent history"
+            case .sessionDetails: "Session Details"
             case .moveToProject: "Move to Project"
             case .help: "Agent help"
             case .close: "Close conversation"
@@ -185,13 +199,24 @@ public struct AgentChatControls: View {
             .padding(.horizontal, ConversationMetrics.composerPillPaddingH)
             .frame(height: ConversationMetrics.composerControlHeight)
             .background(RoundedRectangle(cornerRadius: Radius.md).fill(theme.agentTextFg.opacity(isModelHovered ? 0.08 : 0)))
+            .overlay {
+                if isModelPillFocused {
+                    RoundedRectangle(cornerRadius: Radius.md)
+                        .strokeBorder(theme.roleColor(.focus), lineWidth: Spacing.hairline)
+                }
+            }
             .contentShape(RoundedRectangle(cornerRadius: Radius.md))
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Agent model")
         .accessibilityValue(modelAccessibilityValue)
-        .accessibilityHint("Lists the models by provider, each with its thinking levels (SPC m m, SPC m t)")
+        .accessibilityHint("Lists the models by provider, each with its thinking levels (SPC m m, SPC m t). Inspect route details with F6 then K.")
         .accessibilityAddTraits(.isButton)
+        .accessibilityAction(named: "Inspect model route and capabilities") {
+            hoverTask?.cancel()
+            hoverTask = nil
+            showModelPopover.toggle()
+        }
         .onHover { hovering in
             isModelHovered = hovering
             hoverTask?.cancel()
@@ -212,10 +237,69 @@ public struct AgentChatControls: View {
             showModelPopover = false
         }
         .popover(isPresented: $showModelPopover, arrowEdge: .top) {
-            AgentModelHoverCard(state: state)
+            AgentModelHoverCard(state: state, sendAction: sendAction)
                 .environment(\.themeColors, theme)
+                .onExitCommand {
+                    showModelPopover = false
+                }
+        }
+        .background {
+            AgentModelPillKeyboardHost(
+                enabled: true,
+                popoverOpen: showModelPopover,
+                focusPolicy: editorFocusPolicy,
+                onTogglePopover: {
+                    hoverTask?.cancel()
+                    hoverTask = nil
+                    showModelPopover.toggle()
+                },
+                onClosePopover: {
+                    showModelPopover = false
+                },
+                onPickModel: {
+                    showModelPopover = false
+                    sendAction?(.executeCommand(name: "agent_pick_model"))
+                },
+                onFocusChange: { focused in
+                    if isModelPillFocused != focused {
+                        isModelPillFocused = focused
+                    }
+                }
+            )
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
         }
         .modifier(AgentHeaderControlPointingHandModifier(isEnabled: true))
+    }
+
+    private func contextPressureCue(percent: UInt8, hint: String) -> some View {
+        let tint = theme.roleColor(.warning)
+        return Button {
+            showModelPopover = false
+            sendAction?(.executeCommand(name: "agent_session_details"))
+        } label: {
+            Text("\(percent)%")
+                .font(Typography.font(.small, weight: .medium, design: .monospaced))
+                .foregroundStyle(tint)
+                .padding(.horizontal, Spacing.sm)
+                .frame(height: ConversationMetrics.composerControlHeight)
+                .background(
+                    RoundedRectangle(cornerRadius: Radius.sm)
+                        .fill(tint.opacity(isPressureHovered ? HomeMetrics.attentionRowBorderOpacity * 0.45 : HomeMetrics.dialogInfoFillOpacity))
+                )
+                .overlay {
+                    RoundedRectangle(cornerRadius: Radius.sm)
+                        .strokeBorder(tint.opacity(HomeMetrics.attentionRowBorderOpacity), lineWidth: Spacing.pixel)
+                }
+                .contentShape(RoundedRectangle(cornerRadius: Radius.sm))
+        }
+        .buttonStyle(.plain)
+        .onHover { isPressureHovered = $0 }
+        .modifier(AgentHeaderControlPointingHandModifier(isEnabled: true))
+        .help("Context \(percent)% full. Inspect Session Details (\(hint))")
+        .accessibilityLabel("Context pressure \(percent) percent")
+        .accessibilityHint("Opens Session Details (\(hint))")
+        .anatomyPart("conversation.contextPressure", text: "\(percent)%", font: .small)
     }
 
     /// The provider, the full model name, the thinking level, how full the context is and the keys, so the pill itself can stay short.
@@ -517,6 +601,7 @@ struct AgentPendingModelChangeNote: View {
 /// Structured themed hover card shown over the composer's model pill (Chrome_Chat_States, "Hover").
 struct AgentModelHoverCard: View {
     let state: AgentChatState
+    var sendAction: ViewActionHandler<AgentChatControls.Action>? = nil
     @Environment(\.themeColors) private var theme
 
     var body: some View {
@@ -527,6 +612,11 @@ struct AgentModelHoverCard: View {
             detailRow(label: "Model", value: state.displayModel.isEmpty ? "Agent" : state.displayModel)
             if !state.thinkingOptions.isEmpty || !state.thinkingLevel.isEmpty {
                 detailRow(label: "Thinking", value: state.thinkingLabel)
+            }
+            if let routing = state.modelRouting {
+                detailRow(label: "Route", value: routing.routeLabel)
+                detailRow(label: "Credential", value: routing.credentialProfile)
+                detailRow(label: "Capabilities", value: routing.capabilitiesLabel)
             }
             if let usage = state.contextUsage {
                 detailRow(label: "Context", value: usage.detail.isEmpty ? usage.label : usage.detail)
@@ -540,6 +630,17 @@ struct AgentModelHoverCard: View {
             HStack(spacing: Spacing.lg) {
                 keyHint("SPC m m", action: "model")
                 keyHint("SPC m t", action: "thinking")
+                if let sendAction {
+                    Button {
+                        sendAction(.executeCommand(name: "agent_session_details"))
+                    } label: {
+                        keyHint(state.modelRouting?.sessionDetailsHint ?? "SPC m u", action: "usage")
+                    }
+                    .buttonStyle(.plain)
+                    .modifier(AgentHeaderControlPointingHandModifier(isEnabled: true))
+                } else {
+                    keyHint(state.modelRouting?.sessionDetailsHint ?? "SPC m u", action: "usage")
+                }
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, Spacing.md)
@@ -1334,5 +1435,148 @@ struct AgentSessionChangesPopover: View {
         let verb = row.tone == .accent ? "Review" : "Open"
         let status = row.subtitle.isEmpty ? "" : ", \(row.subtitle)"
         return "\(verb) \(fullPath)\(status)"
+    }
+}
+
+private struct AgentModelPillKeyboardHost: NSViewRepresentable {
+    let enabled: Bool
+    let popoverOpen: Bool
+    let focusPolicy: (any EditorFocusControlling)?
+    let onTogglePopover: @MainActor () -> Void
+    let onClosePopover: @MainActor () -> Void
+    let onPickModel: @MainActor () -> Void
+    let onFocusChange: @MainActor (Bool) -> Void
+
+    func makeNSView(context: Context) -> AgentModelPillKeyboardResponder {
+        let view = AgentModelPillKeyboardResponder()
+        view.configure(
+            enabled: enabled,
+            popoverOpen: popoverOpen,
+            focusPolicy: focusPolicy,
+            onTogglePopover: onTogglePopover,
+            onClosePopover: onClosePopover,
+            onPickModel: onPickModel,
+            onFocusChange: onFocusChange
+        )
+        return view
+    }
+
+    func updateNSView(_ nsView: AgentModelPillKeyboardResponder, context: Context) {
+        nsView.configure(
+            enabled: enabled,
+            popoverOpen: popoverOpen,
+            focusPolicy: focusPolicy,
+            onTogglePopover: onTogglePopover,
+            onClosePopover: onClosePopover,
+            onPickModel: onPickModel,
+            onFocusChange: onFocusChange
+        )
+    }
+
+    static func dismantleNSView(_ nsView: AgentModelPillKeyboardResponder, coordinator: ()) {
+        nsView.unregisterFromPolicy()
+    }
+}
+
+@MainActor
+private final class AgentModelPillKeyboardResponder: NSView, NativePanelFocusResponder {
+    private var enabled = false
+    private var popoverOpen = false
+    private weak var focusPolicy: (any EditorFocusControlling)?
+    private var onTogglePopover: (@MainActor () -> Void)?
+    private var onClosePopover: (@MainActor () -> Void)?
+    private var onPickModel: (@MainActor () -> Void)?
+    private var onFocusChange: (@MainActor (Bool) -> Void)?
+
+    override var acceptsFirstResponder: Bool { enabled }
+
+    var hasFocusableControls: Bool { enabled }
+
+    func configure(
+        enabled: Bool,
+        popoverOpen: Bool,
+        focusPolicy: (any EditorFocusControlling)?,
+        onTogglePopover: @escaping @MainActor () -> Void,
+        onClosePopover: @escaping @MainActor () -> Void,
+        onPickModel: @escaping @MainActor () -> Void,
+        onFocusChange: @escaping @MainActor (Bool) -> Void
+    ) {
+        if self.focusPolicy !== focusPolicy {
+            self.focusPolicy?.unregisterNativePanel(self, kind: .agentModelPill)
+        }
+        self.enabled = enabled
+        self.popoverOpen = popoverOpen
+        self.focusPolicy = focusPolicy
+        self.onTogglePopover = onTogglePopover
+        self.onClosePopover = onClosePopover
+        self.onPickModel = onPickModel
+        self.onFocusChange = onFocusChange
+        if enabled {
+            focusPolicy?.registerNativePanel(self, kind: .agentModelPill)
+        } else {
+            focusPolicy?.unregisterNativePanel(self, kind: .agentModelPill)
+            onFocusChange(false)
+        }
+    }
+
+    func unregisterFromPolicy() {
+        focusPolicy?.unregisterNativePanel(self, kind: .agentModelPill)
+        onFocusChange?(false)
+    }
+
+    func enterPanelFocus(fromEnd: Bool) {
+        onFocusChange?(true)
+    }
+
+    func exitPanelFocus() {
+        if popoverOpen {
+            popoverOpen = false
+            onClosePopover?()
+        }
+        onFocusChange?(false)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil, enabled {
+            focusPolicy?.registerNativePanel(self, kind: .agentModelPill)
+        } else {
+            focusPolicy?.unregisterNativePanel(self, kind: .agentModelPill)
+            onFocusChange?(false)
+        }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+
+        if event.keyCode == 97, mods.intersection([.command, .control, .option]).isEmpty {
+            _ = focusPolicy?.cycleNativePanelFocus(reverse: mods.contains(.shift))
+            return
+        }
+        if event.keyCode == 53, mods.isEmpty {
+            if popoverOpen {
+                popoverOpen = false
+                onClosePopover?()
+                return
+            }
+            focusPolicy?.returnFocusFromNativePanel()
+            return
+        }
+        if enabled,
+           [40, 34, 49].contains(event.keyCode),
+           mods.intersection([.command, .control, .option]).isEmpty {
+            onTogglePopover?()
+            return
+        }
+        if enabled,
+           [36, 76].contains(event.keyCode),
+           mods.intersection([.shift, .command, .control, .option]).isEmpty {
+            popoverOpen = false
+            let pick = onPickModel
+            focusPolicy?.returnFocusFromNativePanel()
+            pick?()
+            return
+        }
+        super.keyDown(with: event)
     }
 }

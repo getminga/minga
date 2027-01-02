@@ -66,6 +66,8 @@ enum PreviewRegistry {
         chat.setModelPill(state.modelPill)
         chat.setWorkingFolder(state.workingFolder)
         chat.setSendErrorRecovery(state.sendErrorRecovery)
+        chat.setContextUsage(state.contextUsage)
+        chat.setModelRouting(state.modelRouting)
         guard let editor = previewEditorNSView(appState: appState, encoder: encoder, themeSlots: resolvedSlots) else {
             return AnyView(previewFailureView(message: "Canonical agent prompt renderer is unavailable."))
         }

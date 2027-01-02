@@ -17,6 +17,7 @@ defmodule MingaEditor.Input.CUA.SpaceLeader do
   alias MingaEditor.Input.DocumentSelection
   alias MingaEditor.Input.ExtensionShortcuts
   alias MingaEditor.Input.Router
+  alias MingaEditor.Input.SessionDetails
   alias MingaEditor.Input.Target
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Workflow, as: ShellWorkflow
@@ -147,7 +148,7 @@ defmodule MingaEditor.Input.CUA.SpaceLeader do
       space_suffix: ExtensionShortcuts.capture_space_suffix(state),
       leader?:
         traditional? and active?(state) and target != :overlay and not AgentHelp.active?(state) and
-          not Editing.owns_next_key?(state)
+          not SessionDetails.active?(state) and not Editing.owns_next_key?(state)
     }
   catch
     :exit, _ -> nil

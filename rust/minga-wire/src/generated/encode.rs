@@ -4692,6 +4692,29 @@ pub fn encode_gui_agent_chat_stopping(value: &GuiAgentChatStopping, out: &mut Ve
     Ok(())
 }
 
+/// Encodes one `GuiAgentChatModelRouting`.
+pub fn encode_gui_agent_chat_model_routing(value: &GuiAgentChatModelRouting, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_string16(out, &value.route_label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.credential_profile) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.capabilities_label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.context_pressure_percent);
+    out.push(value.context_pressure_high);
+    match write_string16(out, &value.session_details_hint) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
 /// Encodes one `GuiAgentChatDraftAttachmentItems`.
 pub fn encode_gui_agent_chat_draft_attachment_items(value: &GuiAgentChatDraftAttachmentItems, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     match write_array_u8_draft_attachment_item(out, &value.items) {

@@ -38,6 +38,7 @@ defmodule MingaEditor.Input do
   alias MingaEditor.Input.RecoveryNotice
   alias MingaEditor.Input.ResultList
   alias MingaEditor.Input.Scoped
+  alias MingaEditor.Input.SessionDetails
   alias MingaEditor.Input.SessionsSidebar
   alias MingaEditor.Input.Sidebar
   alias MingaEditor.Input.SignatureHelp
@@ -123,6 +124,7 @@ defmodule MingaEditor.Input do
       InlineEdit,
       InlineAsk,
       AgentHelp,
+      SessionDetails,
       Hover,
       SignatureHelp,
       OperationCancellation

@@ -3322,6 +3322,21 @@ defmodule Minga.Protocol.Encode do
     ]
   end
 
+  @spec encode_gui_agent_chat_model_routing(map()) :: iodata()
+  def encode_gui_agent_chat_model_routing(model), do: encode_gui_agent_chat_model_routing(model, :gui_agent_chat, [:model_routing])
+
+  @spec encode_gui_agent_chat_model_routing(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_gui_agent_chat_model_routing(model, command, path) do
+    [
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:route_label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :route_label)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:credential_profile | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :credential_profile)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:capabilities_label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :capabilities_label)),
+      (fn value -> validate_uint!(command, [:context_pressure_percent | path], value, 255); <<value::8>> end).(Map.fetch!(model, :context_pressure_percent)),
+      (fn value -> validate_uint!(command, [:context_pressure_high | path], value, 255); <<value::8>> end).(Map.fetch!(model, :context_pressure_high)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:session_details_hint | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :session_details_hint)),
+    ]
+  end
+
   @spec encode_gui_agent_chat_draft_attachment_items(map()) :: iodata()
   def encode_gui_agent_chat_draft_attachment_items(model), do: encode_gui_agent_chat_draft_attachment_items(model, :gui_agent_chat, [:draft_attachment_items])
 
