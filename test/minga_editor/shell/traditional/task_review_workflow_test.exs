@@ -2873,4 +2873,58 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     assert Buffer.buffer_name(active_buf) == "*job-output:#{@task}:job-2:2*"
     assert Buffer.content(active_buf) == "interrupted rerun output"
   end
+
+  test "a cancelled rerun supersedes an earlier passed check and opens the stopped run output",
+       %{state: state} do
+    session = state.workspace.agent_ui.connection.target.session
+    now = DateTime.utc_now()
+    cwd = SessionState.project_root(state.workspace) || "."
+
+    passed = %MingaAgent.Session.JobLedger.Record{
+      id: "job-1",
+      epoch: 1,
+      command: "mix test",
+      cwd: cwd,
+      background?: false,
+      timeout_secs: 60,
+      started_at: now,
+      finished_at: now,
+      status: {:terminal, :completed, 0},
+      output_ref: nil,
+      preview: "old passed output"
+    }
+
+    cancelled = %MingaAgent.Session.JobLedger.Record{
+      id: "job-2",
+      epoch: 1,
+      command: "mix test",
+      cwd: cwd,
+      background?: true,
+      timeout_secs: 60,
+      started_at: now,
+      finished_at: now,
+      status: {:terminal, :cancelled, nil},
+      output_ref: nil,
+      preview: "stopped rerun output"
+    }
+
+    entry =
+      MingaEditor.Agent.Tasks.Entry.new(session, 1, 10)
+      |> MingaEditor.Agent.Tasks.Entry.bind_conversation(@task)
+      |> MingaEditor.Agent.Tasks.Entry.name("Stop rerun")
+      |> Map.put(:jobs, [passed, cancelled])
+
+    tasks = %{state.agent_connection.tasks | entries: %{session => entry}}
+    state = %{state | agent_connection: %{state.agent_connection | tasks: tasks}}
+
+    {opened, review_buf, _review_win, _source} = open_review(state)
+    review_text = Buffer.content(review_buf)
+    assert review_text =~ "Verification stopped"
+    refute review_text =~ "Checks passed"
+
+    after_open = press(opened, semantic_target(opened, :task_review_verification))
+    active_buf = after_open.workspace.buffers.active
+    assert Buffer.buffer_name(active_buf) == "*job-output:#{@task}:job-2:1*"
+    assert Buffer.content(active_buf) == "stopped rerun output"
+  end
 end

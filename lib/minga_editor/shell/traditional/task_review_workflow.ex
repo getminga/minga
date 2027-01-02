@@ -3640,14 +3640,10 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
       running = latest_matching_job(entry.jobs, &JobRecord.running?/1) ->
         verification_from_record(running, :running)
 
-      latest =
-          latest_matching_job(
-            entry.jobs,
-            &(match?(%JobRecord{status: {:terminal, :completed, 0}}, &1) or
-                  match?(%JobRecord{status: {:interrupted, _}}, &1))
-          ) ->
+      latest = latest_matching_job(entry.jobs, &terminal_verdict_job?/1) ->
         case latest.status do
           {:terminal, :completed, 0} -> verification_from_record(latest, :passed)
+          {:terminal, :cancelled, _} -> verification_from_record(latest, :unknown)
           {:interrupted, _} -> verification_from_record(latest, :unknown)
         end
 
@@ -3655,6 +3651,12 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
         nil
     end
   end
+
+  @spec terminal_verdict_job?(JobRecord.t()) :: boolean()
+  defp terminal_verdict_job?(%JobRecord{status: {:terminal, :completed, 0}}), do: true
+  defp terminal_verdict_job?(%JobRecord{status: {:terminal, :cancelled, _}}), do: true
+  defp terminal_verdict_job?(%JobRecord{status: {:interrupted, _}}), do: true
+  defp terminal_verdict_job?(%JobRecord{}), do: false
 
   @spec latest_matching_job([JobRecord.t()], (JobRecord.t() -> boolean())) :: JobRecord.t() | nil
   defp latest_matching_job(jobs, predicate) do
@@ -3693,6 +3695,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     do: {"Checks passed · exit 0", 0}
 
   defp verification_label(:running, :running), do: {"Checks running", nil}
+  defp verification_label({:terminal, :cancelled, _}, :unknown), do: {"Verification stopped", nil}
   defp verification_label({:interrupted, _}, :unknown), do: {"Verification interrupted", nil}
   defp verification_label(_status, :failed), do: {"Verification failed", nil}
   defp verification_label(_status, _kind), do: {"Verification status unknown", nil}
