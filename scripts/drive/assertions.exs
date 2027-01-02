@@ -258,14 +258,52 @@ defmodule Drive.Assertions do
     end
   end
 
+  @predicate_keys ~w(contains prefix gt gte lt lte)
+
   defp element_matches?(element, expected) do
     Enum.all?(expected, fn {path, value} ->
       case field(element, path) do
-        {:ok, actual} -> equal?(actual, value)
+        {:ok, actual} -> matches_expected?(actual, value)
         :error -> false
       end
     end)
   end
+
+  defp matches_expected?(actual, expected) when is_map(expected) do
+    if map_size(expected) > 0 and Enum.all?(Map.keys(expected), &(&1 in @predicate_keys)) do
+      Enum.all?(expected, &matches_predicate?(actual, &1))
+    else
+      equal?(actual, expected)
+    end
+  end
+
+  defp matches_expected?(actual, expected), do: equal?(actual, expected)
+
+  defp matches_predicate?(actual, {"contains", substring})
+       when is_binary(actual) and is_binary(substring),
+       do: String.contains?(actual, substring)
+
+  defp matches_predicate?(actual, {"prefix", prefix})
+       when is_binary(actual) and is_binary(prefix),
+       do: String.starts_with?(actual, prefix)
+
+  defp matches_predicate?(actual, {"gt", bound})
+       when (is_number(actual) or is_boolean(actual)) and is_number(bound),
+       do: number(actual) > bound
+
+  defp matches_predicate?(actual, {"gte", bound})
+       when (is_number(actual) or is_boolean(actual)) and is_number(bound),
+       do: number(actual) >= bound
+
+  defp matches_predicate?(actual, {"lt", bound})
+       when (is_number(actual) or is_boolean(actual)) and is_number(bound),
+       do: number(actual) < bound
+
+  defp matches_predicate?(actual, {"lte", bound})
+       when (is_number(actual) or is_boolean(actual)) and is_number(bound),
+       do: number(actual) <= bound
+
+  defp matches_predicate?(_actual, _predicate), do: false
 
   @spec compare_capture_values(map(), captures(), {String.t(), String.t()} | nil) :: map()
   def compare_capture_values(action, captures, reference \\ nil) do

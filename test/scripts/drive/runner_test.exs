@@ -298,6 +298,87 @@ defmodule Drive.RunnerTest do
     assert {nil, _} = Assertions.check(Map.put(cross_element, "op", "!="), captures, {}, dir)
   end
 
+  @tag :tmp_dir
+  test "accessibilityElement supports substring, prefix, and numeric bound predicates", %{
+    tmp_dir: dir
+  } do
+    elements = [
+      %{
+        "role" => "AXTextArea",
+        "label" => "a.ex, pane 1",
+        "identifier" => "minga.editor.1.1.42",
+        "value" => "line 01\nline 02",
+        "frame" => [0.0, 32.0, 548.0, 700.0]
+      }
+    ]
+
+    File.write!(
+      Path.join(dir, "panes.json"),
+      JSON.encode!(%{"grid" => %{"cols" => 120}, "elements" => elements})
+    )
+
+    captures = %{"panes" => %{"active" => %{}}}
+
+    check = fn expected, op ->
+      Assertions.check(
+        %{
+          "capture" => "panes",
+          "that" => "accessibilityElement",
+          "op" => op,
+          "value" => expected
+        },
+        captures,
+        {},
+        dir
+      )
+      |> elem(0)
+    end
+
+    assert check.(
+             %{
+               "role" => "AXTextArea",
+               "identifier" => %{"prefix" => "minga.editor.1.1."},
+               "value" => %{"contains" => "line 02"},
+               "frame.0" => %{"gte" => 0},
+               "frame.2" => %{"gt" => 400, "lt" => 600}
+             },
+             "=="
+           ) == nil
+
+    assert check.(
+             %{
+               "role" => "AXTextArea",
+               "frame.2" => %{"gt" => 400, "lt" => 500}
+             },
+             "=="
+           ) =~ "is absent"
+
+    assert check.(
+             %{
+               "role" => "AXTextArea",
+               "label" => "a.ex, pane 1",
+               "value" => %{"contains" => "line 99"}
+             },
+             "!="
+           ) == nil
+
+    assert check.(
+             %{
+               "role" => "AXTextArea",
+               "frame.2" => %{"lte" => 548.0}
+             },
+             "=="
+           ) == nil
+
+    assert check.(
+             %{
+               "role" => "AXTextArea",
+               "frame.2" => %{"lt" => 500}
+             },
+             "=="
+           ) =~ "is absent"
+  end
+
   test "capture comparisons support nested and top-level fields and reject incomparable ordering" do
     after_capture = %{
       "windows" => [%{"kind" => "sheet"}],
