@@ -995,8 +995,7 @@ defmodule MingaEditor.Agent.SlashCommandTest do
       {:ok, _state} = SlashCommand.execute(base, "/rename Release prep")
 
       assert_receive {:agent_session_organization_result, _origin, {:rename, "Release prep"},
-                      {:ok, "Release prep"}},
-                     1_000
+                      {:ok, "Release prep"}}
 
       assert Session.metadata(session).title == "Release prep"
     end

@@ -773,29 +773,23 @@ defmodule MingaEditor.Agent.Tasks.Entry do
   The richer semantic outcome for status projections that distinguish failed verification, blocked checklists, interrupted jobs, and review-ready edits from plain completion.
   """
   @spec outcome(t()) :: outcome() | nil
-  def outcome(%__MODULE__{} = entry) do
-    case state(entry) do
-      :failed ->
-        if entry.status != :error and verification_failed?(entry),
-          do: :verification_failed,
-          else: :failed
+  def outcome(%__MODULE__{} = entry), do: entry |> state() |> outcome_for_state(entry)
 
-      :waiting ->
-        if is_nil(entry.waiting) and blocked_checklist?(entry), do: :blocked, else: :waiting
-
-      :stopped ->
-        if entry.status != :stopped and interrupted?(entry), do: :interrupted, else: :stopped
-
-      :done ->
-        :done
-
-      nil ->
-        if entry.completed_turns_unknown?, do: :unknown, else: nil
-
-      other ->
-        other
-    end
+  @spec outcome_for_state(state() | nil, t()) :: outcome() | nil
+  defp outcome_for_state(:failed, %__MODULE__{status: status} = entry) do
+    if status != :error and verification_failed?(entry), do: :verification_failed, else: :failed
   end
+
+  defp outcome_for_state(:waiting, %__MODULE__{waiting: nil} = entry) do
+    if blocked_checklist?(entry), do: :blocked, else: :waiting
+  end
+
+  defp outcome_for_state(:stopped, %__MODULE__{status: status} = entry) do
+    if status != :stopped and interrupted?(entry), do: :interrupted, else: :stopped
+  end
+
+  defp outcome_for_state(nil, %__MODULE__{completed_turns_unknown?: true}), do: :unknown
+  defp outcome_for_state(other, _entry), do: other
 
   @doc "True when the task is currently `:waiting` on a scheduled retry countdown."
   @spec retrying?(t()) :: boolean()

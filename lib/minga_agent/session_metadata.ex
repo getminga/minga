@@ -141,18 +141,29 @@ defmodule MingaAgent.SessionMetadata do
   defp drop_trailing_stopwords(text) do
     words = String.split(text, " ", trim: true)
 
-    kept =
-      words
-      |> Enum.reverse()
-      |> Enum.drop_while(fn word ->
-        length(words) > 1 and MapSet.member?(@trailing_stopwords, String.downcase(word))
-      end)
-      |> Enum.reverse()
+    case words do
+      [] ->
+        text
 
-    case kept do
-      [] -> text
-      _non_empty -> Enum.join(kept, " ")
+      [_single] ->
+        text
+
+      _multiple ->
+        words
+        |> Enum.reverse()
+        |> drop_leading_stopwords()
+        |> Enum.reverse()
+        |> Enum.join(" ")
     end
+  end
+
+  @spec drop_leading_stopwords([String.t()]) :: [String.t()]
+  defp drop_leading_stopwords([_only] = kept), do: kept
+
+  defp drop_leading_stopwords([word | rest] = kept) do
+    if MapSet.member?(@trailing_stopwords, String.downcase(word)),
+      do: drop_leading_stopwords(rest),
+      else: kept
   end
 
   @doc """
