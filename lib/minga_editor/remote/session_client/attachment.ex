@@ -28,6 +28,7 @@ defmodule MingaEditor.Remote.SessionClient.Attachment do
              MingaAgent.Session.approval_decision()}
           | :detach
           | :begin_oauth
+          | {:begin_oauth, pos_integer()}
           | {:complete_oauth, String.t(), String.t()}
           | {:system_message, String.t(), :info | :error}
 
@@ -343,6 +344,10 @@ defmodule MingaEditor.Remote.SessionClient.Attachment do
 
   defp perform(%{session: session}, :begin_oauth, _receipt, dispatch),
     do: SessionClient.begin_oauth(session, self(), dispatch)
+
+  defp perform(%{session: session}, {:begin_oauth, port}, _receipt, dispatch)
+       when is_integer(port) and port > 0,
+       do: SessionClient.begin_oauth(session, self(), dispatch, port: port)
 
   defp perform(%{session: session}, {:complete_oauth, ref, pasted}, _receipt, dispatch),
     do: SessionClient.complete_oauth(session, ref, pasted, self(), dispatch)

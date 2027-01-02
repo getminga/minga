@@ -601,16 +601,17 @@ defmodule MingaEditor.Remote.SessionClient do
     end
   end
 
-  @doc "Begins a server-side manual OAuth flow for a remote attached driver."
-  @spec begin_oauth(pid(), pid(), dispatch()) :: {:ok, String.t(), String.t()} | {:error, term()}
-  def begin_oauth(remote_pid, client_pid \\ self(), dispatch \\ nil)
-      when is_pid(remote_pid) and is_pid(client_pid) do
+  @doc "Begins a server-side manual or browser-assisted OAuth flow for a remote attached driver."
+  @spec begin_oauth(pid(), pid(), dispatch(), keyword()) ::
+          {:ok, String.t(), String.t()} | {:error, term()}
+  def begin_oauth(remote_pid, client_pid \\ self(), dispatch \\ nil, opts \\ [])
+      when is_pid(remote_pid) and is_pid(client_pid) and is_list(opts) do
     with {:ok, session_id, token} <- driver_credentials(remote_pid, dispatch) do
-      erpc(node(remote_pid), :begin_oauth, [session_id, token, client_pid], 10_000)
+      begin_session_oauth(node(remote_pid), session_id, token, client_pid, opts)
     end
   end
 
-  @doc "Completes a server-side manual OAuth flow for a remote attached driver."
+  @doc "Completes a server-side manual or browser-assisted OAuth flow for a remote attached driver."
   @spec complete_oauth(pid(), String.t(), String.t(), pid(), dispatch()) ::
           {:ok, :openai} | {:error, term()}
   def complete_oauth(remote_pid, ref, pasted, client_pid \\ self(), dispatch \\ nil)
@@ -622,6 +623,50 @@ defmodule MingaEditor.Remote.SessionClient do
         [session_id, token, client_pid, ref, pasted],
         15_000
       )
+    end
+  end
+
+  @doc "Begins a host-level OpenAI OAuth flow on a connected remote node without dialing disconnected hosts."
+  @spec begin_host_oauth(remote_node(), pid(), keyword()) ::
+          {:ok, String.t(), String.t()} | {:error, term()}
+  def begin_host_oauth(remote_node, client_pid \\ self(), opts \\ [])
+      when is_atom(remote_node) and is_pid(client_pid) and is_list(opts) do
+    case verify_node_connected(remote_node) do
+      :ok -> erpc(remote_node, :begin_host_oauth, [client_pid, opts], 10_000)
+      {:error, :destination_changed} -> {:error, {:remote_unavailable, :noconnection}}
+    end
+  end
+
+  @doc "Completes a host-level OpenAI OAuth flow on a connected remote node without dialing disconnected hosts."
+  @spec complete_host_oauth(remote_node(), String.t(), String.t(), pid()) ::
+          {:ok, :openai} | {:error, term()}
+  def complete_host_oauth(remote_node, ref, pasted, client_pid \\ self())
+      when is_atom(remote_node) and is_binary(ref) and is_binary(pasted) and is_pid(client_pid) do
+    case verify_node_connected(remote_node) do
+      :ok -> erpc(remote_node, :complete_host_oauth, [client_pid, ref, pasted], 15_000)
+      {:error, :destination_changed} -> {:error, {:remote_unavailable, :noconnection}}
+    end
+  end
+
+  @spec begin_session_oauth(remote_node(), session_id(), token(), pid(), keyword()) ::
+          {:ok, String.t(), String.t()} | {:error, term()}
+  defp begin_session_oauth(remote_node, session_id, token, client_pid, []) do
+    erpc(remote_node, :begin_oauth, [session_id, token, client_pid], 10_000)
+  end
+
+  defp begin_session_oauth(remote_node, session_id, token, client_pid, opts) do
+    default_port = MingaAgent.OAuth.openai_config().port
+
+    case erpc(remote_node, :begin_oauth, [session_id, token, client_pid, opts], 10_000) do
+      {:error, :unsupported} ->
+        if Keyword.get(opts, :port) in [nil, default_port] do
+          erpc(remote_node, :begin_oauth, [session_id, token, client_pid], 10_000)
+        else
+          {:error, :unsupported}
+        end
+
+      other ->
+        other
     end
   end
 

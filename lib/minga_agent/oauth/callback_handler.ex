@@ -34,12 +34,12 @@ defmodule MingaAgent.OAuth.CallbackHandler do
         |> put_resp_content_type("text/html")
         |> send_resp(200, success_html())
 
-      {:oauth_callback_error, {:provider_error, message}} ->
+      {:oauth_callback_error, {:provider_error, message}, _state} ->
         conn
         |> put_resp_content_type("text/html")
         |> send_resp(400, error_html(message))
 
-      {:oauth_callback_error, :missing_code} ->
+      {:oauth_callback_error, :missing_code, _state} ->
         conn
         |> put_resp_content_type("text/html")
         |> send_resp(400, error_html("Missing authorization code. Please try again."))
@@ -49,9 +49,10 @@ defmodule MingaAgent.OAuth.CallbackHandler do
   @doc false
   @spec callback_event(map()) ::
           {:oauth_callback, String.t(), String.t() | nil}
-          | {:oauth_callback_error, {:provider_error, String.t()} | :missing_code}
+          | {:oauth_callback_error, {:provider_error, String.t()} | :missing_code,
+             String.t() | nil}
   def callback_event(%{"code" => code, "state" => state}) when is_binary(code) and code != "" do
-    {:oauth_callback, code, state}
+    {:oauth_callback, code, normalize_state(state)}
   end
 
   def callback_event(%{"code" => code}) when is_binary(code) and code != "" do
@@ -60,10 +61,19 @@ defmodule MingaAgent.OAuth.CallbackHandler do
 
   def callback_event(%{"error" => error} = params) when is_binary(error) and error != "" do
     description = Map.get(params, "error_description")
-    {:oauth_callback_error, {:provider_error, provider_error_message(error, description)}}
+    state = normalize_state(Map.get(params, "state"))
+    {:oauth_callback_error, {:provider_error, provider_error_message(error, description)}, state}
   end
 
-  def callback_event(_params), do: {:oauth_callback_error, :missing_code}
+  def callback_event(params) when is_map(params) do
+    {:oauth_callback_error, :missing_code, normalize_state(Map.get(params, "state"))}
+  end
+
+  def callback_event(_params), do: {:oauth_callback_error, :missing_code, nil}
+
+  @spec normalize_state(term()) :: String.t() | nil
+  defp normalize_state(state) when is_binary(state) and state != "", do: state
+  defp normalize_state(_other), do: nil
 
   defp notify_flow(event) do
     case Process.whereis(:minga_oauth_flow) do
