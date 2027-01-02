@@ -375,40 +375,62 @@ defmodule MingaAgent.OAuth.FlowTest do
       refute Process.whereis(:minga_oauth_flow)
     end
 
-    test "rejects state mismatch and redacts provider error callback descriptions" do
+    test "ignores stale callbacks from abandoned sign-in tabs and settles on the current flow's matching state" do
       port = free_port()
       fallback_port = free_port()
       parent = self()
 
       begin_fun = fn bound_port ->
         {:ok, MingaAgent.OAuth.openai_authorize_url("challenge", "expected-state", bound_port),
-         "ref"}
+         "current-ref"}
       end
 
       complete_fun = fn ref, pasted ->
-        send(parent, {:unexpected_complete, ref, pasted})
+        send(parent, {:completed, ref, pasted})
         {:ok, :openai}
       end
 
-      assert {:error, :callback_state_mismatch} =
+      # 1. Stale success, stale denial, and missing-state callbacks are ignored, then matching state succeeds.
+      assert {:ok, :openai} =
                Flow.run_external_browser_flow(begin_fun, complete_fun,
                  port: port,
                  fallback_port: fallback_port,
                  launch_fun: fn _url ->
-                   http_get_callback(port, "/auth/callback?code=c&state=wrong-state")
+                   http_get_callback(port, "/auth/callback?code=stale_code&state=abandoned-state")
+
+                   http_get_callback(
+                     port,
+                     "/auth/callback?error=access_denied&error_description=stale-tab&state=abandoned-state"
+                   )
+
+                   http_get_callback(port, "/auth/callback?code=no_state")
+
+                   http_get_callback(
+                     port,
+                     "/auth/callback?code=fresh_code&state=expected-state"
+                   )
+
                    :ok
                  end,
                  timeout_ms: 5_000
                )
 
+      assert_receive {:completed, "current-ref", "fresh_code#expected-state"}
+
+      # 2. Matching-state provider denial settles as :authorization_denied without leaking error_description.
       assert {:error, :authorization_denied} =
-               Flow.run_external_browser_flow(begin_fun, complete_fun,
+               Flow.run_external_browser_flow(
+                 begin_fun,
+                 fn ref, pasted ->
+                   send(parent, {:unexpected_complete, ref, pasted})
+                   {:ok, :openai}
+                 end,
                  port: port,
                  fallback_port: fallback_port,
                  launch_fun: fn _url ->
                    http_get_callback(
                      port,
-                     "/auth/callback?error=access_denied&error_description=secret-sentinel"
+                     "/auth/callback?error=access_denied&error_description=secret-sentinel&state=expected-state"
                    )
 
                    :ok
@@ -420,7 +442,7 @@ defmodule MingaAgent.OAuth.FlowTest do
       refute Process.whereis(:minga_oauth_flow)
     end
 
-    test "returns :timeout and {:browser_launch_failed, reason} cleanly and releases resources" do
+    test "returns typed :timeout and :browser_launch_failed without retaining launcher diagnostics or authorize URLs" do
       port = free_port()
       fallback_port = free_port()
 
@@ -438,15 +460,29 @@ defmodule MingaAgent.OAuth.FlowTest do
 
       refute Process.whereis(:minga_oauth_flow)
 
-      assert {:error, {:browser_launch_failed, "no browser"}} =
+      assert {:error, :browser_launch_failed} =
                Flow.run_external_browser_flow(begin_fun, fn _, _ -> {:ok, :openai} end,
                  port: port,
                  fallback_port: fallback_port,
-                 launch_fun: fn _url -> {:error, "no browser"} end,
+                 launch_fun: fn url -> {:error, "open exited with 1: #{url}"} end,
                  timeout_ms: 5_000
                )
 
       refute Process.whereis(:minga_oauth_flow)
+    end
+
+    test "begin_host_manual/3 and complete_host_manual/4 return typed atom errors without raw provider exchange text" do
+      {:ok, url, ref} = Flow.begin_host_manual(self(), 1455, timeout_ms: 60_000)
+
+      state =
+        url |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query() |> Map.fetch!("state")
+
+      assert {:error, :exchange_failed} =
+               Flow.complete_host_manual(self(), ref, "code##{state}",
+                 exchange_fun: fn _code, _verifier, _port ->
+                   {:error, "HTTP 401 raw-provider-secret-body"}
+                 end
+               )
     end
 
     test "releases :minga_oauth_flow lock when start_server_fun raises and reports fallback port on non-eaddrinuse failure" do
@@ -467,7 +503,7 @@ defmodule MingaAgent.OAuth.FlowTest do
         end
       end
 
-      assert {:error, {:server_start_failed, external_msg}} =
+      assert {:error, {:server_start_failed, 19_457}} =
                Flow.run_external_browser_flow(
                  fn _ -> {:ok, "u", "r"} end,
                  fn _, _ -> {:ok, :openai} end,
@@ -476,7 +512,6 @@ defmodule MingaAgent.OAuth.FlowTest do
                  start_server_fun: start_fun
                )
 
-      assert external_msg =~ "19457"
       refute Process.whereis(:minga_oauth_flow)
 
       assert {:error, local_msg} =

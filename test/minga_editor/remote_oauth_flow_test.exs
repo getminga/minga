@@ -431,6 +431,20 @@ defmodule MingaEditor.RemoteOAuthFlowTest do
                RemoteOAuth.run(dropped_mid_flow)
 
       refute_received {:unexpected_complete, _, _, _}
+
+      # 3. Effect results keep only typed atom error reasons (no raw launcher or provider strings).
+      typed_error_effect = %RemoteOAuth{
+        destinations: [devbox],
+        opts: [
+          offered_fun: fn _row -> true end,
+          flow_fun: fn _begin_fun, _complete_fun, _opts -> {:error, :browser_launch_failed} end
+        ]
+      }
+
+      assert {:ok, %{results: [{"devbox", {:error, reason}}]}} =
+               RemoteOAuth.run(typed_error_effect)
+
+      assert is_atom(reason) and reason == :browser_launch_failed
     end
 
     test "SessionClient host OAuth helpers refuse disconnected nodes without dialing them" do

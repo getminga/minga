@@ -627,20 +627,32 @@ defmodule MingaAgent.RemoteAPI do
   end
 
   @doc "Begins a host-level OpenAI OAuth flow bound to `client_pid`, keeping the PKCE verifier on this daemon."
-  @spec begin_host_oauth(pid()) :: {:ok, String.t(), String.t()} | {:error, term()}
-  @spec begin_host_oauth(pid(), keyword()) :: {:ok, String.t(), String.t()} | {:error, term()}
+  @spec begin_host_oauth(pid()) ::
+          {:ok, String.t(), String.t()}
+          | {:error, :invalid_oauth_port | OAuthFlow.host_begin_error()}
+  @spec begin_host_oauth(pid(), keyword()) ::
+          {:ok, String.t(), String.t()}
+          | {:error, :invalid_oauth_port | OAuthFlow.host_begin_error()}
   def begin_host_oauth(client_pid, opts \\ [])
       when is_pid(client_pid) and is_list(opts) do
     with {:ok, port} <- validate_oauth_port(opts) do
-      OAuthFlow.begin_manual(client_pid: client_pid, port: port)
+      OAuthFlow.begin_host_manual(client_pid, port)
     end
   end
 
-  @doc "Completes a host-level OpenAI OAuth flow bound to `client_pid` and refreshes live sessions."
-  @spec complete_host_oauth(pid(), String.t(), String.t()) :: {:ok, :openai} | {:error, term()}
+  @doc "Completes a host-level OpenAI OAuth flow bound to `client_pid` and refreshes live sessions, returning typed atom errors without leaking raw provider responses."
+  @spec complete_host_oauth(pid(), String.t(), String.t()) ::
+          {:ok, :openai} | {:error, OAuthFlow.host_complete_error()}
   def complete_host_oauth(client_pid, ref, pasted)
       when is_pid(client_pid) and is_binary(ref) and is_binary(pasted) do
-    complete_authorized_oauth(nil, client_pid, ref, pasted)
+    case OAuthFlow.complete_host_manual(client_pid, ref, pasted) do
+      {:ok, :openai} ->
+        refresh_all_session_credentials()
+        {:ok, :openai}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
   end
 
   @doc "Returns secret-free credential readiness for one provider on this daemon."
@@ -1033,7 +1045,7 @@ defmodule MingaAgent.RemoteAPI do
     end
   end
 
-  @spec complete_authorized_oauth(String.t() | nil, pid(), String.t(), String.t()) ::
+  @spec complete_authorized_oauth(String.t(), pid(), String.t(), String.t()) ::
           {:ok, :openai} | {:error, String.t()}
   defp complete_authorized_oauth(session_id, client_pid, ref, pasted) do
     case OAuthFlow.complete_manual(ref, pasted, session_id: session_id, client_pid: client_pid) do

@@ -679,15 +679,13 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       end)
 
     try do
-      assert {:error, wrong_owner} =
+      assert {:error, :wrong_owner} =
                SessionClient.complete_host_oauth(
                  server,
                  ref_1457,
                  "http://localhost:1457/auth/callback?code=c&state=#{params["state"]}",
                  other_pid
                )
-
-      assert wrong_owner =~ "different remote session"
     after
       Process.exit(other_pid, :kill)
     end

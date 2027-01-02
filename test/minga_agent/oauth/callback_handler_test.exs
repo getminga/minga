@@ -24,25 +24,36 @@ defmodule MingaAgent.OAuth.CallbackHandlerTest do
       assert_receive {:oauth_callback, "test_code", "test_state"}
     end
 
-    test "sends error message when code is missing and returns 400" do
+    test "sends error message with state when code is missing and returns 400" do
       conn =
         conn(:get, "/auth/callback?state=test_state")
         |> CallbackHandler.call(CallbackHandler.init([]))
 
       assert conn.status == 400
       assert conn.resp_body =~ "Missing authorization code"
-      assert_receive {:oauth_callback_error, :missing_code}
+      assert_receive {:oauth_callback_error, :missing_code, "test_state"}
     end
 
-    test "sends provider error details when OpenAI redirects with an error" do
+    test "sends provider error details and preserves state when OpenAI redirects with an error" do
       conn =
-        conn(:get, "/auth/callback?error=access_denied&error_description=Nope")
+        conn(:get, "/auth/callback?error=access_denied&error_description=Nope&state=flow_state")
         |> CallbackHandler.call(CallbackHandler.init([]))
 
       assert conn.status == 400
       assert conn.resp_body =~ "access_denied"
       assert conn.resp_body =~ "Nope"
-      assert_receive {:oauth_callback_error, {:provider_error, "access_denied: Nope"}}
+
+      assert_receive {:oauth_callback_error, {:provider_error, "access_denied: Nope"},
+                      "flow_state"}
+    end
+
+    test "sends nil state on provider error when state query parameter is omitted" do
+      conn =
+        conn(:get, "/auth/callback?error=access_denied&error_description=Nope")
+        |> CallbackHandler.call(CallbackHandler.init([]))
+
+      assert conn.status == 400
+      assert_receive {:oauth_callback_error, {:provider_error, "access_denied: Nope"}, nil}
     end
 
     test "does not crash when no flow process is registered" do

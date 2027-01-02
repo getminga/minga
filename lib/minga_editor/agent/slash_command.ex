@@ -1481,12 +1481,11 @@ defmodule MingaEditor.Agent.SlashCommand do
           MingaAgent.OAuth.Flow.external_error()
         ) :: :ok
   defp handle_remote_browser_oauth_error(driver, reason)
-       when reason in [:ports_unavailable, {:begin_failed, :unsupported}] do
+       when reason in [:ports_unavailable, :browser_launch_failed, {:begin_failed, :unsupported}] do
     fallback_remote_manual_oauth(driver, manual_fallback_prefix(reason))
   end
 
-  defp handle_remote_browser_oauth_error(driver, {tag, _detail} = reason)
-       when tag in [:browser_launch_failed, :server_start_failed] do
+  defp handle_remote_browser_oauth_error(driver, {:server_start_failed, _port} = reason) do
     fallback_remote_manual_oauth(driver, manual_fallback_prefix(reason))
   end
 
@@ -1508,22 +1507,6 @@ defmodule MingaEditor.Agent.SlashCommand do
 
   defp handle_remote_browser_oauth_error(driver, :cancelled) do
     deliver_oauth_system_message(driver, "Remote ChatGPT sign-in cancelled.", :info)
-  end
-
-  defp handle_remote_browser_oauth_error(driver, :callback_missing_state) do
-    deliver_oauth_system_message(
-      driver,
-      "OAuth redirect was missing the state parameter. Run /login to try again.",
-      :error
-    )
-  end
-
-  defp handle_remote_browser_oauth_error(driver, :callback_state_mismatch) do
-    deliver_oauth_system_message(
-      driver,
-      "OAuth state mismatch. Run /login to try again.",
-      :error
-    )
   end
 
   defp handle_remote_browser_oauth_error(driver, :authorization_denied) do
@@ -1569,10 +1552,10 @@ defmodule MingaEditor.Agent.SlashCommand do
   defp manual_fallback_prefix(:ports_unavailable),
     do: "Local OAuth callback ports (1455 and 1457) are busy; falling back to manual sign-in."
 
-  defp manual_fallback_prefix({:browser_launch_failed, _reason}),
+  defp manual_fallback_prefix(:browser_launch_failed),
     do: "Could not open your local browser; falling back to manual sign-in."
 
-  defp manual_fallback_prefix({:server_start_failed, _msg}),
+  defp manual_fallback_prefix({:server_start_failed, _port}),
     do: "Could not start the local OAuth callback server; falling back to manual sign-in."
 
   defp manual_fallback_prefix({:begin_failed, :unsupported}),

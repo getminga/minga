@@ -23,13 +23,11 @@ defmodule MingaEditor.Effects.RemoteOAuth do
           | :ports_unavailable
           | :already_in_progress
           | :invalid_authorize_url
-          | {:browser_launch_failed, term()}
-          | {:server_start_failed, String.t()}
-          | :callback_missing_state
-          | :callback_state_mismatch
+          | :browser_launch_failed
+          | :server_start_failed
           | :authorization_denied
-          | {:begin_failed, term()}
-          | {:complete_failed, term()}
+          | :begin_failed
+          | :complete_failed
 
   @type host_outcome :: :ok | :skipped | {:error, host_error()}
   @type batch_result :: %{results: [{String.t(), host_outcome()}]}
@@ -154,17 +152,11 @@ defmodule MingaEditor.Effects.RemoteOAuth do
   def format_error(:invalid_authorize_url),
     do: "remote server returned an invalid OpenAI authorization URL"
 
-  def format_error({:browser_launch_failed, _reason}), do: "could not launch local browser"
-  def format_error({:server_start_failed, _msg}), do: "could not start local callback server"
-  def format_error(:callback_missing_state), do: "OAuth redirect was missing the state parameter"
-  def format_error(:callback_state_mismatch), do: "OAuth state mismatch"
+  def format_error(:browser_launch_failed), do: "could not launch local browser"
+  def format_error(:server_start_failed), do: "could not start local callback server"
   def format_error(:authorization_denied), do: "authorization was denied or failed"
-
-  def format_error({:begin_failed, reason}),
-    do: "could not start remote OAuth (#{safe_reason(reason)})"
-
-  def format_error({:complete_failed, reason}),
-    do: "token exchange failed (#{safe_reason(reason)})"
+  def format_error(:begin_failed), do: "could not start remote OAuth"
+  def format_error(:complete_failed), do: "token exchange failed"
 
   # ── Private ─────────────────────────────────────────────────────────────────
 
@@ -239,13 +231,13 @@ defmodule MingaEditor.Effects.RemoteOAuth do
     begin_for_host = fn port ->
       if offered_fun.(row),
         do: begin_fun.(remote_node, client_pid, port: port),
-        else: {:error, {:remote_unavailable, :noconnection}}
+        else: {:error, :disconnected}
     end
 
     complete_for_host = fn ref, pasted ->
       if offered_fun.(row),
         do: complete_fun.(remote_node, ref, pasted, client_pid),
-        else: {:error, {:remote_unavailable, :noconnection}}
+        else: {:error, :disconnected}
     end
 
     flow_fun.(begin_for_host, complete_for_host, flow_opts)
@@ -253,10 +245,25 @@ defmodule MingaEditor.Effects.RemoteOAuth do
 
   @spec normalize_host_error(OAuthFlow.external_error()) :: host_error()
   defp normalize_host_error({:begin_failed, :unsupported}), do: :upgrade_required
-  defp normalize_host_error({:begin_failed, {:remote_unavailable, _reason}}), do: :disconnected
+  defp normalize_host_error({:begin_failed, :disconnected}), do: :disconnected
+  defp normalize_host_error({:begin_failed, _reason}), do: :begin_failed
   defp normalize_host_error({:complete_failed, :unsupported}), do: :upgrade_required
-  defp normalize_host_error({:complete_failed, {:remote_unavailable, _reason}}), do: :disconnected
-  defp normalize_host_error(reason), do: reason
+  defp normalize_host_error({:complete_failed, :disconnected}), do: :disconnected
+  defp normalize_host_error({:complete_failed, :authorization_denied}), do: :authorization_denied
+  defp normalize_host_error({:complete_failed, _reason}), do: :complete_failed
+  defp normalize_host_error({:server_start_failed, _port}), do: :server_start_failed
+
+  defp normalize_host_error(reason)
+       when reason in [
+              :timeout,
+              :cancelled,
+              :authorization_denied,
+              :ports_unavailable,
+              :already_in_progress,
+              :invalid_authorize_url,
+              :browser_launch_failed
+            ],
+       do: reason
 
   @spec halt_remaining?(host_error()) :: boolean()
   defp halt_remaining?(reason)
@@ -265,12 +272,12 @@ defmodule MingaEditor.Effects.RemoteOAuth do
               :cancelled,
               :authorization_denied,
               :ports_unavailable,
-              :already_in_progress
+              :already_in_progress,
+              :browser_launch_failed,
+              :server_start_failed
             ],
        do: true
 
-  defp halt_remaining?({:browser_launch_failed, _reason}), do: true
-  defp halt_remaining?({:server_start_failed, _msg}), do: true
   defp halt_remaining?(_other), do: false
 
   @spec short_error(host_error()) :: String.t()
@@ -281,13 +288,11 @@ defmodule MingaEditor.Effects.RemoteOAuth do
   defp short_error(:ports_unavailable), do: "callback ports busy"
   defp short_error(:already_in_progress), do: "OAuth already in progress"
   defp short_error(:invalid_authorize_url), do: "invalid authorization URL"
-  defp short_error({:browser_launch_failed, _reason}), do: "browser unavailable"
-  defp short_error({:server_start_failed, _msg}), do: "callback server failed"
-  defp short_error(:callback_missing_state), do: "missing OAuth state"
-  defp short_error(:callback_state_mismatch), do: "OAuth state mismatch"
+  defp short_error(:browser_launch_failed), do: "browser unavailable"
+  defp short_error(:server_start_failed), do: "callback server failed"
   defp short_error(:authorization_denied), do: "authorization denied"
-  defp short_error({:begin_failed, _reason}), do: "failed to start"
-  defp short_error({:complete_failed, _reason}), do: "token exchange failed"
+  defp short_error(:begin_failed), do: "failed to start"
+  defp short_error(:complete_failed), do: "token exchange failed"
 
   @spec safe_reason(term()) :: String.t()
   defp safe_reason(reason) when is_atom(reason), do: Atom.to_string(reason)
