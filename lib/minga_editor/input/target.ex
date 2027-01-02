@@ -283,7 +283,8 @@ defmodule MingaEditor.Input.Target do
              :input_barrier,
              :resize,
              :application_quit_request,
-             :application_quit_decision
+             :application_quit_decision,
+             :drop_image_prepared
            ],
       do: {event, :unbound}
 

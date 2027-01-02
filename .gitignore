@@ -53,6 +53,7 @@ erl_crash.dump
 /priv/minga-run
 /priv/minga-atomic-save
 /priv/minga-read-file
+/priv/minga-prepare-image
 /priv/minga-clone-tree
 /priv/minga-apple-inference
 /priv/minga-apple-inference.next-*

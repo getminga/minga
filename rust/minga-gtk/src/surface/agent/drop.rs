@@ -7,7 +7,7 @@
 //!   "Drop to attach 2 images", "Attach 2 · skip 1", or error "Can't attach notes.txt · PNG, JPEG, GIF or WebP only").
 //! - Accepts both local file lists (`gdk::FileList` / `text/uri-list` -> `drop_files`) and raw
 //!   image data without a backing file (`image/png`, `image/webp`, `image/gif`, `image/jpeg`,
-//!   `gdk::Texture` -> `drop_image_data`, capped at 5 MB).
+//!   `gdk::Texture` -> `drop_image_data`, capped at 25 MB).
 //! - Flashes the outline once in the error colour when `gui_drop_result` reports `Refused`
 //!   (instant solid 300 ms flash when `gtk-enable-animations` is false) and announces the result
 //!   via GTK accessibility.
@@ -498,7 +498,7 @@ fn read_next_chunk<F: FnOnce(Result<Vec<u8>, glib::Error>) + 'static>(
     );
 }
 
-/// Checks whether `raw` fits within the 5 MB raw image drop limit, returning a user-facing refusal sentence if not.
+/// Checks whether `raw` fits within the 25 MB raw image drop limit, returning a user-facing refusal sentence if not.
 pub fn validate_raw_image_bytes(data: &[u8], suggested_name: &str) -> Result<(), String> {
     if data.is_empty() {
         return Err("Not attached: dropped image data is empty".to_string());
@@ -510,7 +510,7 @@ pub fn validate_raw_image_bytes(data: &[u8], suggested_name: &str) -> Result<(),
             suggested_name
         };
         return Err(format!(
-            "Not attached: {name} is {}, the limit is 5 MB",
+            "Not attached: {name} is {}, the limit is 25 MB",
             format_megabytes(data.len())
         ));
     }
@@ -566,11 +566,13 @@ mod tests {
     }
 
     #[test]
-    fn raw_image_size_validation_enforces_five_megabyte_cap() {
+    fn raw_image_size_validation_enforces_twenty_five_megabyte_cap() {
         assert!(validate_raw_image_bytes(&[1, 2, 3], "a.png").is_ok());
+        let six_mb = vec![0x89u8; 6 * 1024 * 1024];
+        assert!(validate_raw_image_bytes(&six_mb, "retina.png").is_ok());
         assert!(validate_raw_image_bytes(&[], "a.png").is_err());
         let oversized = vec![0u8; MAX_DROP_IMAGE_BYTES + 1];
         let err = validate_raw_image_bytes(&oversized, "huge.png").unwrap_err();
-        assert!(err.contains("huge.png") && err.contains("5 MB"));
+        assert!(err.contains("huge.png") && err.contains("25 MB"));
     }
 }

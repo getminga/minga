@@ -946,7 +946,7 @@ defmodule MingaAgent.RemoteAPI do
           :ok | {:error, :invalid_image_reference | :image_too_large}
   defp validate_image_reference(%Reference{media_type: "image/" <> _, bytes: bytes})
        when is_integer(bytes) and bytes > 0 do
-    if bytes <= ImageInput.max_bytes(),
+    if bytes <= ImageInput.max_stored_bytes(),
       do: :ok,
       else: {:error, :image_too_large}
   end

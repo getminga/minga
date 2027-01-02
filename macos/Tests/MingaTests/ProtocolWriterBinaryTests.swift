@@ -1377,10 +1377,16 @@ struct EncoderDropImageDataTests {
         #expect(readU64(home, 7) == 91)
     }
 
-    @Test("empty payload, missing target identity, or payload over 5 MB is rejected explicitly")
+    @Test("accepts 6 MB payload and rejects empty payload, missing target identity, or payload over 25 MB")
     func rejectsInvalidOrOversized() {
         let noWindow = EditorTextTarget(windowID: 0, presentationID: 1, rowIndex: 0, rowID: 1, utf16Offset: 0)
         let emptyImage = DroppedImageData(mediaType: "image/png", suggestedName: "a.png", sourceLabel: "Safari", data: Data())
+        let largeImage = DroppedImageData(
+            mediaType: "image/png",
+            suggestedName: "retina.png",
+            sourceLabel: "Preview",
+            data: Data(repeating: 0x55, count: 6 * 1024 * 1024)
+        )
         let oversized = DroppedImageData(
             mediaType: "image/png",
             suggestedName: "huge.png",
@@ -1389,6 +1395,7 @@ struct EncoderDropImageDataTests {
         )
         let validImage = DroppedImageData(mediaType: "image/png", suggestedName: "ok.png", sourceLabel: "", data: samplePNG)
         _ = captureWire {
+            #expect($0.send(.dropImageData(dropID: 5, target: .agentTranscript, image: largeImage)).wasAccepted)
             #expect(!$0.send(.dropImageData(dropID: 1, target: .agentTranscript, image: emptyImage)).wasAccepted)
             #expect(!$0.send(.dropImageData(dropID: 2, target: .text(noWindow), image: validImage)).wasAccepted)
             #expect(!$0.send(.dropImageData(dropID: 3, target: .homeComposer(offer: 0), image: validImage)).wasAccepted)

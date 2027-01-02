@@ -852,7 +852,7 @@ defmodule Minga.Test.Storyboard.Session do
   @typedoc """
   One piece of a composer draft built in order: text typed as keys, a multi-line text paste that collapses into a paste capsule (`{:paste, text}`), or an image file whose path is pasted the way a terminal pastes a dropped file.
 
-  `{:image, name}` is a small PNG that attaches. `{:image, name, :too_large}` is 7.2 MB and `{:image, name, :unsupported}` is a BMP; both are refused.
+  `{:image, name}` is a small PNG that attaches. `{:image, name, :too_large}` is 26 MB and `{:image, name, :unsupported}` is a BMP; both are refused.
   """
   @type draft_piece ::
           String.t()
@@ -1643,7 +1643,7 @@ defmodule Minga.Test.Storyboard.Session do
   defp write_refused_image(path, :too_large) do
     {:ok, file} = :file.open(path, [:write, :raw, :binary])
     :ok = :file.write(file, fixture_png("too_large.png"))
-    {:ok, _} = :file.position(file, 7_549_747)
+    {:ok, _} = :file.position(file, 26 * 1024 * 1024)
     :ok = :file.truncate(file)
     :ok = :file.close(file)
   end

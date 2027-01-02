@@ -213,9 +213,22 @@ struct RawImageDropTests {
         #expect(image.data.prefix(8) == Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]))
     }
 
-    @Test("refuses raw image payloads exceeding the 5 MB limit")
+    @Test("accepts raw image payloads between 5 MB and 25 MB and refuses payloads exceeding 25 MB")
     @MainActor
-    func refusesOverFiveMegabytes() {
+    func rawImageSizeCaps() {
+        let sevenMegabytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) + Data(repeating: 0x11, count: 7_081_647 - 8)
+        let pbOk = Self.makePasteboard()
+        pbOk.declareTypes([.png, NSPasteboard.PasteboardType("public.url-name")], owner: nil)
+        pbOk.setData(sevenMegabytes, forType: .png)
+        pbOk.setString("retina.png", forType: NSPasteboard.PasteboardType("public.url-name"))
+
+        #expect(PasteboardImageDrop.extract(from: pbOk, sourceLabel: "Preview") == .image(DroppedImageData(
+            mediaType: "image/png",
+            suggestedName: "retina.png",
+            sourceLabel: "Preview",
+            data: sevenMegabytes
+        )))
+
         let pb = Self.makePasteboard()
         let huge = Data(repeating: 0x42, count: DroppedImageData.maxBytes + 1)
         pb.declareTypes([.png, NSPasteboard.PasteboardType("public.url-name")], owner: nil)
@@ -224,6 +237,34 @@ struct RawImageDropTests {
 
         let extracted = PasteboardImageDrop.extract(from: pb, sourceLabel: "Safari")
         #expect(extracted == .tooLarge(byteCount: DroppedImageData.maxBytes + 1, suggestedName: "huge.png"))
+    }
+
+    @Test("over-limit raw pasteboard drop logs warning to Messages and flashes refusal")
+    @MainActor
+    func overLimitRawDropLogsWarning() throws {
+        _ = NSApplication.shared
+        let spy = SpyEncoder()
+        let guiState = GUIState()
+        let disp = CommandDispatcher(cols: 80, rows: 24, guiState: guiState)
+        let fm = FontManager(name: "Menlo", size: 13.0, scale: 1.0)
+        let ctRenderer = try #require(makeOffscreenRenderer(factories: offscreenNativeTestFactories(), fontManager: fm))
+        let editor = EditorNSView(
+            encoder: spy,
+            dispatcher: disp,
+            coreTextRenderer: ctRenderer,
+            fontManager: fm
+        )
+        let pb = Self.makePasteboard()
+        let huge = Data(repeating: 0x42, count: DroppedImageData.maxBytes + 1)
+        pb.declareTypes([.png, NSPasteboard.PasteboardType("public.url-name")], owner: nil)
+        pb.setData(huge, forType: .png)
+        pb.setString("huge.png", forType: NSPasteboard.PasteboardType("public.url-name"))
+
+        #expect(!editor.handleRawImageDrop(from: pb, sourceLabel: "Safari", target: .agentTranscript, acceptable: true))
+        #expect(guiState.conversationDropState.refusalFlashes == 1)
+        #expect(spy.logCalls.count == 1)
+        #expect(spy.logCalls[0].level == PortLogger.Level.warning.rawValue)
+        #expect(spy.logCalls[0].message == "Not attached: huge.png is 25.0 MB, the limit is 25 MB")
     }
 
     @Test("resolves release-time composer cursor presentation from accessibilityCursor and refuses absent or out-of-range cursors")

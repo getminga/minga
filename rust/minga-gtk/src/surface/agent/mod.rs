@@ -805,7 +805,7 @@ impl AgentChatSurface {
         })
     }
 
-    /// Commits a raw image data drop onto the conversation (enforcing the 5 MB cap).
+    /// Commits a raw image data drop onto the conversation (enforcing the 25 MB cap).
     pub fn commit_drop_raw_image(
         &self,
         media_type: &str,
@@ -830,6 +830,7 @@ impl AgentChatSurface {
             self.drop_overlay.flash_refusal();
             self.conversation_overlay
                 .announce(&msg, gtk::AccessibleAnnouncementPriority::High);
+            self.sink.log_message(1, &msg);
             return false;
         }
         let drop_id = self.drop_overlay.next_drop_id(true);
@@ -839,6 +840,52 @@ impl AgentChatSurface {
             media_type: media_type.as_bytes().to_vec(),
             suggested_name: suggested_name.as_bytes().to_vec(),
             source_label: source_label.as_bytes().to_vec(),
+            data: data.to_vec(),
+        })
+    }
+
+    /// Snapshots the active conversation identity so async clipboard reads can reject target drift.
+    pub fn drop_context_snapshot(&self) -> ConversationDropContext {
+        self.drop_context.borrow().clone()
+    }
+
+    /// Commits a clipboard-pasted raw image only if the initiating conversation and composer target still match.
+    pub fn commit_pasted_raw_image(
+        &self,
+        release_ctx: &ConversationDropContext,
+        expected_pos: Option<minga_wire::outbound::TextPosition>,
+        media_type: &str,
+        data: &[u8],
+    ) -> bool {
+        if !self.drop_context.borrow().matches_release(release_ctx) {
+            return false;
+        }
+        let current_pos = self.composer.cursor_text_position();
+        if current_pos != expected_pos {
+            return false;
+        }
+        let Some(pos) = current_pos else {
+            self.drop_overlay.flash_refusal();
+            self.conversation_overlay.announce(
+                Self::UNRESOLVED_CURSOR_DROP_NOTICE,
+                gtk::AccessibleAnnouncementPriority::High,
+            );
+            return false;
+        };
+        if let Err(msg) = validate_raw_image_bytes(data, "") {
+            self.drop_overlay.flash_refusal();
+            self.conversation_overlay
+                .announce(&msg, gtk::AccessibleAnnouncementPriority::High);
+            self.sink.log_message(1, &msg);
+            return false;
+        }
+        let drop_id = self.drop_overlay.next_drop_id(true);
+        self.sink.action(GuiAction::DropImageData {
+            drop_id,
+            target: DropTarget::Text(pos),
+            media_type: media_type.as_bytes().to_vec(),
+            suggested_name: Vec::new(),
+            source_label: Vec::new(),
             data: data.to_vec(),
         })
     }
@@ -933,6 +980,7 @@ impl AgentChatSurface {
             self.drop_overlay.flash_refusal();
             self.conversation_overlay
                 .announce(&msg, gtk::AccessibleAnnouncementPriority::High);
+            self.sink.log_message(1, &msg);
             return false;
         }
         let drop_id = self.drop_overlay.next_drop_id(true);
@@ -1614,11 +1662,11 @@ fn extract_and_send_raw_image(
                                     );
                                 }
                                 Err(_) => {
+                                    let msg = "Not attached: could not read dropped image data";
                                     drop_overlay.flash_refusal();
-                                    announce_widget.announce(
-                                        "Not attached: could not read dropped image data",
-                                        gtk::AccessibleAnnouncementPriority::High,
-                                    );
+                                    announce_widget
+                                        .announce(msg, gtk::AccessibleAnnouncementPriority::High);
+                                    sink.log_message(1, msg);
                                     drop_clone.finish(gdk::DragAction::empty());
                                 }
                             }
@@ -1685,6 +1733,7 @@ fn finish_raw_image_drop(
     if let Err(msg) = validate_raw_image_bytes(&data, suggested_name) {
         drop_overlay.flash_refusal();
         announce_widget.announce(&msg, gtk::AccessibleAnnouncementPriority::High);
+        sink.log_message(1, &msg);
         drop.finish(gdk::DragAction::empty());
         return;
     }

@@ -162,6 +162,7 @@ defmodule MingaEditor.Input.Ordered do
   defp sensitive_event?({:gui_action, {:onboarding_gateway_update, {:set_token, _}}}), do: true
   defp sensitive_event?({:gui_action, {:drop_files, _, {:home, _}, _}}), do: true
   defp sensitive_event?({:gui_action, {:drop_image_data, _, _, _}}), do: true
+  defp sensitive_event?({:drop_image_prepared, _, _}), do: true
   defp sensitive_event?(_event), do: false
 
   @spec admit_behind_wait(State.t(), tuple(), tuple(), t(), dispatch()) :: State.t()

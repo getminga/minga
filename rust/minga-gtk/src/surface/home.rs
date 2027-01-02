@@ -1108,7 +1108,7 @@ impl HomeSurface {
         self.inner.commit_drop_paths_with_offer(offer, paths)
     }
 
-    /// Commits raw image data onto the Home composer bound to `composer_image_offer` (5 MB cap).
+    /// Commits raw image data onto the Home composer bound to `composer_image_offer` (25 MB cap).
     pub fn commit_drop_raw_image(
         &self,
         media_type: &str,

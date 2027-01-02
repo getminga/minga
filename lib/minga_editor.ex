@@ -723,6 +723,12 @@ defmodule MingaEditor do
   defp private_attachment_message?({:minga_input, {:gui_action, {:drop_image_data, _, _, _}}}),
     do: true
 
+  defp private_attachment_message?({:drop_image_prepared, _, _}), do: true
+  defp private_attachment_message?({:minga_input, {:drop_image_prepared, _, _}}), do: true
+
+  defp private_attachment_message?({[:alias | _], {:image, _}}), do: true
+  defp private_attachment_message?({ref, {:image, _}}) when is_reference(ref), do: true
+
   defp private_attachment_message?({:composer_images_read, _, _}), do: true
 
   defp private_attachment_message?(_message), do: false
@@ -1598,7 +1604,8 @@ defmodule MingaEditor do
              :input_barrier,
              :resize,
              :application_quit_request,
-             :application_quit_decision
+             :application_quit_decision,
+             :drop_image_prepared
            ] do
     {:noreply, enqueue_durable_input(state, event)}
   end
@@ -2151,6 +2158,9 @@ defmodule MingaEditor do
 
   def handle_info({:minga_input, {:gui_action, action}}, state),
     do: {:noreply, dispatch_gui_input(state, action)}
+
+  def handle_info({:minga_input, {:drop_image_prepared, ref, prepared_payload}}, state),
+    do: {:noreply, MingaEditor.Agent.ImageAttach.data_prepared(state, ref, prepared_payload)}
 
   def handle_info({:whichkey_reveal, generation}, state) do
     new_state = MingaEditor.Shell.Traditional.WhichKeyWorkflow.reveal(state, generation)
@@ -2838,6 +2848,17 @@ defmodule MingaEditor do
 
   def handle_info({:composer_images_read, attempt, result}, state) do
     {:noreply, MingaEditor.Agent.ImageAttach.read(state, attempt, result)}
+  end
+
+  def handle_info(
+        {:drop_image_prepared, ref, prepared_payload},
+        %{interaction: %{ordered_input: %{dispatching?: false}}} = state
+      ) do
+    {:noreply, enqueue_durable_input(state, {:drop_image_prepared, ref, prepared_payload})}
+  end
+
+  def handle_info({:drop_image_prepared, ref, prepared_payload}, state) do
+    {:noreply, MingaEditor.Agent.ImageAttach.data_prepared(state, ref, prepared_payload)}
   end
 
   def handle_info({:composer_image_opened, number, result}, state) do

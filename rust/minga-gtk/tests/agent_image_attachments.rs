@@ -1,7 +1,7 @@
 //! Renders and exercises GTK4 image attachments end-to-end inside a real GTK4 window on a private Xvfb server (#5300).
 //!
 //! Covers:
-//! - Conversation file drops (`drop_files` on composer with live caret and on transcript with static caret), mixed drops, refused drops (releasing does nothing), and raw image data drops (`drop_image_data`, capped at 5 MB).
+//! - Conversation file drops (`drop_files` on composer with live caret and on transcript with static caret), mixed drops, refused drops (releasing does nothing), and raw image data drops (`drop_image_data`, capped at 25 MB).
 //! - Editor pane file drops outside the conversation (`drop_files` target `0`, AC 5) without outlining editor panes during conversation drags.
 //! - `Effect::DropResult` refusal flash (both animated and steady under `gtk-enable-animations = false`) + accessibility announcement.
 //! - Multi-chunk `asset_put` reassembly, off-main-thread decode (PNG, downscale cap `<= 320x240`, never upscaled, EXIF orientation 6 rotation, animated GIF frame 0, decode fallback to `image-x-generic-symbolic` without blocking sending), and `asset_release`.
@@ -1014,7 +1014,7 @@ fn child() {
         }
     }
 
-    // ── Test 2: Raw image data drops (composer, transcript, >5 MB refusal) ──
+    // ── Test 2: Raw image data drops (composer, transcript, 6 MB pass-through, >25 MB refusal) ──
     outbound.borrow_mut().clear();
     let p_raw = chat.preview_drop_raw_image(Some("chart.png"), Some((30.0, 8.0)));
     assert_eq!(p_raw.caption, "Drop to attach chart.png");
@@ -1066,12 +1066,33 @@ fn child() {
         }
     }
 
-    // Oversized (> 5 MB) raw image data is refused locally with flash and zero outbound actions.
+    // Large (~7 MB) raw image data between 5 MB and 25 MB forwards cleanly to the BEAM for local downscaling.
+    outbound.borrow_mut().clear();
+    let seven_mb = vec![0x89u8; 7_081_647];
+    assert!(chat.commit_drop_raw_image("image/png", "retina.png", "Firefox", &seven_mb, None));
+    assert!(matches!(
+        outbound.borrow().last(),
+        Some(Outbound::GuiAction(GuiAction::DropImageData { data, .. })) if data.len() == 7_081_647
+    ));
+
+    // Oversized (> 25 MB) raw image data is refused locally with flash, LogMessage warning, and zero DropImageData.
     outbound.borrow_mut().clear();
     let huge = vec![0x89u8; MAX_DROP_IMAGE_BYTES + 1];
     assert!(!chat.commit_drop_raw_image("image/png", "huge.png", "", &huge, None));
-    assert!(outbound.borrow().is_empty());
     assert!(chat.drop_overlay().is_flashing());
+    assert!(
+        outbound
+            .borrow()
+            .iter()
+            .all(|msg| !matches!(msg, Outbound::GuiAction(GuiAction::DropImageData { .. }))),
+        "oversized raw image must never emit DropImageData"
+    );
+    assert!(matches!(
+        outbound.borrow().last(),
+        Some(Outbound::LogMessage(log))
+            if log.level == 1
+                && String::from_utf8_lossy(&log.message) == "Not attached: huge.png is 25.0 MB, the limit is 25 MB"
+    ));
 
     // ── Test 3: Effect::DropResult refusal flash (normal and gtk-enable-animations = false) ──
     let settings = gtk::Settings::default().expect("gtk settings");
@@ -1079,7 +1100,7 @@ fn child() {
     chat.handle_drop_result(&GuiDropResult {
         drop_id: last_drop_id,
         outcome: DropOutcome::Refused,
-        announcement: b"Not attached: shot.png is 7.2 MB, the limit is 5 MB".to_vec(),
+        announcement: b"Not attached: shot.png is 26.2 MB, the limit is 25 MB".to_vec(),
     });
     assert!(chat.drop_overlay().is_flashing());
     assert!(
@@ -1099,7 +1120,7 @@ fn child() {
     chat.handle_drop_result(&GuiDropResult {
         drop_id: drop_id_rm,
         outcome: DropOutcome::Refused,
-        announcement: b"Not attached: big.png is 8.0 MB, the limit is 5 MB".to_vec(),
+        announcement: b"Not attached: big.png is 28.0 MB, the limit is 25 MB".to_vec(),
     });
     assert!(chat.drop_overlay().is_flashing());
     assert!(
@@ -2026,6 +2047,53 @@ fn child() {
             })) if pos.window_id == PROMPT_WINDOW_ID && pos.utf16_offset == 1
         ));
         chat.clear_drop_feedback();
+
+        // Pasting an image captures ConversationDropContext + cursor_text_position and refuses stale target drift.
+        let captured_ctx = chat.drop_context_snapshot();
+        let captured_pos = chat.composer().cursor_text_position();
+        assert!(captured_pos.is_some());
+        outbound.borrow_mut().clear();
+        assert!(chat.commit_pasted_raw_image(
+            &captured_ctx,
+            captured_pos.clone(),
+            "image/png",
+            &png_small
+        ));
+        assert!(matches!(
+            outbound.borrow().last(),
+            Some(Outbound::GuiAction(GuiAction::DropImageData { .. }))
+        ));
+
+        // Switching conversations before the async paste callback completes must reject silently without attaching.
+        stage_split_frame_with_epoch(
+            &mut model,
+            &mut chrome,
+            seq,
+            &frappe,
+            "",
+            Vec::new(),
+            0,
+            1,
+            Vec::new(),
+            None,
+            2,
+        );
+        seq += 1;
+        let p_switched = Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        };
+        editor_surface.present(p_switched);
+        agent_surface.present(p_switched);
+        settle(&window);
+        outbound.borrow_mut().clear();
+        assert!(!chat.commit_pasted_raw_image(
+            &captured_ctx,
+            captured_pos,
+            "image/png",
+            &png_small
+        ));
+        assert!(outbound.borrow().is_empty());
     }
 
     // ── Visual PNG captures across ALL THREE bundled themes (AstroDark, Catppuccin Frappé, Catppuccin Latte) ──

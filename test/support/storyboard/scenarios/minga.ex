@@ -1052,7 +1052,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
           Check.new(
             "the notice names the file and both sizes, and nothing is inserted",
             fn model ->
-              assert model.echo == "Not attached: shot.png is 7.2 MB, the limit is 5 MB"
+              assert model.echo == "Not attached: shot.png is 26 MB, the limit is 25 MB"
               assert model.ui.agent_chat.prompt == "See [Image 1] "
               model
             end

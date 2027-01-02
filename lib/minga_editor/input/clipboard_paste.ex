@@ -3,6 +3,9 @@ defmodule MingaEditor.Input.ClipboardPaste do
 
   alias Minga.Buffer
   alias Minga.Mode.VisualState
+  alias MingaAgent.ImageInput
+  alias MingaEditor.Agent.ImageAttach
+  alias MingaEditor.FocusOwner
   alias MingaEditor.Input.Ordered
   alias MingaEditor.Input.Router
   alias MingaEditor.Input.Target
@@ -49,7 +52,11 @@ defmodule MingaEditor.Input.ClipboardPaste do
 
   @spec read_clipboard(State.t(), tuple() | :unavailable) :: State.t()
   defp read_clipboard(state, target) do
-    request = Minga.Clipboard.request_read(state.interaction.clipboard_server)
+    request =
+      if FocusOwner.buffer_edit_target(state) == :composer,
+        do: Minga.Clipboard.request_read_with_image(state.interaction.clipboard_server),
+        else: Minga.Clipboard.request_read(state.interaction.clipboard_server)
+
     ref = make_ref()
 
     state
@@ -75,15 +82,84 @@ defmodule MingaEditor.Input.ClipboardPaste do
 
   def response(_state, _message), do: :unrelated
 
-  @spec resolve(State.t(), t(), Minga.Clipboard.read_result()) ::
+  @spec resolve(
+          State.t(),
+          t(),
+          Minga.Clipboard.read_result() | Minga.Clipboard.composer_read_result()
+        ) ::
           {:handled, State.t()} | :unrelated
-  defp resolve(state, %__MODULE__{ref: ref, target: source}, text) do
+  defp resolve(state, %__MODULE__{ref: ref, target: source}, {:text, text}),
+    do: resolve_text(state, ref, source, text)
+
+  defp resolve(state, %__MODULE__{ref: ref, target: source}, {:image, image_data}) do
+    Ordered.complete(state, {:clipboard, ref}, fn state ->
+      state = put(state, nil)
+      {:resume, apply_image(state, source, image_data)}
+    end)
+  end
+
+  defp resolve(state, %__MODULE__{ref: ref, target: source}, {:image_too_large, size}) do
+    Ordered.complete(state, {:clipboard, ref}, fn state ->
+      state = put(state, nil)
+      {:resume, apply_image_too_large(state, source, size)}
+    end)
+  end
+
+  defp resolve(state, %__MODULE__{ref: ref, target: source}, {:image_refused, reason}) do
+    Ordered.complete(state, {:clipboard, ref}, fn state ->
+      state = put(state, nil)
+      {:resume, apply_image_refused(state, source, reason)}
+    end)
+  end
+
+  defp resolve(state, %__MODULE__{ref: ref}, :empty) do
+    Ordered.complete(state, {:clipboard, ref}, fn state ->
+      {:resume, put(state, nil)}
+    end)
+  end
+
+  defp resolve(state, %__MODULE__{ref: ref, target: source}, text),
+    do: resolve_text(state, ref, source, text)
+
+  @spec resolve_text(
+          State.t(),
+          reference(),
+          tuple() | :unavailable,
+          Minga.Clipboard.read_result()
+        ) ::
+          {:handled, State.t()}
+  defp resolve_text(state, ref, source, text) do
     Ordered.complete(state, {:clipboard, ref}, fn state ->
       state = put(state, nil)
 
       {:resume,
        if(is_binary(text) and text != "", do: apply_text(state, source, text), else: state)}
     end)
+  end
+
+  @spec apply_image(State.t(), tuple() | :unavailable, ImageInput.drop_or_paste_payload()) ::
+          State.t()
+  defp apply_image(state, source, image_data) do
+    if source != :unavailable and source == target(state) and
+         FocusOwner.buffer_edit_target(state) == :composer,
+       do: ImageAttach.paste_data(state, image_data),
+       else: state
+  end
+
+  @spec apply_image_too_large(State.t(), tuple() | :unavailable, non_neg_integer()) :: State.t()
+  defp apply_image_too_large(state, source, size) do
+    if source != :unavailable and source == target(state) and
+         FocusOwner.buffer_edit_target(state) == :composer,
+       do: ImageAttach.refuse_pasted_too_large(state, size),
+       else: state
+  end
+
+  @spec apply_image_refused(State.t(), tuple() | :unavailable, String.t()) :: State.t()
+  defp apply_image_refused(state, source, reason) do
+    if source != :unavailable and source == target(state) and
+         FocusOwner.buffer_edit_target(state) == :composer,
+       do: ImageAttach.refuse_pasted_reason(state, reason),
+       else: state
   end
 
   @spec apply_text(State.t(), tuple() | :unavailable, String.t()) :: State.t()

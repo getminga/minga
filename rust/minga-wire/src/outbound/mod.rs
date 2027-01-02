@@ -230,6 +230,17 @@ mod tests {
         });
         assert!(encode_outbound(&long_media_type, &mut out).is_err());
         assert!(out.is_empty());
+
+        let large_retina = Outbound::GuiAction(GuiAction::DropImageData {
+            drop_id: 2,
+            target: DropTarget::Transcript,
+            media_type: b"image/png".to_vec(),
+            suggested_name: b"retina.png".to_vec(),
+            source_label: b"Preview".to_vec(),
+            data: vec![0x55; 6 * 1024 * 1024],
+        });
+        assert_eq!(encode_outbound(&large_retina, &mut out), Ok(()));
+        assert!(out.len() > 6 * 1024 * 1024);
     }
 
     #[test]

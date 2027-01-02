@@ -1621,17 +1621,62 @@ impl Shell {
                     shell.sink.action(GuiAction::CmdCopy);
                 }
                 KeyRoute::Paste => {
-                    let sink = shell.sink.clone();
-                    shell.window.widget().clipboard().read_text_async(
-                        None::<&gio::Cancellable>,
-                        move |text| {
-                            if let Ok(Some(text)) = text
-                                && !text.is_empty()
-                            {
-                                sink.paste(&text);
-                            }
-                        },
-                    );
+                    let weak_shell = Rc::downgrade(&shell);
+                    let initiated_paste = shell.capture_composer_paste_target();
+                    let clipboard = shell.window.widget().clipboard();
+                    let clipboard_for_img = clipboard.clone();
+                    clipboard.read_text_async(None::<&gio::Cancellable>, move |text| {
+                        let Some(shell) = weak_shell.upgrade() else {
+                            return;
+                        };
+                        if let Ok(Some(text)) = text
+                            && !text.is_empty()
+                        {
+                            shell.sink.paste(&text);
+                            return;
+                        }
+                        let Some((release_ctx, expected_pos)) = initiated_paste else {
+                            return;
+                        };
+                        if !shell.composer_paste_target_matches(&release_ctx, expected_pos.as_ref())
+                        {
+                            return;
+                        }
+                        let formats = clipboard_for_img.formats();
+                        let Some(mime) = agent::drop::preferred_raw_image_mime(&formats) else {
+                            return;
+                        };
+                        let weak_for_img = Rc::downgrade(&shell);
+                        clipboard_for_img.read_async(
+                            &[mime],
+                            glib::Priority::DEFAULT,
+                            None::<&gio::Cancellable>,
+                            move |res| {
+                                if let Ok((stream, resolved_mime)) = res {
+                                    let media_type = resolved_mime.to_string();
+                                    agent::drop::read_stream_capped(stream, move |bytes_res| {
+                                        let Some(shell) = weak_for_img.upgrade() else {
+                                            return;
+                                        };
+                                        if !shell.composer_focused() {
+                                            return;
+                                        }
+                                        if let Ok(bytes) = bytes_res
+                                            && let Some(chat) =
+                                                shell.agent_chat.as_ref().and_then(|s| s.as_chat())
+                                        {
+                                            chat.commit_pasted_raw_image(
+                                                &release_ctx,
+                                                expected_pos,
+                                                &media_type,
+                                                &bytes,
+                                            );
+                                        }
+                                    });
+                                }
+                            },
+                        );
+                    });
                 }
                 KeyRoute::Ignore => {
                     if matches!(shell.commit_owner(), CommitOwner::Document { .. }) {
@@ -1727,6 +1772,37 @@ impl Shell {
         let model = self.model.borrow();
         let chat = model.committed().conversation().chat();
         focus_is_agent && chat.visible && chat.input_focused
+    }
+
+    fn capture_composer_paste_target(
+        &self,
+    ) -> Option<(
+        agent::ConversationDropContext,
+        Option<minga_wire::outbound::TextPosition>,
+    )> {
+        if !self.composer_focused() {
+            return None;
+        }
+        let chat = self.agent_chat.as_ref().and_then(|s| s.as_chat())?;
+        Some((
+            chat.drop_context_snapshot(),
+            chat.composer().cursor_text_position(),
+        ))
+    }
+
+    fn composer_paste_target_matches(
+        &self,
+        release_ctx: &agent::ConversationDropContext,
+        expected_pos: Option<&minga_wire::outbound::TextPosition>,
+    ) -> bool {
+        if !self.composer_focused() {
+            return false;
+        }
+        let Some(chat) = self.agent_chat.as_ref().and_then(|s| s.as_chat()) else {
+            return false;
+        };
+        chat.drop_context_snapshot().matches_release(release_ctx)
+            && chat.composer().cursor_text_position().as_ref() == expected_pos
     }
 
     fn update_im_cursor_for(

@@ -1315,13 +1315,13 @@ fn child() {
     assert!(
         surface
             .drop_refusal_message()
-            .is_some_and(|m| m.contains("huge.png") && m.contains("5 MB"))
+            .is_some_and(|m| m.contains("huge.png") && m.contains("25 MB"))
     );
     assert!(
         sent_logs
             .borrow()
             .iter()
-            .any(|(lvl, msg)| *lvl == 1 && msg.contains("huge.png") && msg.contains("5 MB"))
+            .any(|(lvl, msg)| *lvl == 1 && msg.contains("huge.png") && msg.contains("25 MB"))
     );
     assert_eq!(
         buf.text(&buf.start_iter(), &buf.end_iter(), false).as_str(),

@@ -130,26 +130,47 @@ defmodule MingaEditor.Frontend.DropProtocolTest do
                Protocol.decode_event(<<Opcodes.gui_action(), action, payload::binary>>)
     end
 
-    test "decodes payloads between 5 MB and 16 MB so the BEAM attach workflow emits the size refusal" do
-      over_limit = @png <> :binary.copy(<<0>>, MingaAgent.ImageInput.max_bytes())
-      size = byte_size(over_limit)
+    test "decodes payloads between 5 MB and 25 MB and passes them through ImageInput.from_bytes/2" do
+      over_16mb = @png <> :binary.copy(<<0>>, 17 * 1024 * 1024)
+      over_16mb_size = byte_size(over_16mb)
 
-      payload =
-        <<9::32, 1, 0::16, 7::16, "big.png", 7::16, "Firefox", size::32, over_limit::binary>>
+      payload_17mb =
+        <<9::32, 1, 0::16, 7::16, "big.png", 7::16, "Firefox", over_16mb_size::32,
+          over_16mb::binary>>
 
       assert {:ok,
-              {:drop_image_data, 9, :transcript, %{suggested_name: "big.png", data: ^over_limit}}} =
-               GUI.decode_gui_action(Opcodes.gui_action_drop_image_data(), payload)
+              {:drop_image_data, 9, :transcript, %{suggested_name: "big.png", data: ^over_16mb}}} =
+               GUI.decode_gui_action(Opcodes.gui_action_drop_image_data(), payload_17mb)
+
+      retina = retina_noisy_png(1600, 1200)
+      retina_size = byte_size(retina)
+      assert retina_size > 5 * 1024 * 1024
+
+      retina_payload =
+        <<10::32, 1, 0::16, 10::16, "retina.png", 7::16, "Preview", retina_size::32,
+          retina::binary>>
+
+      assert {:ok, {:drop_image_data, 10, :transcript, decoded}} =
+               GUI.decode_gui_action(Opcodes.gui_action_drop_image_data(), retina_payload)
+
+      assert {:ok, prepared} =
+               MingaAgent.ImageInput.from_bytes(decoded.data,
+                 suggested_name: decoded.suggested_name,
+                 media_type: decoded.media_type
+               )
+
+      assert prepared.resized?
+      assert prepared.byte_size <= MingaAgent.ImageInput.max_bytes()
     end
 
     test "rejects malformed raw image data drops" do
       action = Opcodes.gui_action_drop_image_data()
-      too_huge = :binary.copy(<<0>>, 16 * 1024 * 1024 + 1)
+      too_huge = :binary.copy(<<0>>, 25 * 1024 * 1024 + 1)
 
       for payload <- [
             # empty data (0 bytes)
             <<1::32, 1, 0::16, 0::16, 0::16, 0::32>>,
-            # exceeds wire abuse bound (> 16 MiB)
+            # exceeds wire bound (> 25 MiB)
             <<1::32, 1, 0::16, 0::16, 0::16, byte_size(too_huge)::32, too_huge::binary>>,
             # declared data length larger than remaining payload
             <<1::32, 1, 0::16, 0::16, 0::16, 99::32, @png::binary>>,
@@ -229,6 +250,72 @@ defmodule MingaEditor.Frontend.DropProtocolTest do
       assert read_status.message == :attachment_picker
       assert read_status.queue == [:redacted, :other]
       assert read_status.reason == :redacted
+
+      prepared_msg =
+        {:drop_image_prepared, make_ref(),
+         %{
+           display_name: "shot.png",
+           suggested_name: "shot.png",
+           media_type: "image/png",
+           source_label: "Preview",
+           result: {:ok, %{bytes: @png}}
+         }}
+
+      mgr_prepared =
+        MingaEditor.Frontend.Manager.format_status(%{
+          message: prepared_msg,
+          queue: [prepared_msg, :other],
+          reason: :boom,
+          log: [:secret]
+        })
+
+      assert mgr_prepared.message == :redacted_image_data_drop_frame
+      assert mgr_prepared.queue == [:redacted_image_data_drop_frame, :other]
+      assert mgr_prepared.reason == :redacted
+
+      editor_prepared =
+        MingaEditor.format_status(%{
+          state: :editor_state,
+          message: prepared_msg,
+          queue: [prepared_msg, :other],
+          reason: :boom
+        })
+
+      assert editor_prepared.state == :redacted
+      assert editor_prepared.message == :attachment_picker
+      assert editor_prepared.queue == [:redacted, :other]
+      assert editor_prepared.reason == :redacted
+
+      minga_prepared_msg = {:minga_input, prepared_msg}
+
+      editor_minga_prepared =
+        MingaEditor.format_status(%{
+          state: :editor_state,
+          message: minga_prepared_msg,
+          queue: [minga_prepared_msg, :other],
+          reason: :boom
+        })
+
+      assert editor_minga_prepared.state == :redacted
+      assert editor_minga_prepared.message == :attachment_picker
+      assert editor_minga_prepared.queue == [:redacted, :other]
+      assert editor_minga_prepared.reason == :redacted
+
+      alias_reply = {[:alias | make_ref()], {:image, %{result: {:ok, %{bytes: @png}}}}}
+      task_reply = {make_ref(), {:image, %{result: {:ok, %{bytes: @png}}}}}
+
+      editor_clipboard_reply =
+        MingaEditor.format_status(%{
+          state: :editor_state,
+          message: alias_reply,
+          queue: [alias_reply, task_reply, :other],
+          reason: :boom
+        })
+
+      assert editor_clipboard_reply.state == :redacted
+      assert editor_clipboard_reply.message == :attachment_picker
+      assert editor_clipboard_reply.queue == [:redacted, :redacted, :other]
+      assert editor_clipboard_reply.reason == :redacted
 
       secret_bytes = "SUPER-SECRET-IMAGE-PIXELS"
       held = {%{paths: ["shot.png"]}, [{"shot.png", {:ok, %{bytes: secret_bytes}}}]}
@@ -401,5 +488,27 @@ defmodule MingaEditor.Frontend.DropProtocolTest do
 
       refute FrontendState.local_to_core?(%FrontendState{port_manager: nil}, %{})
     end
+  end
+
+  defp retina_noisy_png(width, height) do
+    row_bytes = width * 3
+
+    scanlines =
+      for _y <- 0..(height - 1), into: <<>> do
+        <<0, :crypto.strong_rand_bytes(row_bytes)::binary>>
+      end
+
+    ihdr = <<width::32, height::32, 8, 2, 0, 0, 0>>
+    idat = :zlib.compress(scanlines)
+
+    <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A>> <>
+      png_chunk("IHDR", ihdr) <>
+      png_chunk("IDAT", idat) <>
+      png_chunk("IEND", <<>>)
+  end
+
+  defp png_chunk(type, data) do
+    crc = :erlang.crc32([type, data])
+    <<byte_size(data)::32, type::binary-size(4), data::binary, crc::32>>
   end
 end

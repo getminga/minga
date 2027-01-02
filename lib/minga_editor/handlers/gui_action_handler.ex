@@ -1694,7 +1694,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
           state(),
           non_neg_integer(),
           ProtocolGUI.drop_target(),
-          ProtocolGUI.dropped_image_data()
+          MingaAgent.ImageInput.drop_or_paste_payload()
         ) :: state()
   defp drop_image_data(state, drop_id, {:home, offer}, image_data),
     do: Commands.Launchpad.drop_composer_image_data(state, offer, drop_id, image_data)
@@ -1726,14 +1726,10 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, announcement)
   end
 
-  @spec log_raw_image_refusal(ProtocolGUI.dropped_image_data(), String.t()) :: String.t()
+  @spec log_raw_image_refusal(MingaAgent.ImageInput.drop_or_paste_payload(), String.t()) ::
+          String.t()
   defp log_raw_image_refusal(image_data, why) do
-    display_name =
-      MingaAgent.ImageInput.raw_display_name(
-        image_data.suggested_name,
-        image_data.media_type,
-        image_data.data
-      )
+    display_name = MingaAgent.ImageInput.raw_display_name(image_data)
 
     provenance =
       MingaAgent.ImageInput.raw_provenance_name(display_name, image_data.source_label)
