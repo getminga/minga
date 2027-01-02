@@ -16,6 +16,7 @@ public struct SplitPaneHeaderView: View {
     public let focused: Bool
     public let accessibilityID: String
     public let onFocus: (() -> Void)?
+    public let onSwitch: (() -> Void)?
 
     @Environment(\.themeColors) private var theme
 
@@ -23,12 +24,14 @@ public struct SplitPaneHeaderView: View {
         kind: Kind,
         focused: Bool,
         accessibilityID: String = "split-pane-header",
-        onFocus: (() -> Void)? = nil
+        onFocus: (() -> Void)? = nil,
+        onSwitch: (() -> Void)? = nil
     ) {
         self.kind = kind
         self.focused = focused
         self.accessibilityID = accessibilityID
         self.onFocus = onFocus
+        self.onSwitch = onSwitch
     }
 
     public var body: some View {
@@ -56,13 +59,17 @@ public struct SplitPaneHeaderView: View {
         .clipped()
         .contentShape(Rectangle())
         .onTapGesture {
-            if !focused {
+            if focused {
+                onSwitch?()
+            } else {
                 onFocus?()
             }
         }
+        .modifier(OptionalHelpModifier(text: focused && onSwitch != nil ? switchTooltip : nil))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityLabel)
         .accessibilityValue(accessibilityValue(elapsed: elapsed))
+        .accessibilityHint(focused && onSwitch != nil ? switchTooltip : "")
         .accessibilityAddTraits(focused ? .isSelected : [])
         .accessibilityIdentifier(accessibilityID)
         .anatomyPart("pane.header")
@@ -225,7 +232,7 @@ public struct SplitPaneHeaderView: View {
                 fileIconView(icon: icon)
             }
             leafTitleText(identity.basename, truncate: truncate, truncationMode: .middle)
-                .anatomyPart("pane.header.title")
+                .anatomyPart("pane.header.title", text: identity.basename, font: .emphasis)
             if identity.isModified {
                 Circle()
                     .fill(focused ? theme.roleColor(.warning) : theme.roleColor(.textMuted))
@@ -325,18 +332,18 @@ public struct SplitPaneHeaderView: View {
             .anatomyPart("pane.header.icon")
 
             if title.isEmpty {
-                leafTitleText("Session", truncate: true, truncationMode: .tail)
-                    .anatomyPart("pane.header.title")
+                leafTitleText("New agent", truncate: true, truncationMode: .tail)
+                    .anatomyPart("pane.header.title", text: "New agent", font: .emphasis)
             } else {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: PaneHeaderMetrics.breadcrumbGap) {
                         breadcrumbSegmentText("Session")
                         breadcrumbChevron
                         leafTitleText(title, truncate: false, truncationMode: .tail)
-                            .anatomyPart("pane.header.title")
+                            .anatomyPart("pane.header.title", text: title, font: .emphasis)
                     }
                     leafTitleText(title, truncate: true, truncationMode: .tail)
-                        .anatomyPart("pane.header.title")
+                        .anatomyPart("pane.header.title", text: title, font: .emphasis)
                 }
             }
 
@@ -383,7 +390,16 @@ public struct SplitPaneHeaderView: View {
             }
             return parts.joined(separator: ", ")
         case let .agent(_, title, _):
-            return title.isEmpty ? "Session" : "Session, \(title)"
+            return title.isEmpty ? "New agent" : "Session, \(title)"
+        }
+    }
+
+    private var switchTooltip: String {
+        switch kind {
+        case .file:
+            return "Switch file · SPC ,"
+        case .agent:
+            return "Sessions · SPC a l"
         }
     }
 
@@ -397,6 +413,18 @@ public struct SplitPaneHeaderView: View {
         }
         let qualifier = identity.qualifier.trimmingCharacters(in: .whitespacesAndNewlines)
         return qualifier.isEmpty ? [] : [qualifier]
+    }
+}
+
+private struct OptionalHelpModifier: ViewModifier {
+    let text: String?
+
+    func body(content: Content) -> some View {
+        if let text {
+            content.help(text)
+        } else {
+            content
+        }
     }
 }
 

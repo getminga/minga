@@ -29,6 +29,8 @@ public struct EditorGeometry: Equatable, Sendable {
     public var gutterRightGap: CGFloat
     public var actMenuGridCellSize: CGSize?
     public var presentedCaret: CGRect?
+    /// Height of the active pane's persistent Jump Bar in points (0 when no Jump Bar is shown).
+    public var activePaneHeaderHeight: CGFloat
 
     public init(
         cellWidth: CGFloat,
@@ -38,7 +40,8 @@ public struct EditorGeometry: Equatable, Sendable {
         gutterLeftMargin: CGFloat,
         gutterRightGap: CGFloat,
         actMenuGridCellSize: CGSize? = nil,
-        presentedCaret: CGRect? = nil
+        presentedCaret: CGRect? = nil,
+        activePaneHeaderHeight: CGFloat = 0
     ) {
         self.cellWidth = cellWidth
         self.cellHeight = cellHeight
@@ -48,6 +51,7 @@ public struct EditorGeometry: Equatable, Sendable {
         self.gutterRightGap = gutterRightGap
         self.actMenuGridCellSize = actMenuGridCellSize
         self.presentedCaret = presentedCaret
+        self.activePaneHeaderHeight = activePaneHeaderHeight
     }
 
     /// Canvas-preview geometry with plausible metrics for a Metal-free preview.

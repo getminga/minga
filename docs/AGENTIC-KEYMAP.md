@@ -144,7 +144,7 @@ When an extension sidebar or panel has keyboard focus, Which-key shows its decla
 | Keys | Action |
 |------|--------|
 | `SPC a a` / `SPC '` | Open and focus the left [Sessions sidebar](#in-the-sessions-sidebar) |
-| `SPC a l` | Open the left [Sessions sidebar](#in-the-sessions-sidebar), or close it when it has the keyboard |
+| `SPC a l` | Open the left [Sessions sidebar](#in-the-sessions-sidebar), or close it when it has the keyboard (also reached by clicking a focused session's Jump Bar) |
 | `SPC a v` | Open the [agent split](#in-the-agent-split) beside your file, or close the focused agent view. With no file in front, such as on the project home, the agent view fills the window, and closing it returns to the home. From a source jump, reopen the same agent and its unsent draft |
 | `SPC a h` | Open [Hosts](#in-hosts) to check destinations or connect to a remote host |
 | `SPC a i` | Inspect the subagents of the agent's latest `task` call beside it |
@@ -666,7 +666,7 @@ Press `SPC a h` or run `:remote-hosts`. Listing a host does not connect to it. C
 
 Find file, project search, the file switcher and every other list with a query line. Typing always edits the query, so only these keys are commands:
 
-The file switcher (`SPC ,` or **Switch file** in the mode pill) opens just above the modeline, covering any open drawer. Press `esc` to restore that drawer and its selection. Unlike `SPC SPC`, the switcher does not preview files as you move through the list.
+The file switcher (`SPC ,`, clicking a focused file's Jump Bar, or **Switch file** in the mode pill) opens just above the modeline, covering any open drawer. Press `esc` to restore that drawer and its selection. Unlike `SPC SPC`, the switcher does not preview files as you move through the list.
 
 | Keys | Action |
 |------|--------|

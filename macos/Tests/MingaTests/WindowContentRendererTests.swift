@@ -583,8 +583,8 @@ struct DisplayColumnMappingTests {
         let cpuIcon = try idle.find(ViewType.Image.self)
         #expect(try cpuIcon.actualImage().name() == "cpu")
         let idleTexts = idle.findAll(ViewType.Text.self).compactMap { try? $0.string() }
-        #expect(idleTexts == ["Session"])
-        #expect(try idle.find(viewWithAccessibilityIdentifier: "minga.agent-pane-header").accessibilityLabel().string() == "Session")
+        #expect(idleTexts == ["New agent"])
+        #expect(try idle.find(viewWithAccessibilityIdentifier: "minga.agent-pane-header").accessibilityLabel().string() == "New agent")
     }
 
     @Test("Atlas slot demand ignores retained rows outside the visible pane")

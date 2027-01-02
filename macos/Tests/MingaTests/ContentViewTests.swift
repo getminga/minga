@@ -2401,8 +2401,8 @@ struct ContentViewTests {
             .commitFrame(frameSeq: 1, seq: 0),
         ], to: dispatcher, coreOnly: CoreFrameHarness.popoverCard(Wire.PopoverCard(
             surface: .signatureHelp, offer: 1, placement: .anchoredAbove, sizeHint: .large,
-            // Anchored just under the 32 pt header rail, so the card opens above its line and over the header.
-            anchorRow: UInt16(label.row + 2), anchorCol: 26,
+            // Anchored on row 0 of the pane body; AnchoredEditorOverlay offsets by the 32 pt Jump Bar, so the card opens above its line and over the header.
+            anchorRow: UInt16(label.row), anchorCol: 26,
             flags: [.protectCaret, .occludePointer],
             title: "call(arg)"
         )))

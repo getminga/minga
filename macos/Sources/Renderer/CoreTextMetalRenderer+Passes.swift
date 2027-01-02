@@ -1365,6 +1365,29 @@ extension CoreTextMetalRenderer {
             )
         }
         let scrollSurface = activeSurface?.windowId == 65534 ? nil : activeSurface
+        let fullViewportPt = CGRect(
+            x: 0,
+            y: 0,
+            width: viewportSize.width / CGFloat(scale),
+            height: viewportSize.height / CGFloat(scale)
+        )
+        let contentBoundsPt: CGRect = if let scrollSurface, scrollSurface.content.fileIdentity?.showsLabel == true {
+            Self.paneContentBoundsPt(
+                surface: scrollSurface,
+                frameCols: frameState.cols,
+                frameRows: frameState.rows,
+                metadata: ctx.metadata,
+                cellW: ctx.cellW,
+                displayCellH: displayCellH,
+                viewportSizePx: viewportSize,
+                scale: scale
+            ).contentFrame
+        } else {
+            fullViewportPt
+        }
+        let trackTopPx = Float(contentBoundsPt.minY) * scale
+        let trackHeightPt = contentBoundsPt.height
+        let trackHeightPx = Float(trackHeightPt) * scale
         let scrollMetrics = scrollSurface.flatMap {
             EditorScrollTrack.metrics(
                 surface: $0, localTransform: localTransform,
@@ -1376,7 +1399,7 @@ extension CoreTextMetalRenderer {
         var overviewQuads: [QuadGPU] = []
         if let scrollMetrics, scrollMetrics.canScroll, let surface = scrollSurface,
            let overview = surface.renderGutter.diagnosticOverview {
-            let viewHeight = viewportSize.height / CGFloat(scale)
+            let viewHeight = trackHeightPt
             let content = surface.content
             let key = EditorScrollTrack.OverviewPlacementKey(
                 windowId: surface.windowId, revision: overview.revision, metrics: scrollMetrics,
@@ -1402,7 +1425,7 @@ extension CoreTextMetalRenderer {
                 case .info, .hint: (colors.hintFg, 0.55)
                 }
                 var quad = QuadGPU()
-                quad.position = SIMD2<Float>(markX, Float(mark.y) * scale)
+                quad.position = SIMD2<Float>(markX, trackTopPx + Float(mark.y) * scale)
                 quad.size = SIMD2<Float>(markWidth, Float(EditorScrollTrack.overviewMarkHeight) * scale)
                 quad.color = colorFromU24(tone, default: .zero)
                 quad.alpha = alpha
@@ -1413,22 +1436,21 @@ extension CoreTextMetalRenderer {
 
         if let scrollMetrics,
            let thumb = EditorScrollTrack.thumb(
-               viewHeight: viewportSize.height / CGFloat(scale),
+               viewHeight: trackHeightPt,
                metrics: scrollMetrics
            ),
            scrollIndicatorAlpha > 0 {
-            let viewportH = Float(viewportSize.height)
             let indicatorWidth: Float = 6.0 * scale
             let indicatorMargin: Float = 2.0 * scale
-            let trackHeight = viewportH
+            let trackHeight = trackHeightPx
 
             let thumbHeight = Float(thumb.height) * scale
-            let thumbY = Float(thumb.y) * scale
+            let thumbY = trackTopPx + Float(thumb.y) * scale
 
             let thumbX = Float(viewportSize.width) - indicatorWidth - indicatorMargin
 
             var trackQuad = QuadGPU()
-            trackQuad.position = SIMD2<Float>(thumbX - indicatorMargin, 0)
+            trackQuad.position = SIMD2<Float>(thumbX - indicatorMargin, trackTopPx)
             trackQuad.size = SIMD2<Float>(indicatorWidth + indicatorMargin * 2, trackHeight)
             trackQuad.color = defaultBg
             trackQuad.alpha = scrollIndicatorAlpha

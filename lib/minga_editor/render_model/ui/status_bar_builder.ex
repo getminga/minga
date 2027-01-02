@@ -14,10 +14,12 @@ defmodule MingaEditor.RenderModel.UI.StatusBarBuilder do
   alias MingaEditor.StatusBar.Data.Buffer, as: EditorStatusBuffer
   alias MingaEditor.StatusBar.Data.Common, as: EditorStatusCommon
 
-  @spec build(StatusBarData.t(), term()) :: StatusBar.t()
-  def build(status_bar_data, theme) do
+  @spec build(StatusBarData.t(), term(), boolean()) :: StatusBar.t()
+  def build(status_bar_data, theme, pane_header_active? \\ false) do
     %StatusBarData{common: %EditorStatusCommon{} = common, content: content} =
-      StatusBarData.with_modeline_segments(status_bar_data, theme)
+      status_bar_data
+      |> StatusBarData.with_pane_header_active(pane_header_active?)
+      |> StatusBarData.with_modeline_segments(theme)
 
     %StatusBar{
       content_kind: content_kind(content),

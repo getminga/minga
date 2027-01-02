@@ -301,7 +301,9 @@ defmodule MingaEditor.RenderPipeline.ViewportRowAccountingTest do
 
       {models, layout} = emitted_models(%{state | workspace: workspace})
       assert models[left].rect == layout.window_layouts[left].total
-      refute models[left].file_identity.label_visible
+
+      # Native GUI keeps the persistent 32 pt Jump Bar even when only one file pane remains (#6807).
+      assert models[left].file_identity.label_visible
       assert_fills_content(models[left], 24)
 
       closed = Movement.execute(focused, :window_close)
@@ -309,7 +311,7 @@ defmodule MingaEditor.RenderPipeline.ViewportRowAccountingTest do
       {models, _layout} = emitted_models(closed)
       assert %{^left => model} = models
       assert model.rect == {0, 0, 80, 24}
-      assert %{focused: true, label_visible: false} = model.file_identity
+      assert %{focused: true, label_visible: true} = model.file_identity
       assert_fills_content(model, 24)
     end
 

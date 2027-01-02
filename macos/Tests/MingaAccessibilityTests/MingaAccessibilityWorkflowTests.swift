@@ -500,10 +500,12 @@ private extension MingaAccessibilityWorkflowTests {
 
     func waitForFocusedFileTitle(named fileName: String, client: AccessibilityClient) throws {
         _ = try client.waitForNode(
-            "the focused file title \(fileName)",
+            "the focused Jump Bar for \(fileName)",
             timeout: timeout,
             query: focusedFileQuery(named: fileName, client: client)
-        ) { _ in true }
+        ) { node in
+            node.value == "Active pane" || node.value?.hasPrefix("Active pane") == true
+        }
     }
 
     func isEditorPane(_ node: AccessibilityNode, named fileName: String) -> Bool {
@@ -521,8 +523,8 @@ private extension MingaAccessibilityWorkflowTests {
     func focusedFileQuery(named fileName: String, client: AccessibilityClient) -> XCUIElementQuery {
         client.elements(
             ofType: .any,
-            identifierPrefix: "workspace-focused-file",
-            label: fileName
+            identifierPrefix: "minga.pane-header.",
+            labelContains: fileName
         )
     }
 

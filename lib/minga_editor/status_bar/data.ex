@@ -347,6 +347,13 @@ defmodule MingaEditor.StatusBar.Data do
 
   defp tasks_focus_name(_state), do: TasksDrawer.buffer_name()
 
+  @doc "Records whether the focused surface displays a persistent GUI Jump Bar so the modeline can omit the duplicate label."
+  @spec with_pane_header_active(t(), boolean()) :: t()
+  def with_pane_header_active(%__MODULE__{common: %Common{} = common} = data, active?)
+      when is_boolean(active?) do
+    %{data | common: %{common | pane_header_active?: active?}}
+  end
+
   @doc "Attaches GUI-ready configured modeline segments to status bar data."
   @spec with_modeline_segments(t(), Theme.t()) :: t()
   @spec with_modeline_segments(t(), Theme.t(), ModelineSegments.table()) :: t()
@@ -1213,7 +1220,11 @@ defmodule MingaEditor.StatusBar.Data do
   """
   @spec to_modeline_data(t()) :: MingaEditor.Shell.Traditional.Modeline.modeline_data()
   def to_modeline_data(%__MODULE__{common: common, content: %StatusAgent{queue_focused?: true}}),
-    do: Map.put(data_to_modeline_data(common), :queue_focused?, true)
+    do:
+      common
+      |> data_to_modeline_data()
+      |> Map.put(:queue_focused?, true)
+      |> Map.put(:pane_header_active?, false)
 
   def to_modeline_data(%__MODULE__{common: %Common{} = common}), do: data_to_modeline_data(common)
 
@@ -1265,6 +1276,7 @@ defmodule MingaEditor.StatusBar.Data do
       minga_title: common.minga_title,
       minga_detail: common.minga_detail,
       conversation_focus?: common.conversation_focus?,
+      pane_header_active?: common.pane_header_active?,
       source_caret?: common.source_caret?,
       prompt_focus?: common.prompt_focus?,
       onboarding_step_label: common.onboarding_step_label,

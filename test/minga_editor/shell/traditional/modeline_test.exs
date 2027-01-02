@@ -1301,6 +1301,53 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
   defp restore_options_server(nil), do: Process.delete(:minga_config_options)
   defp restore_options_server(previous), do: Process.put(:minga_config_options, previous)
 
+  describe "pane_header_active? deduplication (#6807)" do
+    test "omits :filename when pane_header_active? is true while preserving :result_list_hint" do
+      data =
+        Map.merge(@base_data, %{
+          pane_header_active?: true,
+          file_name: "lib/minga/editor.ex",
+          file_basename: "editor.ex",
+          file_folder: "lib/minga",
+          result_list_hint: {"Results 1/5", "1/5"}
+        })
+
+      assert segment(data, :filename) == nil
+
+      assert %Segment{id: :result_list_hint, text: "Results 1/5"} =
+               segment(data, :result_list_hint)
+    end
+
+    test "keeps :filename when pane_header_active? is false or non-Jump-Bar focus surfaces are active" do
+      base = Map.merge(@base_data, %{file_name: "*minga-queue*", file_basename: "*minga-queue*"})
+
+      assert %Segment{id: :filename} =
+               segment(Map.put(base, :pane_header_active?, false), :filename)
+
+      assert %Segment{id: :filename} =
+               segment(
+                 Map.merge(base, %{pane_header_active?: true, queue_focused?: true}),
+                 :filename
+               )
+
+      assert %Segment{id: :filename} =
+               segment(
+                 Map.merge(base, %{pane_header_active?: true, prompt_focus?: true}),
+                 :filename
+               )
+
+      assert %Segment{id: :filename} =
+               segment(
+                 Map.merge(base, %{
+                   pane_header_active?: true,
+                   file_name: "Welcome",
+                   onboarding_step_label: "1 of 3"
+                 }),
+                 :filename
+               )
+    end
+  end
+
   defp start_segment_registry do
     table = :"modeline_segments_#{System.unique_integer([:positive])}"
     start_supervised!({ModelineSegments, name: table}, id: table)

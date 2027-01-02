@@ -65,10 +65,10 @@ extension ContentViewTests {
                 if kind == .leftMouseDown { view.mouseDown(with: event) } else { view.mouseUp(with: event) }
             }
         }
-        func titleIsVisible() throws {
+        func titleBarOmitsFocusedFile() throws {
             let root = ContentView(gui: dispatcher.guiState, encoder: { nil }, editorGeometry: { .preview },
                                    chrome: .preview, onAgentChatVisibleChange: { _ in }) { Color.clear }
-            _ = try root.inspect().find(viewWithAccessibilityIdentifier: "workspace-focused-file")
+            #expect((try? root.inspect().find(viewWithAccessibilityIdentifier: "workspace-focused-file")) == nil)
         }
 
         let api = identity("api", focused: true)
@@ -84,7 +84,7 @@ extension ContentViewTests {
         #expect(dispatcher.guiState.diagnosticsDrawerState.list.offer == diagnostics.offer)
         #expect(dispatcher.guiState.diagnosticsDrawerState.list.title == diagnostics.title)
         #expect(Array(dispatcher.guiState.diagnosticsDrawerState.rows) == diagnostics.rows)
-        try titleIsVisible()
+        try titleBarOmitsFocusedFile()
 
         let documentPoint = NSPoint(x: view.cellWidth * 27, y: PaneHeaderMetrics.height + view.cellHeight / 2)
         let headerView = try SplitPaneHeaderView(

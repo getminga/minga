@@ -166,8 +166,9 @@ struct AgentWorkspaceNarrowLayoutTests {
         let cols = UInt16((editorWidth - cellWidth) / cellWidth)
         let rows = UInt16((height - 70) / pitch)
         let col = split ? cols / 2 + 1 : 0
-        // On native GUI, the pane rect starts at row 0 and SplitPaneHeaderView sits in the top 32 pt rail when split.
-        gui.agentChatState.setPaneLabel(split ? .focused : .none)
+        // On native GUI, the pane rect starts at row 0 and SplitPaneHeaderView sits in the top 32 pt rail
+        // for both single-pane and split-pane conversations (ADR-0009, #6807).
+        gui.agentChatState.setPaneLabel(.focused)
         gui.agentChatState.placeConversation(.init(row: 0, col: col, width: cols - col, height: rows))
         gui.agentChatState.publishConversationPaneGeometry(.init(
             cellWidth: cellWidth, rowPitch: pitch, columns: cols, rows: rows,
@@ -209,19 +210,15 @@ struct AgentWorkspaceNarrowLayoutTests {
         let left = split ? viewport.minX + CGFloat(col - 1) * cellWidth + 0.5 : viewport.minX
         #expect(abs(pane.minX - left) < 1)
         #expect(abs(pane.maxX - viewport.maxX) < 1)
-        #expect(abs(pane.minY - viewport.minY - (split ? PaneHeaderMetrics.height : 0)) < 1)
+        #expect(abs(pane.minY - viewport.minY - PaneHeaderMetrics.height) < 1)
         #expect(abs(pane.maxY - viewport.maxY) < 1)
         #expect(abs(pane.minY - transcript.minY) < 1, "the conversation has no header of its own")
-        if split {
-            // The split header sits in the shared 32 pt rail above the conversation body.
-            let header = try part("conversation.header")
-            #expect(abs(header.minY - viewport.minY) < 1)
-            #expect(abs(header.height - PaneHeaderMetrics.height) < 1)
-            #expect(abs(header.maxY - pane.minY) < 1)
-            #expect(abs(header.minX - pane.minX) < 1)
-        } else {
-            #expect(!recorder.frames.contains { $0.name == "conversation.header" })
-        }
+        // The persistent Jump Bar sits in the shared 32 pt rail above both single-pane and split-pane conversation bodies.
+        let header = try part("conversation.header")
+        #expect(abs(header.minY - viewport.minY) < 1)
+        #expect(abs(header.height - PaneHeaderMetrics.height) < 1)
+        #expect(abs(header.maxY - pane.minY) < 1)
+        #expect(abs(header.minX - pane.minX) < 1)
         if split {
             let queue = try part("conversation.queue")
             #expect(queue.height > 0)

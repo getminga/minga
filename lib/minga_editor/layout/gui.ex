@@ -88,7 +88,7 @@ defmodule MingaEditor.Layout.GUI do
           {%{windows.active => Layout.subdivide_window(editor_area)}, []}
       end
 
-    window_layouts = reserve_file_labels(window_layouts, windows.map, native_gui?)
+    window_layouts = reserve_file_labels(window_layouts, windows.map, native_gui?, state)
     frames = review_frames(state)
 
     window_layouts =
@@ -125,34 +125,82 @@ defmodule MingaEditor.Layout.GUI do
     }
   end
 
-  @spec reserve_file_labels(%{Window.id() => Layout.window_layout()}, map(), boolean()) ::
-          %{Window.id() => Layout.window_layout()}
-  defp reserve_file_labels(layouts, _windows, _native_gui?) when map_size(layouts) < 2,
+  @spec reserve_file_labels(
+          %{Window.id() => Layout.window_layout()},
+          map(),
+          boolean(),
+          EditorState.t() | RenderInput.t()
+        ) :: %{Window.id() => Layout.window_layout()}
+  defp reserve_file_labels(layouts, _windows, false, _state) when map_size(layouts) < 2,
     do: layouts
 
-  defp reserve_file_labels(layouts, windows, native_gui?) do
-    # Headered drawers are separate surfaces, not leaves in the editor split tree.
-    # A conversation pane is a window like a file pane: beside a file, both carry the same split header.
-    # Keep at least one document row in a pane squeezed by a very short grid.
-    eligible =
-      for {id, %{total: {_row, _col, width, height}}} <- layouts,
-          width > 0 and height > 1,
-          labelled_content?(Map.get(windows, id)),
-          do: id
+  defp reserve_file_labels(layouts, windows, native_gui?, state) do
+    if native_gui? and onboarding_active?(state) do
+      layouts
+    else
+      review_id = if native_gui?, do: review_window_id(state)
 
-    case eligible do
-      [_, _ | _] ->
-        reserve_fn =
-          if native_gui?,
-            do: &Map.put(&1, :pane_header, true),
-            else: &Layout.reserve_file_label/1
+      # Headered drawers are separate surfaces, not leaves in the editor split tree.
+      # On native GUI both carry the persistent 32 pt Jump Bar in single- and split-pane windows
+      # (excluding *home*, Onboarding, Subagent Peek, *minga-review*, and drawers);
+      # on the TUI both share the split header only when >= 2 panes are visible.
+      # Keep at least one document row in a pane squeezed by a very short grid.
+      eligible =
+        for {id, %{total: {_row, _col, width, height}}} <- layouts,
+            width > 0 and height > 1,
+            id != review_id,
+            labelled_content?(Map.get(windows, id)),
+            do: id
 
-        Enum.reduce(eligible, layouts, fn id, acc -> Map.update!(acc, id, reserve_fn) end)
-
-      _ ->
-        layouts
+      apply_pane_labels(layouts, eligible, native_gui?)
     end
   end
+
+  @spec apply_pane_labels(
+          %{Window.id() => Layout.window_layout()},
+          [Window.id()],
+          boolean()
+        ) :: %{Window.id() => Layout.window_layout()}
+  defp apply_pane_labels(layouts, eligible, true) do
+    Enum.reduce(eligible, layouts, fn id, acc ->
+      Map.update!(acc, id, &Map.put(&1, :pane_header, true))
+    end)
+  end
+
+  defp apply_pane_labels(layouts, [_, _ | _] = eligible, false) do
+    Enum.reduce(eligible, layouts, fn id, acc ->
+      Map.update!(acc, id, &Layout.reserve_file_label/1)
+    end)
+  end
+
+  defp apply_pane_labels(layouts, _eligible, false), do: layouts
+
+  @spec onboarding_active?(EditorState.t() | RenderInput.t()) :: boolean()
+  defp onboarding_active?(%EditorState{
+         shell_runtime: %{state: %ShellState{modal: {:onboarding, _}}}
+       }),
+       do: true
+
+  defp onboarding_active?(%RenderInput{
+         intent: %{frame: %{shell_state: %ShellState{modal: {:onboarding, _}}}}
+       }),
+       do: true
+
+  defp onboarding_active?(_state), do: false
+
+  @spec review_window_id(EditorState.t() | RenderInput.t()) :: Window.id() | nil
+  defp review_window_id(%RenderInput{workspace: %{task_review: %{window_id: id}}})
+       when is_integer(id) and id > 0,
+       do: id
+
+  defp review_window_id(%EditorState{workspace: workspace}) do
+    case TaskReviewWorkflow.document(workspace) do
+      {id, _buffer, _version, _view, _folds, _selected} -> id
+      nil -> nil
+    end
+  end
+
+  defp review_window_id(_state), do: nil
 
   @spec labelled_content?(Window.t() | nil) :: boolean()
   defp labelled_content?(%{content: {:buffer, pid}}) when is_pid(pid), do: true

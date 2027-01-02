@@ -59,8 +59,12 @@ struct ActMenuOverlay: View {
         case .grid(let row, let column):
             let geometry = editorGeometry()
             let pitch = geometry.actMenuGridCellSize ?? CGSize(width: geometry.cellWidth, height: geometry.cellHeight)
-            return CGRect(x: origin.x + CGFloat(column) * pitch.width, y: origin.y + CGFloat(row) * pitch.height,
-                          width: pitch.width, height: pitch.height)
+            return CGRect(
+                x: origin.x + CGFloat(column) * pitch.width,
+                y: origin.y + geometry.activePaneHeaderHeight + CGFloat(row) * pitch.height,
+                width: pitch.width,
+                height: pitch.height
+            )
         }
     }
 }

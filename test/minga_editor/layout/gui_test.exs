@@ -126,7 +126,70 @@ defmodule MingaEditor.Layout.GUITest do
       layout = LayoutGUI.compute(state)
       assert layout.editor_area == {0, 0, 80, 24}
       assert layout.edit_timeline == nil
+      win_layout = Map.fetch!(layout.window_layouts, state.workspace.windows.active)
+      assert win_layout[:pane_header] == true
     end
+  end
+
+  test "single-pane TUI agent chat stays headerless" do
+    state = agent_state(0, :tui, 80, 24)
+    layout = LayoutGUI.compute(state)
+    win_layout = Map.fetch!(layout.window_layouts, state.workspace.windows.active)
+    refute Map.get(win_layout, :pane_header, false)
+    refute Map.has_key?(win_layout, :file_label)
+  end
+
+  test "single-pane native GUI file buffer sets pane_header while home, onboarding, and subagent peek stay excluded" do
+    state = gui_state()
+    layout = LayoutGUI.compute(state)
+    win_layout = Map.fetch!(layout.window_layouts, state.workspace.windows.active)
+    assert win_layout[:pane_header] == true
+
+    id = state.workspace.windows.active
+    home_window = Window.new_empty_state(id, 24, 80)
+
+    home_state = %{
+      state
+      | workspace:
+          SessionState.set_windows(
+            state.workspace,
+            Windows.replace_window(state.workspace.windows, id, home_window)
+          )
+    }
+
+    home_layout = LayoutGUI.compute(home_state)
+    refute Map.get(Map.fetch!(home_layout.window_layouts, id), :pane_header, false)
+
+    peek_window =
+      Window.new_subagent_peek(id, {id, {"parent", "child"}}, MingaEditor.Viewport.new(24, 80))
+
+    peek_state = %{
+      state
+      | workspace:
+          SessionState.set_windows(
+            state.workspace,
+            Windows.replace_window(state.workspace.windows, id, peek_window)
+          )
+    }
+
+    peek_layout = LayoutGUI.compute(peek_state)
+    refute Map.get(Map.fetch!(peek_layout.window_layouts, id), :pane_header, false)
+
+    onboarding = %MingaEditor.State.Onboarding{
+      steps: [:welcome],
+      config_path: "/unused/config.exs",
+      gui_settings_path: "/unused/settings.json",
+      rollback_snapshot: %{}
+    }
+
+    onb_shell =
+      Map.update!(state.shell_runtime.state, :modal, fn modal ->
+        MingaEditor.State.ModalOverlay.transition(modal, {:onboarding, onboarding})
+      end)
+
+    onb_state = %{state | shell_runtime: %{state.shell_runtime | state: onb_shell}}
+    onb_layout = LayoutGUI.compute(onb_state)
+    refute Map.get(Map.fetch!(onb_layout.window_layouts, id), :pane_header, false)
   end
 
   defp agent_state(count, frontend_type, cols, rows) do

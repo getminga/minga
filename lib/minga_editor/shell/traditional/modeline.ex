@@ -83,6 +83,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
           optional(:minga_title) => String.t() | nil,
           optional(:minga_detail) => String.t() | nil,
           optional(:conversation_focus?) => boolean(),
+          optional(:pane_header_active?) => boolean(),
           optional(:source_caret?) => boolean(),
           optional(:prompt_focus?) => boolean(),
           optional(:onboarding_step_label) => String.t() | nil,
@@ -598,14 +599,32 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
 
   # The file's name first, then its folder in the detail colour: "server.ex lib/minga/mcp".
   # In a focused conversation window, this surface anchor shows the conversation's goal title.
+  # When a persistent GUI Jump Bar is active on the focused surface, omit the duplicate label
+  # while keeping `result_list_hint` independent so it is never dropped.
   @spec file_segment(context()) :: [Segment.t()]
   defp file_segment(ctx) do
-    if Map.get(ctx.data, :conversation_focus?, false) and
-         not Map.get(ctx.data, :queue_focused?, false) do
-      conversation_title_segment(ctx)
-    else
-      buffer_file_segment(ctx)
-    end
+    label =
+      cond do
+        pane_header_active?(ctx.data) ->
+          []
+
+        Map.get(ctx.data, :conversation_focus?, false) and
+            not Map.get(ctx.data, :queue_focused?, false) ->
+          conversation_title_segment(ctx)
+
+        true ->
+          buffer_file_segment(ctx)
+      end
+
+    label ++ result_list_hint(ctx)
+  end
+
+  @spec pane_header_active?(modeline_data()) :: boolean()
+  defp pane_header_active?(data) do
+    Map.get(data, :pane_header_active?, false) and
+      not Map.get(data, :queue_focused?, false) and
+      not Map.get(data, :prompt_focus?, false) and
+      is_nil(Map.get(data, :onboarding_step_label))
   end
 
   @spec conversation_title_segment(context()) :: [Segment.t()]
@@ -663,7 +682,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
         label: if(unsaved?, do: "#{path}, unsaved", else: path)
       }
 
-      [with_leader_key(segment, ctx, @file_keys) | result_list_hint(ctx)]
+      [with_leader_key(segment, ctx, @file_keys)]
     end
   end
 
