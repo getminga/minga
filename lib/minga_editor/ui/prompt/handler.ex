@@ -60,4 +60,36 @@ defmodule MingaEditor.UI.Prompt.Handler do
   @callback on_tab(text :: String.t()) :: String.t()
 
   @optional_callbacks [on_submit: 3, on_cancel: 1, on_cancel: 2, on_tab: 1]
+
+  @max_title_graphemes 60
+  @ellipsis "…"
+
+  @doc "Truncates `title` at #{@max_title_graphemes} graphemes for prompt notices."
+  @spec short_title(String.t(), pos_integer()) :: String.t()
+  def short_title(title, max_graphemes \\ @max_title_graphemes) when is_binary(title) do
+    if String.length(title) > max_graphemes,
+      do: String.slice(title, 0, max_graphemes) <> @ellipsis,
+      else: title
+  end
+
+  @doc "Fits `text` inside `max_bytes` UTF-8 bytes after grapheme truncation."
+  @spec fit_title(String.t(), non_neg_integer(), pos_integer()) :: String.t()
+  def fit_title(text, max_bytes, max_graphemes \\ @max_title_graphemes) when is_binary(text) do
+    short = short_title(text, max_graphemes)
+
+    if byte_size(short) <= max_bytes,
+      do: short,
+      else: take_bytes(short, max(0, max_bytes - byte_size(@ellipsis))) <> @ellipsis
+  end
+
+  @spec take_bytes(String.t(), non_neg_integer()) :: String.t()
+  defp take_bytes(text, budget) do
+    text
+    |> String.graphemes()
+    |> Enum.reduce_while({"", 0}, fn grapheme, {acc, bytes} ->
+      next = bytes + byte_size(grapheme)
+      if next <= budget, do: {:cont, {acc <> grapheme, next}}, else: {:halt, {acc, bytes}}
+    end)
+    |> elem(0)
+  end
 end

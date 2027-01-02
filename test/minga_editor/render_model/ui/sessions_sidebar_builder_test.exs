@@ -239,4 +239,245 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilderTest do
     assert Enum.any?(parent_row.actions, &(&1.action_id == "archive"))
     refute Enum.any?(child_row.actions, &(&1.action_id in ["restore", "archive"]))
   end
+
+  describe "accurate needs-you controls, sandbox details, and waiting countdowns (#6749)" do
+    test "pending ask_user question never shows tool-approval buttons and offers Open session + Stop" do
+      now = 1_700_000_000_000
+      p_q = spawn_dummy_session()
+
+      {:ok, question} =
+        MingaAgent.Question.new("Which target file should hold the fixture?", [
+          "Existing test",
+          "New file"
+        ])
+
+      entries = %{
+        p_q => %Entry{
+          pid: p_q,
+          seq: 1,
+          task_id: "question-session",
+          title: "Clarify retry fixture",
+          started_at: now - 5_000,
+          changed_at: now - 1_000,
+          status: :thinking,
+          question: {{"req-q1", "tc-q1"}, question},
+          stop_target: {"rec-1", "req-q1"}
+        }
+      }
+
+      state = editor_with_tasks(entries)
+      list = SessionsSidebarBuilder.build_for_editor(state, true, now: now, saved_sessions: [])
+      [row] = list.rows
+
+      assert row.glyph == :waiting
+      assert row.tone == :warning
+      assert row.badge == "Waiting for your answer: Which target file should hold the fixture?"
+
+      assert Enum.map(row.actions, &{&1.label, &1.key, &1.action_id}) == [
+               {"Open session", "↩", "open_session"},
+               {"Stop", "x", "stop_session"}
+             ]
+
+      refute Enum.any?(row.actions, &(&1.action_id in ["approve_once", "view_diff", "deny_once"]))
+    end
+
+    test "ADR-0012 save-wait row shows Waiting for you to save <file> and offers Open session + Stop" do
+      now = 1_700_000_000_000
+      p_save = spawn_dummy_session()
+
+      entries = %{
+        p_save => %Entry{
+          pid: p_save,
+          seq: 1,
+          task_id: "save-wait-session",
+          title: "Fix ledger invariant",
+          started_at: now - 5_000,
+          changed_at: now - 1_000,
+          status: :tool_executing,
+          save_waits: [{"tc-save", "lib/ledger.ex"}],
+          stop_target: {"rec-2", "req-save"}
+        }
+      }
+
+      state = editor_with_tasks(entries)
+      list = SessionsSidebarBuilder.build_for_editor(state, true, now: now, saved_sessions: [])
+      [row] = list.rows
+
+      assert row.glyph == :waiting
+      assert row.tone == :warning
+      assert row.badge == "Waiting for you to save lib/ledger.ex"
+
+      assert Enum.map(row.actions, &{&1.label, &1.key, &1.action_id}) == [
+               {"Open session", "↩", "open_session"},
+               {"Stop", "x", "stop_session"}
+             ]
+
+      refute Enum.any?(row.actions, &(&1.action_id in ["approve_once", "view_diff", "deny_once"]))
+    end
+
+    test "Offer.shell rule card includes Trust rule (l), Always (a), sandbox access lines, and Rule text" do
+      now = 1_700_000_000_000
+      p_rule = spawn_dummy_session()
+
+      access = %MingaAgent.Tools.SandboxPolicy.Access{network: true}
+      {:ok, rules} = MingaAgent.ShellRules.rules_for("gh pr view 6749", access)
+
+      offer =
+        Offer.shell(
+          access: access,
+          reason: "read the PR",
+          rules: {:ok, rules},
+          project_root: "repo"
+        )
+
+      target = Target.new("rule-session", "tc-1", "req-1")
+      preview = Preview.new(:command, "gh pr view 6749", ["gh pr view 6749"])
+      public = Public.new(target, "shell", %{"command" => "gh pr view 6749"}, preview, offer)
+      approval = PendingApproval.new(p_rule, public)
+
+      entries = %{
+        p_rule => %Entry{
+          pid: p_rule,
+          seq: 1,
+          task_id: "rule-session",
+          title: "Inspect PR #6749",
+          started_at: now - 5_000,
+          changed_at: now - 1_000,
+          status: :tool_executing,
+          approval: approval
+        }
+      }
+
+      state = editor_with_tasks(entries)
+      list = SessionsSidebarBuilder.build_for_editor(state, true, now: now, saved_sessions: [])
+      [row] = list.rows
+
+      assert Enum.map(row.actions, &{&1.label, &1.key, &1.action_id, &1.tone}) == [
+               {"Allow once", "y", "approve_once", :success},
+               {"Trust rule", "l", "approve_rule", :none},
+               {"Always", "a", "approve_session", :none},
+               {"Diff", "=", "view_diff", :none},
+               {"Deny", "n", "deny_once", :error}
+             ]
+
+      assert row.badge =~ "gh pr view 6749"
+      assert row.badge =~ "Network access"
+      assert row.badge =~ "Why: read the PR"
+      assert row.badge =~ "Rule: #{offer.rule_text}"
+    end
+
+    test "protected-file approval keeps preview headline and access line once without duplicating lines" do
+      now = 1_700_000_000_000
+      p_prot = spawn_dummy_session()
+
+      offer = Offer.single_request(["Protected file: .env"])
+      target = Target.new("prot-session", "tc-1", "req-1")
+      preview = Preview.new(:diff, ".env", ["PORT=4000"])
+      public = Public.new(target, "edit_file", %{"path" => ".env"}, preview, offer)
+      approval = PendingApproval.new(p_prot, public)
+
+      entries = %{
+        p_prot => %Entry{
+          pid: p_prot,
+          seq: 1,
+          task_id: "prot-session",
+          title: "Update local env",
+          started_at: now - 5_000,
+          changed_at: now - 1_000,
+          status: :tool_executing,
+          approval: approval
+        }
+      }
+
+      state = editor_with_tasks(entries)
+      list = SessionsSidebarBuilder.build_for_editor(state, true, now: now, saved_sessions: [])
+      [row] = list.rows
+
+      assert row.badge == "PORT=4000\nProtected file: .env"
+    end
+
+    test "Offer.single_request card offers only Allow once, Diff, and Deny" do
+      now = 1_700_000_000_000
+      p_single = spawn_dummy_session()
+
+      offer = Offer.single_request()
+      target = Target.new("single-session", "tc-1", "req-1")
+
+      preview =
+        Preview.new(:command, "git push --force-with-lease", ["git push --force-with-lease"])
+
+      public =
+        Public.new(target, "shell", %{"command" => "git push --force-with-lease"}, preview, offer)
+
+      approval = PendingApproval.new(p_single, public)
+
+      entries = %{
+        p_single => %Entry{
+          pid: p_single,
+          seq: 1,
+          task_id: "single-session",
+          title: "Push branch",
+          started_at: now - 5_000,
+          changed_at: now - 1_000,
+          status: :tool_executing,
+          approval: approval
+        }
+      }
+
+      state = editor_with_tasks(entries)
+      list = SessionsSidebarBuilder.build_for_editor(state, true, now: now, saved_sessions: [])
+      [row] = list.rows
+
+      assert Enum.map(row.actions, &{&1.label, &1.key, &1.action_id}) == [
+               {"Allow once", "y", "approve_once"},
+               {"Diff", "=", "view_diff"},
+               {"Deny", "n", "deny_once"}
+             ]
+    end
+
+    test "waiting session with retry countdown sits in top attention bucket with Entry.reason subtitle" do
+      now = 1_700_000_000_000
+      p_wait = spawn_dummy_session()
+      p_done = spawn_dummy_session()
+
+      entries = %{
+        p_wait => %Entry{
+          pid: p_wait,
+          seq: 1,
+          task_id: "wait-session",
+          title: "Retryable rate-limited turn",
+          model: "claude-sonnet-4-6",
+          started_at: now - 60_000,
+          changed_at: now - 2_000,
+          status: :thinking,
+          waiting: {:retry, now + 40_000, "rate limited"}
+        },
+        p_done => %Entry{
+          pid: p_done,
+          seq: 2,
+          task_id: "done-session",
+          title: "Finished older turn",
+          started_at: now - 120_000,
+          changed_at: now - 30_000,
+          last_message_at: now - 30_000,
+          worked?: true,
+          status: :idle
+        }
+      }
+
+      state = editor_with_tasks(entries)
+      list = SessionsSidebarBuilder.build_for_editor(state, true, now: now, saved_sessions: [])
+
+      assert Enum.map(list.rows, & &1.title) == [
+               "Retryable rate-limited turn",
+               "Today",
+               "Finished older turn"
+             ]
+
+      [wait_row | _] = list.rows
+      assert wait_row.glyph == :waiting
+      assert wait_row.tone == :muted
+      assert wait_row.subtitle == "Waiting · retry in 40 s · rate limited"
+    end
+  end
 end

@@ -21,15 +21,19 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   alias MingaEditor.Agent.DraftWorkflow
   alias MingaEditor.Agent.SessionFollowUp
   alias MingaEditor.Agent.SessionOrganization
+  alias MingaEditor.Agent.StartFailure
   alias MingaEditor.Agent.Tasks
   alias MingaEditor.Agent.Tasks.Entry
   alias MingaEditor.Agent.TaskWorkflow
+  alias MingaEditor.Agent.TurnRequest
   alias MingaEditor.Agent.UIState
   alias MingaEditor.Agent.UIState.Panel
   alias MingaEditor.Agent.UIState.TranscriptProjection
+  alias MingaEditor.Agent.WorkspaceStatus
   alias MingaEditor.AgentLifecycle
   alias MingaEditor.BufferActivation
   alias MingaEditor.Commands.Agent, as: AgentCommands
+  alias MingaEditor.Commands.AgentSession, as: AgentSessionCommands
   alias MingaEditor.Extension.Sidebar
   alias MingaEditor.Extension.Sidebar.{Dispatch, Offers}
   alias MingaEditor.FileTree.Freshness, as: FileTreeFreshness
@@ -51,7 +55,13 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.{Buffers, Conversation, Conversations, SessionsSidebar, Windows}
-  alias MingaEditor.UI.Prompt.{AgentSessionDeleteConfirm, AgentSessionRename}
+
+  alias MingaEditor.UI.Prompt.{
+    AgentSessionDeleteConfirm,
+    AgentSessionRename,
+    AgentSessionStopConfirm
+  }
+
   alias MingaEditor.Window
   alias MingaEditor.WindowFocus
 
@@ -72,6 +82,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     sessions_new: "new_session",
     sessions_rename: "rename",
     sessions_toggle_archive: "toggle_archive",
+    sessions_stop: "stop_session",
     sessions_review: "review",
     sessions_approve: "approve_once",
     sessions_approve_session: "approve_session",
@@ -86,6 +97,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
   @arming_ms 300
   @max_ephemeral_peeks 5
+  @retry_tick_ms 1_000
 
   @typedoc "A command atom bound in `Minga.Keymap.Scope.SessionsSidebar`."
   @type command ::
@@ -103,6 +115,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
           | :sessions_new
           | :sessions_rename
           | :sessions_toggle_archive
+          | :sessions_stop
           | :sessions_review
           | :sessions_approve
           | :sessions_approve_session
@@ -128,6 +141,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
                               :sessions_new,
                               :sessions_rename,
                               :sessions_toggle_archive,
+                              :sessions_stop,
                               :sessions_review,
                               :sessions_peek,
                               :sessions_open,
@@ -473,6 +487,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
       |> SessionsSidebar.open(open_opts)
       |> record_offer_from_index(idx, catalog_version, bucket)
     end)
+    |> sync_retry_countdown()
     |> sync_registry_only()
     |> Layout.invalidate()
   end
@@ -783,8 +798,72 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     editor
     |> release_selection()
     |> update(&SessionsSidebar.close/1)
+    |> sync_retry_countdown()
     |> sync_registry_only()
     |> Layout.invalidate()
+  end
+
+  @doc "Ensures a 1-second render tick is armed if and only if the Sessions sidebar is visible with an active retry wait."
+  @spec sync_retry_countdown(EditorState.t()) :: EditorState.t()
+  def sync_retry_countdown(
+        %EditorState{shell_runtime: %Runtime{state: %TraditionalState{}}} = editor
+      ) do
+    sidebar = state(editor)
+    should_tick? = sidebar.visible? and active_retry?(editor)
+
+    case {should_tick?, sidebar.retry_countdown_timer} do
+      {true, nil} ->
+        token = make_ref()
+
+        timer =
+          Process.send_after(self(), {:sessions_retry_countdown_tick, token}, @retry_tick_ms)
+
+        update(editor, &SessionsSidebar.set_retry_countdown_timer(&1, {timer, token}))
+
+      {true, {_timer, _token}} ->
+        editor
+
+      {false, {timer, _token}} ->
+        _ = Process.cancel_timer(timer)
+        update(editor, &SessionsSidebar.set_retry_countdown_timer(&1, nil))
+
+      {false, nil} ->
+        editor
+    end
+  end
+
+  def sync_retry_countdown(%EditorState{} = editor), do: editor
+
+  @doc "Handles a 1-second retry countdown tick, re-arming the next tick and requesting a render when current."
+  @spec handle_retry_countdown_tick(EditorState.t(), reference()) ::
+          {:render, EditorState.t()} | {:stale, EditorState.t()}
+  def handle_retry_countdown_tick(
+        %EditorState{shell_runtime: %Runtime{state: %TraditionalState{}}} = editor,
+        token
+      )
+      when is_reference(token) do
+    case state(editor).retry_countdown_timer do
+      {_timer, ^token} ->
+        next =
+          editor
+          |> update(&SessionsSidebar.set_retry_countdown_timer(&1, nil))
+          |> sync_retry_countdown()
+
+        if state(next).visible? and active_retry?(next),
+          do: {:render, next},
+          else: {:stale, next}
+
+      _other ->
+        {:stale, editor}
+    end
+  end
+
+  def handle_retry_countdown_tick(%EditorState{} = editor, _token), do: {:stale, editor}
+
+  @spec active_retry?(EditorState.t()) :: boolean()
+  defp active_retry?(%EditorState{} = editor) do
+    tasks = WorkspaceStatus.tasks_for_drawer(editor)
+    Enum.any?(tasks.entries, fn {_pid, entry} -> Entry.retrying?(entry) end)
   end
 
   @doc "Releases keyboard focus from the sidebar without closing it."
@@ -1363,6 +1442,9 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   defp dispatch_session_action(editor, entry, :delete, opts),
     do: start_delete(editor, entry, opts)
 
+  defp dispatch_session_action(editor, entry, :stop, opts),
+    do: ask_stop(editor, entry, opts)
+
   defp dispatch_session_action(editor, entry, :switch_project, opts),
     do: switch_project_for_entry(editor, entry, opts)
 
@@ -1434,6 +1516,9 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
   defp dispatch_command(editor, sidebar, :sessions_toggle_archive, opts),
     do: with_selected(editor, sidebar, opts, &toggle_archive_entry(&1, &2, opts))
+
+  defp dispatch_command(editor, sidebar, :sessions_stop, opts),
+    do: with_selected(editor, sidebar, opts, &ask_stop(&1, &2, opts))
 
   defp dispatch_command(editor, sidebar, :sessions_act_menu, opts),
     do: open_act_menu(editor, resolved_selected_key(sidebar, current_index(editor, opts)), opts)
@@ -1585,8 +1670,26 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   defp dispatch_surface_action(editor, _sidebar, "approve_once", %{} = entry, _idx, _opts),
     do: answer_approval(editor, entry, "y")
 
+  defp dispatch_surface_action(editor, _sidebar, "approve_session", %{} = entry, _idx, _opts),
+    do: answer_approval(editor, entry, "a")
+
+  defp dispatch_surface_action(editor, _sidebar, "approve_turn", %{} = entry, _idx, _opts),
+    do: answer_approval(editor, entry, "t")
+
+  defp dispatch_surface_action(editor, _sidebar, "approve_rule", %{} = entry, _idx, _opts),
+    do: answer_approval(editor, entry, "l")
+
   defp dispatch_surface_action(editor, _sidebar, "deny_once", %{} = entry, _idx, _opts),
     do: answer_approval(editor, entry, "n")
+
+  defp dispatch_surface_action(editor, _sidebar, "open_session", %{} = entry, _idx, opts),
+    do: commit_entry(editor, entry, opts)
+
+  defp dispatch_surface_action(editor, _sidebar, "stop_session", %{} = entry, _idx, opts),
+    do: ask_stop(editor, entry, opts)
+
+  defp dispatch_surface_action(editor, _sidebar, "retry", %{} = entry, _idx, opts),
+    do: retry_entry(editor, entry, opts)
 
   defp dispatch_surface_action(editor, _sidebar, _unknown, _entry, _idx, _opts), do: editor
 
@@ -3038,6 +3141,128 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   defp start_delete(editor, _entry, _opts),
     do: NoticeWorkflow.publish(editor, "Open a saved session to delete it.")
 
+  @spec ask_stop(EditorState.t(), SessionsSidebarBuilder.row_entry(), keyword()) ::
+          EditorState.t()
+  defp ask_stop(editor, %{pid: pid, key: key, title: title} = entry, _opts) when is_pid(pid) do
+    case Tasks.fetch(editor.agent_connection.tasks, pid) do
+      {:ok, %Entry{stop_target: {_, _} = target} = task_entry} when node(pid) == node() ->
+        if is_nil(entry.session_id) or entry.session_id == task_entry.task_id do
+          PromptUI.open(editor, AgentSessionStopConfirm,
+            kind: :confirm,
+            label: AgentSessionStopConfirm.label(title),
+            context: %{
+              key: key,
+              title: title,
+              target: {:turn, pid, task_entry.task_id, target}
+            }
+          )
+        else
+          NoticeWorkflow.publish(editor, "That agent is no longer running")
+        end
+
+      {:ok, %Entry{parent: parent, spawn: %{child_id: child_id}} = task_entry}
+      when is_pid(parent) and node(parent) == node() and is_binary(child_id) ->
+        if Entry.state(task_entry) in [:working, :needs_you, :waiting] do
+          PromptUI.open(editor, AgentSessionStopConfirm,
+            kind: :confirm,
+            label: AgentSessionStopConfirm.label(title),
+            context: %{
+              key: key,
+              title: title,
+              target: {:child, pid, parent, child_id}
+            }
+          )
+        else
+          NoticeWorkflow.publish(editor, "This agent is not running")
+        end
+
+      {:ok, %Entry{}} when node(pid) != node() ->
+        NoticeWorkflow.publish(editor, "Stop a remote agent from its own view")
+
+      _not_running ->
+        NoticeWorkflow.publish(editor, "This agent is not running")
+    end
+  end
+
+  defp ask_stop(editor, _entry, _opts),
+    do: NoticeWorkflow.publish(editor, "This agent is not running")
+
+  @doc "Stops the exact session turn or child subagent captured when the stop prompt opened."
+  @spec confirm_stop(EditorState.t(), AgentSessionStopConfirm.context()) :: EditorState.t()
+  def confirm_stop(%EditorState{} = editor, %{target: {:turn, pid, task_id, target}})
+      when is_pid(pid) do
+    case Tasks.fetch(editor.agent_connection.tasks, pid) do
+      {:ok, %Entry{task_id: ^task_id, stop_target: ^target}} when node(pid) == node() ->
+        stop_verified_turn(editor, pid, target)
+
+      _stale_or_gone ->
+        NoticeWorkflow.publish(editor, "That agent is no longer running")
+    end
+  end
+
+  def confirm_stop(%EditorState{} = editor, %{target: {:child, pid, parent, child_id}})
+      when is_pid(pid) and is_pid(parent) do
+    case Tasks.fetch(editor.agent_connection.tasks, pid) do
+      {:ok, %Entry{parent: ^parent, spawn: %{child_id: ^child_id}} = task_entry}
+      when node(parent) == node() ->
+        if Entry.state(task_entry) in [:working, :needs_you, :waiting] do
+          stop_verified_child(editor, parent, child_id)
+        else
+          NoticeWorkflow.publish(editor, "That agent is no longer running")
+        end
+
+      _stale_or_gone ->
+        NoticeWorkflow.publish(editor, "That agent is no longer running")
+    end
+  end
+
+  def confirm_stop(%EditorState{} = editor, _context),
+    do: NoticeWorkflow.publish(editor, "That agent is no longer running")
+
+  @spec stop_verified_turn(EditorState.t(), pid(), {String.t(), String.t()}) :: EditorState.t()
+  defp stop_verified_turn(editor, pid, target), do: TurnRequest.stop(editor, pid, target)
+
+  @spec stop_verified_child(EditorState.t(), pid(), String.t()) :: EditorState.t()
+  defp stop_verified_child(editor, parent, child_id) do
+    TurnRequest.stop_child(editor, parent, child_id)
+  end
+
+  @spec retry_entry(EditorState.t(), SessionsSidebarBuilder.row_entry(), keyword()) ::
+          EditorState.t()
+  defp retry_entry(editor, %{pid: pid, session_id: id} = entry, opts)
+       when is_pid(pid) and node(pid) == node() do
+    case SessionFollowUp.retry_attached_task(editor, pid, id) do
+      {:handled, retried} -> retried
+      :unrelated -> retry_failed_conversation(editor, entry, opts)
+    end
+  end
+
+  defp retry_entry(editor, entry, opts), do: retry_failed_conversation(editor, entry, opts)
+
+  @spec retry_failed_conversation(
+          EditorState.t(),
+          SessionsSidebarBuilder.row_entry(),
+          keyword()
+        ) :: EditorState.t()
+  defp retry_failed_conversation(editor, %{session_id: id}, opts) when is_binary(id) do
+    case Conversations.fetch(editor, id) do
+      {:ok, %Conversation{ui: %UIState{chat_lifecycle: {:failed, %StartFailure{}}} = ui}} ->
+        if UIState.start_remedy(ui) == :retry do
+          editor
+          |> AgentCommands.open_session(id)
+          |> do_release(opts)
+          |> AgentSessionCommands.retry_start()
+        else
+          editor
+        end
+
+      _not_retryable ->
+        editor
+    end
+  end
+
+  defp retry_failed_conversation(editor, _entry, _opts), do: editor
+
   @doc """
   Deletes a saved conversation after confirmation.
 
@@ -3302,8 +3527,9 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   end
 
   defp act_menu_choices(entry, action_tag, editor) do
-    lead_action = if entry.cross_project?, do: :peek, else: :open
-    lead_label = if entry.cross_project?, do: "Peek read-only", else: "Open session"
+    {lead_action, lead_label} =
+      if entry.cross_project?, do: {:peek, "Peek read-only"}, else: {:open, "Open session"}
+
     lead = [{"This session", "↩", lead_label, "", "", false, {action_tag, lead_action}}]
 
     splits = [
@@ -3322,45 +3548,76 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
     review =
       if entry.unreviewed? and not entry.cross_project?,
-        do: [
-          {"This session", "R", "Review changes", "R", "", false, {action_tag, :review}}
-        ],
+        do: [{"This session", "R", "Review changes", "R", "", false, {action_tag, :review}}],
         else: []
-
-    archive_choice =
-      cond do
-        entry.kind == :subagent ->
-          []
-
-        entry.archived? ->
-          [{"This session", "A", "Restore", "A", "", false, {action_tag, :restore}}]
-
-        true ->
-          [{"This session", "A", "Archive", "A", "", false, {action_tag, :archive}}]
-      end
-
-    remote? =
-      Map.get(entry, :remote?, false) or
-        (not is_nil(editor) and remote_conversation?(editor, entry.session_id, entry.pid))
-
-    delete_choice =
-      if remote?,
-        do: [],
-        else: [
-          {"This session", "D", "Delete…", "D", "Removes saved transcript", true,
-           {action_tag, :delete}}
-        ]
 
     choices =
       splits ++
         cross ++
         review ++
-        [
-          {"This session", "r", "Rename", "r", "", false, {action_tag, :rename}}
-        ] ++ archive_choice ++ delete_choice
+        [{"This session", "r", "Rename", "r", "", false, {action_tag, :rename}}] ++
+        archive_act_menu_choices(entry, action_tag) ++
+        trailing_act_menu_choices(entry, action_tag, editor)
 
     {lead, choices}
   end
+
+  @spec archive_act_menu_choices(SessionsSidebarBuilder.row_entry(), atom()) :: [ActMenu.choice()]
+  defp archive_act_menu_choices(%{kind: :subagent}, _action_tag), do: []
+
+  defp archive_act_menu_choices(%{archived?: true}, action_tag),
+    do: [{"This session", "A", "Restore", "A", "", false, {action_tag, :restore}}]
+
+  defp archive_act_menu_choices(_entry, action_tag),
+    do: [{"This session", "A", "Archive", "A", "", false, {action_tag, :archive}}]
+
+  @spec trailing_act_menu_choices(
+          SessionsSidebarBuilder.row_entry(),
+          atom(),
+          EditorState.t() | nil
+        ) :: [ActMenu.choice()]
+  defp trailing_act_menu_choices(entry, action_tag, editor) do
+    remote? =
+      Map.get(entry, :remote?, false) or
+        (not is_nil(editor) and remote_conversation?(editor, entry.session_id, entry.pid))
+
+    if remote? do
+      []
+    else
+      stop_choice =
+        if stoppable_for_menu?(editor, entry),
+          do: [
+            {"This session", "x", "Stop", "x", "Stops the running turn", true,
+             {action_tag, :stop}}
+          ],
+          else: []
+
+      delete_choice = [
+        {"This session", "D", "Delete…", "D", "Removes saved transcript", true,
+         {action_tag, :delete}}
+      ]
+
+      stop_choice ++ delete_choice
+    end
+  end
+
+  @spec stoppable_for_menu?(EditorState.t() | nil, SessionsSidebarBuilder.row_entry()) ::
+          boolean()
+  defp stoppable_for_menu?(%EditorState{} = editor, %{pid: pid}) when is_pid(pid) do
+    case Tasks.fetch(editor.agent_connection.tasks, pid) do
+      {:ok, %Entry{stop_target: {_, _}}} when node(pid) == node() ->
+        true
+
+      {:ok, %Entry{parent: parent, spawn: %{child_id: child_id}} = task_entry}
+      when is_pid(parent) and node(parent) == node() and is_binary(child_id) ->
+        Entry.state(task_entry) in [:working, :needs_you, :waiting]
+
+      _not_stoppable ->
+        false
+    end
+  end
+
+  defp stoppable_for_menu?(_editor, entry), do: Map.get(entry, :stoppable?, false)
 
   @spec entry_meta(SessionsSidebarBuilder.row_entry()) :: map()
   defp entry_meta(entry) do
@@ -3612,7 +3869,16 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   defp resolve_offered_entry(_sidebar, idx, row_id), do: Map.get(idx.by_id, row_id)
 
   @spec approval_action?(String.t()) :: boolean()
-  defp approval_action?(action_id), do: action_id in ["approve_once", "deny_once", "view_diff"]
+  defp approval_action?(action_id) do
+    action_id in [
+      "approve_once",
+      "approve_session",
+      "approve_turn",
+      "approve_rule",
+      "deny_once",
+      "view_diff"
+    ]
+  end
 
   @spec offered_approval_matches?(
           SessionsSidebar.t(),

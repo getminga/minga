@@ -27,6 +27,7 @@ defmodule MingaEditor.Agent.TurnRequest do
           {:send, Session.composer_send(), TurnExecution.content(), raw :: String.t()}
           | {:recall, recall_delivery(), TurnExecution.content(), String.t(), reference()}
           | {:stop, {String.t(), String.t()}}
+          | {:stop_child, String.t()}
           | {:continue, {String.t(), String.t()}}
           | {:retry_send_error, pos_integer(), pos_integer()}
 
@@ -214,6 +215,19 @@ defmodule MingaEditor.Agent.TurnRequest do
     end
   end
 
+  @doc "Asks `session` to stop the child agent `child_id` and returns at once."
+  @spec stop_child(EditorState.t(), pid(), String.t()) :: EditorState.t()
+  def stop_child(%EditorState{} = state, session, child_id)
+      when is_pid(session) and is_binary(child_id) do
+    ask(state, %__MODULE__{
+      token: make_ref(),
+      transport: :unsent,
+      conversation: DraftWorkflow.front_owner(state),
+      session: session,
+      work: {:stop_child, child_id}
+    })
+  end
+
   @doc "Asks `session` to continue the stopped turn `target` and returns at once."
   @spec continue(EditorState.t(), pid(), {String.t(), String.t()}) :: EditorState.t()
   def continue(%EditorState{} = state, session, {_, _} = target) when is_pid(session) do
@@ -345,6 +359,9 @@ defmodule MingaEditor.Agent.TurnRequest do
 
   defp start(_state, _token, session, {:stop, target}) when node(session) == node(),
     do: {:ok, {:request, Session.request_stop_turn(session, target)}}
+
+  defp start(_state, _token, session, {:stop_child, child_id}) when node(session) == node(),
+    do: {:ok, {:request, Session.request_stop_child(session, child_id)}}
 
   defp start(_state, _token, session, {:continue, target}) when node(session) == node(),
     do: {:ok, {:request, Session.request_continue_stopped(session, target)}}

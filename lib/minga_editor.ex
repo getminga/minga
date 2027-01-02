@@ -2658,6 +2658,16 @@ defmodule MingaEditor do
     {:noreply, state}
   end
 
+  def handle_info({:sessions_retry_countdown_tick, token}, state) when is_reference(token) do
+    case MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.handle_retry_countdown_tick(
+           state,
+           token
+         ) do
+      {:render, next_state} -> {:noreply, schedule_render(next_state, 0)}
+      {:stale, next_state} -> {:noreply, next_state}
+    end
+  end
+
   def handle_info(
         {:DOWN, ref, :process, pid, _reason},
         %{session: %{mcp_server: %{pid: pid, monitor: ref}}} = state
@@ -3630,8 +3640,11 @@ defmodule MingaEditor do
   defp observe_task(state, _session_pid, _event, owner) when owner in [:inline_edit, :inline_ask],
     do: state
 
-  defp observe_task(state, session_pid, event, _owner),
-    do: MingaEditor.Agent.TaskWorkflow.observe(state, session_pid, event)
+  defp observe_task(state, session_pid, event, _owner) do
+    state
+    |> MingaEditor.Agent.TaskWorkflow.observe(session_pid, event)
+    |> MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.sync_retry_countdown()
+  end
 
   # Applies a coalesced stream batch (#2289). Mirrors route_agent_event owner
   # routing: the active foreground agent's batch mutates the agent surface once;

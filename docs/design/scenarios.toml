@@ -3378,7 +3378,7 @@ id = "minga.sessions_sidebar_needs_you"
 journey = "minga"
 title = "SPC a l: Sessions sidebar with Needs you expanded"
 surfaces = ["sessions_sidebar"]
-states = ["needs_you", "working", "failed"]
+states = ["needs_you", "working", "waiting", "failed"]
 frontends = ["macos"]
 status = "designed"
 boards = { macos = "Chrome_Sessions_Sidebar.dc.html" }
