@@ -762,10 +762,50 @@ defmodule MingaEditor.Agent.TasksTest do
       assert Entry.state(restarted_from_job) == :failed
       assert Entry.outcome(restarted_from_job) == :verification_failed
 
-      # Re-running the same command and passing clears the failed verification job verdict.
-      passed_same =
+      # A running or cancelled rerun of the same command must not clear the prior failure.
+      running_rerun =
         MingaAgent.Session.JobLedger.Record.admit(
           "job-3",
+          1,
+          %{command: "mix test", cwd: ".", background?: true, timeout_secs: 60},
+          now
+        )
+
+      cancelled_rerun =
+        MingaAgent.Session.JobLedger.Record.settle(
+          running_rerun,
+          :cancelled,
+          nil,
+          %{reference: nil, preview: "stopped"},
+          now
+        )
+
+      while_running =
+        Tasks.observe(
+          with_failed_job,
+          pid,
+          {:jobs_changed, [failed_job, passed_other, running_rerun]},
+          5
+        )
+
+      assert state(while_running, pid) == :failed
+      assert Entry.outcome(entry(while_running, pid)) == :verification_failed
+
+      after_cancel =
+        Tasks.observe(
+          with_failed_job,
+          pid,
+          {:jobs_changed, [failed_job, passed_other, cancelled_rerun]},
+          5
+        )
+
+      assert state(after_cancel, pid) == :failed
+      assert Entry.outcome(entry(after_cancel, pid)) == :verification_failed
+
+      # Re-running the same command and passing with exit 0 clears the failed verification job verdict.
+      passed_same =
+        MingaAgent.Session.JobLedger.Record.admit(
+          "job-4",
           1,
           %{command: "mix test", cwd: ".", background?: true, timeout_secs: 60},
           now
@@ -781,8 +821,8 @@ defmodule MingaEditor.Agent.TasksTest do
         Tasks.observe(
           with_failed_job,
           pid,
-          {:jobs_changed, [failed_job, passed_other, passed_same]},
-          5
+          {:jobs_changed, [failed_job, passed_other, cancelled_rerun, passed_same]},
+          6
         )
 
       assert state(rerun_passed, pid) == :done

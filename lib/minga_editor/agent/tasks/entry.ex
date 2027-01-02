@@ -697,22 +697,26 @@ defmodule MingaEditor.Agent.Tasks.Entry do
   @spec running_job?(t()) :: boolean()
   def running_job?(%__MODULE__{jobs: jobs}), do: Enum.any?(jobs, &JobRecord.running?/1)
 
-  @doc "True when the latest retained record for any job command or service ended in failure, timeout, or crash."
+  @doc "True when any job command or service failed, timed out, or crashed without a later completed exit-0 verdict."
   @spec failed_verification_job?(t()) :: boolean()
   def failed_verification_job?(%__MODULE__{jobs: jobs}) do
     jobs
-    |> Enum.reduce(%{}, fn %JobRecord{} = job, latest ->
+    |> Enum.reduce(MapSet.new(), fn %JobRecord{} = job, failed_keys ->
       key = job.name || job.command
-      Map.put(latest, key, job)
+
+      case job.status do
+        {:terminal, outcome, _code} when outcome in [:failed, :timeout, :crashed] ->
+          MapSet.put(failed_keys, key)
+
+        {:terminal, :completed, 0} ->
+          MapSet.delete(failed_keys, key)
+
+        _running_cancelled_or_interrupted ->
+          failed_keys
+      end
     end)
-    |> Map.values()
-    |> Enum.any?(fn %JobRecord{} = job ->
-      match?(
-        %JobRecord{status: {:terminal, outcome, _code}}
-        when outcome in [:failed, :timeout, :crashed],
-        job
-      )
-    end)
+    |> MapSet.size()
+    |> Kernel.>(0)
   end
 
   @doc "True when the entry has a failed shell verification verdict or a failed latest background job."
