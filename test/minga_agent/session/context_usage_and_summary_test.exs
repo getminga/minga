@@ -265,6 +265,85 @@ defmodule MingaAgent.Session.ContextUsageAndSummaryTest do
     assert_in_delta cost, 0.02, 0.0001
   end
 
+  test "omitted usage records incomplete provenance without emitting a reply usage badge",
+       context do
+    omitted_usage_client = fn model, _messages, _options ->
+      stream = [
+        ReqLLM.StreamChunk.text("ok"),
+        ReqLLM.StreamChunk.meta(%{finish_reason: :stop})
+      ]
+
+      {:ok, handle} =
+        ReqLLM.StreamResponse.MetadataHandle.start_link(fn ->
+          %{finish_reason: :stop, usage: nil}
+        end)
+
+      {:ok,
+       %ReqLLM.StreamResponse{
+         stream: stream,
+         metadata_handle: handle,
+         cancel: fn -> :ok end,
+         model: model,
+         context: %ReqLLM.Context{messages: []}
+       }}
+    end
+
+    session = start_session(context, provider_opts: [llm_client: omitted_usage_client])
+    assert :ok = Session.send_prompt(session, "Say ok without usage")
+    await_finished(session)
+
+    summary = Session.usage_summary(session)
+    assert summary.usage.missing_usage? == true
+    assert summary.usage.tokens_provenance == :unknown
+
+    messages = Session.messages(session)
+    refute Enum.any?(messages, &match?({:usage, _}, &1))
+  end
+
+  test "reported zero usage still emits a reply usage badge", context do
+    zero_usage_client = fn model, _messages, _options ->
+      stream = [
+        ReqLLM.StreamChunk.text("ok"),
+        ReqLLM.StreamChunk.meta(%{finish_reason: :stop})
+      ]
+
+      {:ok, handle} =
+        ReqLLM.StreamResponse.MetadataHandle.start_link(fn ->
+          %{
+            finish_reason: :stop,
+            usage: %{
+              input_tokens: 0,
+              output_tokens: 0,
+              usage_reported: %{input: true, output: true}
+            }
+          }
+        end)
+
+      {:ok,
+       %ReqLLM.StreamResponse{
+         stream: stream,
+         metadata_handle: handle,
+         cancel: fn -> :ok end,
+         model: model,
+         context: %ReqLLM.Context{messages: []}
+       }}
+    end
+
+    session = start_session(context, provider_opts: [llm_client: zero_usage_client])
+    assert :ok = Session.send_prompt(session, "Say ok with reported zero")
+    await_finished(session)
+
+    messages = Session.messages(session)
+
+    assert Enum.any?(
+             messages,
+             &match?(
+               {:usage, %TurnUsage{input: 0, output: 0, tokens_provenance: :reported}},
+               &1
+             )
+           )
+  end
+
   defp await_finished(session) do
     assert_receive {:agent_event, ^session, {:resumable_boundary, _boundary}}
 

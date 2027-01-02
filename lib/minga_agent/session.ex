@@ -11399,9 +11399,15 @@ defmodule MingaAgent.Session do
     state
     |> retain_task_usage(usage)
     |> Map.update!(:transcript, &Transcript.add_usage(&1, usage))
-    |> append_msg(Message.usage(usage))
+    |> maybe_append_usage_message(usage)
     |> notify_messages_changed()
   end
+
+  # The native reply usage wire message carries raw counters without provenance, so omit it
+  # when tokens are unknown rather than displaying `↑ 0 ↓ 0`; Session Details keeps the record.
+  @spec maybe_append_usage_message(state(), Event.token_usage()) :: state()
+  defp maybe_append_usage_message(state, %{tokens_provenance: :unknown}), do: state
+  defp maybe_append_usage_message(state, usage), do: append_msg(state, Message.usage(usage))
 
   @spec send_queued_turn(
           state(),
