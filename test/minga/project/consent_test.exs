@@ -295,5 +295,33 @@ defmodule Minga.Project.ConsentTest do
       File.chmod!(exe, 0o755)
       assert {:untrusted, :changed, _} = Consent.check(root, opts)
     end
+
+    test "inspect_trust hashes local MCP executables declared via mcp_server helper", ctx do
+      root = make_project(ctx)
+      opts = store_opts(ctx)
+      scripts = Path.join(root, "scripts")
+      exe = Path.join(scripts, "helper_srv.sh")
+      File.mkdir_p!(scripts)
+      File.write!(exe, "#!/bin/sh\necho v1\n")
+      File.chmod!(exe, 0o755)
+
+      File.write!(
+        Path.join(root, ".minga.exs"),
+        """
+        use Minga.Config
+        mcp_server "helper_srv", command: "scripts/helper_srv.sh", args: ["--stdio"]
+        """
+      )
+
+      assert {:ok, inspection} = Sources.inspect_trust(root, opts)
+      assert Enum.any?(inspection.items, &(&1.category == :mcp and &1.title == "helper_srv"))
+
+      assert {:ok, _canon, _digest} = Consent.trust!(root, opts)
+      assert {:ok, :trusted, _} = Consent.check(root, opts)
+
+      File.write!(exe, "#!/bin/sh\necho v2\n")
+      File.chmod!(exe, 0o755)
+      assert {:untrusted, :changed, _} = Consent.check(root, opts)
+    end
   end
 end

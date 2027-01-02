@@ -294,6 +294,35 @@ defmodule Minga.Project.Sources do
     end
   end
 
+  @doc """
+  Returns the set of inspected `{name, executable, args, sorted_env, cwd, executable_digest}` identities declared statically in `.minga.exs`.
+
+  Used by `Minga.Config.Loader` to withhold any `.minga.exs` MCP declaration whose resolved executable, arguments, environment, or working directory does not match what the user inspected and approved.
+  """
+  @spec approved_config_mcp_identities(t(), [Trust.option()]) :: MapSet.t(tuple())
+  def approved_config_mcp_identities(sources, opts \\ [])
+
+  def approved_config_mcp_identities(
+        %__MODULE__{config: {:ok, %{path: path, content: content}}} = sources,
+        opts
+      ) do
+    path
+    |> static_mcp_servers(content)
+    |> Enum.reduce(MapSet.new(), fn server, acc ->
+      {entry, _items} = inspect_mcp_server(server, path, sources, opts, [])
+
+      case entry do
+        {name, executable, args, env, cwd, exe_hash} when is_binary(executable) ->
+          MapSet.put(acc, {name, executable, args, env, cwd, exe_hash})
+
+        _refused ->
+          acc
+      end
+    end)
+  end
+
+  def approved_config_mcp_identities(%__MODULE__{}, _opts), do: MapSet.new()
+
   @spec extract_mcp_server_literals(Macro.t()) :: [map()]
   defp extract_mcp_server_literals({:set, _meta, [:agent_mcp_servers, servers]})
        when is_list(servers),
@@ -303,29 +332,43 @@ defmodule Minga.Project.Sources do
        when is_list(servers),
        do: Enum.flat_map(servers, &literal_mcp_server_map/1)
 
+  defp extract_mcp_server_literals({:mcp_server, _meta, [name, opts]})
+       when is_binary(name) and is_list(opts),
+       do: [mcp_server_opts_map(name, opts)]
+
+  defp extract_mcp_server_literals({{:., _, [_recv, :mcp_server]}, _, [name, opts]})
+       when is_binary(name) and is_list(opts),
+       do: [mcp_server_opts_map(name, opts)]
+
   defp extract_mcp_server_literals(_node), do: []
+
+  @spec mcp_server_opts_map(String.t(), keyword()) :: map()
+  defp mcp_server_opts_map(name, opts) do
+    opts
+    |> Enum.reduce(%{"name" => name}, &put_literal_mcp_field/2)
+  end
 
   @spec literal_mcp_server_map(Macro.t()) :: [map()]
   defp literal_mcp_server_map({:%{}, _meta, pairs}) when is_list(pairs) do
-    map =
-      Enum.reduce(pairs, %{}, fn
-        {k, v}, acc when (is_atom(k) or is_binary(k)) and (is_binary(v) or is_number(v)) ->
-          Map.put(acc, k, v)
-
-        {k, v}, acc when (is_atom(k) or is_binary(k)) and is_list(v) ->
-          if Enum.all?(v, &is_binary/1), do: Map.put(acc, k, v), else: acc
-
-        {k, {:%{}, _, env_pairs}}, acc when is_atom(k) or is_binary(k) ->
-          Map.put(acc, k, literal_string_map(env_pairs))
-
-        _pair, acc ->
-          acc
-      end)
-
+    map = Enum.reduce(pairs, %{}, &put_literal_mcp_field/2)
     if map == %{}, do: [], else: [map]
   end
 
   defp literal_mcp_server_map(_other), do: []
+
+  @spec put_literal_mcp_field(term(), map()) :: map()
+  defp put_literal_mcp_field({k, v}, acc)
+       when (is_atom(k) or is_binary(k)) and (is_binary(v) or is_number(v)),
+       do: Map.put(acc, k, v)
+
+  defp put_literal_mcp_field({k, v}, acc) when (is_atom(k) or is_binary(k)) and is_list(v) do
+    if Enum.all?(v, &is_binary/1), do: Map.put(acc, k, v), else: acc
+  end
+
+  defp put_literal_mcp_field({k, {:%{}, _, env_pairs}}, acc) when is_atom(k) or is_binary(k),
+    do: Map.put(acc, k, literal_string_map(env_pairs))
+
+  defp put_literal_mcp_field(_pair, acc), do: acc
 
   @spec literal_string_map([term()]) :: %{String.t() => String.t()}
   defp literal_string_map(pairs) do

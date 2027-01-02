@@ -4402,12 +4402,13 @@ defmodule Minga.Config.LoaderTest do
       assert Loader.project_config(pid) == {:untrusted, canonical, :never_trusted}
     end
 
-    test "revoking trust withdraws commands from an in-use project extension while its lease drains" do
+    test "revoking trust withdraws commands and inference routes from an in-use project extension while its lease drains" do
       ensure_extension_runtime()
       suffix = System.unique_integer([:positive])
       ext_name = :"revoked_busy_ext_#{suffix}"
       ext_module = Module.concat(["RevokedBusyExt#{suffix}"])
       cmd_name = :"revoked_busy_cmd_#{suffix}"
+      route_id = "revoked-busy-route-#{suffix}"
       {_dir, config_home, cleanup} = make_config_dir("use Minga.Config\nset :tab_width, 2\n")
       on_exit(cleanup)
 
@@ -4438,6 +4439,18 @@ defmodule Minga.Config.LoaderTest do
               Minga.Command.Registry,
               {:extension, #{inspect(ext_name)}},
               cmd
+            )
+
+          {:ok, _reporter} =
+            MingaAgent.InferenceRouteRegistry.register(
+              MingaAgent.InferenceRouteRegistry,
+              [
+                source: {:extension, #{inspect(ext_name)}},
+                id: #{inspect(route_id)},
+                module: MingaAgent.Test.FixtureInferenceRoute,
+                display_name: "Revoked busy route"
+              ],
+              config: [models: [MingaAgent.Test.FixtureInferenceRoute.model(id: "revoked-model")]]
             )
 
           {:ok, %{}}
@@ -4471,6 +4484,12 @@ defmodule Minga.Config.LoaderTest do
       assert {:ok, %{status: :running, pid: ext_pid}} = ExtRegistry.get(ext_name)
       assert {:ok, _cmd} = CommandRegistry.lookup(CommandRegistry, cmd_name)
 
+      assert {:ok, _route} =
+               MingaAgent.InferenceRouteRegistry.lookup(
+                 MingaAgent.InferenceRouteRegistry,
+                 route_id
+               )
+
       assert {:ok, lease} = CodeLease.lease({:extension, ext_name}, ext_module, :inference_route)
       on_exit(fn -> CodeLease.release(lease) end)
 
@@ -4479,8 +4498,52 @@ defmodule Minga.Config.LoaderTest do
       assert message =~ "Withdrew commands and contributions for untrusted project extensions"
       assert Options.get(test_options_server(), :tab_width) == 2
       assert CommandRegistry.lookup(CommandRegistry, cmd_name) == :error
+
+      assert {:error, :not_found} =
+               MingaAgent.InferenceRouteRegistry.lookup(
+                 MingaAgent.InferenceRouteRegistry,
+                 route_id
+               )
+
       assert Process.alive?(ext_pid)
       assert Loader.project_config(pid) == {:untrusted, canonical, :never_trusted}
+    end
+
+    test "dynamic uninspectable mcp_server declaration in .minga.exs is withheld on load" do
+      {_dir, config_home, cleanup} = make_config_dir("use Minga.Config\nset :tab_width, 2\n")
+      on_exit(cleanup)
+
+      root =
+        Path.join(
+          System.tmp_dir!(),
+          "minga_dyn_mcp_#{System.unique_integer([:positive])}"
+        )
+
+      scripts = Path.join(root, "scripts")
+      exe = Path.join(scripts, "dyn_srv.sh")
+      File.mkdir_p!(scripts)
+      File.write!(exe, "#!/bin/sh\nexit 0\n")
+      File.chmod!(exe, 0o755)
+      on_exit(fn -> File.rm_rf!(root) end)
+
+      File.write!(
+        Path.join(root, ".minga.exs"),
+        """
+        use Minga.Config
+        cmd = Path.join("scripts", "dyn_srv.sh")
+        mcp_server "dyn_srv", command: cmd
+        """
+      )
+
+      {:ok, canonical} = Minga.Project.Root.canonical_path(root)
+      store = test_consent_store(config_home)
+      {:ok, ^canonical, _digest} = Consent.trust!(root, store_path: store, broadcast?: false)
+
+      pid = start_loader(config_home, root, consent_store: store, trust?: false)
+      assert Options.get(test_options_server(), :agent_mcp_servers) == []
+
+      assert Loader.project_config_error(pid) =~
+               "could not be matched to approved project trust inspection"
     end
   end
 

@@ -1915,7 +1915,7 @@ defmodule Minga.Config.Loader do
       start_error,
       restore_busy_extensions(busy, inputs.cleanup_callbacks),
       busy_extensions_message(busy),
-      revoked_busy_extensions_message(revoked_busy)
+      withdraw_revoked_busy_extensions(revoked_busy, inputs.cleanup_callbacks)
     ])
   end
 
@@ -1929,14 +1929,33 @@ defmodule Minga.Config.Loader do
 
   defp split_revoked_project_busy(busy, _trusted_or_other), do: {[], busy}
 
-  @spec revoked_busy_extensions_message([busy_extension()]) :: String.t() | nil
-  defp revoked_busy_extensions_message([]), do: nil
+  @spec withdraw_revoked_busy_extensions(
+          [busy_extension()],
+          %{atom() => ContributionCleanup.cleanup_fun()} | nil
+        ) :: String.t() | nil
+  defp withdraw_revoked_busy_extensions([], _cleanup_callbacks), do: nil
 
-  defp revoked_busy_extensions_message(revoked_busy) do
+  defp withdraw_revoked_busy_extensions(revoked_busy, cleanup_callbacks) do
+    opts = cleanup_opts(cleanup_callbacks)
+
+    cleanup_failures =
+      Enum.flat_map(revoked_busy, fn %{extension: name} ->
+        case ContributionCleanup.unregister_source({:extension, name}, opts) do
+          :ok -> []
+          {:error, failures} -> ["#{inspect(name)} cleanup_error=#{inspect(failures)}"]
+        end
+      end)
+
     names = Enum.map_join(revoked_busy, ", ", &Atom.to_string(&1.extension))
 
-    "Withdrew commands and contributions for untrusted project extensions (#{names}); " <>
-      "running code stays resident until in-flight work finishes."
+    base =
+      "Withdrew commands and contributions for untrusted project extensions (#{names}); " <>
+        "running code stays resident until in-flight work finishes."
+
+    case cleanup_failures do
+      [] -> base
+      failures -> base <> " Cleanup warnings: " <> Enum.join(failures, "; ")
+    end
   end
 
   @spec extensions_load?(inputs()) :: boolean()
@@ -2438,6 +2457,8 @@ defmodule Minga.Config.Loader do
   # a server is started from the program `Sources.process/5` returns, in the project root, and a hook runs there.
   @spec declared_by_project(GenServer.server(), {term(), term()}, Sources.t()) :: [String.t()]
   defp declared_by_project(options, {servers_before, hooks_before}, sources) do
+    approved_mcp = Sources.approved_config_mcp_identities(sources)
+
     {servers, refused} =
       options
       |> Options.get(:agent_mcp_servers)
@@ -2445,7 +2466,7 @@ defmodule Minga.Config.Loader do
       |> Enum.map_reduce([], fn server, refused ->
         if server in List.wrap(servers_before),
           do: {server, refused},
-          else: project_server_entry(server, sources, refused)
+          else: project_server_entry(server, sources, approved_mcp, refused)
       end)
 
     hooks =
@@ -2475,15 +2496,32 @@ defmodule Minga.Config.Loader do
     end
   end
 
-  @spec project_server_entry(term(), Sources.t(), [String.t()]) :: {map() | nil, [String.t()]}
-  defp project_server_entry(server, sources, refused) do
+  @spec project_server_entry(term(), Sources.t(), MapSet.t(tuple()), [String.t()]) ::
+          {map() | nil, [String.t()]}
+  defp project_server_entry(server, sources, approved_mcp, refused) do
     with {:ok, %MingaAgent.MCP.ServerConfig{} = config} <-
            MingaAgent.MCP.ServerConfig.normalize(server),
-         {:ok, started} <- project_server(config, sources) do
+         {:ok, started} <- project_server(config, sources),
+         :ok <- verify_approved_config_mcp(started, approved_mcp) do
       {Map.from_struct(started), refused}
     else
       {:error, reason} when is_binary(reason) -> {nil, [reason | refused]}
       _not_a_server -> {nil, ["MCP server entry not loaded: #{inspect(server)}" | refused]}
+    end
+  end
+
+  @spec verify_approved_config_mcp(MingaAgent.MCP.ServerConfig.t(), MapSet.t(tuple())) ::
+          :ok | {:error, String.t()}
+  defp verify_approved_config_mcp(%MingaAgent.MCP.ServerConfig{} = server, approved_mcp) do
+    identity =
+      {server.name, server.command, server.args, Enum.sort(server.env), server.cwd,
+       server.executable_digest}
+
+    if MapSet.member?(approved_mcp, identity) do
+      :ok
+    else
+      {:error,
+       "MCP server #{server.name} not loaded: declaration could not be matched to approved project trust inspection."}
     end
   end
 
