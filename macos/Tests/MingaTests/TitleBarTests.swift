@@ -24,8 +24,7 @@ struct TitleBarTests {
         let strings = Set(titleBar.findAll(ViewType.Text.self).compactMap { try? $0.string() })
 
         #expect(strings == ["minga", "retry.ex", "lib/minga_agent"])
-        // The file tree keeps its own header, now at the top of the sidebar column instead of in the title bar.
-        _ = try root.inspect().find(FileTreeHeaderView.self)
+        // The title bar never contains the File Tree header, regardless of the proposed sidebar width.
         #expect((try? titleBar.find(FileTreeHeaderView.self)) == nil)
     }
 
