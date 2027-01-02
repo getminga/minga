@@ -954,6 +954,59 @@ defmodule MingaEditor.Agent.SlashCommandTest do
       assert sidebar.focused?
     end
 
+    test "/rename opens the shared AgentSessionRename prompt when given no title", %{tmp_dir: dir} do
+      session = start_session(dir, persist?: true, session_store_dir: dir)
+      id = Session.session_id(session)
+      assert :ok = Session.send_prompt(session, "seed conversation")
+      :sys.get_state(session, :infinity)
+      snapshot = Session.editor_snapshot(session)
+
+      base =
+        mock_state(session: session, id: id)
+        |> then(fn st ->
+          ui = %{st.workspace.agent_ui | connection: snapshot.connection}
+          %{st | workspace: %{st.workspace | agent_ui: ui}}
+        end)
+
+      {:ok, state} = SlashCommand.execute(base, "/rename")
+
+      assert {:prompt,
+              %MingaEditor.State.ModalOverlay.Prompt{
+                prompt_ui: %{handler: MingaEditor.UI.Prompt.AgentSessionRename}
+              }} = state.shell_runtime.state.modal
+    end
+
+    test "/rename <title> renames the active saved conversation via SessionOrganization", %{
+      tmp_dir: dir
+    } do
+      session = start_session(dir, persist?: true, session_store_dir: dir)
+      id = Session.session_id(session)
+      assert :ok = Session.send_prompt(session, "seed conversation")
+      :sys.get_state(session, :infinity)
+      snapshot = Session.editor_snapshot(session)
+
+      base =
+        mock_state(session: session, id: id)
+        |> then(fn st ->
+          ui = %{st.workspace.agent_ui | connection: snapshot.connection}
+          %{st | workspace: %{st.workspace | agent_ui: ui}}
+        end)
+
+      {:ok, _state} = SlashCommand.execute(base, "/rename Release prep")
+
+      assert_receive {:agent_session_organization_result, _origin, {:rename, "Release prep"},
+                      {:ok, "Release prep"}}
+
+      assert Session.metadata(session).title == "Release prep"
+    end
+
+    test "/rename <title> refuses cleanly outside a saved local session" do
+      {:ok, state} = SlashCommand.execute(mock_state(session: nil), "/rename Anything")
+
+      assert state.shell_runtime.state.notice.message ==
+               "Open a saved local agent to rename it."
+    end
+
     test "/auth publishes hosted credential status synchronously", %{tmp_dir: dir} do
       session = start_session(dir)
       snapshot = MingaAgent.Credentials.Snapshot.new(%{"openai" => :env}, nil)

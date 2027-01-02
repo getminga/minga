@@ -295,7 +295,7 @@ defmodule MingaAgent.SessionPersistenceTest do
       assert {:ok, 0, nil} = request_draft(session, original.id, :read)
       assert {:ok, 1} = request_draft(session, original.id, {:save, 0, draft})
 
-      assert %{title: ^prompt, first_prompt: ^prompt, message_count: 7, turn_count: 2} =
+      assert %{title: "Original task", first_prompt: ^prompt, message_count: 7, turn_count: 2} =
                Session.metadata(session)
 
       assert {:thinking, "Measured reasoning", true, 3_400} in Session.messages(session)
@@ -328,7 +328,9 @@ defmodule MingaAgent.SessionPersistenceTest do
 
       path = Path.join(SessionStore.sessions_dir(dir), "#{original.id}.json")
 
-      assert %{"conversation" => %{"title" => ^prompt, "custom_title" => "Release review"}} =
+      assert %{
+               "conversation" => %{"title" => "Original task", "custom_title" => "Release review"}
+             } =
                path |> File.read!() |> JSON.decode!()
 
       saved_messages = messages ++ [{:assistant, "Reply saved later"}]
@@ -964,8 +966,15 @@ defmodule MingaAgent.SessionPersistenceTest do
       assert Session.session_id(session) == "target-session"
       assert Session.status(session) == :idle
 
-      assert [{:user, "restored prompt"}, {:tool_call, %{status: :running}}] =
-               Session.messages(session)
+      assert [
+               {:user, "restored prompt"},
+               {:tool_call,
+                %{
+                  status: :error,
+                  is_error: true,
+                  result: "Outcome indeterminate after interruption; the tool was not rerun."
+                }}
+             ] = Session.messages(session)
     end
   end
 
@@ -2111,9 +2120,11 @@ defmodule MingaAgent.SessionPersistenceTest do
           assert Session.status(session) == :idle
       end
 
-      assert {:ok, %{file_changes: [%FileChange{}], entry_facts: facts}} =
+      assert {:ok,
+              %{file_changes: [%FileChange{}], entry_facts: facts, completed_turns: completed}} =
                SessionStore.load(record_id, dir)
 
+      assert completed == 0
       assert %{^tool_id => %{reply_summary: nil}} = facts
       assert Enum.all?(facts, fn {_id, fact} -> is_nil(fact.reply_summary) end)
     end
@@ -6687,6 +6698,126 @@ defmodule MingaAgent.SessionPersistenceTest do
       _point ->
         :ok
     end
+  end
+
+  test "loading a session reconciles non-checkpointed running tool calls and preserves completed_turns",
+       %{tmp_dir: dir} do
+    id = "reconcile-non-checkpointed-running"
+    tc = MingaAgent.ToolCall.new("tc-stale-run", "shell", %{"command" => "mix test"})
+
+    assert :ok =
+             SessionStore.save(
+               %{
+                 id: id,
+                 timestamp: "2026-01-01T00:00:00Z",
+                 model_name: "test-model",
+                 messages: [{:user, "Run checks"}, {:tool_call, tc}],
+                 usage: MingaAgent.TurnUsage.new(),
+                 continuation: Continuation.new(),
+                 completed_turns: 2
+               },
+               dir
+             )
+
+    assert [%{id: ^id, saved_outcome: :interrupted}] =
+             Enum.filter(SessionStore.list(dir), &(&1.id == id))
+
+    session =
+      start_persistence_session(
+        provider: Minga.Test.SessionMockProvider,
+        provider_opts: [],
+        session_store_dir: dir,
+        persist?: true
+      )
+
+    assert :ok = Session.load_session(session, id)
+
+    assert [{:user, "Run checks"}, {:tool_call, reconciled}] = Session.messages(session)
+    assert reconciled.status == :error
+    assert reconciled.is_error == true
+    assert reconciled.result =~ "Outcome indeterminate after interruption"
+
+    assert %{completed_turns: 2, interrupted?: true} = Session.editor_snapshot(session)
+
+    # Reopening keeps the interrupted saved outcome on disk and in SessionsSidebar listings.
+    assert {:ok, reloaded} = SessionStore.load(id, dir)
+    assert [{:user, "Run checks"}, {:tool_call, persisted}] = reloaded.messages
+    assert persisted.status == :error
+    assert reloaded.completed_turns == 2
+    assert reloaded.interrupted? == true
+
+    assert [%{id: ^id, saved_outcome: :interrupted}] =
+             Enum.filter(SessionStore.list(dir), &(&1.id == id))
+  end
+
+  test "save_to_disk skips greeting user prompts so load, list, and metadata agree on the task title",
+       %{tmp_dir: dir} do
+    session =
+      start_persistence_session(
+        provider: Minga.Test.SessionMockProvider,
+        provider_opts: [],
+        session_store_dir: dir,
+        persist?: true
+      )
+
+    id = Session.session_id(session)
+    assert :ok = Session.send_prompt(session, "hey")
+    :sys.get_state(session, :infinity)
+
+    # Inject a greeting assistant message directly after "hey" followed by the real prompt
+    # to prove save_to_disk skips the assistant greeting in favor of the next meaningful prompt.
+    :sys.replace_state(session, fn state ->
+      transcript =
+        state.transcript
+        |> MingaAgent.Session.Transcript.reset([
+          {:user, "hey"},
+          {:assistant, "Hello! How can I help today?"},
+          {:user, "Fix retry backoff in session manager"}
+        ])
+
+      %{state | transcript: transcript}
+    end)
+
+    send(session, :save_session)
+    :sys.get_state(session, :infinity)
+
+    expected = "Fix retry backoff in session manager"
+    assert Session.metadata(session).title == expected
+    assert {:ok, %{title: ^expected}} = SessionStore.load(id, dir)
+    assert [%{id: ^id, title: ^expected}] = Enum.filter(SessionStore.list(dir), &(&1.id == id))
+  end
+
+  test "greeting first prompt defers title_changed until the first meaningful prompt arrives",
+       %{tmp_dir: dir} do
+    session =
+      start_persistence_session(
+        provider: Minga.Test.SessionContinuationProvider,
+        provider_opts: [test_pid: self()],
+        session_store_dir: dir,
+        persist?: true
+      )
+
+    assert :ok = Session.subscribe(session)
+    assert :ok = Session.send_prompt(session, "hey")
+    assert_receive {:continuation_request, first_req}
+    refute_receive {:agent_event, ^session, {:title_changed, _title}}, 50
+
+    outcome =
+      MingaAgent.Session.Outcome.new(
+        first_req,
+        Enum.concat(first_req.messages, [ReqLLM.Context.assistant("Hi! How can I help?")])
+      )
+
+    send_provider_event(session, %Event.AgentStart{})
+    send_provider_event(session, %Event.AgentEnd{outcome: outcome})
+    await_turn_complete()
+
+    assert :ok = Session.send_prompt(session, "Fix retry backoff in session manager")
+
+    assert_receive {:agent_event, ^session,
+                    {:title_changed, "Fix retry backoff in session manager"}}
+
+    assert Session.metadata(session).title == "Fix retry backoff in session manager"
   end
 
   defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)

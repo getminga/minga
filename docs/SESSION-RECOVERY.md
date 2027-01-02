@@ -189,7 +189,7 @@ Open the local saved conversation, then press `SPC m r` or choose **Rename Agent
 
 When a local saved conversation no longer belongs in your recent list, open the conversation, then open **Sessions** and choose **Archive Agent session**. Archiving does not close an open tab, stop a turn, answer a pending decision, or discard a draft.
 
-To return to it after closing the tab or restarting Minga, open **Sessions** and select **Browse archived sessions**. Open the conversation to continue working. To return it to the recent list, reopen **Sessions** and choose **Unarchive Agent session**.
+To return to it after closing the tab or restarting Minga, open **Sessions** and select the **Archived** tab. Open the conversation to continue working. To return it to the recent list, reopen **Sessions** and choose **Unarchive Agent session**.
 
 Archived conversations follow the same retention policy as other saved sessions.
 

@@ -16,6 +16,7 @@ defmodule MingaEditor.RenderModel.UI.QueueBuilderTest do
   @edit {"↩", "edit", :edit}
   @close {"q", "close", :close}
   @send_now {"s", "send now", :send_now}
+  @send_idle {"s", "send", :send_now}
   @put_after {"p", "put back after", :paste_after}
   @put_before {"P", "put back before", :paste_before}
 
@@ -73,14 +74,14 @@ defmodule MingaEditor.RenderModel.UI.QueueBuilderTest do
     assert [%{send_now?: false}] = model.removed
   end
 
-  test "send_now is disabled when Minga is stopped or idle and enabled when a turn is active" do
+  test "send_now is enabled for pending rows when active, stopped, or idle with matching hint label" do
     pending = [row(1, :follow_up), row(2, :steering)]
 
     for {status, stop_target, expected_send_now, expected_hints} <- [
           {:thinking, {self(), {"conv", "req-1"}}, true, [@send_now, @remove, @edit, @close]},
           {:plan, {self(), {"conv", "req-1"}}, true, [@send_now, @remove, @edit, @close]},
-          {:stopped, nil, false, [@remove, @edit, @close]},
-          {:idle, nil, false, [@remove, @edit, @close]}
+          {:stopped, nil, true, [@send_idle, @remove, @edit, @close]},
+          {:idle, nil, true, [@send_idle, @remove, @edit, @close]}
         ] do
       model = build_with_shell(pending, [], status, stop_target)
       assert Enum.all?(model.pending, &(&1.send_now? == expected_send_now))

@@ -1063,6 +1063,353 @@ defmodule MingaAgent.SessionQueueTest do
       assert att.reference == nil
       assert att.available? == false
     end
+
+    test "recovered pending queued items stay idle on reopen and can be explicitly sent or discarded without reappearing",
+         %{tmp_dir: dir, shared_session_artifacts: runtime} do
+      {session, id} = restore_queue(dir, runtime, ["keep-one", "send-two", "discard-three"])
+      Session.subscribe(session)
+
+      assert Session.status(session) == :idle
+
+      assert Session.get_queued_messages(session) ==
+               {[], ["keep-one", "send-two", "discard-three"]}
+
+      refute_receive {:agent_event, ^session, {:status_changed, :thinking}}, 50
+
+      # Discard item 3 durably and verify a discarded entry cannot be sent.
+      assert {:ok, 0} = Session.change_queued_input(session, id, {3, 1}, :remove)
+      assert {:error, :already_consumed} = Session.send_queued_input_now(session, id, {3, 1})
+
+      # Editing item 1 bumps its revision, so sending the old revision fails cleanly.
+      assert :ok =
+               Session.change_queued_input(session, id, {1, 1}, {:replace_text, "keep-edited"})
+
+      assert {:error, :stale_queue_revision} = Session.send_queued_input_now(session, id, {1, 1})
+
+      # Explicit send of item 2 from idle dispatches without aborting or appending Stopped.
+      assert :ok = Session.send_queued_input_now(session, id, {2, 1})
+      refute_received :provider_abort_called
+      assert_receive {:agent_event, ^session, {:status_changed, :thinking}}
+      assert_receive {:agent_event, ^session, {:text_delta, "send-two"}}
+
+      # Stop the active turn cleanly so the remaining sibling stays queued across reopen.
+      %{stop_target: stop_target} = Session.editor_snapshot(session)
+      assert :ok = Session.stop_turn(session, stop_target)
+      assert_receive {:agent_event, ^session, {:status_changed, :stopped}}
+
+      # Only the single user message for send-two was dispatched (no bogus pre-send Stopped).
+      assert [
+               {:user, "send-two"},
+               {:assistant, "send-two"},
+               {:system, "Stopped", :info}
+             ] = Session.messages(session)
+
+      # Consumed and discarded items never reappear on a second reopen.
+      reopened =
+        start_test_session(
+          provider: SessionSlowMockProvider,
+          model_name: "test-model",
+          persist?: true,
+          session_store_dir: dir,
+          artifact_runtime: runtime,
+          start_job_owner?: false
+        )
+
+      assert :ok = Session.load_session(reopened, id)
+      assert Session.get_queued_messages(reopened) == {[], ["keep-edited"]}
+    end
+
+    test "recovered queued image dispatches from idle on vision provider and refuses on text-only provider",
+         %{tmp_dir: dir, shared_session_artifacts: runtime} do
+      suffix = System.unique_integer([:positive])
+      events = Module.concat(__MODULE__, "RecoveredImgEvents#{suffix}")
+      registry = Module.concat(__MODULE__, "RecoveredImgRegistry#{suffix}")
+      start_supervised!({Registry, name: events, keys: :duplicate})
+      start_supervised!({MingaAgent.ProviderRegistry, name: registry, events: events})
+
+      {:ok, img_reporter} =
+        MingaAgent.ProviderRegistry.register_with_reporter(registry,
+          id: "vision_ext",
+          source: :config,
+          module: SessionSlowMockProvider,
+          display_name: "Vision Ext",
+          capabilities: [:streaming, :images]
+        )
+
+      :ok = MingaAgent.ProviderRegistry.report_status(registry, img_reporter, {:ready, "ok"})
+
+      {:ok, text_reporter} =
+        MingaAgent.ProviderRegistry.register_with_reporter(registry,
+          id: "text_ext",
+          source: :config,
+          module: SessionSlowMockProvider,
+          display_name: "Text Ext",
+          capabilities: [:streaming]
+        )
+
+      :ok = MingaAgent.ProviderRegistry.report_status(registry, text_reporter, {:ready, "ok"})
+
+      image_parts = [
+        ContentPart.text("Check recovered screenshot"),
+        ContentPart.image(<<137, 80, 78, 71>>, "image/png")
+      ]
+
+      session =
+        start_test_session(
+          provider: SessionSlowMockProvider,
+          provider_id: "text_ext",
+          provider_registry: registry,
+          events_registry: events,
+          persist?: true,
+          session_store_dir: dir,
+          artifact_runtime: runtime,
+          start_job_owner?: false
+        )
+
+      id = Session.session_id(session)
+      {:ok, active} = TurnExecution.begin_turn(TurnExecution.new())
+      {:queued, queued} = TurnExecution.admit_prompt(active, :follow_up, image_parts)
+
+      assert :ok =
+               SessionStore.save(
+                 %{
+                   id: id,
+                   timestamp: "2026-01-01T00:00:00Z",
+                   model_name: "test-model",
+                   provider_id: "text_ext",
+                   messages: [],
+                   usage: TurnUsage.new(),
+                   continuation: Continuation.new(),
+                   pending_inputs: TurnExecution.pending_inputs(queued)
+                 },
+                 dir,
+                 artifact_runtime: runtime
+               )
+
+      assert :ok = Session.load_session(session, id)
+      Session.subscribe(session)
+
+      # Text-only provider refuses the recovered image from idle without dropping it.
+      assert {:error, {:images_unsupported, 1}} =
+               Session.send_queued_input_now(session, id, {1, 1})
+
+      assert Session.get_queued_messages(session) == {[], [image_parts]}
+
+      # Switching to a vision-capable provider allows explicit idle dispatch with the image.
+      assert :ok = Session.set_provider(session, "vision_ext")
+      assert :ok = Session.send_queued_input_now(session, id, {1, 1})
+      assert_receive {:agent_event, ^session, {:status_changed, :thinking}}
+      assert_receive {:agent_event, ^session, {:text_delta, "Check recovered screenshot"}}
+      assert Session.get_queued_messages(session) == {[], []}
+      SessionSlowMockProvider.proceed(Session.get_provider(session))
+    end
+
+    test "idle recovered queue send refuses when checkpoint, persistence failure, or active request blocks dispatch",
+         %{tmp_dir: dir, shared_session_artifacts: runtime} do
+      {session, id} = restore_queue(dir, runtime, ["blocked-item"])
+
+      # 1. tool_checkpoint != nil
+      checkpoint = %{
+        version: 1,
+        checkpoint_id: "ckpt-1",
+        request_id: "req-ckpt",
+        messages: [],
+        calls: [],
+        epoch_id: :unknown,
+        tail: 1
+      }
+
+      :sys.replace_state(session, fn state ->
+        %{state | continuation: %{state.continuation | tool_checkpoint: checkpoint}}
+      end)
+
+      assert {:error, :effect_reconciliation_required} =
+               Session.send_queued_input_now(session, id, {1, 1})
+
+      assert Session.get_queued_messages(session) == {[], ["blocked-item"]}
+
+      # 2. effect_persistence_failed?
+      :sys.replace_state(session, fn state ->
+        %{
+          state
+          | continuation: %{state.continuation | tool_checkpoint: nil},
+            tool_authority: %{state.tool_authority | persistence_failure: :disk_full}
+        }
+      end)
+
+      assert {:error, :effect_reconciliation_required} =
+               Session.send_queued_input_now(session, id, {1, 1})
+
+      assert Session.get_queued_messages(session) == {[], ["blocked-item"]}
+
+      # 3. active_request != nil while TurnExecution is idle
+      {:ok, req, cont_with_req} =
+        Continuation.begin_request(Continuation.new(), "req-active", 1, [
+          ReqLLM.Context.user("in-flight")
+        ])
+
+      assert req.request_id == "req-active"
+
+      :sys.replace_state(session, fn state ->
+        %{
+          state
+          | continuation: cont_with_req,
+            tool_authority: %{state.tool_authority | persistence_failure: nil}
+        }
+      end)
+
+      assert {:error, :request_active} = Session.send_queued_input_now(session, id, {1, 1})
+      assert Session.get_queued_messages(session) == {[], ["blocked-item"]}
+    end
+
+    test "idle recovered queue send keeps queued item on disk if admission fails after a prefix save",
+         %{tmp_dir: dir, shared_session_artifacts: runtime} do
+      model = "test-model"
+      rename_calls = :atomics.new(1, [])
+
+      fault_injector = fn
+        :before_session_snapshot_rename ->
+          # Let the prefix refresh save succeed (call 1), then fail the request admission save (call 2).
+          if :atomics.add_get(rename_calls, 1, 1) >= 2 do
+            {:error, :disk_full}
+          else
+            :ok
+          end
+
+        _hook ->
+          :ok
+      end
+
+      session =
+        start_test_session(
+          provider: Minga.Test.SessionContinuationProvider,
+          provider_opts: [test_pid: self(), system_prompt: "prefix v1"],
+          model_name: model,
+          persist?: true,
+          session_store_dir: dir,
+          artifact_runtime: runtime,
+          session_store_fault_injector: fault_injector,
+          start_job_owner?: false
+        )
+
+      id = Session.session_id(session)
+      {:ok, active} = TurnExecution.begin_turn(TurnExecution.new())
+      {:queued, queued} = TurnExecution.admit_prompt(active, :follow_up, "preserve-me")
+
+      assert :ok =
+               SessionStore.save(
+                 %{
+                   id: id,
+                   timestamp: "2026-01-01T00:00:00Z",
+                   model_name: model,
+                   messages: [],
+                   usage: TurnUsage.new(),
+                   continuation: Continuation.new(),
+                   pending_inputs: TurnExecution.pending_inputs(queued)
+                 },
+                 dir,
+                 artifact_runtime: runtime
+               )
+
+      assert :ok = Session.load_session(session, id)
+
+      # Reset counter after setup so call 1 is the prefix refresh save during prepare_provider_request
+      # and call 2 is the request admission save in admit_fresh_prompt.
+      :atomics.put(rename_calls, 1, 0)
+
+      assert {:error, {:conversation_persistence_failed, :disk_full}} =
+               Session.send_queued_input_now(session, id, {1, 1})
+
+      assert :atomics.get(rename_calls, 1) >= 2
+      assert Session.get_queued_messages(session) == {[], ["preserve-me"]}
+
+      # Reopening from disk still recovers the queued item intact.
+      reopened =
+        start_test_session(
+          provider: SessionSlowMockProvider,
+          model_name: model,
+          persist?: true,
+          session_store_dir: dir,
+          artifact_runtime: runtime,
+          start_job_owner?: false
+        )
+
+      assert :ok = Session.load_session(reopened, id)
+      assert Session.get_queued_messages(reopened) == {[], ["preserve-me"]}
+    end
+
+    test "sending a recovered queued prompt after a greeting announces title_changed immediately",
+         %{tmp_dir: dir, shared_session_artifacts: runtime} do
+      model = "test-model"
+
+      session =
+        start_test_session(
+          provider: SessionSlowMockProvider,
+          model_name: model,
+          persist?: true,
+          session_store_dir: dir,
+          artifact_runtime: runtime,
+          start_job_owner?: false
+        )
+
+      id = Session.session_id(session)
+      {:ok, active} = TurnExecution.begin_turn(TurnExecution.new())
+
+      {:queued, queued} =
+        TurnExecution.admit_prompt(active, :follow_up, "Fix retry backoff in session manager")
+
+      assert :ok =
+               SessionStore.save(
+                 %{
+                   id: id,
+                   timestamp: "2026-01-01T00:00:00Z",
+                   model_name: model,
+                   messages: [{:user, "hey"}, {:assistant, "Hi! How can I help?"}],
+                   usage: TurnUsage.new(),
+                   continuation: Continuation.new(),
+                   pending_inputs: TurnExecution.pending_inputs(queued)
+                 },
+                 dir,
+                 artifact_runtime: runtime
+               )
+
+      assert :ok = Session.load_session(session, id)
+      Session.subscribe(session)
+
+      assert :ok = Session.send_queued_input_now(session, id, {1, 1})
+
+      assert_receive {:agent_event, ^session,
+                      {:title_changed, "Fix retry backoff in session manager"}}
+
+      assert Session.metadata(session).title == "Fix retry backoff in session manager"
+      SessionSlowMockProvider.proceed(Session.get_provider(session))
+    end
+
+    test "auto-sent queued follow-up after a greeting announces title_changed when admitted",
+         %{tmp_dir: dir} do
+      session =
+        start_test_session(
+          provider: SessionSlowMockProvider,
+          persist?: true,
+          session_store_dir: dir
+        )
+
+      Session.subscribe(session)
+      assert :ok = Session.send_prompt(session, "hey")
+      assert_receive {:agent_event, ^session, {:status_changed, :thinking}}
+      refute_receive {:agent_event, ^session, {:title_changed, _title}}, 50
+
+      assert {:queued, :follow_up} =
+               Session.queue_follow_up(session, "Fix retry backoff in session manager")
+
+      SessionSlowMockProvider.proceed(Session.get_provider(session))
+
+      assert_receive {:agent_event, ^session,
+                      {:title_changed, "Fix retry backoff in session manager"}}
+
+      assert Session.metadata(session).title == "Fix retry backoff in session manager"
+      SessionSlowMockProvider.proceed(Session.get_provider(session))
+    end
   end
 
   @spec restore_queue(Path.t(), MingaAgent.ArtifactStores.Runtime.t(), [String.t()]) ::

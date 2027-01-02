@@ -100,6 +100,9 @@ defmodule MingaEditor.Agent.Tasks.Entry do
           stop_target: stop_target() | nil,
           continue_target: stop_target() | nil,
           turns: non_neg_integer(),
+          completed_turns_unknown?: boolean(),
+          observed_turn_done?: boolean(),
+          turns_from_session?: boolean(),
           worked?: boolean(),
           outputs: [output()],
           output_commands: %{term() => String.t()},
@@ -144,6 +147,9 @@ defmodule MingaEditor.Agent.Tasks.Entry do
     stop_target: nil,
     continue_target: nil,
     turns: 0,
+    completed_turns_unknown?: false,
+    observed_turn_done?: false,
+    turns_from_session?: false,
     worked?: false,
     outputs: [],
     output_commands: %{},
@@ -296,7 +302,11 @@ defmodule MingaEditor.Agent.Tasks.Entry do
         failure: nil,
         jobs: [],
         check_failed?: false,
-        interrupted?: false
+        interrupted?: false,
+        turns: 0,
+        completed_turns_unknown?: false,
+        observed_turn_done?: false,
+        turns_from_session?: false
     }
   end
 
@@ -352,17 +362,37 @@ defmodule MingaEditor.Agent.Tasks.Entry do
     failure = Map.get(snapshot, :error)
     jobs = if Map.has_key?(snapshot, :jobs), do: Map.get(snapshot, :jobs) || [], else: entry.jobs
 
+    {turns, turns_unknown?, turns_from_session?} =
+      case Map.fetch(snapshot, :completed_turns) do
+        {:ok, count} when is_integer(count) and count >= 0 -> {count, false, true}
+        {:ok, nil} -> {0, true, true}
+        _absent -> {entry.turns, entry.completed_turns_unknown?, entry.turns_from_session?}
+      end
+
+    interrupted? =
+      if Map.get(snapshot, :interrupted?) == true, do: true, else: entry.interrupted?
+
     %{
       entry
       | question: question,
         activity: Activity.set_todos(entry.activity, todos),
         jobs: jobs,
+        turns: turns,
+        completed_turns_unknown?: turns_unknown?,
+        turns_from_session?: turns_from_session?,
+        interrupted?: interrupted?,
         failure: failure,
         output_refs: if(failure == entry.failure, do: entry.output_refs, else: nil),
         stop_target: Map.get(snapshot, :stop_target),
         child_activity: Map.merge(entry.child_activity, Map.get(snapshot, :child_activity, %{}))
     }
   end
+
+  defp apply_event(%__MODULE__{completed_turns_unknown?: true} = entry, :turn_completed, _now),
+    do: %{entry | observed_turn_done?: true, turns_from_session?: true}
+
+  defp apply_event(entry, :turn_completed, _now),
+    do: %{entry | turns: entry.turns + 1, turns_from_session?: true}
 
   defp apply_event(entry, {:status_changed, status}, _now), do: change_status(entry, status)
 
@@ -617,11 +647,16 @@ defmodule MingaEditor.Agent.Tasks.Entry do
 
   @spec change_status(t(), term()) :: t()
   defp change_status(%__MODULE__{status: old} = entry, :idle) when old in @working do
+    next_turns =
+      if entry.completed_turns_unknown? or entry.turns_from_session?,
+        do: entry.turns,
+        else: entry.turns + 1
+
     %{
       entry
       | status: :idle,
         continue_target: nil,
-        turns: entry.turns + 1,
+        turns: next_turns,
         activity: Activity.finish_turn(entry.activity),
         waiting: nil,
         output_commands: %{},
@@ -748,11 +783,20 @@ defmodule MingaEditor.Agent.Tasks.Entry do
 
   def state(%__MODULE__{} = entry) do
     cond do
-      verification_failed?(entry) -> :failed
-      blocked_checklist?(entry) -> :waiting
-      interrupted?(entry) -> :stopped
-      entry.turns > 0 -> :done
-      true -> nil
+      verification_failed?(entry) ->
+        :failed
+
+      blocked_checklist?(entry) ->
+        :waiting
+
+      interrupted?(entry) ->
+        :stopped
+
+      (entry.turns > 0 and not entry.completed_turns_unknown?) or entry.observed_turn_done? ->
+        :done
+
+      true ->
+        nil
     end
   end
 
@@ -760,26 +804,23 @@ defmodule MingaEditor.Agent.Tasks.Entry do
   The richer semantic outcome for status projections that distinguish failed verification, blocked checklists, interrupted jobs, and review-ready edits from plain completion.
   """
   @spec outcome(t()) :: outcome() | nil
-  def outcome(%__MODULE__{} = entry) do
-    case state(entry) do
-      :failed ->
-        if entry.status != :error and verification_failed?(entry),
-          do: :verification_failed,
-          else: :failed
+  def outcome(%__MODULE__{} = entry), do: entry |> state() |> outcome_for_state(entry)
 
-      :waiting ->
-        if is_nil(entry.waiting) and blocked_checklist?(entry), do: :blocked, else: :waiting
-
-      :stopped ->
-        if entry.status != :stopped and interrupted?(entry), do: :interrupted, else: :stopped
-
-      :done ->
-        :done
-
-      other ->
-        other
-    end
+  @spec outcome_for_state(state() | nil, t()) :: outcome() | nil
+  defp outcome_for_state(:failed, %__MODULE__{status: status} = entry) do
+    if status != :error and verification_failed?(entry), do: :verification_failed, else: :failed
   end
+
+  defp outcome_for_state(:waiting, %__MODULE__{waiting: nil} = entry) do
+    if blocked_checklist?(entry), do: :blocked, else: :waiting
+  end
+
+  defp outcome_for_state(:stopped, %__MODULE__{status: status} = entry) do
+    if status != :stopped and interrupted?(entry), do: :interrupted, else: :stopped
+  end
+
+  defp outcome_for_state(nil, %__MODULE__{completed_turns_unknown?: true}), do: :unknown
+  defp outcome_for_state(other, _entry), do: other
 
   @doc "True when the task is currently `:waiting` on a scheduled retry countdown."
   @spec retrying?(t()) :: boolean()

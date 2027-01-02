@@ -243,6 +243,8 @@ defmodule MingaAgent.Session do
           session_id: String.t(),
           custom_title: String.t() | nil,
           archived?: boolean(),
+          completed_turns: non_neg_integer() | nil,
+          interrupted_on_restore?: boolean(),
           artifact_runtime: ArtifactRuntime.t() | nil,
           workdir: String.t() | nil,
           # `place` is where this session's provider works.
@@ -801,6 +803,8 @@ defmodule MingaAgent.Session do
   @typedoc "Snapshot of session state needed by the editor for rendering."
   @type editor_snapshot :: %{
           optional(:conversation_title) => String.t() | nil,
+          optional(:completed_turns) => non_neg_integer() | nil,
+          optional(:interrupted?) => boolean(),
           optional(:working_folder) => MingaAgent.WorkingFolder.t() | nil,
           optional(:child_activity) => Children.activity(),
           optional(:jobs) => [JobRecord.t()],
@@ -2435,9 +2439,9 @@ defmodule MingaAgent.Session do
   end
 
   @doc """
-  Interrupts the running turn and sends the displayed pending entry immediately as the next prompt.
+  Sends the displayed pending entry immediately as the next prompt.
 
-  Stops the active turn cleanly, removes the matching entry from its queue while preserving remaining queued siblings in order, and dispatches the entry right away. Refused with `:turn_not_active` when no turn is running.
+  When a turn is active, stops it cleanly first, removes the matching entry from its queue while preserving remaining queued siblings in order, and dispatches the entry right away. When the session is idle with recovered pending queued entries, commits the dequeue and dispatches the entry without calling abort. Refused with `:turn_not_active` when no turn is running and the queue is empty.
   """
   @spec send_queued_input_now(GenServer.server(), String.t(), {pos_integer(), pos_integer()}) ::
           :ok | {:error, term()}
@@ -2895,6 +2899,8 @@ defmodule MingaAgent.Session do
       session_id: session_id,
       custom_title: SessionStore.initial_title(opts[:conversation_title]),
       archived?: false,
+      completed_turns: 0,
+      interrupted_on_restore?: false,
       artifact_runtime: Keyword.get(opts, :artifact_runtime),
       workdir: Keyword.get(opts, :workdir),
       place: nil,
@@ -4112,10 +4118,7 @@ defmodule MingaAgent.Session do
     messages = Transcript.messages(state.transcript)
     first_prompt = first_user_prompt(messages)
 
-    title =
-      state.custom_title ||
-        readable_title(first_prompt) ||
-        readable_title(first_assistant_text(messages))
+    title = state.custom_title || default_title_from_messages(messages)
 
     meta = %SessionMetadata{
       id: state.session_id,
@@ -8509,6 +8512,8 @@ defmodule MingaAgent.Session do
       | session_id: session_id,
         custom_title: nil,
         archived?: false,
+        completed_turns: 0,
+        interrupted_on_restore?: false,
         provider_turn_fence: nil,
         recorded_folder: :here,
         working_folder: state.place,
@@ -9933,8 +9938,16 @@ defmodule MingaAgent.Session do
         {transcript_id, candidate} = completion_boundary_entry(state)
 
         case Continuation.complete_external(state.continuation, transcript_id, idle_execution) do
-          {:ok, continuation} -> {:ok, %{candidate | continuation: continuation}, transcript_id}
-          {:error, reason} -> {:error, reason, state}
+          {:ok, continuation} ->
+            {:ok,
+             %{
+               candidate
+               | continuation: continuation,
+                 completed_turns: increment_completed_turns(candidate.completed_turns)
+             }, transcript_id}
+
+          {:error, reason} ->
+            {:error, reason, state}
         end
 
       true ->
@@ -10130,7 +10143,16 @@ defmodule MingaAgent.Session do
 
     case Continuation.complete(state.continuation, outcome, transcript_id) do
       {:ok, continuation} ->
-        {%{candidate | continuation: continuation}
+        next_completed_turns =
+          if outcome.yielded?,
+            do: candidate.completed_turns,
+            else: increment_completed_turns(candidate.completed_turns)
+
+        {%{
+           candidate
+           | continuation: continuation,
+             completed_turns: next_completed_turns
+         }
          |> revoke_execution_authority()
          |> freeze_checklist(transcript_id), :accepted}
 
@@ -11281,6 +11303,7 @@ defmodule MingaAgent.Session do
 
     with :ok <- images_accepted(state, resolved_image_count(send_content)),
          {:ok, prepared} <- prepare_provider_request(state),
+         first_goal = first_goal(prepared, user_message),
          candidate = append_msg(%{prepared | turn_execution: execution}, user_message),
          {:ok, request, admitted} <-
            admit_fresh_prompt(prepared, candidate, {send_content, authored_text}) do
@@ -11291,6 +11314,7 @@ defmodule MingaAgent.Session do
         %{admitted | last_turn_origin: origin, round_retry_origin: nil}
         |> clear_send_error_recovery()
         |> record_user_message_event(user_message)
+        |> announce_first_goal(first_goal)
         |> notify_messages_changed()
         |> broadcast(:queues_recalled)
 
@@ -12331,12 +12355,16 @@ defmodule MingaAgent.Session do
     with :ok <- validate_writable_composer_record(state, record_id),
          :ok <- require_not_draining(state),
          :ok <- require_restored_route(state),
-         :ok <- require_active_turn(state.turn_execution),
+         :ok <- require_active_or_pending_queue(state),
          :ok <- require_attached_provider(state.provider),
          {:ok, {_id, _rev, content, _attachments, _source}, _popped} <-
            TurnExecution.send_queued_now(state.turn_execution, identity),
          :ok <- images_accepted_for_queued_send(state, resolved_image_count(content)) do
-      interrupt_and_send_queued_now(state, identity)
+      if TurnExecution.active?(state.turn_execution) do
+        interrupt_and_send_queued_now(state, identity)
+      else
+        send_recovered_queued_now(state, identity)
+      end
     else
       {:error, _reason} = error -> {:reply, error, state}
     end
@@ -12353,9 +12381,34 @@ defmodule MingaAgent.Session do
   defp require_not_draining(%{drain_mode: nil}), do: :ok
   defp require_not_draining(_state), do: {:error, :draining}
 
-  @spec require_active_turn(TurnExecution.t()) :: :ok | {:error, :turn_not_active}
-  defp require_active_turn(turn_execution) do
-    if TurnExecution.active?(turn_execution), do: :ok, else: {:error, :turn_not_active}
+  @spec require_active_or_pending_queue(state()) :: :ok | {:error, :turn_not_active}
+  defp require_active_or_pending_queue(state) do
+    cond do
+      TurnExecution.active?(state.turn_execution) -> :ok
+      has_pending_inputs?(state.turn_execution) -> :ok
+      true -> {:error, :turn_not_active}
+    end
+  end
+
+  @spec has_pending_inputs?(TurnExecution.t()) :: boolean()
+  defp has_pending_inputs?(turn_execution) do
+    {_next, steering, follow_up, _receipts} = TurnExecution.pending_inputs(turn_execution)
+    steering != [] or follow_up != []
+  end
+
+  @spec send_recovered_queued_now(state(), {pos_integer(), pos_integer()}) ::
+          {:reply, :ok | {:error, term()}, state()}
+  defp send_recovered_queued_now(state, identity) do
+    cond do
+      is_map(state.continuation.tool_checkpoint) or effect_persistence_failed?(state) ->
+        {:reply, {:error, :effect_reconciliation_required}, state}
+
+      not is_nil(state.continuation.active_request) ->
+        {:reply, {:error, :request_active}, state}
+
+      true ->
+        send_queued_after_stop(state, identity)
+    end
   end
 
   @spec require_attached_provider(ProviderLifecycle.t()) :: :ok | {:error, :provider_not_ready}
@@ -12413,12 +12466,18 @@ defmodule MingaAgent.Session do
           String.t() | nil
         ) :: {:reply, :ok | {:error, term()}, state()}
   defp dispatch_sent_now_turn(stopped, popped_state, started_execution, content, authored_text) do
-    prepared_source = apply_queued_model(popped_state)
+    # Prepare the provider prefix with the original unpopped queue so a prefix refresh save
+    # cannot persist the dequeue before the request itself is admitted.
+    prepared_source = apply_queued_model(stopped)
     {user_message, send_content} = build_user_message(content)
 
     with :ok <- images_accepted(prepared_source, resolved_image_count(send_content)),
          {:ok, prepared} <- prepare_provider_request(prepared_source),
-         candidate = append_msg(prepared, user_message),
+         first_goal = first_goal(prepared, user_message),
+         candidate =
+           prepared
+           |> Map.put(:turn_execution, popped_state.turn_execution)
+           |> append_msg(user_message),
          {:ok, request, admitted} <-
            admit_fresh_prompt(prepared, candidate, {send_content, authored_text}) do
       origin = build_turn_origin(request, send_content, authored_text, admitted)
@@ -12427,6 +12486,7 @@ defmodule MingaAgent.Session do
         %{admitted | last_turn_origin: origin, round_retry_origin: nil}
         |> clear_send_error_recovery()
         |> record_user_message_event(user_message)
+        |> announce_first_goal(first_goal)
         |> notify_messages_changed()
         |> broadcast(:queues_recalled)
 
@@ -12811,14 +12871,18 @@ defmodule MingaAgent.Session do
 
   defp settle_task_dispatch_failure(reply, _request), do: reply
 
-  # The first prompt of an untitled conversation is its goal; the tasks drawer names the task by it.
+  # The first meaningful prompt of an untitled conversation is its goal; the tasks drawer names the task by it.
   @spec first_goal(state(), Message.t()) :: String.t() | nil
   defp first_goal(%{custom_title: title}, _message) when is_binary(title), do: nil
 
   defp first_goal(state, message) do
-    if first_user_prompt(Transcript.messages(state.transcript)) == nil,
-      do: readable_title(first_user_prompt([message])),
-      else: nil
+    prior_title =
+      state.transcript
+      |> Transcript.messages()
+      |> user_prompts()
+      |> SessionMetadata.default_title_from_prompts()
+
+    if is_nil(prior_title), do: readable_title(first_user_prompt([message])), else: nil
   end
 
   @spec announce_first_goal(state(), String.t() | nil) :: state()
@@ -14675,6 +14739,8 @@ defmodule MingaAgent.Session do
     %{
       status: TurnExecution.status(state.turn_execution),
       conversation_title: state.custom_title,
+      completed_turns: state.completed_turns,
+      interrupted?: state.interrupted_on_restore?,
       working_folder: effective_working_folder(state),
       child_activity: Children.activity(state.children),
       created_at: state.created_at,
@@ -16996,7 +17062,7 @@ defmodule MingaAgent.Session do
        ) do
     admit_provider_request(
       previous,
-      %{candidate | overflow_recovery: nil},
+      %{candidate | overflow_recovery: nil, interrupted_on_restore?: false},
       input,
       draft_revision,
       request_id
@@ -20844,10 +20910,10 @@ defmodule MingaAgent.Session do
           timestamp: now,
           created_at: state.created_at,
           last_message_at: last_message_at,
-          title:
-            readable_title(first_user_prompt(messages)) ||
-              readable_title(first_assistant_text(messages)),
+          title: default_title_from_messages(messages),
           custom_title: state.custom_title,
+          completed_turns: state.completed_turns,
+          interrupted?: state.interrupted_on_restore?,
           model_name: state.provider.model_name,
           provider_name: state.provider.provider_name,
           provider_id: saved_provider_id(state),
@@ -21301,6 +21367,8 @@ defmodule MingaAgent.Session do
             | session_id: record_id,
               custom_title: nil,
               archived?: false,
+              completed_turns: 0,
+              interrupted_on_restore?: false,
               created_at: now,
               transcript: state.transcript |> Transcript.reset([]) |> Transcript.touch(now),
               continuation: Continuation.reset(state.continuation),
@@ -21605,6 +21673,8 @@ defmodule MingaAgent.Session do
       | session_id: data.id,
         custom_title: Map.get(data, :custom_title),
         archived?: Map.get(data, :archived?, false),
+        completed_turns: Map.get(data, :completed_turns),
+        interrupted_on_restore?: Map.get(data, :interrupted?, false),
         transcript: transcript,
         continuation: data.continuation,
         checklist: Map.get(data, :checklist, Checklist.new()),
@@ -22199,6 +22269,8 @@ defmodule MingaAgent.Session do
       | session_id: staged.session_id,
         custom_title: staged.custom_title,
         archived?: staged.archived?,
+        completed_turns: staged.completed_turns,
+        interrupted_on_restore?: staged.interrupted_on_restore?,
         transcript: staged.transcript,
         continuation: staged.continuation,
         compaction_skip_revision: nil,
@@ -22292,15 +22364,18 @@ defmodule MingaAgent.Session do
           {:ok, state(), boolean()} | {:error, {:checkpoint_reconciliation_failed, term()}}
   defp prepare_loaded_checkpoint_reconciliation(
          %{continuation: %Continuation{tool_checkpoint: nil, active_request: nil}} = state
-       ),
-       do: {:ok, state, false}
+       ) do
+    {reconciled, changed?} = reconcile_non_checkpointed_running_tools(state)
+    persist? = changed? and Persistence.enabled?(state.persistence)
+    {:ok, reconciled, persist?}
+  end
 
   defp prepare_loaded_checkpoint_reconciliation(
          %{continuation: %Continuation{tool_checkpoint: nil}} = state
        ) do
     interrupted = interrupted_continuation(state)
 
-    candidate =
+    {candidate, _changed?} =
       state
       |> Map.put(:continuation, interrupted)
       |> Map.update!(:transcript, &Transcript.advance_next_id(&1, interrupted.next_boundary_id))
@@ -22308,6 +22383,7 @@ defmodule MingaAgent.Session do
         "Recovered an interrupted provider request. Its exact user prompt is preserved for the next continuation.",
         :error
       )
+      |> reconcile_non_checkpointed_running_tools()
 
     {:ok, candidate, true}
   end
@@ -22568,19 +22644,52 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec readable_title(String.t() | nil) :: String.t() | nil
-  defp readable_title(nil), do: nil
+  @spec reconcile_non_checkpointed_running_tools(state()) :: {state(), boolean()}
+  defp reconcile_non_checkpointed_running_tools(state) do
+    has_running? =
+      Enum.any?(
+        Transcript.messages(state.transcript),
+        &match?({:tool_call, %ToolCall{status: :running}}, &1)
+      )
 
-  defp readable_title(text) do
-    text
-    |> String.split("\n")
-    |> hd()
-    |> String.trim()
-    |> case do
-      "" -> nil
-      title -> title
+    if has_running? do
+      transcript =
+        Transcript.transform_messages(state.transcript, fn
+          {:tool_call, %ToolCall{status: :running} = tool} ->
+            {:tool_call, ToolCall.error(tool, indeterminate_tool_text(tool.result), tool.output)}
+
+          message ->
+            message
+        end)
+
+      {%{state | transcript: transcript, interrupted_on_restore?: true}, true}
+    else
+      {state, false}
     end
   end
+
+  @spec increment_completed_turns(non_neg_integer() | nil) :: non_neg_integer() | nil
+  defp increment_completed_turns(count) when is_integer(count) and count >= 0, do: count + 1
+  defp increment_completed_turns(nil), do: nil
+
+  @spec default_title_from_messages([Message.t()]) :: String.t() | nil
+  defp default_title_from_messages(messages) do
+    SessionMetadata.default_title_from_prompts(user_prompts(messages)) ||
+      readable_title(first_assistant_text(messages))
+  end
+
+  @spec user_prompts([Message.t()]) :: [String.t()]
+  defp user_prompts(messages) do
+    Enum.flat_map(messages, fn
+      {:user, text} when is_binary(text) -> [text]
+      {:user, text, _attachments} when is_binary(text) -> [text]
+      {:user, text, _attachments, :sent_now} when is_binary(text) -> [text]
+      _ -> []
+    end)
+  end
+
+  @spec readable_title(String.t() | nil) :: String.t() | nil
+  defp readable_title(text), do: SessionMetadata.default_title(text)
 
   @spec first_assistant_text([Message.t()]) :: String.t() | nil
   defp first_assistant_text(messages) do

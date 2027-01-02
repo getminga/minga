@@ -940,7 +940,7 @@ defmodule MingaEditor.State.ConversationLifecycleTest do
       MingaEditor.Agent.SessionOrganization.receive_result(state, origin1, {:archive, true}, :ok)
 
     assert state.shell_runtime.state.notice.message ==
-             "Agent session archived. Find it in Browse archived sessions."
+             "Agent session archived. Find it in the Sessions sidebar's Archived tab."
 
     assert Session.metadata(session).archived? == true
 

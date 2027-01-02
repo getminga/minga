@@ -710,6 +710,152 @@ defmodule MingaEditor.Agent.TasksTest do
       assert Entry.outcome(resumed) == :done
     end
 
+    test "editor_snapshot installs Session-authoritative completed_turns and keeps unknown totals unknown",
+         %{pid: pid} do
+      resumed =
+        %{Entry.new(pid, 0, 0) | task_id: "saved-1"}
+        |> Entry.observe(
+          {:editor_snapshot, "saved-1",
+           %{
+             status: :idle,
+             checklist: MingaAgent.Checklist.new(),
+             pending_approval: nil,
+             pending_question: nil,
+             completed_turns: 3
+           }},
+          1
+        )
+
+      assert resumed.turns == 3
+      refute resumed.completed_turns_unknown?
+      assert Entry.state(resumed) == :done
+      assert Entry.outcome(resumed) == :done
+
+      legacy =
+        %{Entry.new(pid, 0, 0) | task_id: "legacy-1"}
+        |> Entry.observe(
+          {:editor_snapshot, "legacy-1",
+           %{
+             status: :idle,
+             checklist: MingaAgent.Checklist.new(),
+             pending_approval: nil,
+             pending_question: nil,
+             completed_turns: nil
+           }},
+          2
+        )
+
+      assert legacy.turns == 0
+      assert legacy.completed_turns_unknown?
+      assert Entry.state(legacy) == nil
+      assert Entry.outcome(legacy) == :unknown
+
+      # Stopping/aborting an admitted turn that emits :idle must NOT mark a legacy unknown entry :done.
+      after_stop_idle =
+        legacy
+        |> Entry.observe({:status_changed, :thinking}, 3)
+        |> Entry.observe({:status_changed, :idle}, 4)
+
+      assert after_stop_idle.turns == 0
+      assert after_stop_idle.completed_turns_unknown?
+      refute after_stop_idle.observed_turn_done?
+      assert Entry.state(after_stop_idle) == nil
+      assert Entry.outcome(after_stop_idle) == :unknown
+
+      # A real :turn_completed event records completion even without an :idle transition
+      # (for example when a queued follow-up immediately starts next) while keeping turns unknown.
+      # While still running, state remains :working; once :idle arrives, it transitions to :done.
+      after_turn =
+        legacy
+        |> Entry.observe({:status_changed, :thinking}, 5)
+        |> Entry.observe(:turn_completed, 6)
+
+      assert after_turn.turns == 0
+      assert after_turn.completed_turns_unknown?
+      assert after_turn.observed_turn_done?
+      assert Entry.state(after_turn) == :working
+
+      settled_after_turn = Entry.observe(after_turn, {:status_changed, :idle}, 7)
+      assert settled_after_turn.turns == 0
+      assert settled_after_turn.completed_turns_unknown?
+      assert Entry.state(settled_after_turn) == :done
+      assert Entry.outcome(settled_after_turn) == :done
+    end
+
+    test "editor_snapshot preserves interrupted? even when completed_turns > 0 until a new turn starts",
+         %{pid: pid} do
+      restored =
+        %{Entry.new(pid, 0, 0) | task_id: "interrupted-conv"}
+        |> Entry.observe(
+          {:editor_snapshot, "interrupted-conv",
+           %{
+             status: :idle,
+             checklist: MingaAgent.Checklist.new(),
+             pending_approval: nil,
+             pending_question: nil,
+             completed_turns: 2,
+             interrupted?: true
+           }},
+          1
+        )
+
+      assert restored.turns == 2
+      assert restored.interrupted?
+      assert Entry.state(restored) == :stopped
+      assert Entry.outcome(restored) == :interrupted
+
+      # Starting a fresh turn clears the restored interruption flag.
+      resumed =
+        restored
+        |> Entry.observe({:status_changed, :thinking}, 2)
+        |> Entry.observe({:status_changed, :idle}, 3)
+
+      refute resumed.interrupted?
+      assert Entry.state(resumed) == :done
+      assert Entry.outcome(resumed) == :done
+    end
+
+    test "known restored completed_turns tracks consecutive :turn_completed events without double-counting :idle",
+         %{pid: pid} do
+      hydrated =
+        %{Entry.new(pid, 0, 0) | task_id: "known-follow-up"}
+        |> Entry.observe(
+          {:editor_snapshot, "known-follow-up",
+           %{
+             status: :idle,
+             checklist: MingaAgent.Checklist.new(),
+             pending_approval: nil,
+             pending_question: nil,
+             completed_turns: 2
+           }},
+          1
+        )
+
+      assert hydrated.turns == 2
+      assert hydrated.turns_from_session?
+
+      # Two consecutive completions (e.g. turn 3 immediately followed by auto-sent follow-up turn 4)
+      # with a single final :idle transition must yield exactly 4 turns.
+      after_both =
+        hydrated
+        |> Entry.observe({:status_changed, :thinking}, 2)
+        |> Entry.observe(:turn_completed, 3)
+        |> Entry.observe(:turn_completed, 4)
+        |> Entry.observe({:status_changed, :idle}, 5)
+
+      assert after_both.turns == 4
+      assert Entry.state(after_both) == :done
+      assert Entry.outcome(after_both) == :done
+
+      # A stopped turn that emits :idle without :turn_completed must NOT increment known turns.
+      after_stop =
+        after_both
+        |> Entry.observe({:status_changed, :thinking}, 6)
+        |> Entry.observe({:status_changed, :idle}, 7)
+
+      assert after_stop.turns == 4
+    end
+
     test "check_failed? persists across Entry.restart/3 and clears on conversation switch or new turn",
          %{
            pid: pid,
@@ -873,6 +1019,120 @@ defmodule MingaEditor.Agent.TasksTest do
 
       switched = Entry.observe(entry(failed, pid), {:connection_changed, new_snapshot}, 5)
       refute switched.check_failed?
+    end
+
+    test "switching conversations resets turns and completed_turns_unknown? in both directions",
+         %{pid: pid} do
+      known =
+        %{Entry.new(pid, 0, 0) | task_id: "known-conv"}
+        |> Entry.observe(
+          {:editor_snapshot, "known-conv",
+           %{
+             status: :idle,
+             checklist: MingaAgent.Checklist.new(),
+             pending_approval: nil,
+             pending_question: nil,
+             completed_turns: 3
+           }},
+          1
+        )
+
+      assert known.turns == 3
+      assert Entry.outcome(known) == :done
+
+      # Switching to a new conversation resets turns and unknown flag cleanly.
+      legacy_snapshot = %MingaAgent.Session.ConnectionSnapshot{
+        target: %MingaAgent.Session.ConnectionTarget{
+          session: pid,
+          session_id: "legacy-conv",
+          epoch: make_ref()
+        },
+        credential_readiness: :ready,
+        model_selection: nil,
+        provider_phase: :ready,
+        operation: :idle,
+        problem: nil
+      }
+
+      switched_to_legacy = Entry.observe(known, {:connection_changed, legacy_snapshot}, 2)
+      assert switched_to_legacy.turns == 0
+      refute switched_to_legacy.completed_turns_unknown?
+
+      legacy =
+        Entry.observe(
+          switched_to_legacy,
+          {:editor_snapshot, "legacy-conv",
+           %{
+             status: :idle,
+             checklist: MingaAgent.Checklist.new(),
+             pending_approval: nil,
+             pending_question: nil,
+             completed_turns: nil
+           }},
+          3
+        )
+
+      assert legacy.turns == 0
+      assert legacy.completed_turns_unknown?
+      assert Entry.state(legacy) == nil
+      assert Entry.outcome(legacy) == :unknown
+
+      # Even without an intervening connection_changed, a nil snapshot clears prior turns.
+      forced_unknown =
+        Entry.observe(
+          known,
+          {:editor_snapshot, "known-conv",
+           %{
+             status: :idle,
+             checklist: MingaAgent.Checklist.new(),
+             pending_approval: nil,
+             pending_question: nil,
+             completed_turns: nil
+           }},
+          4
+        )
+
+      assert forced_unknown.turns == 0
+      assert forced_unknown.completed_turns_unknown?
+      assert Entry.state(forced_unknown) == nil
+      assert Entry.outcome(forced_unknown) == :unknown
+
+      # Reverse switch from unknown legacy conversation to a known 2-turn conversation.
+      known_snapshot = %MingaAgent.Session.ConnectionSnapshot{
+        target: %MingaAgent.Session.ConnectionTarget{
+          session: pid,
+          session_id: "known-conv-2",
+          epoch: make_ref()
+        },
+        credential_readiness: :ready,
+        model_selection: nil,
+        provider_phase: :ready,
+        operation: :idle,
+        problem: nil
+      }
+
+      switched_to_known = Entry.observe(legacy, {:connection_changed, known_snapshot}, 5)
+      assert switched_to_known.turns == 0
+      refute switched_to_known.completed_turns_unknown?
+
+      restored_known =
+        Entry.observe(
+          switched_to_known,
+          {:editor_snapshot, "known-conv-2",
+           %{
+             status: :idle,
+             checklist: MingaAgent.Checklist.new(),
+             pending_approval: nil,
+             pending_question: nil,
+             completed_turns: 2
+           }},
+          6
+        )
+
+      assert restored_known.turns == 2
+      refute restored_known.completed_turns_unknown?
+      assert Entry.state(restored_known) == :done
+      assert Entry.outcome(restored_known) == :done
     end
   end
 

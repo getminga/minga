@@ -174,10 +174,12 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
       assert {:ok, %{session: ^session, ui: original_ui}} = Conversations.fetch(imported, id)
       assert PromptBuffer.input_text(original_ui) == "original live draft"
 
+      expected_title = MingaAgent.SessionMetadata.default_title(prompt)
+
       copy_id =
         SessionStore.list_recoverable()
         |> Enum.find_value(fn
-          {:conversation, %{id: copy, title: ^prompt}} when copy != legacy -> copy
+          {:conversation, %{id: copy, title: ^expected_title}} when copy != legacy -> copy
           _unrelated -> nil
         end)
 

@@ -366,4 +366,34 @@ struct AgentQueueTests {
         #expect(collapsedTexts.contains("Check AgentQueueView and tool_step.ex"))
         #expect(collapsedTexts.contains("Send now"))
     }
+
+    @Test("Recovered idle queue rows with sendNow enabled render Send and emit .sendNow with their exact revision")
+    func idleRecoveredQueueControls() throws {
+        let row = Wire.AgentQueue.Row(
+            identity: .init(id: 42, revision: 7), kind: .followUp, label: "1",
+            preview: "Recovered prompt after restart", attachmentCount: 1,
+            moreLines: 0, sendNow: true, attachments: ["notes.md"]
+        )
+        let idle = Wire.AgentQueue(
+            focused: true, origin: .init(workspaceID: 3, recordID: "reopened"),
+            title: "Queued", summary: "1 queued", removedNote: "",
+            selectedID: 42,
+            hints: [
+                .init(action: .sendNow, key: "s", label: "send"),
+                .init(action: .remove, key: "dd", label: "remove"),
+                .init(action: .close, key: "q", label: "close")
+            ],
+            pending: [row], removed: [], empty: nil
+        )
+        #expect(
+            idle.request(for: .sendNow, row: row)
+                == AgentQueueRequest(action: .sendNow, origin: idle.origin, row: row.identity)
+        )
+        let view = AgentQueueView(queue: idle, maximumHeight: 260, sendAction: { _ in })
+            .environment(\.themeColors, PreviewFixtures.theme())
+        let texts = try view.inspect().findAll(ViewType.Text.self).compactMap { try? $0.string() }
+        #expect(texts.contains("Recovered prompt after restart"))
+        #expect(texts.contains("send"))
+        #expect(texts.contains("Send now"))
+    }
 }

@@ -172,7 +172,7 @@ defmodule MingaEditor.Agent.SessionOrganization do
   defp message({:rename, _}, {:ok, title}), do: "Agent session renamed: #{title}"
 
   defp message({:archive, true}, :ok),
-    do: "Agent session archived. Find it in Browse archived sessions."
+    do: "Agent session archived. Find it in the Sessions sidebar's Archived tab."
 
   defp message({:archive, false}, :ok), do: "Agent session restored to recent sessions."
 

@@ -1455,7 +1455,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         reach: "esc esc",
         click_reach: [
           {:gui_action, {:execute_command, "agent_tasks"}},
-          {:sessions_row, QuestionProvider.prompt()}
+          {:sessions_row, MingaAgent.SessionMetadata.default_title(QuestionProvider.prompt())}
         ],
         recognize: &question_focused?/1,
         checks: [
