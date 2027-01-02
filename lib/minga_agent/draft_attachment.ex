@@ -82,40 +82,44 @@ defmodule MingaAgent.DraftAttachment do
         {:error, :empty}
 
       {:ok, bytes} ->
-        if String.valid?(bytes) and :binary.match(bytes, <<0>>) == :nomatch do
-          {:ok, {:file, path, Path.basename(path), bytes}}
-        else
-          {:error, :binary}
-        end
+        validate_utf8_text_file(path, bytes)
 
-      {:error, {:file_too_large, _path, actual, limit}} ->
-        {:error, {:too_large, actual, limit}}
-
-      {:error, {:non_regular_file, _path, :directory}} ->
-        {:error, :directory}
-
-      {:error, {:non_regular_file, _path, :symlink}} ->
-        {:error, {:unreadable, "symbolic links cannot be attached"}}
-
-      {:error, {:non_regular_file, _path, type}} ->
-        {:error, {:unreadable, "only regular files can be attached (#{type})"}}
-
-      {:error, {:file_changed_during_read, _path}} ->
-        {:error, {:unreadable, "the file changed while it was being read"}}
-
-      {:error, {:file_read_failed, _path, :enoent}} ->
-        {:error, :not_found}
-
-      {:error, {:file_read_failed, _path, :enotdir}} ->
-        {:error, :not_found}
-
-      {:error, {:file_read_failed, _path, :eisdir}} ->
-        {:error, :directory}
-
-      {:error, {:file_read_failed, _path, reason}} ->
-        {:error, {:unreadable, format_posix_reason(reason)}}
+      {:error, reason} ->
+        {:error, translate_text_file_error(reason)}
     end
   end
+
+  @spec validate_utf8_text_file(String.t(), binary()) ::
+          {:ok, text_snapshot()} | {:error, :binary}
+  defp validate_utf8_text_file(path, bytes) do
+    if String.valid?(bytes) and :binary.match(bytes, <<0>>) == :nomatch do
+      {:ok, {:file, path, Path.basename(path), bytes}}
+    else
+      {:error, :binary}
+    end
+  end
+
+  @spec translate_text_file_error(term()) :: text_file_refusal()
+  defp translate_text_file_error({:file_too_large, _path, actual, limit}),
+    do: {:too_large, actual, limit}
+
+  defp translate_text_file_error({:non_regular_file, _path, :directory}), do: :directory
+
+  defp translate_text_file_error({:non_regular_file, _path, :symlink}),
+    do: {:unreadable, "symbolic links cannot be attached"}
+
+  defp translate_text_file_error({:non_regular_file, _path, type}),
+    do: {:unreadable, "only regular files can be attached (#{type})"}
+
+  defp translate_text_file_error({:file_changed_during_read, _path}),
+    do: {:unreadable, "the file changed while it was being read"}
+
+  defp translate_text_file_error({:file_read_failed, _path, :enoent}), do: :not_found
+  defp translate_text_file_error({:file_read_failed, _path, :enotdir}), do: :not_found
+  defp translate_text_file_error({:file_read_failed, _path, :eisdir}), do: :directory
+
+  defp translate_text_file_error({:file_read_failed, _path, reason}),
+    do: {:unreadable, format_posix_reason(reason)}
 
   @doc "Short reason clause explaining why a text file cannot be attached as a snapshot."
   @spec text_file_refusal_reason(text_file_refusal()) :: String.t()
