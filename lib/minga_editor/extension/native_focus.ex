@@ -19,7 +19,6 @@ defmodule MingaEditor.Extension.NativeFocus do
           nil
           | {occurrence(), in_flight() | nil}
           | {:outside, outside_owner(), occurrence() | nil, reference()}
-  @typep focus_state :: %{extension_surfaces: %{native_focus: selection()}}
   @type space_owner :: :blocked | occurrence() | reference() | nil
   @type witness ::
           {:panel, PanelOffers.keyboard_witness()} | {:sidebar, SidebarOffers.keyboard_witness()}
@@ -161,7 +160,7 @@ defmodule MingaEditor.Extension.NativeFocus do
   def interrupt(state), do: state
 
   @doc "Returns the native occurrence independently of its display status."
-  @spec occurrence(focus_state()) :: occurrence() | nil
+  @spec occurrence(State.t()) :: occurrence() | nil
   def occurrence(%{extension_surfaces: %{native_focus: {focus, _}}}), do: focus
   def occurrence(_state), do: nil
 
@@ -185,14 +184,27 @@ defmodule MingaEditor.Extension.NativeFocus do
   def rail_reported?(_state), do: false
 
   @doc "Tests the exact displayed extension surface independently of its action authority."
-  @spec focused?(focus_state(), surface(), pos_integer() | nil) :: boolean()
+  @spec focused?(State.t(), surface(), pos_integer() | nil) :: boolean()
   def focused?(state, surface, offer), do: match?({^surface, ^offer, _}, occurrence(state))
 
+  @doc "Projects a rail's focus from the native selection and the host's fallback selection."
+  @spec rail_focused?(selection(), pos_integer(), boolean()) :: boolean()
+  def rail_focused?({{:rail, offer, _}, _}, offer, _fallback), do: true
+
+  def rail_focused?(selection, _offer, fallback),
+    do: fallback and legacy_rail_selection?(selection)
+
   @doc "Allows host-directed rail selection only when it has not been superseded by native focus."
-  @spec legacy_rail?(focus_state()) :: boolean()
-  def legacy_rail?(%{extension_surfaces: %{native_focus: nil}}), do: true
-  def legacy_rail?(%{extension_surfaces: %{native_focus: {:outside, :legacy, _, _}}}), do: true
+  @spec legacy_rail?(State.t()) :: boolean()
+  def legacy_rail?(%{extension_surfaces: %{native_focus: selection}}),
+    do: legacy_rail_selection?(selection)
+
   def legacy_rail?(_state), do: false
+
+  @spec legacy_rail_selection?(selection()) :: boolean()
+  defp legacy_rail_selection?(nil), do: true
+  defp legacy_rail_selection?({:outside, :legacy, _, _}), do: true
+  defp legacy_rail_selection?(_selection), do: false
 
   @doc "Distinguishes a return to the document from an independent host-directed rail selection."
   @spec returned_to_document?(State.t()) :: boolean()

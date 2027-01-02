@@ -93,13 +93,12 @@ defmodule MingaEditor.State.ExtensionSurfaces do
 
     Enum.find_value([view, view.peer], fn
       %{entry: %{placement: :right} = entry, offer: offer} when is_integer(offer) ->
-        state = %{extension_surfaces: surfaces}
-        focus = MingaEditor.Extension.NativeFocus
-
         focused? =
-          if focus.legacy_rail?(state),
-            do: entry.focused?,
-            else: focus.focused?(state, :rail, offer)
+          MingaEditor.Extension.NativeFocus.rail_focused?(
+            surfaces.native_focus,
+            offer,
+            entry.focused?
+          )
 
         %{entry | offer: offer, focused?: focused?}
 

@@ -195,21 +195,18 @@ defmodule MingaEditor.Extension.Sidebar.View do
   def interrupt_focus(%State{extension_surfaces: %{sidebar_view: view}} = state),
     do: State.install_sidebar_view(state, %{view | focus_lineage: make_ref()})
 
-  defp install_selection(state, requested, selected, id) do
-    cond do
-      requested && selected ->
-        state
-        |> NativeFocus.select_legacy_rail()
-        |> SidebarWorkflow.apply_selection(id)
-        |> SessionsSidebarWorkflow.sidebar_focused(id)
-
-      is_binary(id) and id not in ["file_tree", "observatory", "sessions"] and is_nil(selected) ->
-        SidebarWorkflow.apply_selection(state, nil)
-
-      true ->
-        state
-    end
+  defp install_selection(state, %{}, %{}, id) do
+    state
+    |> NativeFocus.select_legacy_rail()
+    |> SidebarWorkflow.apply_selection(id)
+    |> SessionsSidebarWorkflow.sidebar_focused(id)
   end
+
+  defp install_selection(state, _requested, nil, <<_::binary>> = id)
+       when id not in ["file_tree", "observatory", "sessions"],
+       do: SidebarWorkflow.apply_selection(state, nil)
+
+  defp install_selection(state, _requested, _selected, _id), do: state
 
   defp bind(
          %{
@@ -246,9 +243,7 @@ defmodule MingaEditor.Extension.Sidebar.View do
 
   defp project(state, %Entry{} = entry, %{offer: offer} = view) when offer != nil do
     focused =
-      if NativeFocus.legacy_rail?(state),
-        do: entry.focused?,
-        else: NativeFocus.focused?(state, :rail, offer)
+      NativeFocus.rail_focused?(state.extension_surfaces.native_focus, offer, entry.focused?)
 
     {%{
        entry
