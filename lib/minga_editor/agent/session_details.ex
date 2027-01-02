@@ -5,6 +5,7 @@ defmodule MingaEditor.Agent.SessionDetails do
   Tracks an active modal offer ID, the session ID it belongs to, and the snapshot returned by `MingaAgent.Session.usage_summary/2`. Dismissal clears the surface without changing the active workspace buffer, prompt draft, or focus scope.
   """
 
+  alias MingaAgent.Tool.Output.Reference
   alias MingaAgent.{DraftImages, Session}
   alias MingaEditor.Agent.{DraftSave, PromptBuffer}
   alias MingaEditor.State, as: EditorState
@@ -73,16 +74,17 @@ defmodule MingaEditor.Agent.SessionDetails do
   defp draft_attachment_chars(_save), do: 0
 
   @spec attachment_char_count(term()) :: non_neg_integer()
+  defp attachment_char_count(
+         {_kind, _source, _label, _revision, {:snapshot, %Reference{bytes: bytes}}}
+       )
+       when is_integer(bytes) and bytes >= 0,
+       do: bytes
+
+  defp attachment_char_count({_kind, _source, _label, _revision, :live}), do: 0
+
   defp attachment_char_count(%{bytes: bytes}) when is_integer(bytes) and bytes >= 0, do: bytes
 
   defp attachment_char_count(%{text: text}) when is_binary(text), do: String.length(text)
-
-  defp attachment_char_count({_id, {_kind, _source, _label, text}}) when is_binary(text),
-    do: String.length(text)
-
-  defp attachment_char_count({_id, {_kind, _source, _label, _rev, bytes}})
-       when is_integer(bytes) and bytes >= 0,
-       do: bytes
 
   defp attachment_char_count(text) when is_binary(text), do: String.length(text)
   defp attachment_char_count(_other), do: 0

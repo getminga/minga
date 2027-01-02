@@ -108,6 +108,31 @@ defmodule MingaEditor.Agent.SessionDetailsTest do
     assert draft.image_count == 0
     assert draft.attachment_chars == 0
 
+    {:ok, token} = MingaAgent.Tool.Output.Reference.token("sess-1", String.duplicate("a", 32))
+
+    {:ok, ref} =
+      MingaAgent.Tool.Output.Reference.new(
+        token: token,
+        media_type: "text/plain",
+        bytes: 420,
+        sha256: MingaAgent.Tool.Output.Reference.digest("payload")
+      )
+
+    draft_save = %MingaEditor.Agent.DraftSave{
+      target: {session, "conv-1"},
+      buffer: prompt,
+      request: {:ready, 1, nil},
+      attachments: [
+        {:file, "lib/foo.ex", "foo.ex", "rev1", {:snapshot, ref}},
+        {:buffer, "scratch", "scratch", "rev2", :live}
+      ]
+    }
+
+    state_with_attachment =
+      Workflow.install_agent_ui(state, %{state.workspace.agent_ui | draft_save: draft_save})
+
+    assert SessionDetails.draft_input(state_with_attachment).attachment_chars == 420
+
     for trigger <- [
           fn s ->
             {:ok, s2} = SlashCommand.execute(s, "/usage")

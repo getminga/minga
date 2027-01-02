@@ -418,10 +418,17 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       when is_binary(provider_id) and provider_id != "native" ->
         provider_label = snapshot.provider_display_name || provider_id
 
+        capabilities_label =
+          if snapshot.provider_images? do
+            "Tools · Vision/Images"
+          else
+            "Tools · No images"
+          end
+
         %{
           route_label: "Extension (#{provider_label})",
           credential_profile: "Extension-managed",
-          capabilities_label: "Tools",
+          capabilities_label: capabilities_label,
           context_pressure_percent: pressure_percent,
           context_pressure_high?: pressure_high?,
           session_details_hint: hint

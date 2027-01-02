@@ -2989,6 +2989,38 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
       assert model_high.model_routing.context_pressure_high? == true
     end
 
+    test "extension provider model_routing reflects provider_images?" do
+      session = fake_session_pid()
+
+      base = %ConnectionSnapshot{
+        target: ConnectionTarget.new(session, "sess-ext", nil, make_ref()),
+        credential_readiness: :configured,
+        model_selection: nil,
+        provider_id: "claude-code",
+        provider_display_name: "Claude Code",
+        provider_model_name: "sonnet",
+        provider_model_label: "Sonnet",
+        provider_thinking_level: nil,
+        provider_thinking_levels: [],
+        provider_images?: true,
+        provider_phase: :running,
+        operation: :idle,
+        problem: nil
+      }
+
+      panel = synced_panel([])
+      with_images = context(session, panel, connection: base) |> AgentChatBuilder.build()
+      assert with_images.model_routing.route_label == "Extension (Claude Code)"
+      assert with_images.model_routing.credential_profile == "Extension-managed"
+      assert with_images.model_routing.capabilities_label == "Tools · Vision/Images"
+
+      no_images =
+        context(session, panel, connection: %{base | provider_images?: false})
+        |> AgentChatBuilder.build()
+
+      assert no_images.model_routing.capabilities_label == "Tools · No images"
+    end
+
     test "usage_view preserves explicit token and cost provenance" do
       session = fake_session_pid()
 
