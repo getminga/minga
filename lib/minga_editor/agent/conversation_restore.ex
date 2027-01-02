@@ -6,7 +6,7 @@ defmodule MingaEditor.Agent.ConversationRestore do
   alias Minga.Distribution.ConnectionManager
   alias Minga.Project.Root
   alias MingaAgent.{ModelCatalog, Session, SessionManager, SessionStore, WorkingFolder}
-  alias MingaEditor.Agent.{ConversationWorkflow, UIState}
+  alias MingaEditor.Agent.{ConversationWorkflow, DraftWorkflow, PromptBuffer, UIState}
   alias MingaEditor.AgentLifecycle
   alias MingaEditor.Effect.{Outcome, Policy, Request}
   alias MingaEditor.Remote.{EventReplay, SessionClient}
@@ -471,10 +471,18 @@ defmodule MingaEditor.Agent.ConversationRestore do
       # minga:allow-blocking — acquisition runs in the conversation or startup recovery effect worker
       title = Session.metadata(session).title
 
-      {:ok,
-       {entry(id, session)
+      # minga:allow-blocking — acquisition runs in the conversation or startup recovery effect worker
+      messages = Session.messages(session)
+
+      conv =
+        entry(id, session)
         |> Conversation.in_project(root)
-        |> Conversation.set_working_folder(folder), local_receipt(title, durability_warning)}}
+        |> Conversation.set_working_folder(folder)
+
+      hydrated =
+        Conversation.set_ui(conv, PromptBuffer.hydrate_history_messages(conv.ui, messages))
+
+      {:ok, {hydrated, local_receipt(title, durability_warning)}}
     end
   catch
     :exit, reason -> {:error, reason}
@@ -824,17 +832,69 @@ defmodule MingaEditor.Agent.ConversationRestore do
   defp apply_result(state, %Outcome{request: %{effect: %__MODULE__{} = effect}} = outcome) do
     intent = open_intent(state, outcome.request, effect)
 
-    cond do
-      intent && intent.origin == origin(state) && not failed_remote?(effect.key, outcome) ->
-        apply_open_result(state, outcome, intent)
-
-      is_binary(elem(effect.key, 1)) && Outcome.terminal?(outcome) ->
-        settle_inactive_open(state, effect.key, outcome, intent)
-
-      true ->
-        {state, outcome}
+    if intent && intent.origin == origin(state) && not failed_remote?(effect.key, outcome) do
+      apply_open_result(state, outcome, intent)
+    else
+      apply_non_front_result(state, effect, outcome, intent)
     end
   end
+
+  @spec apply_non_front_result(State.t(), t(), Outcome.t(), t() | Remote.open_intent() | nil) ::
+          {State.t(), Outcome.t()}
+  defp apply_non_front_result(state, effect, outcome, intent) do
+    case non_front_tab_id(state, effect, outcome, intent) do
+      {:ok, tab_id} ->
+        apply_background_open_result(state, outcome, intent, tab_id)
+
+      :error ->
+        if is_binary(elem(effect.key, 1)) && Outcome.terminal?(outcome),
+          do: settle_inactive_open(state, effect.key, outcome, intent),
+          else: {state, outcome}
+    end
+  end
+
+  @spec non_front_tab_id(State.t(), t(), Outcome.t(), t() | Remote.open_intent() | nil) ::
+          {:ok, MingaEditor.State.Tab.id()} | :error
+  defp non_front_tab_id(_state, _effect, _outcome, nil), do: :error
+
+  defp non_front_tab_id(state, effect, outcome, intent) do
+    if failed_remote?(effect.key, outcome),
+      do: :error,
+      else: background_tab_origin(state, intent.origin)
+  end
+
+  @spec background_tab_origin(State.t(), {Window.id(), Window.Content.t()} | nil) ::
+          {:ok, MingaEditor.State.Tab.id()} | :error
+  defp background_tab_origin(_state, nil), do: :error
+
+  defp background_tab_origin(%State{} = state, target_origin) do
+    case MingaEditor.Shell.Runtime.traditional_tab_bar(state.shell_runtime) do
+      %{tabs: tabs, active_id: active_id} ->
+        Enum.find_value(tabs, :error, &matching_tab_id(&1, active_id, target_origin))
+
+      nil ->
+        :error
+    end
+  end
+
+  @spec matching_tab_id(
+          MingaEditor.State.Tab.t(),
+          MingaEditor.State.Tab.id() | nil,
+          {Window.id(), Window.Content.t()}
+        ) :: {:ok, MingaEditor.State.Tab.id()} | nil
+  defp matching_tab_id(
+         %{id: tab_id, context: %{windows: %Windows{} = windows}},
+         active_id,
+         target
+       )
+       when tab_id != active_id do
+    case Windows.active_struct(windows) do
+      %Window{id: win_id, content: content} when {win_id, content} == target -> {:ok, tab_id}
+      _other -> nil
+    end
+  end
+
+  defp matching_tab_id(_tab, _active_id, _target), do: nil
 
   @spec open_intent(State.t(), Request.t(), t()) :: t() | Remote.open_intent() | nil
   defp open_intent(_state, _request, %__MODULE__{key: {_id, nil}} = effect), do: effect
@@ -928,6 +988,7 @@ defmodule MingaEditor.Agent.ConversationRestore do
     if accepts_identity?(state, intent.key) and current_attachment?(state, request, attach) do
       state =
         state
+        |> flush_replaced_background_origin(intent.origin, id)
         |> register(attach, command_help_origin(intent))
         |> ConversationWorkflow.open(id, arrival(attach))
         |> present_opened(attach, intent)
@@ -959,6 +1020,85 @@ defmodule MingaEditor.Agent.ConversationRestore do
   end
 
   defp apply_open_result(state, outcome, _intent), do: {state, outcome}
+
+  @spec apply_background_open_result(
+          State.t(),
+          Outcome.t(),
+          t() | Remote.open_intent(),
+          MingaEditor.State.Tab.id()
+        ) :: {State.t(), Outcome.t()}
+  defp apply_background_open_result(
+         state,
+         %Outcome{request: request, value: {:completed, {%Conversation{id: id}, _} = attach}} =
+           outcome,
+         intent,
+         tab_id
+       ) do
+    if accepts_identity?(state, intent.key) and current_attachment?(state, request, attach) do
+      state =
+        state
+        |> flush_replaced_background_origin(intent.origin, id)
+        |> register(attach, command_help_origin(intent))
+        |> Conversations.update(id, &Conversation.mark_arrival_pending(&1, true))
+        |> DraftWorkflow.ensure_background_composer(id)
+        |> DraftWorkflow.bind(id)
+        |> arm_background_provenance_jump(id, intent.tool_call, intent.source)
+        |> ConversationWorkflow.open_in_background_tab(tab_id, id)
+
+      {state, outcome}
+    else
+      {id, _server} = intent.key
+
+      failed =
+        state
+        |> retire_unused(outcome.value)
+        |> MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.fail_pending_review(id)
+
+      {failed, outcome}
+    end
+  end
+
+  defp apply_background_open_result(
+         state,
+         %Outcome{value: {:failed, _reason}} = outcome,
+         intent,
+         _tab_id
+       ) do
+    {id, _server} = intent.key
+
+    {MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.fail_pending_review(state, id),
+     outcome}
+  end
+
+  defp apply_background_open_result(state, outcome, _intent, _tab_id), do: {state, outcome}
+
+  @spec flush_replaced_background_origin(
+          State.t(),
+          {Window.id(), Window.Content.t()} | nil,
+          Conversation.id()
+        ) :: State.t()
+  defp flush_replaced_background_origin(state, {_win_id, {:agent_chat, old_id}}, id)
+       when is_binary(old_id) and old_id != id,
+       do: DraftWorkflow.flush_background(state, old_id)
+
+  defp flush_replaced_background_origin(state, _origin, _id), do: state
+
+  @spec arm_background_provenance_jump(
+          State.t(),
+          Conversation.id(),
+          String.t() | nil,
+          MingaEditor.Agent.ProvenanceJump.origin() | nil
+        ) :: State.t()
+  defp arm_background_provenance_jump(state, _id, nil, _source), do: state
+
+  defp arm_background_provenance_jump(state, id, tool_call_id, origin) do
+    jump = MingaEditor.Agent.ProvenanceJump.request({:tool_call_id, tool_call_id}, origin)
+
+    Conversations.update(state, id, fn %Conversation{ui: ui} = conv ->
+      panel = UIState.Panel.set_provenance_jump(ui.panel, jump)
+      Conversation.set_ui(conv, UIState.replace_panel(ui, panel))
+    end)
+  end
 
   @spec command_help_origin(t() | Remote.open_intent()) ::
           MingaEditor.Agent.CommandHelp.origin() | nil
@@ -1070,6 +1210,16 @@ defmodule MingaEditor.Agent.ConversationRestore do
       end
 
     root = if is_nil(remote), do: entry.project_root, else: state.workspace.file_tree.project_root
+
+    state =
+      case Conversations.fetch(state, id) do
+        {:ok, %Conversation{session: old_session}}
+        when is_nil(remote) and old_session != session ->
+          DraftWorkflow.reset_reopened_ui(state, id, session, entry.ui.panel.prompt_history)
+
+        _new_or_same_session ->
+          state
+      end
 
     state
     |> Conversations.open(Conversation.in_project(entry, root))

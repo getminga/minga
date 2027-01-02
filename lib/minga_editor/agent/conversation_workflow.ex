@@ -14,9 +14,11 @@ defmodule MingaEditor.Agent.ConversationWorkflow do
   alias MingaEditor.Layout
   alias MingaEditor.LayoutPreset
   alias MingaEditor.Session.State, as: SessionState
+  alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.{NoticeWorkflow, TaskReviewWorkflow, Workflow}
   alias MingaEditor.State, as: EditorState
-  alias MingaEditor.State.{Conversation, Conversations, Windows}
+  alias MingaEditor.State.{Conversation, Conversations, Tab, TabBar, Windows}
+  alias MingaEditor.State.Tab.Context, as: TabContext
   alias MingaEditor.{Window, WindowFocus}
 
   @type arrival :: :fetch | :remote_snapshot
@@ -84,42 +86,128 @@ defmodule MingaEditor.Agent.ConversationWorkflow do
 
   defp fill_window(state, _window, :found), do: state
 
+  @doc "Mounts or focuses conversation `id` inside a background tab without touching the active workspace."
+  @spec open_in_background_tab(EditorState.t(), Tab.id(), Conversation.id()) :: EditorState.t()
+  def open_in_background_tab(%EditorState{} = state, tab_id, id)
+      when is_integer(tab_id) and is_binary(id) do
+    with {:ok, _conversation} <- Conversations.fetch(state, id),
+         %TabBar{active_id: active_id} = tab_bar when active_id != tab_id <-
+           Runtime.traditional_tab_bar(state.shell_runtime),
+         %Tab{context: context} <- TabBar.get(tab_bar, tab_id) do
+      bg_state =
+        state
+        |> EditorState.restore_tab_context(context)
+        |> mount_conversation_in_workspace(id)
+
+      new_context = TabContext.snapshot(bg_state.workspace)
+      EditorState.install_background_tab_context(state, tab_id, new_context)
+    else
+      _unavailable -> state
+    end
+  end
+
+  @spec mount_conversation_in_workspace(EditorState.t(), Conversation.id()) :: EditorState.t()
+  defp mount_conversation_in_workspace(%EditorState{} = bg_state, id) do
+    case Windows.find_conversation(bg_state.workspace.windows, id) do
+      {win_id, _window} ->
+        windows = Windows.set_active(bg_state.workspace.windows, win_id)
+        ws = SessionState.set_windows(bg_state.workspace, windows)
+        %{bg_state | workspace: SessionState.set_keymap_scope(ws, :agent)}
+
+      nil ->
+        mount_fresh_conversation_in_workspace(bg_state, id)
+    end
+  end
+
+  @spec mount_fresh_conversation_in_workspace(EditorState.t(), Conversation.id()) ::
+          EditorState.t()
+  defp mount_fresh_conversation_in_workspace(bg_state, id) do
+    existing_chat =
+      Enum.find(bg_state.workspace.windows.map, fn
+        {_win_id, %Window{content: {:agent_chat, _}}} -> true
+        _other -> false
+      end)
+
+    filled? = match?({_win_id, %Window{fills_editor: true}}, existing_chat)
+
+    bg_state =
+      case existing_chat do
+        {old_win_id, old_win} ->
+          remove_background_conversation_window(bg_state, old_win_id, old_win)
+
+        nil ->
+          bg_state
+      end
+
+    mounted = bg_state |> LayoutPreset.apply(:agent_right, id) |> Layout.fit_windows()
+
+    case Windows.find_conversation(mounted.workspace.windows, id) do
+      {new_win_id, _window} ->
+        windows = Windows.set_active(mounted.workspace.windows, new_win_id)
+        ws = SessionState.set_windows(mounted.workspace, windows)
+        focused = %{mounted | workspace: SessionState.set_keymap_scope(ws, :agent)}
+
+        focused = focused |> LayoutPreset.fill_empty_launcher(new_win_id) |> Layout.fit_windows()
+        if filled?, do: fill_editor(focused, id), else: focused
+
+      nil ->
+        mounted
+    end
+  end
+
+  @spec remove_background_conversation_window(EditorState.t(), Window.id(), Window.t()) ::
+          EditorState.t()
+  defp remove_background_conversation_window(bg_state, old_win_id, old_win) do
+    bg_state = remove_background_child_windows(bg_state, old_win_id)
+
+    bg_state =
+      if Windows.first_ordinary(bg_state.workspace.windows) == nil do
+        case mount_source(bg_state, old_win_id) do
+          {:ok, mounted, _source} -> mounted
+          :error -> bg_state
+        end
+      else
+        bg_state
+      end
+
+    bg_state =
+      if bg_state.workspace.windows.active == old_win_id do
+        case return_window(bg_state.workspace.windows, old_win.launched_from) do
+          target when is_integer(target) ->
+            windows = Windows.set_active(bg_state.workspace.windows, target)
+            %{bg_state | workspace: SessionState.set_windows(bg_state.workspace, windows)}
+
+          nil ->
+            bg_state
+        end
+      else
+        bg_state
+      end
+
+    remove(bg_state, old_win_id)
+  end
+
+  @spec remove_background_child_windows(EditorState.t(), Window.id()) :: EditorState.t()
+  defp remove_background_child_windows(bg_state, parent_id) do
+    child_ids =
+      for {win_id, %Window{content: {:subagent_peek, {^parent_id, _}}}} <-
+            bg_state.workspace.windows.map,
+          do: win_id
+
+    Enum.reduce(child_ids, bg_state, &remove(&2, &1))
+  end
+
   @doc "Installs the focused conversation's presentation and starts its ordered arrival."
   @spec activate(EditorState.t(), Conversation.id(), arrival()) :: EditorState.t()
   def activate(state, id, arrival \\ :fetch)
 
   def activate(%EditorState{last_conversation: id} = state, id, arrival) do
-    case {arrival, state.workspace.agent_ui.chat_lifecycle, state.agent_connection.arrival,
-          Conversations.fetch(state, id)} do
-      {:fetch, :unavailable, nil,
-       {:ok,
-        %Conversation{
-          session: session,
-          ui: ui,
-          remote_session: remote,
-          remote_driver: driver
-        }}}
-      when is_pid(session) or not is_nil(remote) ->
-        install_and_arrive(state, id, session, ui, remote, driver, arrival)
+    case {arrival, state.agent_connection.arrival, Conversations.fetch(state, id)} do
+      {:fetch, nil, {:ok, %Conversation{} = conv}} ->
+        activate_current(state, id, conv, arrival)
 
-      # A source-only tab keeps last_conversation, but an attachment that
-      # recovered behind it has not presented its ordered replay yet.
-      {:fetch, _, nil,
-       {:ok,
-        %Conversation{
-          session: session,
-          ui: ui,
-          remote_session: %{connection_status: :connected} = remote,
-          remote_driver: driver,
-          pending_catchup_events: [_ | _]
-        }}} ->
-        install_and_arrive(state, id, session, ui, remote, driver, arrival)
-
-      _already_active ->
-        state
-        |> ProjectMove.retire_confirm_prompt()
-        |> ProjectMove.resync_pending_folder(id)
-        |> ProjectMove.resume_pending_confirm(notify_if_blocked?: true)
+      _other ->
+        resume_pending_move(state, id)
     end
   end
 
@@ -132,6 +220,83 @@ defmodule MingaEditor.Agent.ConversationWorkflow do
       :error ->
         state
     end
+  end
+
+  @spec activate_current(EditorState.t(), Conversation.id(), Conversation.t(), arrival()) ::
+          EditorState.t()
+  defp activate_current(state, id, %Conversation{session: session, ui: ui} = conv, arrival) do
+    lifecycle = state.workspace.agent_ui.chat_lifecycle
+
+    cond do
+      rearrive_needed?(lifecycle, conv) ->
+        install_and_arrive(
+          state,
+          id,
+          session,
+          ui,
+          conv.remote_session,
+          conv.remote_driver,
+          arrival
+        )
+
+      transcript_sync_needed?(lifecycle, conv, state.workspace.agent_ui.panel) ->
+        state
+        |> AgentLifecycle.sync_transcript()
+        |> resume_pending_move(id)
+
+      true ->
+        resume_pending_move(state, id)
+    end
+  end
+
+  @spec rearrive_needed?(term(), Conversation.t()) :: boolean()
+  defp rearrive_needed?(
+         :unavailable,
+         %Conversation{session: session, remote_session: remote}
+       ),
+       do: is_pid(session) or not is_nil(remote)
+
+  defp rearrive_needed?(_lifecycle, %Conversation{arrival_pending?: true, session: session})
+       when is_pid(session),
+       do: true
+
+  # A source-only tab keeps last_conversation even if a reconnected attachment still owes its replay.
+  defp rearrive_needed?(
+         _lifecycle,
+         %Conversation{
+           remote_session: %{connection_status: :connected},
+           pending_catchup_events: [_ | _]
+         }
+       ),
+       do: true
+
+  defp rearrive_needed?(lifecycle, %Conversation{session: session})
+       when is_pid(session),
+       do: lifecycle != {:conversation, session}
+
+  defp rearrive_needed?(_lifecycle, _conv), do: false
+
+  @spec transcript_sync_needed?(
+          term(),
+          Conversation.t(),
+          MingaEditor.Agent.UIState.Panel.t()
+        ) :: boolean()
+  defp transcript_sync_needed?(
+         {:conversation, session},
+         %Conversation{session: session, remote_session: nil, arrival_pending?: false},
+         %{transcript: %{index: nil}}
+       )
+       when is_pid(session),
+       do: true
+
+  defp transcript_sync_needed?(_lifecycle, _conv, _panel), do: false
+
+  @spec resume_pending_move(EditorState.t(), Conversation.id()) :: EditorState.t()
+  defp resume_pending_move(state, id) do
+    state
+    |> ProjectMove.retire_confirm_prompt()
+    |> ProjectMove.resync_pending_folder(id)
+    |> ProjectMove.resume_pending_confirm(notify_if_blocked?: true)
   end
 
   @spec install_and_arrive(
@@ -150,6 +315,7 @@ defmodule MingaEditor.Agent.ConversationWorkflow do
       |> Workflow.install_agent_spinner_stop()
       |> Workflow.install_agent_cache_reset()
       |> Conversations.remember(id)
+      |> Conversations.update(id, &Conversation.mark_arrival_pending(&1, false))
       |> ProjectMove.retire_confirm_prompt()
       |> Workflow.install_agent_ui(PromptBuffer.ensure(ui))
 
