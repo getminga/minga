@@ -204,4 +204,29 @@ defmodule MingaAgent.TurnUsageTest do
              } = TurnUsage.normalize(legacy_zero)
     end
   end
+
+  describe "unknown_round/0" do
+    test "distinguishes an omitted round from an empty accumulator and preserves reported totals" do
+      reported =
+        TurnUsage.new(150, 30, 0, 0, 0.02,
+          tokens_provenance: :reported,
+          cost_provenance: :reported
+        )
+
+      omitted = TurnUsage.unknown_round()
+      refute TurnUsage.empty?(omitted)
+
+      for total <- [TurnUsage.add(omitted, reported), TurnUsage.add(reported, omitted)] do
+        assert total.input == 150
+        assert total.output == 30
+        assert_in_delta total.cost, 0.02, 0.0001
+        assert total.tokens_provenance == :unknown
+        assert total.cost_provenance == :unknown
+        assert total.cache_read_reported? == false
+        assert total.cache_write_reported? == false
+        assert total.missing_usage? == true
+        assert TurnUsage.format_cost(total) == "Unknown (partial: $0.02)"
+      end
+    end
+  end
 end

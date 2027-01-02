@@ -5621,7 +5621,7 @@ defmodule MingaAgent.Providers.Native do
   @spec normalize_usage(map() | nil, ModelSelection.t()) :: Event.token_usage() | nil
   defp normalize_usage(_usage, %ModelSelection{policy: %{usage: :none}}), do: nil
 
-  defp normalize_usage(nil, _selection), do: nil
+  defp normalize_usage(nil, _selection), do: MingaAgent.TurnUsage.unknown_round()
 
   defp normalize_usage(usage, %ModelSelection{} = selection) when is_map(usage) do
     raw_input = usage_value(usage, [:input_tokens, :input], nil)
@@ -5667,7 +5667,11 @@ defmodule MingaAgent.Providers.Native do
       cache_write_reported?: cache_write_reported?
     }
 
-    priced_usage(normalized, selection)
+    normalized = priced_usage(normalized, selection)
+
+    if MingaAgent.TurnUsage.empty?(normalized),
+      do: MingaAgent.TurnUsage.unknown_round(),
+      else: normalized
   end
 
   @spec token_reported?(term(), atom(), term()) :: boolean()

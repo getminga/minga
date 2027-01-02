@@ -3415,10 +3415,18 @@ defmodule MingaAgent.SessionStoreTest do
       assert {:ok, loaded} = SessionStore.load("prov-roundtrip", dir)
       assert loaded.usage.tokens_provenance == :estimated
       assert loaded.usage.cost_provenance == :unknown
+      assert loaded.usage.missing_usage? == false
 
       record = read_saved_record(dir, "prov-roundtrip")
       assert record["usage"]["tokens_provenance"] == "estimated"
       assert record["usage"]["cost_provenance"] == "unknown"
+      assert record["usage"]["missing_usage"] == false
+
+      omitted_data = %{sample_data("prov-omitted") | usage: TurnUsage.unknown_round()}
+      assert :ok = SessionStore.save(omitted_data, dir)
+      assert {:ok, loaded_omitted} = SessionStore.load("prov-omitted", dir)
+      assert loaded_omitted.usage.missing_usage? == true
+      refute TurnUsage.empty?(loaded_omitted.usage)
 
       # Legacy record without provenance keys defaults nonzero tokens to :reported and zero cost to :unknown
       legacy_reported =

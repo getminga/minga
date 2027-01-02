@@ -3503,7 +3503,8 @@ defmodule MingaAgent.SessionStore do
       "tokens_provenance" => Atom.to_string(usage.tokens_provenance),
       "cost_provenance" => Atom.to_string(usage.cost_provenance),
       "cache_read_reported" => usage.cache_read_reported?,
-      "cache_write_reported" => usage.cache_write_reported?
+      "cache_write_reported" => usage.cache_write_reported?,
+      "missing_usage" => usage.missing_usage?
     }
   end
 
@@ -4017,7 +4018,8 @@ defmodule MingaAgent.SessionStore do
       tokens_provenance: tokens_provenance,
       cost_provenance: parse_provenance(data["cost_provenance"], default_cost_prov),
       cache_read_reported?: parse_reported_flag(data["cache_read_reported"], cache_read > 0),
-      cache_write_reported?: parse_reported_flag(data["cache_write_reported"], cache_write > 0)
+      cache_write_reported?: parse_reported_flag(data["cache_write_reported"], cache_write > 0),
+      missing_usage?: parse_reported_flag(data["missing_usage"], false)
     }
   end
 

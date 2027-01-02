@@ -1167,6 +1167,56 @@ defmodule MingaAgent.Providers.NativeTest do
 
       assert {:ok, %{session_cost: 0.001}} = Call.call(pid, :get_budget)
     end
+
+    test "marks AgentEnd usage incomplete when a tool round omits usage", %{tmp_dir: dir} do
+      File.write!(Path.join(dir, "note.txt"), "hello")
+      call_count = :counters.new(1, [:atomics])
+
+      client = fn _model, _messages, _opts ->
+        n = :counters.get(call_count, 1)
+        :counters.add(call_count, 1, 1)
+
+        if n == 0 do
+          [
+            StreamChunk.tool_call("read_file", %{"path" => "note.txt"}, %{id: "tc_1", index: 0}),
+            StreamChunk.meta(%{finish_reason: :tool_use})
+          ]
+          |> build_stream_response(nil)
+        else
+          [StreamChunk.text("done"), StreamChunk.meta(%{finish_reason: :stop})]
+          |> build_stream_response(%{
+            input_tokens: 150,
+            output_tokens: 30,
+            provider_cost: 0.02,
+            usage_reported: %{input: true, output: true}
+          })
+        end
+      end
+
+      {:ok, pid} =
+        start_provider(
+          tmp_dir: dir,
+          retain_artifacts?: true,
+          tools: Tools.all(project_root: dir),
+          llm_client: client
+        )
+
+      assert :ok = send_prompt(pid, "Run tool with omitted usage")
+      events = collect_run_events()
+
+      assert %Event.AgentEnd{
+               usage: %TurnUsage{
+                 input: 150,
+                 output: 30,
+                 cost: 0.02,
+                 tokens_provenance: :unknown,
+                 cost_provenance: :unknown,
+                 cache_read_reported?: false,
+                 cache_write_reported?: false,
+                 missing_usage?: true
+               }
+             } = List.last(events)
+    end
   end
 
   test "a native turn counts the full context once whether cache usage is separate, included, or contributed",

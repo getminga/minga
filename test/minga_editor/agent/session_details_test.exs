@@ -283,6 +283,70 @@ defmodule MingaEditor.Agent.SessionDetailsTest do
     assert text_dump =~ "~$0.000022"
   end
 
+  test "Session Details displays partial reported counts and cost when an earlier round omitted usage" do
+    partial =
+      TurnUsage.add(
+        TurnUsage.unknown_round(),
+        TurnUsage.new(150, 30, 0, 0, 0.02,
+          tokens_provenance: :reported,
+          cost_provenance: :reported
+        )
+      )
+
+    summary = %{
+      session_id: "sess-partial",
+      title: "Partial usage",
+      created_at: nil,
+      elapsed_ms: 0,
+      turn_count: 1,
+      tool_call_count: 1,
+      tool_error_count: 0,
+      usage: partial,
+      context: %{
+        tokens: 180,
+        reported_tokens: 180,
+        estimated_tokens: 0,
+        reported?: true,
+        messages: 2,
+        estimated_messages: 0,
+        context_window: 200_000,
+        reserve_tokens: 16_384,
+        auto_compaction?: true,
+        compacts_above: 183_616,
+        instructions_tokens: 100,
+        tool_schemas_tokens: 50,
+        history_tokens: 30,
+        draft_tokens: 0,
+        total_estimated_tokens: 180,
+        headroom_tokens: 183_436,
+        pressure_percent: 0,
+        pressure_high?: false,
+        prefix_available?: true
+      },
+      model_routing: %{
+        model_name: "gpt-6.1-sol",
+        provider_name: "OpenAI",
+        thinking_level: nil,
+        route_label: "Catalog · OpenAI",
+        credential_profile: "OAuth (fixture)",
+        capabilities_label: "Tools · Streaming"
+      }
+    }
+
+    state =
+      ScopedInputHelpers.base_state(backend: :gui)
+      |> Workflow.install_agent_ui(
+        %UIState{panel: %UIState.Panel{visible: true}}
+        |> UIState.open_session_details(summary)
+      )
+
+    cards = PopoverCardBuilder.build(Context.from_editor_state(state))
+    float = Enum.find(cards, &(&1.surface_id == :float_popup))
+    text_dump = Enum.map_join(float.blocks, "\n", &"#{&1.label} #{&1.text}")
+    assert text_dump =~ "in 150 · out 30 · cache r unavailable / w unavailable (partial)"
+    assert text_dump =~ "Cost Unknown (partial: $0.02)"
+  end
+
   test "Session Details renders unavailable prefix components and unreported cache counts honestly" do
     summary = %{
       session_id: "sess-unprepared",

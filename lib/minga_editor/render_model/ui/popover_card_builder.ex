@@ -567,8 +567,18 @@ defmodule MingaEditor.RenderModel.UI.PopoverCardBuilder do
   defp format_model_label(routing), do: "#{routing.provider_name} / #{routing.model_name}"
 
   @spec format_tokens_summary(TurnUsage.t()) :: String.t()
-  defp format_tokens_summary(%TurnUsage{tokens_provenance: :unknown}),
-    do: "Unknown (no usage reported)"
+  defp format_tokens_summary(%TurnUsage{tokens_provenance: :unknown} = usage) do
+    if usage.input > 0 or usage.output > 0 or usage.cache_read > 0 or usage.cache_write > 0 do
+      cache_r = if usage.cache_read_reported?, do: delimit(usage.cache_read), else: "unavailable"
+
+      cache_w =
+        if usage.cache_write_reported?, do: delimit(usage.cache_write), else: "unavailable"
+
+      "in #{delimit(usage.input)} · out #{delimit(usage.output)} · cache r #{cache_r} / w #{cache_w} (partial)"
+    else
+      "Unknown (no usage reported)"
+    end
+  end
 
   defp format_tokens_summary(%TurnUsage{tokens_provenance: prov} = usage) do
     cache_r = if usage.cache_read_reported?, do: delimit(usage.cache_read), else: "unavailable"

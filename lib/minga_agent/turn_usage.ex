@@ -20,7 +20,8 @@ defmodule MingaAgent.TurnUsage do
           tokens_provenance: provenance(),
           cost_provenance: provenance(),
           cache_read_reported?: boolean(),
-          cache_write_reported?: boolean()
+          cache_write_reported?: boolean(),
+          missing_usage?: boolean()
         }
 
   defstruct input: 0,
@@ -31,11 +32,16 @@ defmodule MingaAgent.TurnUsage do
             tokens_provenance: :unknown,
             cost_provenance: :unknown,
             cache_read_reported?: false,
-            cache_write_reported?: false
+            cache_write_reported?: false,
+            missing_usage?: false
 
   @doc "Creates a new empty usage record with `:unknown` provenance."
   @spec new() :: t()
   def new, do: %__MODULE__{}
+
+  @doc "Creates a usage record representing a completed round whose provider omitted usage."
+  @spec unknown_round() :: t()
+  def unknown_round, do: %__MODULE__{missing_usage?: true}
 
   @doc "Creates a usage record from the given values."
   @spec new(
@@ -78,12 +84,14 @@ defmodule MingaAgent.TurnUsage do
           tokens_provenance: tokens_prov,
           cost_provenance: cost_prov,
           cache_read_reported?: cache_read_reported?,
-          cache_write_reported?: cache_write_reported?
+          cache_write_reported?: cache_write_reported?,
+          missing_usage?: missing_usage?
         } = usage
       )
       when tokens_prov in [:reported, :estimated, :unknown] and
              cost_prov in [:reported, :estimated, :unknown] and
-             is_boolean(cache_read_reported?) and is_boolean(cache_write_reported?),
+             is_boolean(cache_read_reported?) and is_boolean(cache_write_reported?) and
+             is_boolean(missing_usage?),
       do: usage
 
   def normalize(%{__struct__: __MODULE__} = legacy) do
@@ -112,7 +120,8 @@ defmodule MingaAgent.TurnUsage do
       cache_read_reported?:
         normalize_reported_flag(Map.get(legacy, :cache_read_reported?), cache_read > 0),
       cache_write_reported?:
-        normalize_reported_flag(Map.get(legacy, :cache_write_reported?), cache_write > 0)
+        normalize_reported_flag(Map.get(legacy, :cache_write_reported?), cache_write > 0),
+      missing_usage?: normalize_reported_flag(Map.get(legacy, :missing_usage?), false)
     }
   end
 
@@ -127,7 +136,8 @@ defmodule MingaAgent.TurnUsage do
         cache_write: 0,
         cost: cost,
         tokens_provenance: :unknown,
-        cost_provenance: :unknown
+        cost_provenance: :unknown,
+        missing_usage?: false
       }
       when cost == 0.0 ->
         true
@@ -164,7 +174,8 @@ defmodule MingaAgent.TurnUsage do
           tokens_provenance: combine_provenance(total.tokens_provenance, turn.tokens_provenance),
           cost_provenance: combine_provenance(total.cost_provenance, turn.cost_provenance),
           cache_read_reported?: total.cache_read_reported? and turn.cache_read_reported?,
-          cache_write_reported?: total.cache_write_reported? and turn.cache_write_reported?
+          cache_write_reported?: total.cache_write_reported? and turn.cache_write_reported?,
+          missing_usage?: total.missing_usage? or turn.missing_usage?
         }
     end
   end
@@ -179,9 +190,17 @@ defmodule MingaAgent.TurnUsage do
   @spec format_cost(usage_input()) :: String.t()
   def format_cost(%{__struct__: __MODULE__} = usage) do
     case normalize(usage) do
-      %__MODULE__{cost_provenance: :unknown} -> "Unknown"
-      %__MODULE__{cost_provenance: :estimated, cost: cost} -> "~" <> format_usd(cost)
-      %__MODULE__{cost_provenance: :reported, cost: cost} -> format_usd(cost)
+      %__MODULE__{cost_provenance: :unknown, cost: cost} when cost != 0.0 ->
+        "Unknown (partial: #{format_usd(cost)})"
+
+      %__MODULE__{cost_provenance: :unknown} ->
+        "Unknown"
+
+      %__MODULE__{cost_provenance: :estimated, cost: cost} ->
+        "~" <> format_usd(cost)
+
+      %__MODULE__{cost_provenance: :reported, cost: cost} ->
+        format_usd(cost)
     end
   end
 
