@@ -117,6 +117,11 @@ defmodule MingaAgent.Session.JobNoticeTest do
       |> record(long_cmd)
       |> Record.settle(:failed, 1, %{reference: ref}, @now)
 
+    rg_search =
+      "job-rg"
+      |> record("rg customer-id lib/")
+      |> Record.settle(:completed, 0, %{reference: ref}, @now)
+
     blank =
       "job-blank"
       |> record("   ")
@@ -125,6 +130,7 @@ defmodule MingaAgent.Session.JobNoticeTest do
     git_tc = JobNotice.tool_call(git_fetch)
     npm_tc = JobNotice.tool_call(npm_install)
     bounded_tc = JobNotice.tool_call(bounded)
+    rg_tc = JobNotice.tool_call(rg_search)
 
     assert git_tc.args["summary"] == "git fetch finished"
     assert git_tc.preview.lines == ["$ git fetch origin main --prune"]
@@ -135,11 +141,15 @@ defmodule MingaAgent.Session.JobNoticeTest do
              "$ cd apps/web && NODE_ENV=production npm install lodash --save-dev"
            ]
 
+    assert rg_tc.args["summary"] == "rg finished"
+    refute rg_tc.args["summary"] =~ "customer-id"
+    assert rg_tc.preview.lines == ["$ rg customer-id lib/"]
+
     assert bounded_tc.args["summary"] == "my_very_long_custom_runne... failed · exit 1"
     assert bounded_tc.preview.lines == ["$ #{long_cmd}"]
 
-    assert JobNotice.display_text([git_fetch, npm_install]) ==
-             "git fetch finished\nnpm install finished"
+    assert JobNotice.display_text([git_fetch, npm_install, rg_search]) ==
+             "git fetch finished\nnpm install finished\nrg finished"
 
     assert JobNotice.tool_call(blank).args["summary"] == "Command finished"
   end

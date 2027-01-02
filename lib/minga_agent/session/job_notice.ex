@@ -20,6 +20,46 @@ defmodule MingaAgent.Session.JobNotice do
   @origin :job_notice
   @command_bytes 240
   @max_command_label_graphemes 28
+  @subcommand_executables MapSet.new([
+                            "apt",
+                            "apt-get",
+                            "asdf",
+                            "brew",
+                            "bun",
+                            "bundle",
+                            "cargo",
+                            "dnf",
+                            "docker",
+                            "dotnet",
+                            "fly",
+                            "flyctl",
+                            "gh",
+                            "git",
+                            "go",
+                            "helm",
+                            "jj",
+                            "journalctl",
+                            "kubectl",
+                            "mise",
+                            "mix",
+                            "npm",
+                            "pacman",
+                            "pip",
+                            "pip3",
+                            "pnpm",
+                            "podman",
+                            "poetry",
+                            "rails",
+                            "rake",
+                            "rustup",
+                            "swift",
+                            "systemctl",
+                            "terraform",
+                            "tofu",
+                            "uv",
+                            "xcodebuild",
+                            "yarn"
+                          ])
   @header "Host notice (not from the user): background work you started has ended."
   @max_output_bytes 500_000
   @max_output_lines 5_000
@@ -211,7 +251,11 @@ defmodule MingaAgent.Session.JobNotice do
 
   defp maybe_append_subcommand(exe, [sub | _]) do
     sub_clean = strip_wrapping_quotes(sub)
-    if subcommand_token?(sub_clean), do: "#{exe} #{sub_clean}", else: exe
+
+    if MapSet.member?(@subcommand_executables, String.downcase(exe)) and
+         subcommand_token?(sub_clean),
+       do: "#{exe} #{sub_clean}",
+       else: exe
   end
 
   @spec strip_wrapping_quotes(String.t()) :: String.t()
