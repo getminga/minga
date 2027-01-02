@@ -69,9 +69,58 @@ defmodule MingaAgent.TurnUsage do
     }
   end
 
+  @typep usage_input :: t() | %{required(:__struct__) => __MODULE__, optional(atom()) => term()}
+
+  @doc "Normalizes a usage struct (including legacy 5-field SDK structs) to the current host shape."
+  @spec normalize(usage_input()) :: t()
+  def normalize(
+        %__MODULE__{
+          tokens_provenance: tokens_prov,
+          cost_provenance: cost_prov,
+          cache_read_reported?: cache_read_reported?,
+          cache_write_reported?: cache_write_reported?
+        } = usage
+      )
+      when tokens_prov in [:reported, :estimated, :unknown] and
+             cost_prov in [:reported, :estimated, :unknown] and
+             is_boolean(cache_read_reported?) and is_boolean(cache_write_reported?),
+      do: usage
+
+  def normalize(%{__struct__: __MODULE__} = legacy) do
+    input = Map.get(legacy, :input, 0)
+    output = Map.get(legacy, :output, 0)
+    cache_read = Map.get(legacy, :cache_read, 0)
+    cache_write = Map.get(legacy, :cache_write, 0)
+    cost = Map.get(legacy, :cost, 0.0)
+
+    default_tokens_prov =
+      if input > 0 or output > 0 or cache_read > 0 or cache_write > 0,
+        do: :reported,
+        else: :unknown
+
+    default_cost_prov = if cost != 0.0, do: :reported, else: :unknown
+
+    %__MODULE__{
+      input: input,
+      output: output,
+      cache_read: cache_read,
+      cache_write: cache_write,
+      cost: cost,
+      tokens_provenance:
+        normalize_provenance(Map.get(legacy, :tokens_provenance), default_tokens_prov),
+      cost_provenance: normalize_provenance(Map.get(legacy, :cost_provenance), default_cost_prov),
+      cache_read_reported?:
+        normalize_reported_flag(Map.get(legacy, :cache_read_reported?), cache_read > 0),
+      cache_write_reported?:
+        normalize_reported_flag(Map.get(legacy, :cache_write_reported?), cache_write > 0)
+    }
+  end
+
   @doc "Returns true when no usage or provenance has been recorded."
-  @spec empty?(t()) :: boolean()
-  def empty?(%__MODULE__{
+  @spec empty?(usage_input()) :: boolean()
+  def empty?(%{__struct__: __MODULE__} = usage) do
+    case normalize(usage) do
+      %__MODULE__{
         input: 0,
         output: 0,
         cache_read: 0,
@@ -79,19 +128,25 @@ defmodule MingaAgent.TurnUsage do
         cost: cost,
         tokens_provenance: :unknown,
         cost_provenance: :unknown
-      })
-      when cost == 0.0,
-      do: true
+      }
+      when cost == 0.0 ->
+        true
 
-  def empty?(%__MODULE__{}), do: false
+      %__MODULE__{} ->
+        false
+    end
+  end
 
   @doc """
   Adds two usage records together, combining all counters and provenance.
 
   Used to accumulate per-turn usage into a session total.
   """
-  @spec add(t(), t()) :: t()
-  def add(%__MODULE__{} = total, %__MODULE__{} = turn) do
+  @spec add(usage_input(), usage_input()) :: t()
+  def add(%{__struct__: __MODULE__} = total, %{__struct__: __MODULE__} = turn) do
+    total = normalize(total)
+    turn = normalize(turn)
+
     cond do
       empty?(total) ->
         turn
@@ -171,6 +226,16 @@ defmodule MingaAgent.TurnUsage do
   defp combine_provenance(:unknown, _other), do: :unknown
   defp combine_provenance(_other, :unknown), do: :unknown
   defp combine_provenance(_left, _right), do: :estimated
+
+  @spec normalize_provenance(term(), provenance()) :: provenance()
+  defp normalize_provenance(value, _default) when value in [:reported, :estimated, :unknown],
+    do: value
+
+  defp normalize_provenance(_other, default), do: default
+
+  @spec normalize_reported_flag(term(), boolean()) :: boolean()
+  defp normalize_reported_flag(flag, _default) when is_boolean(flag), do: flag
+  defp normalize_reported_flag(_other, default), do: default
 
   @spec format_usd(float()) :: String.t()
   defp format_usd(cost) when is_number(cost) do

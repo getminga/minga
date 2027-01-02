@@ -142,4 +142,62 @@ defmodule MingaAgent.TurnUsageTest do
                "$1.25"
     end
   end
+
+  describe "normalize/1 for legacy SDK structs" do
+    test "normalizes 5-field SDK TurnUsage structs without losing counts or cost" do
+      legacy = %{
+        __struct__: TurnUsage,
+        input: 10,
+        output: 5,
+        cache_read: 2,
+        cache_write: 0,
+        cost: 0.01
+      }
+
+      normalized = TurnUsage.normalize(legacy)
+
+      assert %TurnUsage{
+               input: 10,
+               output: 5,
+               cache_read: 2,
+               cache_write: 0,
+               cost: 0.01,
+               tokens_provenance: :reported,
+               cost_provenance: :reported,
+               cache_read_reported?: true,
+               cache_write_reported?: false
+             } = normalized
+
+      assert TurnUsage.add(TurnUsage.new(), legacy) == normalized
+
+      combined = TurnUsage.add(legacy, legacy)
+      assert combined.input == 20
+      assert combined.output == 10
+      assert combined.cache_read == 4
+      assert combined.cache_write == 0
+      assert_in_delta combined.cost, 0.02, 0.0001
+      assert combined.tokens_provenance == :reported
+      assert combined.cost_provenance == :reported
+    end
+
+    test "empty legacy SDK struct defaults to unknown provenance" do
+      legacy_zero = %{
+        __struct__: TurnUsage,
+        input: 0,
+        output: 0,
+        cache_read: 0,
+        cache_write: 0,
+        cost: 0.0
+      }
+
+      assert TurnUsage.empty?(legacy_zero)
+
+      assert %TurnUsage{
+               tokens_provenance: :unknown,
+               cost_provenance: :unknown,
+               cache_read_reported?: false,
+               cache_write_reported?: false
+             } = TurnUsage.normalize(legacy_zero)
+    end
+  end
 end

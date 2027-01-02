@@ -9104,6 +9104,8 @@ defmodule MingaAgent.Session do
 
   def handle_info({:agent_provider_event, request_id, event}, state)
       when is_binary(request_id) do
+    event = normalize_provider_event(event)
+
     cond do
       not live_request_accepted?(state, request_id) ->
         {:noreply, reject_stale_tool_approval(event, state)}
@@ -9145,7 +9147,7 @@ defmodule MingaAgent.Session do
 
   def handle_info({:agent_aborted_usage, request_id, usage}, state)
       when is_binary(request_id) do
-    {:noreply, apply_aborted_request_usage(state, request_id, usage)}
+    {:noreply, apply_aborted_request_usage(state, request_id, normalize_provider_usage(usage))}
   end
 
   def handle_info({:agent_provider_event, %Event.SystemMessage{} = event}, state) do
@@ -11375,8 +11377,23 @@ defmodule MingaAgent.Session do
     end
   end
 
+  @spec normalize_provider_event(Event.t()) :: Event.t()
+  defp normalize_provider_event(%Event.AgentEnd{usage: usage} = event),
+    do: %{event | usage: normalize_provider_usage(usage)}
+
+  defp normalize_provider_event(event), do: event
+
+  @spec normalize_provider_usage(Event.token_usage() | nil) :: Event.token_usage() | nil
+  defp normalize_provider_usage(nil), do: nil
+
+  defp normalize_provider_usage(%{__struct__: MingaAgent.TurnUsage} = usage),
+    do: MingaAgent.TurnUsage.normalize(usage)
+
+  defp normalize_provider_usage(usage), do: usage
+
   @spec apply_turn_usage(state(), Event.token_usage()) :: state()
   defp apply_turn_usage(state, usage) do
+    usage = normalize_provider_usage(usage)
     log_turn_usage(usage, state)
 
     state

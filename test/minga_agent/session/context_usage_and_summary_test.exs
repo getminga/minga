@@ -193,6 +193,78 @@ defmodule MingaAgent.Session.ContextUsageAndSummaryTest do
     assert Session.usage_summary(session).usage == summary.usage
   end
 
+  test "provider events carrying legacy 5-field SDK TurnUsage structs normalize cleanly",
+       context do
+    test_pid = self()
+
+    client = fn _model, _messages, _options ->
+      send(test_pid, :provider_called)
+
+      receive do
+        :never -> {:error, :unreachable}
+      end
+    end
+
+    session = start_session(context, provider_opts: [llm_client: client])
+
+    legacy_usage = %{
+      __struct__: TurnUsage,
+      input: 10,
+      output: 5,
+      cache_read: 2,
+      cache_write: 0,
+      cost: 0.01
+    }
+
+    assert :ok = Session.send_prompt(session, "Legacy SDK event")
+    assert_receive :provider_called, 5_000
+
+    provider = Session.get_provider(session)
+
+    request_id =
+      :sys.get_state(provider).execution
+      |> MingaAgent.Providers.Native.ExecutionState.request()
+      |> Map.fetch!(:request_id)
+
+    send(
+      session,
+      {:agent_provider_event, request_id,
+       %MingaAgent.Event.AgentEnd{usage: legacy_usage, outcome: nil}}
+    )
+
+    # Wait for the session to process the provider event.
+    _ = Session.editor_snapshot(session)
+
+    assert %TurnUsage{
+             input: 10,
+             output: 5,
+             cache_read: 2,
+             cache_write: 0,
+             cost: 0.01,
+             tokens_provenance: :reported,
+             cost_provenance: :reported,
+             cache_read_reported?: true,
+             cache_write_reported?: false
+           } = Session.usage_summary(session).usage
+
+    # A second legacy event with a new request ID aggregates cleanly without KeyError.
+    send(session, {:agent_aborted_usage, "legacy-req-2", legacy_usage})
+
+    assert %TurnUsage{
+             input: 20,
+             output: 10,
+             cache_read: 4,
+             cache_write: 0,
+             cost: cost,
+             tokens_provenance: :reported,
+             cost_provenance: :reported,
+             cache_read_reported?: true,
+             cache_write_reported?: false
+           } = Session.usage_summary(session).usage
+
+    assert_in_delta cost, 0.02, 0.0001
+  end
+
   defp await_finished(session) do
     assert_receive {:agent_event, ^session, {:resumable_boundary, _boundary}}
 
