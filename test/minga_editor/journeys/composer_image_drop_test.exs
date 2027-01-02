@@ -1385,10 +1385,35 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       assert_logged(:warning, "Not attached: #{bmp}")
     end
 
-    test "surface_action 201 remove_snapshot removes only the matching offer and row_id", %{
-      editor_ctx: ctx,
-      dir: dir
-    } do
+    test "surface_action 201 remove_snapshot decodes from wire and removes only the matching offer and row_id",
+         %{
+           editor_ctx: ctx,
+           dir: dir
+         } do
+      alias MingaEditor.Frontend.Protocol.GUI, as: ProtocolGUI
+      action_op = Opcodes.gui_action_surface_action()
+
+      assert {:ok, {:surface_action, 201, 42, "remove_snapshot", 1}} =
+               ProtocolGUI.decode_gui_action(
+                 action_op,
+                 <<201, 42::64, 15, "remove_snapshot", 1::64>>
+               )
+
+      assert :error =
+               ProtocolGUI.decode_gui_action(
+                 action_op,
+                 <<201, 0::64, 15, "remove_snapshot", 1::64>>
+               )
+
+      assert :error =
+               ProtocolGUI.decode_gui_action(
+                 action_op,
+                 <<201, 42::64, 15, "remove_snapshot", 0::64>>
+               )
+
+      assert :error =
+               ProtocolGUI.decode_gui_action(action_op, <<201, 42::64, 5, "other", 1::64>>)
+
       first = Path.join(dir, "first.md")
       File.write!(first, "first snapshot\n")
       second = Path.join(dir, "second.md")
@@ -1405,17 +1430,26 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
 
       # Stale offer does nothing.
       Call.replace_state(ctx.editor, fn state ->
-        GuiActionHandler.dispatch(
-          state,
-          {:surface_action, 201, offer + 999, "remove_snapshot", 1}
-        )
+        {:ok, stale_action} =
+          ProtocolGUI.decode_gui_action(
+            action_op,
+            <<201, offer + 999::64, 15, "remove_snapshot", 1::64>>
+          )
+
+        GuiActionHandler.dispatch(state, stale_action)
       end)
 
       assert [_, _] = editor_state(ctx).workspace.agent_ui.draft_save.attachments
 
       # Matching offer and row_id removes that snapshot.
       Call.replace_state(ctx.editor, fn state ->
-        GuiActionHandler.dispatch(state, {:surface_action, 201, offer, "remove_snapshot", 1})
+        {:ok, valid_action} =
+          ProtocolGUI.decode_gui_action(
+            action_op,
+            <<201, offer::64, 15, "remove_snapshot", 1::64>>
+          )
+
+        GuiActionHandler.dispatch(state, valid_action)
       end)
 
       wait_until(ctx, fn state ->
