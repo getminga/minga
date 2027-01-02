@@ -282,7 +282,7 @@ defmodule MingaEditor.State.Frontend do
   end
 
   @doc "Begins one native file-dialog request and retains its BEAM-owned origin."
-  @spec begin_file_dialog(t(), :open | {:save_as, pid()}) ::
+  @spec begin_file_dialog(t(), :open | {:save_as, pid()} | {:attach_files, map()}) ::
           {:ok, file_dialog_request_id(), t()} | {:error, :busy}
   def begin_file_dialog(%__MODULE__{file_dialog: :idle} = frontend, :open) do
     request_id = frontend.next_file_dialog_request_id

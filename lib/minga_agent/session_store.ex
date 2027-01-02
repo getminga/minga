@@ -1082,35 +1082,50 @@ defmodule MingaAgent.SessionStore do
     with {:ok, record, %{presentation: current} = facts} <- read_record_for_write(path, id, opts),
          {^expected, _draft} <- current,
          {:ok, store} <- ensure_artifact_store(id, opts) do
-      case capture_text_batch(store, snapshots, [], []) do
-        {:ok, attachments, pins} ->
-          updated = %{draft | attachments: Enum.reverse(attachments) ++ draft.attachments}
-
-          result =
-            with {:ok, encoded} <- encode_draft(updated),
-                 {:ok, revision} <-
-                   save_presentation_revision(
-                     path,
-                     id,
-                     {record, facts},
-                     expected,
-                     encoded,
-                     opts,
-                     :attach_draft
-                   ) do
-              {:ok, revision, {:texts, attachments}}
-            end
-
-          Enum.each(pins, &ArtifactStore.release(store, &1))
-          result
-
-        {:error, reason, pins} ->
-          Enum.each(pins, &ArtifactStore.release(store, &1))
-          {:error, reason}
-      end
+      commit_captured_texts(path, id, expected, draft, snapshots, {record, facts}, store, opts)
     else
       {:error, _reason} = error -> error
       {revision, _draft} -> {:error, {:stale_draft_revision, revision}}
+    end
+  end
+
+  @spec commit_captured_texts(
+          String.t(),
+          String.t(),
+          draft_revision(),
+          DraftSnapshot.t(),
+          [DraftAttachment.text_snapshot(), ...],
+          {map(), writable_record_facts()},
+          GenServer.server(),
+          keyword()
+        ) ::
+          {:ok, draft_revision(), {:texts, [DraftSnapshot.attachment(), ...]}} | {:error, term()}
+  defp commit_captured_texts(path, id, expected, draft, snapshots, record_facts, store, opts) do
+    case capture_text_batch(store, snapshots, [], []) do
+      {:ok, attachments, pins} ->
+        updated = %{draft | attachments: Enum.reverse(attachments) ++ draft.attachments}
+
+        result =
+          with {:ok, encoded} <- encode_draft(updated),
+               {:ok, revision} <-
+                 save_presentation_revision(
+                   path,
+                   id,
+                   record_facts,
+                   expected,
+                   encoded,
+                   opts,
+                   :attach_draft
+                 ) do
+            {:ok, revision, {:texts, attachments}}
+          end
+
+        Enum.each(pins, &ArtifactStore.release(store, &1))
+        result
+
+      {:error, reason, pins} ->
+        Enum.each(pins, &ArtifactStore.release(store, &1))
+        {:error, reason}
     end
   end
 

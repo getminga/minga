@@ -112,14 +112,17 @@ defmodule MingaAgent.DraftAttachment do
       {:error, {:file_too_large, _path, actual, limit}} ->
         {:error, {:too_large, actual, limit}}
 
-      {:error, {:file_too_large, actual, limit}} ->
-        {:error, {:too_large, actual, limit}}
+      {:error, {:non_regular_file, _path, :directory}} ->
+        {:error, :directory}
 
-      {:error, :enoent} ->
+      {:error, {:file_read_failed, _path, :enoent}} ->
         {:error, :not_found}
 
-      {:error, :eisdir} ->
+      {:error, {:file_read_failed, _path, :eisdir}} ->
         {:error, :directory}
+
+      {:error, {:file_read_failed, _path, reason}} ->
+        {:error, {:unreadable, format_posix_reason(reason)}}
 
       {:error, reason} ->
         {:error, {:unreadable, inspect(reason)}}

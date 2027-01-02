@@ -4540,7 +4540,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
       buffer: self(),
       mark: "",
       text: "",
-      paths: [],
+      paths: Enum.map(texts, &elem(&1, 1)),
       mode: :normal,
       drop: follow_up_drop
     }
@@ -4694,7 +4694,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
     state = state |> ImageAttach.focus_after_drop(outcome)
 
     if is_binary(owner) do
-      # Log image lines now without emitting gui_drop_result or a notice yet; the text batch sends the single combined answer.
+      # Log image lines now; the text batch sends the single combined drop answer.
       _ = ImageAttach.record_attached_images(files, %{id: nil, skipped: [], source: :files})
 
       attempt = %{
@@ -4702,7 +4702,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
         buffer: self(),
         mark: "",
         text: "",
-        paths: [],
+        paths: Enum.map(texts, &elem(&1, 1)),
         mode: if(Minga.Editing.mode(state) == :insert, do: :insert, else: :normal),
         drop: follow_up_drop
       }

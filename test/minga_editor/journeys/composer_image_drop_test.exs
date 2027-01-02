@@ -1340,7 +1340,7 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       drop(ctx, 70, :transcript, [notes])
 
       wait_until(ctx, fn state ->
-        length(state.workspace.agent_ui.draft_save.attachments) == 1
+        match?([_], state.workspace.agent_ui.draft_save.attachments)
       end)
 
       assert [{:file, ^notes, "notes.md", _rev, {:snapshot, _ref}}] =
@@ -1366,8 +1366,10 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       drop(ctx, 71, :transcript, [shot, notes, readme, binary, bmp])
 
       wait_until(ctx, fn state ->
-        length(DraftImages.live_ids(state.workspace.agent_ui.panel.draft_images, prompt(ctx))) ==
-          1 and length(state.workspace.agent_ui.draft_save.attachments) == 2
+        match?(
+          [_],
+          DraftImages.live_ids(state.workspace.agent_ui.panel.draft_images, prompt(ctx))
+        ) and match?([_, _], state.workspace.agent_ui.draft_save.attachments)
       end)
 
       results = Enum.filter(drop_results(ctx), &match?({71, _, _}, &1))
@@ -1395,7 +1397,7 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       drop(ctx, 72, :transcript, [first, second])
 
       wait_until(ctx, fn state ->
-        length(state.workspace.agent_ui.draft_save.attachments) == 2
+        match?([_, _], state.workspace.agent_ui.draft_save.attachments)
       end)
 
       offer = editor_state(ctx).workspace.agent_ui.draft_save.offer
@@ -1409,7 +1411,7 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
         )
       end)
 
-      assert length(editor_state(ctx).workspace.agent_ui.draft_save.attachments) == 2
+      assert [_, _] = editor_state(ctx).workspace.agent_ui.draft_save.attachments
 
       # Matching offer and row_id removes that snapshot.
       Call.replace_state(ctx.editor, fn state ->
@@ -1417,7 +1419,7 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       end)
 
       wait_until(ctx, fn state ->
-        length(state.workspace.agent_ui.draft_save.attachments) == 1
+        match?([_], state.workspace.agent_ui.draft_save.attachments)
       end)
 
       assert [{:file, ^first, "first.md", _rev, {:snapshot, _ref}}] =
@@ -1460,8 +1462,10 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       )
 
       wait_until(ctx, fn state ->
-        length(DraftImages.live_ids(state.workspace.agent_ui.panel.draft_images, prompt(ctx))) ==
-          1 and length(state.workspace.agent_ui.draft_save.attachments) == 1
+        match?(
+          [_],
+          DraftImages.live_ids(state.workspace.agent_ui.panel.draft_images, prompt(ctx))
+        ) and match?([_], state.workspace.agent_ui.draft_save.attachments)
       end)
 
       # Chooser preserves initiating mode instead of forcing Insert mode.
@@ -1500,7 +1504,7 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
 
       wait_until(ctx, fn state ->
         case MingaEditor.State.Conversations.fetch(state, origin_id) do
-          {:ok, conv} -> length(conv.ui.draft_save.attachments) == 1
+          {:ok, conv} -> match?([_], conv.ui.draft_save.attachments)
           :error -> false
         end
       end)
