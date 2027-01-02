@@ -2,86 +2,180 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>MCP control · the modeline while an outside tool can run commands</title>
+  <title>MCP indicator and command control · modeline and popover</title>
   <style>
     :root {
-      /* Catppuccin Frappé illustration, not renderer measurements. */
       --base: #303446; --mantle: #292c3c; --crust: #232634;
-      --text: #c6d0f5; --subtext: #a5adce; --surface: #414559;
+      --text: #c6d0f5; --subtext: #a5adce; --muted: #838ba7; --surface: #414559;
       --accent: #8caaee; --warning: #e5c890; --green: #a6d189;
-      font: 13px system-ui, sans-serif; color: var(--text); background: var(--crust);
+      font: 13px/1.45 -apple-system, 'SF Pro Text', system-ui, sans-serif;
+      color: var(--text); background: var(--crust);
     }
-    body { margin: 24px; }
-    h1 { margin: 0 0 6px; font-size: 23px; }
-    p { margin: 0 0 18px; color: var(--subtext); max-width: 980px; }
-    main { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
-    h2 { margin: 0 0 8px; font-size: 13px; }
-    .frame { overflow: hidden; background: var(--base); border: 1px solid var(--surface); border-radius: 6px; }
-    .tab { padding: 6px 12px; background: var(--mantle); color: var(--subtext); }
-    pre, kbd, .terminal { font-family: ui-monospace, Menlo, monospace; }
-    pre { margin: 0; padding: 10px 12px; min-height: 74px; line-height: 18px; }
-    .status { display: flex; align-items: center; gap: 12px; padding: 4px 8px; background: var(--mantle); color: var(--subtext); }
-    .pill { padding: 1px 8px; border-radius: 4px; background: var(--green); color: var(--crust); font-weight: 600; }
-    .control { color: var(--warning); }
+    * { box-sizing: border-box; }
+    body { margin: 24px 28px; width: 1120px; }
+    h1 { margin: 0 0 6px; font-size: 20px; font-weight: 650; }
+    p.lead { margin: 0 0 18px; color: var(--subtext); max-width: 1080px; }
+    .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; margin-bottom: 22px; }
+    .three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+    h2 { margin: 0 0 8px; font-size: 13px; font-weight: 650; }
+    .frame { position: relative; overflow: hidden; background: var(--base); border: 1px solid var(--surface); border-radius: 8px; }
+    .frame-clip { overflow: hidden; border-radius: 7px; }
+    .jump { height: 32px; padding: 0 16px; background: var(--mantle); border-bottom: 1px solid rgba(131,139,167,0.3); display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+    .jump b { color: var(--text); font-size: 13px; }
+    pre, kbd, .terminal { font-family: ui-monospace, 'SF Mono', Menlo, monospace; }
+    pre { margin: 0; padding: 12px 16px; min-height: 196px; line-height: 19px; font-size: 12.5px; color: var(--text); }
+    pre.compact { min-height: 76px; }
+    .status { height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 16px; background: var(--mantle); color: var(--text); font-size: 12px; }
+    .pill { padding: 2px 6px; border-radius: 4px; background: var(--accent); color: var(--crust); font-weight: 600; font-size: 12px; }
+    .mcp-icon { width: 24px; height: 24px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; }
+    .mcp-icon.hover { background: rgba(198,208,245,0.08); }
+    .control { display: inline-flex; align-items: center; gap: 6px; color: var(--warning); font-weight: 600; }
     .trailing { margin-left: auto; }
-    .tooltip { margin: 6px 8px 8px; padding: 4px 8px; display: inline-block; border: 1px solid var(--surface); border-radius: 4px; background: var(--mantle); }
-    .terminal .status { gap: 1ch; padding: 0 1ch; }
-    .terminal .pill { border-radius: 0; padding: 0 1ch; }
-    .echo { padding: 0 1ch; color: var(--subtext); }
-    kbd { color: var(--accent); }
-    ul { margin: 0 0 18px; color: var(--subtext); max-width: 980px; }
+    .muted { color: var(--muted); }
+    .terminal .status { height: 24px; gap: 1ch; padding: 0 1ch; }
+    .terminal .pill { border-radius: 0; padding: 0 1ch; background: var(--green); }
+    .echo { padding: 4px 1ch; color: var(--subtext); font-size: 12px; background: var(--crust); border-top: 1px solid var(--surface); }
+    .popover {
+      position: absolute;
+      right: 16px;
+      bottom: 40px;
+      width: 312px;
+      border-radius: 8px;
+      background: var(--base);
+      border: 1px solid rgba(131,139,167,0.45);
+      box-shadow: 0 12px 30px rgba(0,0,0,0.42);
+      overflow: hidden;
+      z-index: 4;
+    }
+    .popover.left { right: auto; left: 96px; }
+    .pop-head, .pop-foot {
+      height: 36px; padding: 0 12px; background: var(--mantle);
+      display: flex; align-items: center; gap: 8px;
+    }
+    .pop-head { border-bottom: 1px solid rgba(131,139,167,0.3); font-size: 14px; font-weight: 600; }
+    .pop-badge { margin-left: auto; height: 20px; padding: 0 8px; border-radius: 10px; font-size: 11px; font-weight: 600; display: inline-flex; align-items: center; }
+    .pop-badge.ok { background: rgba(166,209,137,0.14); color: var(--green); }
+    .pop-badge.warn { background: rgba(229,200,144,0.14); color: var(--warning); }
+    .pop-body { padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; font-size: 12px; }
+    .kv { display: flex; justify-content: space-between; gap: 12px; }
+    .kv span:first-child { color: var(--muted); }
+    .pop-warn { color: var(--warning); font-weight: 500; }
+    .pop-foot { border-top: 1px solid rgba(131,139,167,0.3); justify-content: space-between; }
+    .btn { height: 24px; padding: 0 8px; border-radius: 6px; border: 1px solid rgba(131,139,167,0.5); background: rgba(198,208,245,0.06); color: var(--text); font-size: 12px; display: inline-flex; align-items: center; gap: 8px; }
+    .btn kbd { font-size: 11px; color: var(--muted); }
+    .theme-card { border-radius: 8px; overflow: hidden; border: 1px solid var(--surface); }
+    .theme-pop { padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
   </style>
 </head>
 <body>
-  <h1>MCP control: an outside tool can run commands</h1>
-  <p>With <code>:mcp_server</code> on and <code>:mcp_commands</code> on, a tool connected over MCP can run Minga's named commands. The modeline says so with <span class="control">MCP control</span> in the warning role, after the other left segments. It replaces the plain <code>MCP</code> segment, never drops when the window narrows, and shows even when the config leaves <code>:mcp</code> out of the modeline. Hover (or the echo line in the terminal) explains it and names how to stop it. It goes away the moment either option is off or <code>:mcp-stop</code> runs.</p>
-  <ul>
-    <li>Every command the tool runs appears in Messages as "MCP command: agent_send", and every refused one as "MCP command refused: …".</li>
-    <li>With only <code>:mcp_server</code> on, the modeline keeps today's optional <code>MCP</code> segment, which drops first on a narrow window.</li>
-  </ul>
-  <main>
+  <h1>MCP indicator and command control (modeline only)</h1>
+  <p class="lead">MCP stays exclusively in the modeline, never in the header bar. Read-only/sessions MCP (<code>:mcp_server</code>) uses a compact <code>24 pt</code> outline plug icon in <code>done</code> (<code>drop: 1</code>). Active command control (<code>:mcp_commands</code>) changes both shape and text to a distinct filled plug icon in <code>warning</code> (never <code>needs_you</code>) plus explicit <code>MCP control</code> words (undroppable, protected in <code>ModelineFit.Result.prefix</code>) to satisfy WCAG 1.4.1. Popover bodies sit on <code>surface</code> (never <code>surface_raised</code>) with <code>surface_bar</code> header and footer.</p>
+
+  <div class="grid">
     <section>
-      <h2>macOS · MCP control active</h2>
+      <h2>macOS / GTK · Connected MCP (<code>:mcp_server</code> only) + Popover (<code>0xBC</code>, <code>surface_id = 132</code>)</h2>
       <div class="frame">
-        <div class="tab">storyboard.ex</div>
-        <pre> 1  defmodule Storyboard do
+        <div class="frame-clip">
+          <div class="jump">lib › <b>storyboard.ex</b></div>
+          <pre> 1  defmodule Storyboard do
  2    @moduledoc "A small file every storyboard scenario starts in."
  3
  4    def greet(name) do</pre>
-        <div class="status"><span class="pill">NORMAL</span><span>storyboard.ex</span><span>main +3</span><span class="control">MCP control</span><span class="trailing">elixir</span><span>4:5</span></div>
+          <div class="status">
+            <span class="pill">NORMAL</span>
+            <span class="muted">main</span>
+            <span class="trailing mcp-icon hover" title="MCP server on · 1 client"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="var(--green)" stroke-width="1.5" stroke-linecap="round"><path d="M6 2v3.5M10 2v3.5M4.5 5.5h7v2.3a3.5 3.5 0 0 1-7 0zM8 11.3V14"/></svg></span>
+            <span class="muted">elixir</span>
+            <span class="muted">4:5</span>
+          </div>
+        </div>
+        <div class="popover">
+          <div class="pop-head">MCP Server <span class="pop-badge ok">Connected</span></div>
+          <div class="pop-body">
+            <div class="kv"><span>Mode</span><span>read_only</span></div>
+            <div class="kv"><span>Clients</span><span>1 client connected</span></div>
+          </div>
+          <div class="pop-foot">
+            <span class="btn">Setup…</span>
+            <span class="btn">Stop MCP <kbd>:mcp-stop</kbd></span>
+          </div>
+        </div>
       </div>
-      <div class="tooltip">An outside tool can run commands in Minga · :mcp-stop to stop</div>
     </section>
+
     <section>
-      <h2>macOS · narrow window: MCP control stays</h2>
-      <div class="frame" style="max-width: 360px">
-        <div class="tab">storyboard.ex</div>
-        <pre> 1  defmodule Storyboard do
- 2    @moduledoc "A small…"</pre>
-        <div class="status"><span class="pill">NORMAL</span><span>storyboard.ex</span><span class="control">MCP control</span></div>
+      <h2>macOS / GTK · Active Command Control (<code>:mcp_commands</code>) + Popover</h2>
+      <div class="frame">
+        <div class="frame-clip">
+          <div class="jump">lib › <b>storyboard.ex</b></div>
+          <pre> 1  defmodule Storyboard do
+ 2    @moduledoc "A small file every storyboard scenario starts in."
+ 3
+ 4    def greet(name) do</pre>
+          <div class="status">
+            <span class="pill">NORMAL</span>
+            <span class="muted">main</span>
+            <span class="control"><svg width="12" height="12" viewBox="0 0 16 16" fill="var(--warning)" stroke="var(--warning)" stroke-width="1"><path d="M6 2v3.5M10 2v3.5M4.5 5.5h7v2.3a3.5 3.5 0 0 1-7 0zM8 11.3V14"/></svg> MCP control</span>
+            <span class="trailing muted">elixir</span>
+            <span class="muted">4:5</span>
+          </div>
+        </div>
+        <div class="popover left">
+          <div class="pop-head">MCP Server <span class="pop-badge warn">Command control</span></div>
+          <div class="pop-body">
+            <div class="pop-warn">An outside tool can run commands in Minga.</div>
+            <div class="kv"><span>Clients</span><span>1 client connected</span></div>
+            <div class="kv"><span>Grants</span><span>agent_send, file_open</span></div>
+          </div>
+          <div class="pop-foot">
+            <span class="btn">Setup…</span>
+            <span class="btn">Stop MCP <kbd>:mcp-stop</kbd></span>
+          </div>
+        </div>
       </div>
     </section>
+
     <section>
-      <h2>TUI · MCP control active</h2>
+      <h2>macOS / GTK · Narrow (360 pt): <code>MCP control</code> stays protected</h2>
+      <div class="frame" style="max-width: 360px;">
+        <div class="frame-clip">
+          <div class="jump"><b>storyboard.ex</b></div>
+          <pre class="compact"> 1  defmodule Storyboard do</pre>
+          <div class="status">
+            <span class="pill">NORMAL</span>
+            <span class="control"><svg width="12" height="12" viewBox="0 0 16 16" fill="var(--warning)" stroke="var(--warning)" stroke-width="1"><path d="M6 2v3.5M10 2v3.5M4.5 5.5h7v2.3a3.5 3.5 0 0 1-7 0zM8 11.3V14"/></svg> MCP control</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2>TUI · Verbose text fallback (full and 80 columns)</h2>
       <div class="frame terminal">
-        <div class="tab">storyboard.ex</div>
-        <pre> 1  defmodule Storyboard do
- 2    @moduledoc "A small file every storyboard scenario starts in."
- 3
- 4    def greet(name) do</pre>
-        <div class="status"><span class="pill">NORMAL</span><span>storyboard.ex</span><span>main +3</span><span class="control">MCP control</span><span class="trailing">elixir</span><span>4:5</span></div>
-        <div class="echo">An outside tool can run commands in Minga · :mcp-stop to stop</div>
+        <div class="frame-clip">
+          <div class="jump">storyboard.ex</div>
+          <pre class="compact"> 1  defmodule Storyboard do</pre>
+          <div class="status"><span class="pill">NORMAL</span><span>storyboard.ex</span><span class="muted">main</span><span class="control">MCP control</span><span class="trailing muted">elixir</span><span class="muted">4:5</span></div>
+          <div class="echo">An outside tool can run commands in Minga · :mcp-stop to stop</div>
+        </div>
       </div>
     </section>
-    <section>
-      <h2>TUI · 80 columns: MCP control stays</h2>
-      <div class="frame terminal" style="max-width: 420px">
-        <div class="tab">storyboard.ex</div>
-        <pre> 1  defmodule Storyboard do
- 2    @moduledoc "A small…"</pre>
-        <div class="status"><span class="pill">NORMAL</span><span>storyboard.ex</span><span class="control">MCP control</span></div>
-      </div>
-    </section>
-  </main>
+  </div>
+
+  <h2>Theme contrast check (body on <code>surface</code>, header/footer on <code>surface_bar</code>)</h2>
+  <div class="three">
+    <div class="theme-card" style="background:#303446;border-color:#414559;color:#c6d0f5;">
+      <div class="pop-head" style="background:#292c3c;border-color:rgba(131,139,167,0.3);">Frappé <span class="pop-badge ok" style="color:#a6d189;background:rgba(166,209,137,0.14);">done</span></div>
+      <div class="theme-pop"><span style="display:inline-flex;align-items:center;gap:6px;color:#e5c890;font-weight:600;"><svg width="12" height="12" viewBox="0 0 16 16" fill="#e5c890" stroke="#e5c890" stroke-width="1"><path d="M6 2v3.5M10 2v3.5M4.5 5.5h7v2.3a3.5 3.5 0 0 1-7 0zM8 11.3V14"/></svg> MCP control (warning 8.55:1)</span><span style="color:#838ba7;">Outline plug = server · Filled plug + words = control</span></div>
+    </div>
+    <div class="theme-card" style="background:#1a1d23;border-color:#3a3e47;color:#adb0bb;">
+      <div class="pop-head" style="background:#111317;border-color:rgba(119,124,137,0.3);">AstroDark <span class="pop-badge ok" style="color:#75ad47;background:rgba(117,173,71,0.16);">done</span></div>
+      <div class="theme-pop"><span style="display:inline-flex;align-items:center;gap:6px;color:#d09214;font-weight:600;"><svg width="12" height="12" viewBox="0 0 16 16" fill="#d09214" stroke="#d09214" stroke-width="1"><path d="M6 2v3.5M10 2v3.5M4.5 5.5h7v2.3a3.5 3.5 0 0 1-7 0zM8 11.3V14"/></svg> MCP control (warning 6.91:1)</span><span style="color:#777c89;">Outline plug = server · Filled plug + words = control</span></div>
+    </div>
+    <div class="theme-card" style="background:#eff1f5;border-color:#bcc0cc;color:#4c4f69;">
+      <div class="pop-head" style="background:#e6e9ef;border-color:rgba(108,111,133,0.3);">Catppuccin Latte <span class="pop-badge ok" style="color:#388e25;background:rgba(56,142,37,0.14);">done</span></div>
+      <div class="theme-pop"><span style="display:inline-flex;align-items:center;gap:6px;color:#694104;font-weight:600;"><svg width="12" height="12" viewBox="0 0 16 16" fill="#694104" stroke="#694104" stroke-width="1"><path d="M6 2v3.5M10 2v3.5M4.5 5.5h7v2.3a3.5 3.5 0 0 1-7 0zM8 11.3V14"/></svg> MCP control (warning 7.32:1)</span><span style="color:#6c6f85;">Outline plug = server · Filled plug + words = control</span></div>
+    </div>
+  </div>
 </body>
 </html>

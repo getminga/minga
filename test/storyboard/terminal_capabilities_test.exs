@@ -42,7 +42,7 @@ defmodule Minga.Storyboard.TerminalCapabilitiesTest do
         assert panes == 2
         assert cursor != {0, 0}
 
-        [_open_file, mode_pill, commands, health_row] = entry.click_reach
+        [_open_file, mode_pill, commands, query, health_row] = entry.click_reach
 
         assert Enum.any?(
                  Model.modeline_segments(Session.model(session)),
@@ -54,6 +54,7 @@ defmodule Minga.Storyboard.TerminalCapabilitiesTest do
         assert Enum.any?(entries, &(&1.codepoint == ?: and &1.label == "Execute command"))
         session = Session.click(session, commands)
         assert Session.model(session).picker_title == "Commands"
+        session = Session.click(session, query)
         session = Session.click(session, health_row)
         help = assert_report(session, entry, source, panes)
         session = Session.press(session, "G")

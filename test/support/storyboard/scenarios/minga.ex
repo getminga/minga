@@ -2560,7 +2560,10 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
     case Model.sessions_sidebar(model) do
       %{offer: offer, focused?: true, selected_id: sel, rows: rows, title: title}
       when offer > 0 and title != "All projects" ->
-        Enum.any?(rows, &(&1.id == sel and &1.glyph == :waiting and &1.tone == :warning))
+        Enum.any?(rows, fn row ->
+          row.id == sel and row.glyph == :waiting and row.tone == :warning and
+            Enum.any?(row.actions, &(&1.action_id == "approve_once"))
+        end)
 
       _ ->
         false

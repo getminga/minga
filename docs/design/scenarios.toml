@@ -800,7 +800,7 @@ surfaces = ["title_bar", "editor", "gutter", "modeline"]
 states = ["working", "needs_you", "failed"]
 frontends = ["macos"]
 status = "designed"
-boards = { macos = "V41Edit.dc.html" }
+boards = { macos = "V41Edit.dc.html", reference = "Chrome_Header_And_Modeline.dc.html" }
 home = true
 reached_by = "editing a pending Minga change with a plan, another task needing you, diagnostics, Git changes and a config failure"
 exits = [

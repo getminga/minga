@@ -376,6 +376,34 @@ unfocused_review_opacity = { opacity = 0.75 }
 unfocused_hairline_opacity = { opacity = 0.35 }
 breadcrumb_chevron_opacity = { opacity = 0.55 }
 
+[chrome_metrics.header_bar]
+control_height = "spacing.panel"
+control_radius = "radius.md"
+control_padding_h = "spacing.md"
+icon_to_label_gap = "spacing.sm"
+icon_to_count_gap = "spacing.xs"
+toggle_gap = "spacing.xs"
+leading_inset = "spacing.lg"
+trailing_inset = "spacing.lg"
+cluster_gap = "spacing.md"
+fullscreen_height = "spacing.section"
+gtk_height = "spacing.section + spacing.sm"
+gnome_divider_height = "type_steps.title"
+popover_radius = "radius.lg"
+mcp_popover_min_width = 280
+mcp_popover_max_width = 340
+nodes_popover_min_width = 340
+nodes_popover_max_width = 420
+nodes_row_min_height = 44
+narrow_compact_width = 900
+narrow_overflow_width = 640
+narrow_drop_toggles_width = 480
+narrow_drop_nodes_width = 420
+narrow_hide_center_width = 240
+
+[chrome_metrics.modeline]
+icon_button_min_width = "spacing.panel"
+
 [chrome_metrics.task_review]
 header_padding_h = "pane_header.rail_padding_h"
 card_outer_margin_h = "spacing.lg"

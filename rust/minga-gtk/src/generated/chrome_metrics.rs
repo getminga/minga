@@ -139,6 +139,36 @@ pub mod pane_header {
     pub const UNFOCUSED_REVIEW_OPACITY: f64 = 0.75;
 }
 
+pub mod header_bar {
+    pub const CLUSTER_GAP_PX: u32 = super::spacing::MD;
+    pub const CONTROL_HEIGHT_PX: u32 = super::spacing::PANEL;
+    pub const CONTROL_PADDING_H_PX: u32 = super::spacing::MD;
+    pub const CONTROL_RADIUS_PX: u32 = super::radius::MD;
+    pub const FULLSCREEN_HEIGHT_PX: u32 = super::spacing::SECTION;
+    pub const GNOME_DIVIDER_HEIGHT_PX: u32 = super::TypeStep::Title.px();
+    pub const GTK_HEIGHT_PX: u32 = super::spacing::SECTION + super::spacing::SM;
+    pub const ICON_TO_COUNT_GAP_PX: u32 = super::spacing::XS;
+    pub const ICON_TO_LABEL_GAP_PX: u32 = super::spacing::SM;
+    pub const LEADING_INSET_PX: u32 = super::spacing::LG;
+    pub const MCP_POPOVER_MAX_WIDTH_PX: u32 = 340;
+    pub const MCP_POPOVER_MIN_WIDTH_PX: u32 = 280;
+    pub const NARROW_COMPACT_WIDTH_PX: u32 = 900;
+    pub const NARROW_DROP_NODES_WIDTH_PX: u32 = 420;
+    pub const NARROW_DROP_TOGGLES_WIDTH_PX: u32 = 480;
+    pub const NARROW_HIDE_CENTER_WIDTH_PX: u32 = 240;
+    pub const NARROW_OVERFLOW_WIDTH_PX: u32 = 640;
+    pub const NODES_POPOVER_MAX_WIDTH_PX: u32 = 420;
+    pub const NODES_POPOVER_MIN_WIDTH_PX: u32 = 340;
+    pub const NODES_ROW_MIN_HEIGHT_PX: u32 = 44;
+    pub const POPOVER_RADIUS_PX: u32 = super::radius::LG;
+    pub const TOGGLE_GAP_PX: u32 = super::spacing::XS;
+    pub const TRAILING_INSET_PX: u32 = super::spacing::LG;
+}
+
+pub mod modeline {
+    pub const ICON_BUTTON_MIN_WIDTH_PX: u32 = super::spacing::PANEL;
+}
+
 pub mod task_review {
     pub const CARD_OUTER_MARGIN_H_PX: u32 = super::spacing::LG;
     pub const CARD_OUTER_MARGIN_TOP_PX: u32 = super::spacing::MD + super::spacing::HAIRLINE;
