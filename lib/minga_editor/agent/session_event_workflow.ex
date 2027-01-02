@@ -24,6 +24,7 @@ defmodule MingaEditor.Agent.SessionEventWorkflow do
   alias MingaAgent.Session.ConnectionSnapshot
   alias MingaEditor.Agent.ConnectionSetup
   alias MingaEditor.UI.Picker.AgentDraftAttachmentSource
+  alias MingaEditor.UI.Picker.AgentHistorySource
   alias MingaEditor.UI.Picker.AgentRetainedOutputSource
   alias MingaAgent.ToolApproval.Public, as: PublicApproval
   alias MingaAgent.ToolApproval.Target, as: ApprovalTarget
@@ -159,6 +160,7 @@ defmodule MingaEditor.Agent.SessionEventWorkflow do
     |> MingaEditor.Agent.SessionFollowUp.run_pending_connect(session_pid, connection.target)
     |> AgentLifecycle.restyle_transcript()
     |> ConnectionSetup.retire_prompt()
+    |> AgentHistorySource.dismiss_if_stale()
     |> AgentRetainedOutputSource.dismiss_if_stale()
     |> AgentDraftAttachmentSource.dismiss_if_stale()
     |> QueueWorkflow.refresh(session_pid)
@@ -187,9 +189,18 @@ defmodule MingaEditor.Agent.SessionEventWorkflow do
         |> MingaEditor.Agent.ConnectionSetup.retire_prompt()
         |> MingaEditor.Agent.SubagentPeekWorkflow.resume_in_workspace()
         |> leave_disconnected_composer()
+        |> AgentHistorySource.settle_disconnect(
+          id,
+          "The original Agent session disconnected. Reconnect and try again."
+        )
 
       {:ok, %Conversation{ui: ui}} ->
-        Conversations.put_ui(state, id, UIState.restore_chat(ui, lifecycle))
+        state
+        |> Conversations.put_ui(id, UIState.restore_chat(ui, lifecycle))
+        |> AgentHistorySource.settle_disconnect(
+          id,
+          "The original Agent session disconnected. Reconnect and try again."
+        )
 
       :error ->
         state

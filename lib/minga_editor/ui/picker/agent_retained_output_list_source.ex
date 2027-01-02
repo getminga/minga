@@ -5,7 +5,7 @@ defmodule MingaEditor.UI.Picker.AgentRetainedOutputListSource do
   alias Minga.RenderModel.UI.AgentChat.ToolCallView
   alias MingaAgent.ToolCall
   alias MingaAgent.Tools.OutputLimit
-  alias MingaEditor.Agent.{ConnectionAction, RetainedOutputTarget}
+  alias MingaEditor.Agent.{ConnectionAction, RetainedOutputTarget, TranscriptNav}
   alias MingaEditor.Agent.UIState.TranscriptProjection
   alias MingaEditor.PickerUI
   alias MingaEditor.RenderModel.UI.{AgentChatBuilder, AgentChatResident}
@@ -26,6 +26,77 @@ defmodule MingaEditor.UI.Picker.AgentRetainedOutputListSource do
     else
       _unavailable ->
         NoticeWorkflow.publish(state, "No retained output available in this conversation.")
+    end
+  end
+
+  @doc "Opens retained output scoped to the focused activity rail when inside one, otherwise falls back to all resident retained outputs."
+  @spec open_for_focus(State.t(), pos_integer()) :: State.t()
+  def open_for_focus(state, message_id) when is_integer(message_id) and message_id > 0 do
+    case resident_outputs(state) do
+      {:ok, projection, rows} ->
+        open_for_rail_ids(
+          state,
+          projection,
+          rows,
+          TranscriptNav.rail_entry_ids(projection, message_id)
+        )
+
+      :unavailable ->
+        NoticeWorkflow.publish(state, "No retained output available in this conversation.")
+    end
+  end
+
+  @spec open_for_rail_ids(
+          State.t(),
+          TranscriptProjection.t(),
+          [output_row()],
+          [pos_integer()]
+        ) :: State.t()
+  defp open_for_rail_ids(state, projection, rows, []), do: open_rows(state, projection, rows)
+
+  defp open_for_rail_ids(state, projection, rows, rail_ids) do
+    rail_set = MapSet.new(rail_ids)
+
+    rail_rows =
+      Enum.filter(rows, fn {%RetainedOutputTarget{message_id: id}, _step} ->
+        MapSet.member?(rail_set, id)
+      end)
+
+    open_rail_rows(state, projection, rail_rows)
+  end
+
+  @spec open_rows(State.t(), TranscriptProjection.t(), [output_row()]) :: State.t()
+  defp open_rows(state, projection, [_ | _] = rows) do
+    PickerUI.open(state, __MODULE__, %{items: Enum.map(rows, &item(&1, projection))})
+  end
+
+  defp open_rows(state, _projection, []) do
+    NoticeWorkflow.publish(state, "No retained output available in this conversation.")
+  end
+
+  @spec open_rail_rows(State.t(), TranscriptProjection.t(), [output_row()]) :: State.t()
+  defp open_rail_rows(state, _projection, []) do
+    NoticeWorkflow.publish(state, "No retained tool output in the focused activity rail.")
+  end
+
+  defp open_rail_rows(state, _projection, [{%RetainedOutputTarget{} = target, _step}]) do
+    RetainedOutputTarget.open(state, target)
+  end
+
+  defp open_rail_rows(state, projection, rail_rows) do
+    PickerUI.open(state, __MODULE__, %{items: Enum.map(rail_rows, &item(&1, projection))})
+  end
+
+  @doc "Returns true when `target` is a `:rail` navigation item in the current transcript."
+  @spec rail_target?(State.t(), TranscriptNav.target()) :: boolean()
+  def rail_target?(state, target) do
+    with {:ok, _conversation, %{target: conn_target}} <- ConnectionAction.origin(state),
+         {:ok, %{panel: %{transcript: projection}}} <- ConnectionAction.owner(state, conn_target) do
+      projection
+      |> TranscriptNav.items()
+      |> TranscriptNav.kind_for(target) == :rail
+    else
+      _unavailable -> false
     end
   end
 

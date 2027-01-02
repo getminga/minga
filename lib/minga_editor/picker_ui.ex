@@ -40,6 +40,7 @@ defmodule MingaEditor.PickerUI do
   alias MingaEditor.UI.Picker
   alias MingaEditor.UI.Picker.BufferSource
   alias MingaEditor.UI.Picker.Candidate
+  alias MingaEditor.UI.Picker.AgentHistorySource
   alias MingaEditor.UI.Picker.AgentRetainedOutputSource
   alias MingaEditor.UI.Picker.AproposSource
   alias MingaEditor.UI.Picker.CommandHelpSource
@@ -415,14 +416,14 @@ defmodule MingaEditor.PickerUI do
   end
 
   def apply_fetch_result(state, source_module, revision, fetch_identity, {:error, reason}) do
-    case live_fetch(state, source_module, revision, fetch_identity, nil) do
+    case live_fetch_error(state, source_module, revision, fetch_identity) do
       {:ok, payload} ->
         picker_state = payload.picker_ui
 
         new_picker_state =
           picker_state
           |> PickerState.fail_fetch(reason)
-          |> maybe_invalidate_extension_fetch()
+          |> maybe_invalidate_error_fetch(source_module)
 
         next =
           state
@@ -438,11 +439,14 @@ defmodule MingaEditor.PickerUI do
     end
   end
 
-  @spec maybe_invalidate_extension_fetch(PickerState.t()) :: PickerState.t()
-  defp maybe_invalidate_extension_fetch(%PickerState{extension: %ExtensionPicker{}} = ps),
+  @spec maybe_invalidate_error_fetch(PickerState.t(), module()) :: PickerState.t()
+  defp maybe_invalidate_error_fetch(%PickerState{extension: %ExtensionPicker{}} = ps, _source),
     do: PickerState.invalidate_fetch(ps)
 
-  defp maybe_invalidate_extension_fetch(ps), do: ps
+  defp maybe_invalidate_error_fetch(ps, AgentHistorySource),
+    do: PickerState.invalidate_fetch(ps)
+
+  defp maybe_invalidate_error_fetch(ps, _source), do: ps
 
   @spec commit_fetch(PickerState.t(), [Item.t()], [Picker.Candidate.t()], Source.fetch_meta()) ::
           PickerState.t()
@@ -535,6 +539,29 @@ defmodule MingaEditor.PickerUI do
 
   defp live_fetch(_state, _source_module, _revision, _fetch_identity, _meta), do: :stale
 
+  @spec live_fetch_error(state(), module(), reference(), term() | nil) ::
+          {:ok, PickerPayload.t()} | :stale
+  defp live_fetch_error(
+         %{shell_runtime: %{state: %{modal: modal}}} = state,
+         AgentHistorySource,
+         revision,
+         fetch_identity
+       ) do
+    case modal do
+      {:picker, %PickerPayload{picker_ui: %{source: AgentHistorySource} = picker_ui} = payload} ->
+        if PickerState.current_fetch?(picker_ui, revision, fetch_identity) and
+             AgentHistorySource.current_error_fetch?(state, picker_ui.context),
+           do: {:ok, payload},
+           else: :stale
+
+      _ ->
+        :stale
+    end
+  end
+
+  defp live_fetch_error(state, source_module, revision, fetch_identity),
+    do: live_fetch(state, source_module, revision, fetch_identity, nil)
+
   @spec current_source_fetch?(state(), PickerState.t(), term() | nil, Source.fetch_meta() | nil) ::
           boolean()
   defp current_source_fetch?(state, %{source: source}, fetch_identity, meta)
@@ -551,6 +578,14 @@ defmodule MingaEditor.PickerUI do
          _meta
        ),
        do: AgentRetainedOutputSource.current_fetch?(state, context)
+
+  defp current_source_fetch?(
+         state,
+         %{source: AgentHistorySource, context: context},
+         _identity,
+         _meta
+       ),
+       do: AgentHistorySource.current_fetch?(state, context)
 
   defp current_source_fetch?(
          state,
@@ -2097,6 +2132,9 @@ defmodule MingaEditor.PickerUI do
   defp stay_open_selection(state, AgentRetainedOutputSource, %Item{} = item),
     do: AgentRetainedOutputSource.on_select(item, state)
 
+  defp stay_open_selection(state, AgentHistorySource, %Item{} = item),
+    do: AgentHistorySource.on_select(item, state)
+
   defp stay_open_selection(state, _source, {:nested, child_source, child_context})
        when is_atom(child_source),
        do: open_nested(state, child_source, child_context)
@@ -2127,7 +2165,16 @@ defmodule MingaEditor.PickerUI do
 
   @doc "Reads another retained range without replacing the committed page until it succeeds."
   @spec reload_retained_output(state(), map()) :: state()
-  def reload_retained_output(state, context) do
+  def reload_retained_output(state, context),
+    do: reload_in_place(state, AgentRetainedOutputSource, context)
+
+  @doc "Reads an earlier retained history page without replacing the committed page until it succeeds."
+  @spec reload_history_page(state(), map()) :: state()
+  def reload_history_page(state, context),
+    do: reload_in_place(state, AgentHistorySource, context)
+
+  @spec reload_in_place(state(), module(), map()) :: state()
+  defp reload_in_place(state, source_module, context) do
     state = cancel_current_fetch(state)
     picker_state = picker_state(state)
     picker = picker_state.picker |> Picker.filter("") |> Picker.select_index(0)
@@ -2140,7 +2187,7 @@ defmodule MingaEditor.PickerUI do
 
     state
     |> update_picker(fn _current -> loading end)
-    |> schedule_current_fetch(AgentRetainedOutputSource, revision)
+    |> schedule_current_fetch(source_module, revision)
   end
 
   @spec run_select_and_close(

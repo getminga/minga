@@ -11,6 +11,7 @@ defmodule MingaEditor.UI.Picker.AgentHistorySource do
   alias MingaEditor.Remote.SessionClient
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
+  alias MingaEditor.State.{Conversation, Conversations}
   alias MingaEditor.UI.Picker.{Context, Item}
 
   @typep origin :: {String.t(), ConnectionTarget.t()}
@@ -108,12 +109,64 @@ defmodule MingaEditor.UI.Picker.AgentHistorySource do
       {:error, reason} when reason in [:unauthorized, :not_found] ->
         {:error, "Retained history is not available for this session. Reconnect and try again."}
 
+      {:error, {:remote_unavailable, :timeout}} ->
+        {:error, "The remote Agent did not respond in time. Try again."}
+
+      {:error, {:remote_unavailable, _reason}} ->
+        {:error, "The original Agent session disconnected. Reconnect and try again."}
+
       _rejected ->
         {:error, "This conversation changed. Reopen retained history."}
     end
   catch
     :exit, _reason -> {:error, "The original Agent session is unavailable."}
   end
+
+  @doc "Checks whether a pending history read still belongs to the displayed live connection."
+  @spec current_fetch?(EditorState.t(), term()) :: boolean()
+  def current_fetch?(state, %{origin: origin}), do: current?(state, origin)
+  def current_fetch?(_state, _context), do: false
+
+  @doc "Checks whether a failed history fetch still belongs to the displayed conversation (even after disconnect)."
+  @spec current_error_fetch?(EditorState.t(), term()) :: boolean()
+  def current_error_fetch?(state, %{origin: {id, _target}}) when is_binary(id) do
+    active_id = Conversations.focused_id(state) || state.last_conversation
+    active_id == id and match?({:ok, %Conversation{}}, Conversations.fetch(state, id))
+  end
+
+  def current_error_fetch?(_state, _context), do: false
+
+  @doc "Settles an in-flight older-page fetch as failed when its owning session disconnects or stops."
+  @spec settle_disconnect(EditorState.t(), String.t(), String.t()) :: EditorState.t()
+  def settle_disconnect(
+        %EditorState{
+          shell_runtime: %{
+            state: %{
+              modal:
+                {:picker,
+                 %{
+                   picker_ui: %{
+                     source: __MODULE__,
+                     load_status: :loading,
+                     fetch_revision: rev,
+                     fetch_identity: identity,
+                     context: %{origin: {id, _target}}
+                   }
+                 }}
+            }
+          }
+        } = state,
+        id,
+        reason
+      )
+      when is_reference(rev) and is_binary(reason) do
+    case PickerUI.apply_fetch_result(state, __MODULE__, rev, identity, {:error, reason}) do
+      {:ok, next} -> next
+      :stale -> state
+    end
+  end
+
+  def settle_disconnect(%EditorState{} = state, _id, _reason), do: state
 
   @spec read_page(ConnectionTarget.t(), source(), pos_integer() | :tail) ::
           MingaAgent.Session.Transcript.history_result() | {:error, term()}
@@ -127,9 +180,25 @@ defmodule MingaEditor.UI.Picker.AgentHistorySource do
   end
 
   @impl true
+  @spec selection_disposition(Item.t(), term()) ::
+          MingaEditor.UI.Picker.Source.selection_disposition()
+  def selection_disposition(%Item{meta: %{intent: {:older, _cursor, _id}}} = item, _context),
+    do: {:stay_open, item}
+
+  def selection_disposition(%Item{}, _context), do: :accept
+
+  @impl true
   @spec on_select(Item.t(), EditorState.t()) :: EditorState.t()
-  def on_select(%Item{meta: %{origin: origin, intent: {:older, cursor, id}}}, state),
-    do: open_page(state, origin, cursor, id)
+  def on_select(%Item{meta: %{origin: origin, intent: {:older, cursor, id}}}, state) do
+    if current?(state, origin) do
+      PickerUI.reload_history_page(state, %{origin: origin, source: cursor, anchor: id})
+    else
+      NoticeWorkflow.publish(
+        state,
+        "The original Agent conversation changed. Reopen retained history."
+      )
+    end
+  end
 
   def on_select(%Item{meta: %{origin: origin, intent: {:copy, text}}}, state) do
     if current?(state, origin) do

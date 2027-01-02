@@ -907,6 +907,20 @@ fn child() {
         &streaming_frappe_png,
     );
 
+    // Re-fold the live thinking rail before the incremental append converts it to Thought.
+    let expanded_thinking_toggle: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
+        b.css_classes()
+            .iter()
+            .any(|c| c == "minga-agent-rail-toggle-btn")
+            && find_descendant(b.upcast_ref(), |l: &gtk::Label| {
+                l.text() == "Working\u{2026}"
+            })
+            .is_some()
+    })
+    .expect("expanded live thinking rail toggle button exists");
+    expanded_thinking_toggle.emit_clicked();
+    settle(&window);
+
     // Collapse the failed activity rail via its header toggle, then re-expand it so the
     // remaining recovery/approval interactions below stay in their expected layout.
     let rail_toggle_btn: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
@@ -2539,6 +2553,892 @@ fn child() {
         );
     }
 
+    // ── 10. Streaming stability: trim_front, in-place streaming selection, and user-expanded rails (#3451) ──
+    {
+        use minga_wire::hand::agent_conversation::{
+            MarkdownBlock, MarkdownContent, StyledLine, StyledRun,
+        };
+
+        let make_md_para = |block_id: u32, text: &str| MarkdownBlock {
+            block_id,
+            flags: 0x01,
+            content: MarkdownContent::Paragraph {
+                lines: vec![StyledLine {
+                    runs: vec![StyledRun {
+                        text: text.as_bytes().to_vec(),
+                        fg: 0,
+                        bg: 0,
+                        flags: 0,
+                        url: None,
+                    }],
+                }],
+            },
+        };
+
+        // 10a. User-expanded working rail stays expanded when its turn completes cleanly.
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            24,
+            &frappe.roles,
+            vec![
+                Command::GuiAgentChat(GuiAgentChat {
+                    sections: vec![AgentChatSection::Header(GuiAgentChatHeader {
+                        visible: 1,
+                        status: 1,
+                    })],
+                }),
+                Command::GuiAgentTranscript(Transcript {
+                    epoch: 7,
+                    truncated: false,
+                    update: TranscriptUpdate::FullReplace,
+                    messages: vec![
+                        TranscriptMessage {
+                            id: 601,
+                            body: MessageBody::User {
+                                text: b"Check streaming stability".to_vec(),
+                            },
+                        },
+                        tool_call(
+                            602,
+                            "read_file",
+                            "Reading lib/stable.ex",
+                            ToolStatus::Running,
+                            0,
+                            "",
+                            vec![],
+                        ),
+                    ],
+                }),
+            ],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+
+        let working_toggle: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
+            b.css_classes()
+                .iter()
+                .any(|c| c == "minga-agent-rail-toggle-btn")
+        })
+        .expect("working rail toggle exists");
+        working_toggle.emit_clicked();
+        settle(&window);
+        assert!(
+            find_descendant(widget.upcast_ref(), |l: &gtk::Label| {
+                l.text() == "lib/stable.ex"
+            })
+            .is_some(),
+            "explicitly expanded rail shows step while working"
+        );
+
+        // Turn finishes cleanly with completed tool call + prose + markdown reply.
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            25,
+            &frappe.roles,
+            vec![
+                Command::GuiAgentChat(GuiAgentChat {
+                    sections: vec![AgentChatSection::Header(GuiAgentChatHeader {
+                        visible: 1,
+                        status: 1,
+                    })],
+                }),
+                Command::GuiAgentTranscript(Transcript {
+                    epoch: 7,
+                    truncated: false,
+                    update: TranscriptUpdate::Append {
+                        trim_front: 0,
+                        base_count: 1,
+                    },
+                    messages: vec![
+                        tool_call(
+                            602,
+                            "read_file",
+                            "Read lib/stable.ex",
+                            ToolStatus::Complete,
+                            40,
+                            "ok",
+                            vec![],
+                        ),
+                        TranscriptMessage {
+                            id: 603,
+                            body: MessageBody::Assistant {
+                                text: b"Plain reply text for selection".to_vec(),
+                            },
+                        },
+                        TranscriptMessage {
+                            id: 604,
+                            body: MessageBody::AssistantMarkdown {
+                                blocks: vec![
+                                    make_md_para(1, "First paragraph stays untouched."),
+                                    make_md_para(2, "Second paragraph streams"),
+                                ],
+                            },
+                        },
+                    ],
+                }),
+            ],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+
+        assert!(
+            find_descendant(widget.upcast_ref(), |l: &gtk::Label| {
+                l.text() == "lib/stable.ex"
+            })
+            .is_some(),
+            "user-expanded rail must remain expanded after turn completes cleanly"
+        );
+
+        // 10b. Select text inside streaming paragraph 2 of AssistantMarkdown 604, stream an append onto 604, and verify both paragraphs' widgets and the active selection survive.
+        let plain_lbl_before: gtk::Label = find_descendant(&widget, |l: &gtk::Label| {
+            l.has_css_class("minga-agent-prose") && l.text() == "Plain reply text for selection"
+        })
+        .expect("plain assistant label exists");
+
+        let md_p0_before: gtk::Label = find_descendant(&widget, |l: &gtk::Label| {
+            l.has_css_class("minga-agent-prose-line")
+                && l.text() == "First paragraph stays untouched."
+        })
+        .expect("markdown paragraph 0 label exists");
+
+        let md_p1_before: gtk::Label = find_descendant(&widget, |l: &gtk::Label| {
+            l.has_css_class("minga-agent-prose-line") && l.text() == "Second paragraph streams"
+        })
+        .expect("markdown paragraph 1 label exists");
+        md_p1_before.select_region(0, 6);
+        assert_eq!(md_p1_before.selection_bounds(), Some((0, 6)));
+
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            26,
+            &frappe.roles,
+            vec![Command::GuiAgentTranscript(Transcript {
+                epoch: 7,
+                truncated: false,
+                update: TranscriptUpdate::Append {
+                    trim_front: 0,
+                    base_count: 3,
+                },
+                messages: vec![TranscriptMessage {
+                    id: 604,
+                    body: MessageBody::AssistantMarkdown {
+                        blocks: vec![
+                            make_md_para(1, "First paragraph stays untouched."),
+                            make_md_para(2, "Second paragraph streams more tokens cleanly."),
+                        ],
+                    },
+                }],
+            })],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+
+        let md_p0_after: gtk::Label = find_descendant(&widget, |l: &gtk::Label| {
+            l.has_css_class("minga-agent-prose-line")
+                && l.text() == "First paragraph stays untouched."
+        })
+        .expect("markdown paragraph 0 label after stream");
+        assert_eq!(
+            md_p0_before, md_p0_after,
+            "unchanged markdown paragraph widget must be reused in place"
+        );
+
+        let md_p1_after: gtk::Label = find_descendant(&widget, |l: &gtk::Label| {
+            l.has_css_class("minga-agent-prose-line")
+                && l.text() == "Second paragraph streams more tokens cleanly."
+        })
+        .expect("markdown paragraph 1 label after stream");
+        assert_eq!(
+            md_p1_before, md_p1_after,
+            "streaming markdown paragraph label must update in place without replacement"
+        );
+        assert_eq!(md_p1_after.selection_bounds(), Some((0, 6)));
+
+        // Also verify in-place streaming update on plain Assistant 603 preserves selection, and resident-cap trim_front > 0 evicts only leading turn 601 without rebuilding surviving Minga turn (602, 603, 604) or wiping active selection on 603.
+        plain_lbl_before.select_region(2, 10);
+        assert_eq!(plain_lbl_before.selection_bounds(), Some((2, 10)));
+        let minga_turn_before = plain_lbl_before
+            .parent()
+            .expect("plain label has turn container");
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            27,
+            &frappe.roles,
+            vec![Command::GuiAgentTranscript(Transcript {
+                epoch: 7,
+                truncated: true,
+                update: TranscriptUpdate::Append {
+                    trim_front: 1,
+                    base_count: 2,
+                },
+                messages: vec![
+                    TranscriptMessage {
+                        id: 604,
+                        body: MessageBody::AssistantMarkdown {
+                            blocks: vec![
+                                make_md_para(1, "First paragraph stays untouched."),
+                                make_md_para(
+                                    2,
+                                    "Second paragraph streams more tokens cleanly after trim.",
+                                ),
+                            ],
+                        },
+                    },
+                    TranscriptMessage {
+                        id: 605,
+                        body: MessageBody::User {
+                            text: b"Next prompt after trim".to_vec(),
+                        },
+                    },
+                ],
+            })],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+
+        assert!(
+            find_descendant(widget.upcast_ref(), |l: &gtk::Label| {
+                l.text() == "Check streaming stability"
+            })
+            .is_none(),
+            "evicted leading turn 601 must be removed"
+        );
+        let minga_turn_after = plain_lbl_before
+            .parent()
+            .expect("surviving plain label still mounted in turn container");
+        assert_eq!(
+            minga_turn_before, minga_turn_after,
+            "trim_front > 0 must keep surviving turn container intact"
+        );
+        assert_eq!(
+            plain_lbl_before.selection_bounds(),
+            Some((2, 10)),
+            "trim_front > 0 must preserve active selection in surviving turn"
+        );
+        assert_eq!(
+            md_p1_after.text(),
+            "Second paragraph streams more tokens cleanly after trim."
+        );
+        assert!(
+            find_descendant(widget.upcast_ref(), |l: &gtk::Label| {
+                l.text() == "Next prompt after trim"
+            })
+            .is_some(),
+            "new trailing turn 605 must render after trim_front"
+        );
+
+        // 10c. Scrolled-up reading position (!is_following) stays anchored across streaming deltas and trim_front > 0 prefix eviction (including earlier_btn toggling).
+        window.set_default_size(900, 320);
+        let long_msgs: Vec<TranscriptMessage> = (701u32..=710u32)
+            .map(|id| {
+                if id % 2 == 1 {
+                    TranscriptMessage {
+                        id,
+                        body: MessageBody::User {
+                            text: format!("Prompt turn #{id} with enough vertical height\nline 2\nline 3").into_bytes(),
+                        },
+                    }
+                } else {
+                    TranscriptMessage {
+                        id,
+                        body: MessageBody::Assistant {
+                            text: format!("Reply turn #{id} line one\nline two\nline three\nline four\nline five").into_bytes(),
+                        },
+                    }
+                }
+            })
+            .collect();
+
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            28,
+            &frappe.roles,
+            vec![Command::GuiAgentTranscript(Transcript {
+                epoch: 8,
+                truncated: false,
+                update: TranscriptUpdate::FullReplace,
+                messages: long_msgs,
+            })],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+
+        let tv = chat_impl.transcript_view();
+        let vadj = tv.scroll_adjustment();
+        assert!(tv.is_following());
+        assert!(
+            vadj.upper() > vadj.page_size() + 200.0,
+            "10c transcript must overflow 320px window: upper={} page={}",
+            vadj.upper(),
+            vadj.page_size()
+        );
+
+        let anchor_lbl: gtk::Label = find_descendant(&widget, |l: &gtk::Label| {
+            l.has_css_class("minga-agent-prose") && l.text().starts_with("Reply turn #706 line one")
+        })
+        .expect("anchor reply #706 label exists");
+
+        // Find the list_box ancestor holding all turn wrappers so compute_bounds tracks absolute Y in content coordinates.
+        let mut list_box_opt = anchor_lbl.parent();
+        while let Some(ref p) = list_box_opt {
+            if p.parent().is_some_and(|gp| gp.is::<gtk::Viewport>()) {
+                break;
+            }
+            list_box_opt = p.parent();
+        }
+        let list_box = list_box_opt.expect("turn list_box ancestor exists");
+
+        // Ensure we start settled at the bottom before scrolling upward to the mid-transcript anchor.
+        vadj.set_value((vadj.upper() - vadj.page_size()).max(0.0));
+        settle(&window);
+        assert!(tv.is_following());
+
+        let anchor_y_initial = f64::from(
+            anchor_lbl
+                .compute_bounds(&list_box)
+                .expect("anchor bounds")
+                .y(),
+        );
+        let max_scroll = (vadj.upper() - vadj.page_size()).max(0.0);
+        let scroll_target = (anchor_y_initial - 40.0).clamp(40.0, (max_scroll - 90.0).max(40.0));
+        assert!(
+            max_scroll - scroll_target > 60.0,
+            "scroll_target must be well above bottom: max={max_scroll} target={scroll_target}"
+        );
+        vadj.set_value(scroll_target);
+        settle(&window);
+        assert!(
+            !tv.is_following(),
+            "scrolling up to mid-transcript must pause auto-follow"
+        );
+
+        let scroll_before = vadj.value();
+        let screen_y_before = f64::from(
+            anchor_lbl
+                .compute_bounds(&list_box)
+                .expect("anchor bounds before updates")
+                .y(),
+        ) - scroll_before;
+
+        // Streaming delta on trailing turn 710 below the viewport keeps reading position and !is_following intact.
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            29,
+            &frappe.roles,
+            vec![Command::GuiAgentTranscript(Transcript {
+                epoch: 8,
+                truncated: false,
+                update: TranscriptUpdate::Append {
+                    trim_front: 0,
+                    base_count: 9,
+                },
+                messages: vec![TranscriptMessage {
+                    id: 710,
+                    body: MessageBody::Assistant {
+                        text: b"Reply turn #710 line one\nline two\nline three\nline four\nline five\nstreamed line six\nstreamed line seven".to_vec(),
+                    },
+                }],
+            })],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+
+        assert!(
+            !tv.is_following(),
+            "streaming delta below viewport must not re-engage auto-follow"
+        );
+        assert!(
+            (vadj.value() - scroll_before).abs() < 1.0,
+            "streaming below viewport must not move scroll offset: before={scroll_before} after={}",
+            vadj.value()
+        );
+        let screen_y_after_stream = f64::from(
+            anchor_lbl
+                .compute_bounds(&list_box)
+                .expect("anchor bounds after stream")
+                .y(),
+        ) - vadj.value();
+        assert!(
+            (screen_y_after_stream - screen_y_before).abs() <= 1.0,
+            "anchor screen Y changed across streaming delta: before={screen_y_before} after={screen_y_after_stream}"
+        );
+
+        // Resident-cap trim_front > 0 evicts turns 701..=703 and turns earlier_btn on while appending 711; reading position on 706 must stay anchored and !is_following must hold.
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            30,
+            &frappe.roles,
+            vec![Command::GuiAgentTranscript(Transcript {
+                epoch: 8,
+                truncated: true,
+                update: TranscriptUpdate::Append {
+                    trim_front: 3,
+                    base_count: 6,
+                },
+                messages: vec![
+                    TranscriptMessage {
+                        id: 710,
+                        body: MessageBody::Assistant {
+                            text: b"Reply turn #710 line one\nline two\nline three\nline four\nline five\nstreamed line six\nstreamed line seven\nstreamed line eight".to_vec(),
+                        },
+                    },
+                    TranscriptMessage {
+                        id: 711,
+                        body: MessageBody::User {
+                            text: b"Follow-up turn #711".to_vec(),
+                        },
+                    },
+                ],
+            })],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+
+        assert!(
+            !tv.is_following(),
+            "trim_front > 0 prefix eviction must keep auto-follow paused"
+        );
+        assert!(
+            vadj.value() < scroll_before - 50.0,
+            "vadjustment must compensate downward for evicted leading turns: before={scroll_before} after={}",
+            vadj.value()
+        );
+        let anchor_y_after_trim = f64::from(
+            anchor_lbl
+                .compute_bounds(&list_box)
+                .expect("anchor bounds after trim_front")
+                .y(),
+        );
+        let screen_y_after_trim = anchor_y_after_trim - vadj.value();
+        assert!(
+            (screen_y_after_trim - screen_y_before).abs() <= 1.5,
+            "anchor reading position must stay pinned on screen across trim_front eviction: before={screen_y_before} after={screen_y_after_trim} (anchor_y_initial={anchor_y_initial} scroll_before={scroll_before} anchor_y_after_trim={anchor_y_after_trim} scroll_after={} upper={} page={})",
+            vadj.value(),
+            vadj.upper(),
+            vadj.page_size()
+        );
+
+        // 10d. Selecting code inside a streaming fenced CodeBlock preserves selection and label identity while streaming lines and closing the fence (flags 0 -> 0x01).
+        let make_code_line = |text: &str| StyledLine {
+            runs: vec![StyledRun {
+                text: text.as_bytes().to_vec(),
+                fg: 0,
+                bg: 0,
+                flags: 0,
+                url: None,
+            }],
+        };
+        let make_code_block = |flags: u8, lines: Vec<&str>| MarkdownBlock {
+            block_id: 99,
+            flags,
+            content: MarkdownContent::CodeBlock {
+                language: b"elixir".to_vec(),
+                label: Vec::new(),
+                target_path: Vec::new(),
+                capability_flags: 0,
+                lines: lines.into_iter().map(make_code_line).collect(),
+            },
+        };
+
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            31,
+            &frappe.roles,
+            vec![Command::GuiAgentTranscript(Transcript {
+                epoch: 9,
+                truncated: false,
+                update: TranscriptUpdate::FullReplace,
+                messages: vec![TranscriptMessage {
+                    id: 801,
+                    body: MessageBody::AssistantMarkdown {
+                        blocks: vec![make_code_block(
+                            0,
+                            vec!["defmodule Demo do", "  def ok, do: :ok"],
+                        )],
+                    },
+                }],
+            })],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+
+        let code_line_before: gtk::Label =
+            find_descendant(&widget, |l: &gtk::Label| l.text() == "defmodule Demo do")
+                .expect("streaming code block line 0 exists");
+        code_line_before.select_region(0, 9);
+        assert_eq!(code_line_before.selection_bounds(), Some((0, 9)));
+        let streaming_badge: gtk::Label = find_descendant(&widget, |l: &gtk::Label| {
+            l.has_css_class("minga-agent-code-streaming")
+        })
+        .expect("streaming code badge exists");
+        assert!(streaming_badge.is_visible());
+
+        // Append a line while the fence is still open (flags = 0).
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            32,
+            &frappe.roles,
+            vec![Command::GuiAgentTranscript(Transcript {
+                epoch: 9,
+                truncated: false,
+                update: TranscriptUpdate::FullReplace,
+                messages: vec![TranscriptMessage {
+                    id: 801,
+                    body: MessageBody::AssistantMarkdown {
+                        blocks: vec![make_code_block(
+                            0,
+                            vec!["defmodule Demo do", "  def ok, do: :ok", "end"],
+                        )],
+                    },
+                }],
+            })],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+
+        let code_line_mid: gtk::Label =
+            find_descendant(&widget, |l: &gtk::Label| l.text() == "defmodule Demo do")
+                .expect("streaming code line 0 still exists");
+        assert_eq!(code_line_before, code_line_mid);
+        assert_eq!(code_line_mid.selection_bounds(), Some((0, 9)));
+        assert!(streaming_badge.is_visible());
+
+        // Close the fence (flags = 0x01); selection, widget identity, and hidden streaming badge must update in place.
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            33,
+            &frappe.roles,
+            vec![Command::GuiAgentTranscript(Transcript {
+                epoch: 9,
+                truncated: false,
+                update: TranscriptUpdate::FullReplace,
+                messages: vec![TranscriptMessage {
+                    id: 801,
+                    body: MessageBody::AssistantMarkdown {
+                        blocks: vec![make_code_block(
+                            0x01,
+                            vec!["defmodule Demo do", "  def ok, do: :ok", "end"],
+                        )],
+                    },
+                }],
+            })],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+
+        let code_line_after: gtk::Label =
+            find_descendant(&widget, |l: &gtk::Label| l.text() == "defmodule Demo do")
+                .expect("completed code line 0 exists");
+        assert_eq!(code_line_before, code_line_after);
+        assert_eq!(code_line_after.selection_bounds(), Some((0, 9)));
+        assert!(!streaming_badge.is_visible());
+
+        // 10e. Splitting a multi-item Minga turn with trim_front > 0 keeps reading position pinned on a surviving visible item inside that same turn.
+        let multi_item_msgs: Vec<TranscriptMessage> = (901u32..=906u32)
+            .map(|id| TranscriptMessage {
+                id,
+                body: MessageBody::Assistant {
+                    text: format!("Assistant item #{id}\nline 2\nline 3\nline 4\nline 5\nline 6")
+                        .into_bytes(),
+                },
+            })
+            .collect();
+
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            34,
+            &frappe.roles,
+            vec![Command::GuiAgentTranscript(Transcript {
+                epoch: 10,
+                truncated: false,
+                update: TranscriptUpdate::FullReplace,
+                messages: multi_item_msgs,
+            })],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+
+        vadj.set_value((vadj.upper() - vadj.page_size()).max(0.0));
+        settle(&window);
+        assert!(tv.is_following());
+
+        let item_904_lbl: gtk::Label = find_descendant(&widget, |l: &gtk::Label| {
+            l.has_css_class("minga-agent-prose") && l.text().starts_with("Assistant item #904")
+        })
+        .expect("multi-item anchor #904 exists");
+
+        let mut split_list_box_opt = item_904_lbl.parent();
+        while let Some(ref p) = split_list_box_opt {
+            if p.parent().is_some_and(|gp| gp.is::<gtk::Viewport>()) {
+                break;
+            }
+            split_list_box_opt = p.parent();
+        }
+        let split_list_box = split_list_box_opt.expect("list_box ancestor exists for 10e");
+
+        let item_904_initial_y = f64::from(
+            item_904_lbl
+                .compute_bounds(&split_list_box)
+                .expect("904 initial bounds")
+                .y(),
+        );
+        let split_max_scroll = (vadj.upper() - vadj.page_size()).max(0.0);
+        let split_scroll_target =
+            (item_904_initial_y - 30.0).clamp(30.0, (split_max_scroll - 70.0).max(30.0));
+        assert!(split_max_scroll - split_scroll_target > 50.0);
+        vadj.set_value(split_scroll_target);
+        settle(&window);
+        assert!(!tv.is_following());
+
+        let split_scroll_before = vadj.value();
+        let item_904_screen_before = f64::from(
+            item_904_lbl
+                .compute_bounds(&split_list_box)
+                .expect("904 bounds before split trim")
+                .y(),
+        ) - split_scroll_before;
+
+        // Evict leading items 901..=902 inside the single Minga turn while appending 907.
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            35,
+            &frappe.roles,
+            vec![Command::GuiAgentTranscript(Transcript {
+                epoch: 10,
+                truncated: true,
+                update: TranscriptUpdate::Append {
+                    trim_front: 2,
+                    base_count: 4,
+                },
+                messages: vec![TranscriptMessage {
+                    id: 907,
+                    body: MessageBody::Assistant {
+                        text: b"Assistant item #907\nline 2\nline 3".to_vec(),
+                    },
+                }],
+            })],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+
+        assert!(!tv.is_following());
+        assert!(vadj.value() < split_scroll_before - 40.0);
+        let item_904_screen_after = f64::from(
+            item_904_lbl
+                .compute_bounds(&split_list_box)
+                .expect("904 bounds after split trim")
+                .y(),
+        ) - vadj.value();
+        assert!(
+            (item_904_screen_after - item_904_screen_before).abs() <= 1.5,
+            "surviving item #904 inside split multi-item turn must stay pinned on screen: before={item_904_screen_before} after={item_904_screen_after}"
+        );
+
+        // 10f. User-expanded activity rail keeps its fold override, rail root, and surviving step widgets intact when trim_front evicts its first step and reassigns the leading rail ID.
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            36,
+            &frappe.roles,
+            vec![Command::GuiAgentTranscript(Transcript {
+                epoch: 11,
+                truncated: false,
+                update: TranscriptUpdate::FullReplace,
+                messages: vec![
+                    tool_call(
+                        1001,
+                        "read_file",
+                        "Reading lib/first.ex",
+                        ToolStatus::Complete,
+                        0,
+                        "",
+                        vec![],
+                    ),
+                    tool_call(
+                        1002,
+                        "read_file",
+                        "Reading lib/second.ex",
+                        ToolStatus::Complete,
+                        0,
+                        "",
+                        vec![],
+                    ),
+                    tool_call(
+                        1003,
+                        "grep",
+                        "Searching retained_output",
+                        ToolStatus::Complete,
+                        0,
+                        "",
+                        vec![],
+                    ),
+                ],
+            })],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+
+        let rail_toggle: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
+            b.has_css_class("minga-agent-rail-toggle-btn")
+        })
+        .expect("activity rail toggle button exists");
+        rail_toggle.emit_clicked();
+        settle(&window);
+
+        let step_1002_before: gtk::Label =
+            find_descendant(&widget, |l: &gtk::Label| l.text() == "lib/second.ex")
+                .expect("surviving step 1002 visible when expanded");
+        let step_1003_before: gtk::Label =
+            find_descendant(&widget, |l: &gtk::Label| l.text() == "retained_output")
+                .expect("surviving step 1003 visible when expanded");
+        let rail_root_before = {
+            let mut cur = step_1002_before.parent();
+            while let Some(ref p) = cur {
+                if p.has_css_class("minga-agent-rail") {
+                    break;
+                }
+                cur = p.parent();
+            }
+            cur.expect("rail root exists")
+        };
+
+        // Trim step 1001 (the rail's first step, shifting rail ID 1001 -> 1002) and append step 1004.
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            37,
+            &frappe.roles,
+            vec![Command::GuiAgentTranscript(Transcript {
+                epoch: 11,
+                truncated: true,
+                update: TranscriptUpdate::Append {
+                    trim_front: 1,
+                    base_count: 2,
+                },
+                messages: vec![tool_call(
+                    1004,
+                    "read_file",
+                    "Reading lib/fourth.ex",
+                    ToolStatus::Complete,
+                    0,
+                    "",
+                    vec![],
+                )],
+            })],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+
+        assert!(
+            find_descendant(widget.upcast_ref(), |l: &gtk::Label| l.text()
+                == "lib/first.ex")
+            .is_none(),
+            "trimmed leading step 1001 must be removed from the rail"
+        );
+        let step_1002_after: gtk::Label =
+            find_descendant(&widget, |l: &gtk::Label| l.text() == "lib/second.ex")
+                .expect("expanded rail must keep user fold override and show surviving step 1002");
+        let step_1003_after: gtk::Label =
+            find_descendant(&widget, |l: &gtk::Label| l.text() == "retained_output")
+                .expect("surviving step 1003 must remain visible");
+        assert!(
+            find_descendant(widget.upcast_ref(), |l: &gtk::Label| l.text()
+                == "lib/fourth.ex")
+            .is_some(),
+            "appended step 1004 must appear in the expanded rail"
+        );
+        assert_eq!(
+            step_1002_before, step_1002_after,
+            "surviving step 1002 widget must be reused in place"
+        );
+        assert_eq!(
+            step_1003_before, step_1003_after,
+            "surviving step 1003 widget must be reused in place"
+        );
+        let rail_root_after = {
+            let mut cur = step_1002_after.parent();
+            while let Some(ref p) = cur {
+                if p.has_css_class("minga-agent-rail") {
+                    break;
+                }
+                cur = p.parent();
+            }
+            cur.expect("rail root still exists")
+        };
+        assert_eq!(
+            rail_root_before, rail_root_after,
+            "rail container must be updated in place across leading-step trim"
+        );
+
+        // Clicking toggle after rail ID shifted (1001 -> 1002) must still fold cleanly.
+        let rail_toggle_after: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
+            b.has_css_class("minga-agent-rail-toggle-btn")
+        })
+        .expect("rail toggle button still exists after trim");
+        rail_toggle_after.emit_clicked();
+        settle(&window);
+        assert!(
+            find_descendant(widget.upcast_ref(), |l: &gtk::Label| l.text()
+                == "lib/second.ex")
+            .is_none(),
+            "clicking toggle after leading-step trim must fold the migrated rail"
+        );
+    }
+
     window.destroy();
 
     running_activity_rail_shows_cua_stop_hint_only_while_advertised(&frappe.roles);
@@ -2547,6 +3447,422 @@ fn child() {
         &sheet,
         capture_dir.as_deref(),
     );
+    expanded_live_thinking_keeps_last_three_lines_on_append(&frappe.roles);
+    expanded_rail_leading_trim_preserves_inner_reading_position(&frappe.roles);
+    streaming_bullet_list_item_preserves_selection(&frappe.roles);
+}
+
+fn streaming_bullet_list_item_preserves_selection(frappe_roles: &RoleColors) {
+    use minga_wire::hand::agent_conversation::{
+        MarkdownBlock, MarkdownContent, StyledLine, StyledRun,
+    };
+
+    let sink = IntentSink::new(|_| true);
+    let agent_surface = AgentSurface::new(SurfaceKind::AgentChat, sink);
+
+    let window = gtk::Window::new();
+    window.set_decorated(false);
+    window.set_default_size(900, 720);
+    window.set_child(Some(&agent_surface.widget()));
+    window.present();
+    settle(&window);
+
+    let mut model = Model::new();
+    let mut chrome = Chrome::default();
+    let widget = agent_surface.widget();
+
+    let make_bullet = |block_id: u32, text: &str| MarkdownBlock {
+        block_id,
+        flags: 0x01,
+        content: MarkdownContent::ListItem {
+            indent: 0,
+            ordered: false,
+            ordinal: 0,
+            lines: vec![StyledLine {
+                runs: vec![StyledRun {
+                    text: text.as_bytes().to_vec(),
+                    fg: 0,
+                    bg: 0,
+                    flags: 0,
+                    url: None,
+                }],
+            }],
+        },
+    };
+
+    publish_frame(
+        &mut model,
+        &mut chrome,
+        1,
+        frappe_roles,
+        vec![
+            Command::GuiAgentChat(GuiAgentChat {
+                sections: vec![AgentChatSection::Header(GuiAgentChatHeader {
+                    visible: 1,
+                    status: 2,
+                })],
+            }),
+            Command::GuiAgentTranscript(Transcript {
+                epoch: 22,
+                truncated: false,
+                update: TranscriptUpdate::FullReplace,
+                messages: vec![TranscriptMessage {
+                    id: 4001,
+                    body: MessageBody::AssistantMarkdown {
+                        blocks: vec![make_bullet(1, "- Bullet item streams")],
+                    },
+                }],
+            }),
+        ],
+    );
+    agent_surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    settle(&window);
+
+    let bullet_before: gtk::Label = find_descendant(&widget, |l: &gtk::Label| {
+        l.has_css_class("minga-agent-prose-line") && l.text() == "Bullet item streams"
+    })
+    .expect("bullet body label exists");
+    bullet_before.select_region(0, 6);
+    assert_eq!(bullet_before.selection_bounds(), Some((0, 6)));
+    settle(&window);
+
+    publish_frame(
+        &mut model,
+        &mut chrome,
+        2,
+        frappe_roles,
+        vec![Command::GuiAgentTranscript(Transcript {
+            epoch: 22,
+            truncated: false,
+            update: TranscriptUpdate::FullReplace,
+            messages: vec![TranscriptMessage {
+                id: 4001,
+                body: MessageBody::AssistantMarkdown {
+                    blocks: vec![make_bullet(1, "- Bullet item streams more words cleanly.")],
+                },
+            }],
+        })],
+    );
+    agent_surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    settle(&window);
+
+    let bullet_after: gtk::Label = find_descendant(&widget, |l: &gtk::Label| {
+        l.has_css_class("minga-agent-prose-line")
+            && l.text() == "Bullet item streams more words cleanly."
+    })
+    .expect("streaming bullet label updated in place");
+    assert_eq!(
+        bullet_before, bullet_after,
+        "streaming markdown list item must update its body label in place without replacing the widget"
+    );
+    assert_eq!(
+        bullet_after.selection_bounds(),
+        Some((0, 6)),
+        "active selection on a streaming markdown bullet must survive appended text"
+    );
+
+    window.destroy();
+}
+
+fn expanded_live_thinking_keeps_last_three_lines_on_append(frappe_roles: &RoleColors) {
+    let sink = IntentSink::new(|_| true);
+    let agent_surface = AgentSurface::new(SurfaceKind::AgentChat, sink);
+
+    let window = gtk::Window::new();
+    window.set_decorated(false);
+    window.set_default_size(900, 720);
+    window.set_child(Some(&agent_surface.widget()));
+    window.present();
+    settle(&window);
+
+    let mut model = Model::new();
+    let mut chrome = Chrome::default();
+    let widget = agent_surface.widget();
+
+    let think_msg = |text: &str| TranscriptMessage {
+        id: 2001,
+        body: MessageBody::Thinking {
+            collapsed: false,
+            text: text.as_bytes().to_vec(),
+            duration_ms: 0,
+        },
+    };
+
+    publish_frame(
+        &mut model,
+        &mut chrome,
+        1,
+        frappe_roles,
+        vec![
+            Command::GuiAgentChat(GuiAgentChat {
+                sections: vec![AgentChatSection::Header(GuiAgentChatHeader {
+                    visible: 1,
+                    status: 2,
+                })],
+            }),
+            Command::GuiAgentTranscript(Transcript {
+                epoch: 20,
+                truncated: false,
+                update: TranscriptUpdate::FullReplace,
+                messages: vec![think_msg("One\nTwo\nThree\nFour")],
+            }),
+        ],
+    );
+    agent_surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    settle(&window);
+
+    let toggle: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
+        b.has_css_class("minga-agent-rail-toggle-btn")
+    })
+    .expect("live thinking rail toggle exists");
+    toggle.emit_clicked();
+    settle(&window);
+
+    let live_label_before: gtk::Label = find_descendant(&widget, |l: &gtk::Label| {
+        l.has_css_class("minga-agent-thinking-live")
+    })
+    .expect("expanded live thinking label exists");
+    assert_eq!(live_label_before.text().as_str(), "Two\nThree\nFour");
+
+    // Select "Three" (char offsets 4..9 in "Two\nThree\nFour") before "Five" scrolls "Two\n" off.
+    live_label_before.select_region(4, 9);
+    assert_eq!(live_label_before.selection_bounds(), Some((4, 9)));
+    settle(&window);
+
+    publish_frame(
+        &mut model,
+        &mut chrome,
+        2,
+        frappe_roles,
+        vec![Command::GuiAgentTranscript(Transcript {
+            epoch: 20,
+            truncated: false,
+            update: TranscriptUpdate::FullReplace,
+            messages: vec![think_msg("One\nTwo\nThree\nFour\nFive")],
+        })],
+    );
+    agent_surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    settle(&window);
+
+    let live_label_after: gtk::Label = find_descendant(&widget, |l: &gtk::Label| {
+        l.has_css_class("minga-agent-thinking-live")
+    })
+    .expect("live thinking label still exists after streaming append");
+    assert_eq!(
+        live_label_before, live_label_after,
+        "live thinking label must be updated in place"
+    );
+    assert_eq!(
+        live_label_after.text().as_str(),
+        "Three\nFour\nFive",
+        "expanded live thinking preview must keep showing only its last three lines"
+    );
+    let (sel_start, sel_end) = live_label_after
+        .selection_bounds()
+        .expect("selection on still-visible 'Three' must survive line roll-off");
+    let selected_text: String = live_label_after
+        .text()
+        .chars()
+        .skip(sel_start as usize)
+        .take((sel_end - sel_start) as usize)
+        .collect();
+    assert_eq!(
+        selected_text, "Three",
+        "selection must shift past trimmed 'Two\\n' so the user still copies 'Three'"
+    );
+
+    // Now select "Three" right before "Six" scrolls "Three\n" off -> selection must clear instead of shifting onto unrelated text.
+    live_label_after.select_region(0, 5);
+    settle(&window);
+    publish_frame(
+        &mut model,
+        &mut chrome,
+        3,
+        frappe_roles,
+        vec![Command::GuiAgentTranscript(Transcript {
+            epoch: 20,
+            truncated: false,
+            update: TranscriptUpdate::FullReplace,
+            messages: vec![think_msg("One\nTwo\nThree\nFour\nFive\nSix")],
+        })],
+    );
+    agent_surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    settle(&window);
+
+    assert_eq!(live_label_after.text().as_str(), "Four\nFive\nSix");
+    assert_eq!(
+        live_label_after.selection_bounds(),
+        None,
+        "selection on scrolled-off line must clear instead of highlighting unrelated text"
+    );
+
+    window.destroy();
+}
+
+fn expanded_rail_leading_trim_preserves_inner_reading_position(frappe_roles: &RoleColors) {
+    let sink = IntentSink::new(|_| true);
+    let agent_surface = AgentSurface::new(SurfaceKind::AgentChat, sink);
+
+    let window = gtk::Window::new();
+    window.set_decorated(false);
+    window.set_default_size(900, 720);
+    window.set_child(Some(&agent_surface.widget()));
+    window.present();
+    settle(&window);
+
+    let mut model = Model::new();
+    let mut chrome = Chrome::default();
+    let widget = agent_surface.widget();
+
+    let mut messages = Vec::new();
+    for i in 1..=16u32 {
+        messages.push(tool_call(
+            3000 + i,
+            "read_file",
+            &format!("Read lib/rail_step_{i}.ex"),
+            ToolStatus::Complete,
+            10,
+            "ok",
+            vec![],
+        ));
+    }
+
+    publish_frame(
+        &mut model,
+        &mut chrome,
+        1,
+        frappe_roles,
+        vec![
+            Command::GuiAgentChat(GuiAgentChat {
+                sections: vec![AgentChatSection::Header(GuiAgentChatHeader {
+                    visible: 1,
+                    status: 2,
+                })],
+            }),
+            Command::GuiAgentTranscript(Transcript {
+                epoch: 21,
+                truncated: false,
+                update: TranscriptUpdate::FullReplace,
+                messages,
+            }),
+        ],
+    );
+    agent_surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    settle(&window);
+
+    let toggle: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
+        b.has_css_class("minga-agent-rail-toggle-btn")
+    })
+    .expect("long rail toggle exists");
+    toggle.emit_clicked();
+    settle(&window);
+
+    let rail_scroller: gtk::ScrolledWindow = find_descendant(&widget, |s: &gtk::ScrolledWindow| {
+        s.max_content_height() == 240
+    })
+    .expect("expanded rail scroller exists");
+    let vadj = rail_scroller.vadjustment();
+    assert!(
+        vadj.upper() > vadj.page_size() + 60.0,
+        "expanded rail must overflow its 240px cap so scrolling is testable (upper={}, page={})",
+        vadj.upper(),
+        vadj.page_size()
+    );
+
+    // Pick step 5 and scroll so it sits ~26px below the inner viewport top.
+    let target_before: gtk::Label =
+        find_descendant(&widget, |l: &gtk::Label| l.text() == "lib/rail_step_5.ex")
+            .expect("step 5 label exists");
+    let vbox = rail_scroller
+        .child()
+        .and_then(|c| c.downcast::<gtk::Viewport>().ok())
+        .and_then(|vp| vp.child())
+        .expect("rail inner vbox exists");
+    let step5_in_vbox = target_before
+        .compute_bounds(&vbox)
+        .expect("step 5 bounds in vbox");
+    let desired_offset = (f64::from(step5_in_vbox.y()) - 26.0)
+        .clamp(0.0, (vadj.upper() - vadj.page_size()).max(0.0));
+    vadj.set_value(desired_offset);
+    settle(&window);
+
+    let rel_before = target_before
+        .compute_bounds(&rail_scroller)
+        .expect("step 5 bounds relative to scroller")
+        .y();
+
+    // Trim leading step 3001 and append step 3017.
+    publish_frame(
+        &mut model,
+        &mut chrome,
+        2,
+        frappe_roles,
+        vec![Command::GuiAgentTranscript(Transcript {
+            epoch: 21,
+            truncated: true,
+            update: TranscriptUpdate::Append {
+                trim_front: 1,
+                base_count: 15,
+            },
+            messages: vec![tool_call(
+                3017,
+                "read_file",
+                "Reading lib/rail_step_17.ex",
+                ToolStatus::Running,
+                0,
+                "",
+                vec![],
+            )],
+        })],
+    );
+    agent_surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    settle(&window);
+
+    assert!(
+        find_descendant(widget.upcast_ref(), |l: &gtk::Label| {
+            l.text() == "lib/rail_step_1.ex"
+        })
+        .is_none(),
+        "trimmed leading step 3001 must be removed"
+    );
+    let target_after: gtk::Label =
+        find_descendant(&widget, |l: &gtk::Label| l.text() == "lib/rail_step_5.ex")
+            .expect("surviving step 5 label must remain");
+    assert_eq!(
+        target_before, target_after,
+        "surviving step 5 widget must be reused in place"
+    );
+    let rel_after = target_after
+        .compute_bounds(&rail_scroller)
+        .expect("step 5 bounds after trim")
+        .y();
+    assert!(
+        (rel_after - rel_before).abs() <= 1.5,
+        "surviving step 5 must stay anchored inside the rail scroller across leading trim (before={rel_before}, after={rel_after})"
+    );
+
+    window.destroy();
 }
 
 fn running_activity_rail_shows_cua_stop_hint_only_while_advertised(frappe_roles: &RoleColors) {

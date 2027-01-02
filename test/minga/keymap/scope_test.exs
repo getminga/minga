@@ -73,11 +73,14 @@ defmodule Minga.Keymap.ScopeTest do
       assert {:command, :agent_nav_top} = Scope.resolve_key_in_node(g_node, {?g, 0})
     end
 
-    test "gf selects completed step sources only in transcript Normal" do
+    test "gf selects completed step sources and go reads retained tool output only in transcript Normal" do
       {:prefix, g_node} = Scope.resolve_key(:agent, :normal, {?g, 0})
 
       assert {:command, :agent_open_transcript_source} =
                Scope.resolve_key_in_node(g_node, {?f, 0})
+
+      assert {:command, :agent_open_retained_output} =
+               Scope.resolve_key_in_node(g_node, {?o, 0})
 
       for mode <- [:input_normal, :insert, :visual, :cua] do
         assert :not_found = Scope.resolve_key(:agent, mode, {?g, 0})

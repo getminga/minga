@@ -580,11 +580,11 @@ public struct AgentToolCallCard: View {
                 .buttonStyle(.plain)
                 .help("Read retained output")
                 .accessibilityLabel("Read retained output")
-            } else if isRowHovered {
+            } else {
                 Button { sendAction(.readRetainedOutput(messageID: id, offer: offer)) } label: {
                     Image(systemName: "doc.text.magnifyingglass")
                         .font(Typography.font(.small))
-                        .foregroundStyle(theme.agentMutedFg)
+                        .foregroundStyle(isRowHovered ? theme.agentSecondaryFg : theme.agentMutedFg)
                         .frame(width: ConversationMetrics.railRowMinHeight, height: ConversationMetrics.toolActionChipHeight)
                         .contentShape(Rectangle())
                 }

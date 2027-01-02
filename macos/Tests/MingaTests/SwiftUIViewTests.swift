@@ -1809,14 +1809,19 @@ struct AgentChatViewTests {
         #expect(try link.accessibilityLabel().string() == "Open café.ex in editor")
         try link.tap()
         #expect(spy.actions == [.agentOpenTranscriptSource(messageID: id, offer: offer)])
-        let readerInRail = buttons.first { (try? $0.accessibilityLabel().string()) == "Read retained output" }
-        #expect(readerInRail == nil)
+        let readerInRail = try #require(buttons.first { (try? $0.accessibilityLabel().string()) == "Read retained output" })
+        try readerInRail.tap()
+        #expect(spy.actions == [
+            .agentOpenTranscriptSource(messageID: id, offer: offer),
+            .agentReadRetainedOutput(messageID: id, offer: retained)
+        ])
         let disclosure = try #require(buttons.first {
             (try? $0.accessibilityLabel().string()) == (collapsed ? "Expand result" : "Collapse result")
         })
         try disclosure.tap()
         #expect(spy.actions == [
             .agentOpenTranscriptSource(messageID: id, offer: offer),
+            .agentReadRetainedOutput(messageID: id, offer: retained),
             .agentToolToggle(messageID: id)
         ])
 
