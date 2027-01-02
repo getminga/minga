@@ -37,7 +37,7 @@ use minga_reference::state::StoreMode;
 use minga_wire::Command;
 use minga_wire::generated::messages::{
     GuiAgentChatConversationTitle, GuiAgentChatHeader, GuiAgentChatPaneLabel,
-    GuiAgentChatPaneTarget, GuiSurfaceLayout, GuiWindowContentAccessibility,
+    GuiAgentChatPaneTarget, GuiFocusOwner, GuiSurfaceLayout, GuiWindowContentAccessibility,
     GuiWindowContentFileIcon, GuiWindowContentFileIdentity, GuiWindowContentReviewSource,
     PaneFileIcon, PaneFileIdentity, PaneReviewSource, Rect, SurfacePlacement,
 };
@@ -511,7 +511,16 @@ fn child() {
         &mut model,
         &mut chrome,
         2,
-        vec![left_unfocused_cmd, right_focused_cmd],
+        vec![
+            left_unfocused_cmd,
+            right_focused_cmd,
+            Command::GuiFocusOwner(GuiFocusOwner {
+                surface: 0,
+                responder: 0,
+                window_id: 2,
+                generation: 2,
+            }),
+        ],
     );
     editor.present(Presented {
         committed: model.committed(),
@@ -554,7 +563,20 @@ fn child() {
         None,
         22,
     );
-    apply_frame(&mut model, &mut chrome, 3, vec![full_cmd]);
+    apply_frame(
+        &mut model,
+        &mut chrome,
+        3,
+        vec![
+            full_cmd,
+            Command::GuiFocusOwner(GuiFocusOwner {
+                surface: 0,
+                responder: 0,
+                window_id: 1,
+                generation: 3,
+            }),
+        ],
+    );
     editor.present(Presented {
         committed: model.committed(),
         chrome: &chrome,
