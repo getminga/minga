@@ -1738,6 +1738,82 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       names = Enum.map(MingaEditor.Commands.Agent.__commands__(), & &1.name)
       refute :agent_attach_files in names
     end
+
+    test "pending text snapshots and follow-up texts stay out of OTP diagnostic reports", %{
+      editor_ctx: ctx,
+      dir: dir
+    } do
+      secret = "SYNTHETIC_SECRET_SNAPSHOT_PAYLOAD_6700"
+      notes = Path.join(dir, "secret.md")
+      File.write!(notes, secret)
+      snapshot = {:file, notes, "secret.md", secret}
+      state = editor_state(ctx)
+      owner = state.last_conversation
+      prompt_buf = state.workspace.agent_ui.panel.prompt_buffer
+
+      attempt = %{
+        owner: owner,
+        buffer: prompt_buf,
+        mark: "m-secret",
+        text: "",
+        paths: [notes],
+        mode: :insert,
+        drop: %{
+          id: 95,
+          skipped: [],
+          source: :files,
+          follow_up_owner: owner,
+          follow_up_texts: [snapshot]
+        }
+      }
+
+      # pending_texts keeps display metadata only (byte size, never raw text).
+      pending = MingaEditor.Agent.ImageAttach.pending_texts(attempt, [snapshot])
+      refute inspect(pending) =~ secret
+      assert [{:file, ^notes, "secret.md", size}] = pending.snapshots
+      assert size == byte_size(secret)
+
+      # Editor format_status redacts state & queue for text_attaches, image_attaches, and held_text_attaches.
+      ref = make_ref()
+
+      ui_with_text = UIState.track_text_attach(state.workspace.agent_ui, ref, pending)
+      state_with_text = Workflow.install_agent_ui(state, ui_with_text)
+      refute inspect(MingaEditor.format_status(%{state: state_with_text, queue: []})) =~ secret
+
+      pending_img =
+        MingaEditor.Agent.ImageAttach.pending(attempt, [
+          %{object_id: 1, number: 1, path: notes, media_type: "image/png", byte_size: 14}
+        ])
+
+      ui_with_img = UIState.track_image_attach(state.workspace.agent_ui, ref, pending_img)
+      state_with_img = Workflow.install_agent_ui(state, ui_with_img)
+      refute inspect(ui_with_img.panel) =~ secret
+      refute inspect(MingaEditor.format_status(%{state: state_with_img, queue: []})) =~ secret
+
+      ui_with_held = UIState.hold_text_attach(state.workspace.agent_ui, {attempt, [snapshot]})
+      state_with_held = Workflow.install_agent_ui(state, ui_with_held)
+      refute inspect(ui_with_held.panel) =~ secret
+      refute inspect(MingaEditor.format_status(%{state: state_with_held, queue: []})) =~ secret
+
+      queued_msg = {:composer_texts_read, attempt, [snapshot]}
+      editor_queue_status = MingaEditor.format_status(%{state: state, queue: [queued_msg]})
+      refute inspect(editor_queue_status) =~ secret
+
+      # Session format_status redacts both :attach_text and :attach_texts draft-save messages.
+      draft = %MingaAgent.DraftSnapshot{
+        text: "",
+        cursor: {0, 0},
+        paste_blocks: [],
+        attachments: []
+      }
+
+      for op <- [{:attach_text, 1, draft, snapshot}, {:attach_texts, 1, draft, [snapshot]}] do
+        msg = {:composer_draft, "rec", owner, ref, op}
+        formatted = MingaAgent.Session.format_status(%{state: %{}, message: msg, reason: :boom})
+        refute inspect(formatted) =~ secret
+        assert formatted.reason == :redacted
+      end
+    end
   end
 
   defp start_lifecycle_port(parent) do

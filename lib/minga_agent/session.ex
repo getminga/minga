@@ -22702,8 +22702,9 @@ defmodule MingaAgent.Session do
       %{message: {:composer_draft, _, _, _, {:queue, _, _, _, _}}} ->
         status |> Map.replace(:message, :submit_queued_draft) |> Map.replace(:reason, :redacted)
 
-      %{message: {:composer_draft, _, _, _, {:attach_images, _, _, _}}} ->
-        status |> Map.replace(:message, :attach_images) |> Map.replace(:reason, :redacted)
+      %{message: {:composer_draft, _, _, _, {op, _, _, _}}}
+      when op in [:attach_images, :attach_text, :attach_texts] ->
+        status |> Map.replace(:message, op) |> Map.replace(:reason, :redacted)
 
       %{message: {:confirm_queue_receipt, _, _, _}} ->
         status |> Map.replace(:message, :confirm_queue_receipt) |> Map.replace(:reason, :redacted)

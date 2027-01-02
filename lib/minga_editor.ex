@@ -671,18 +671,27 @@ defmodule MingaEditor do
 
   @spec private_held_image_attaches?(term()) :: boolean()
   defp private_held_image_attaches?(%EditorState{
-         workspace: %{agent_ui: %{panel: %{held_image_attaches: [_ | _]}}}
-       }),
-       do: true
-
-  defp private_held_image_attaches?(%EditorState{conversations: conversations}) do
-    Enum.any?(
-      conversations,
-      &match?({_, %{ui: %{panel: %{held_image_attaches: [_ | _]}}}}, &1)
-    )
+         workspace: %{agent_ui: %{panel: panel}},
+         conversations: conversations
+       }) do
+    private_pending_attach_panel?(panel) or
+      Enum.any?(conversations, fn {_, %{ui: %{panel: conv_panel}}} ->
+        private_pending_attach_panel?(conv_panel)
+      end)
   end
 
   defp private_held_image_attaches?(_state), do: false
+
+  @spec private_pending_attach_panel?(term()) :: boolean()
+  defp private_pending_attach_panel?(%{
+         held_image_attaches: held_images,
+         held_text_attaches: held_texts,
+         image_attaches: images,
+         text_attaches: texts
+       }),
+       do: held_images != [] or held_texts != [] or map_size(images) > 0 or map_size(texts) > 0
+
+  defp private_pending_attach_panel?(_panel), do: false
 
   @spec private_prompt_history?(term()) :: boolean()
   defp private_prompt_history?(%EditorState{

@@ -16,6 +16,7 @@ defmodule MingaEditor.Agent.ImageAttach do
   alias Minga.Buffer
   alias MingaAgent.DraftAttachment
   alias MingaAgent.DraftImages
+  alias MingaAgent.DraftSnapshot
   alias MingaAgent.ImageInput
   alias MingaEditor.Agent.DraftWorkflow
   alias MingaEditor.Agent.PromptBuffer
@@ -58,12 +59,15 @@ defmodule MingaEditor.Agent.ImageAttach do
           mode: :insert | :normal
         }
 
+  @typedoc "Display-only metadata retained for a pending text snapshot so raw file text is never stored in pending receipts."
+  @type text_meta :: {DraftSnapshot.source_kind(), String.t(), String.t(), non_neg_integer()}
+
   @typedoc "A text snapshot batch waiting for the session to store its copies."
   @type pending_texts :: %{
           buffer: pid(),
           mark: String.t(),
           mode: :insert | :normal,
-          snapshots: [DraftAttachment.text_snapshot(), ...],
+          snapshots: [text_meta(), ...],
           drop: drop()
         }
 
@@ -113,9 +117,9 @@ defmodule MingaEditor.Agent.ImageAttach do
           {:images_attached, [file(), ...], drop() | nil}
           | {:images_not_attached, [%{path: String.t()}, ...], not_attached_reason(),
              drop() | nil}
-          | {:texts_attached, [DraftAttachment.text_snapshot(), ...], drop()}
-          | {:texts_not_attached, [DraftAttachment.text_snapshot(), ...], not_attached_reason(),
-             drop()}
+          | {:texts_attached, [DraftAttachment.text_snapshot() | text_meta(), ...], drop()}
+          | {:texts_not_attached, [DraftAttachment.text_snapshot() | text_meta(), ...],
+             not_attached_reason(), drop()}
 
   @skip_reason "only PNG, JPEG, GIF or WebP images and UTF-8 text files up to 32 KiB can be attached"
   @unsupported_image_reason "only PNG, JPEG, GIF or WebP images can be attached"
@@ -1100,16 +1104,23 @@ defmodule MingaEditor.Agent.ImageAttach do
   @spec held_texts(attempt(), [DraftAttachment.text_snapshot(), ...]) :: held_texts()
   def held_texts(attempt, snapshots), do: {attempt, snapshots}
 
-  @doc "Builds the record kept while the session stores a text snapshot batch."
+  @doc "Builds the metadata-only record kept while the session stores a text snapshot batch."
   @spec pending_texts(attempt(), [DraftAttachment.text_snapshot(), ...]) :: pending_texts()
   def pending_texts(attempt, snapshots),
     do: %{
       buffer: attempt.buffer,
       mark: attempt.mark,
       mode: attempt.mode,
-      snapshots: snapshots,
-      drop: attempt.drop
+      snapshots: Enum.map(snapshots, &text_meta/1),
+      drop: attempt.drop |> Map.delete(:follow_up_texts) |> Map.delete(:follow_up_owner)
     }
+
+  @spec text_meta(DraftAttachment.text_snapshot() | text_meta()) :: text_meta()
+  defp text_meta({kind, source, label, text}) when is_binary(text),
+    do: {kind, source, label, byte_size(text)}
+
+  defp text_meta({kind, source, label, size}) when is_integer(size),
+    do: {kind, source, label, size}
 
   @doc """
   Finishes the text snapshot attach a session answer belongs to. Answers that belong to no text attach pass through unchanged.
@@ -1319,15 +1330,15 @@ defmodule MingaEditor.Agent.ImageAttach do
 
   defp attached_announcement(files), do: "Attached #{length(files)} images"
 
-  @spec texts_announcement([DraftAttachment.text_snapshot(), ...]) :: String.t()
-  defp texts_announcement([{:file, _source, label, _text}]),
+  @spec texts_announcement([DraftAttachment.text_snapshot() | text_meta(), ...]) :: String.t()
+  defp texts_announcement([{:file, _source, label, _text_or_size}]),
     do: "Attached #{label} as Text snapshot"
 
   defp texts_announcement(snapshots),
     do: "Attached #{length(snapshots)} text snapshots"
 
-  @spec texts_phrase([DraftAttachment.text_snapshot(), ...]) :: String.t()
-  defp texts_phrase([{:file, _source, label, _text}]), do: "#{label} as Text snapshot"
+  @spec texts_phrase([DraftAttachment.text_snapshot() | text_meta(), ...]) :: String.t()
+  defp texts_phrase([{:file, _source, label, _text_or_size}]), do: "#{label} as Text snapshot"
   defp texts_phrase(snapshots), do: "#{length(snapshots)} text snapshots"
 
   @spec drop_skipped_suffix(drop(), [String.t()]) :: String.t()
@@ -1354,13 +1365,15 @@ defmodule MingaEditor.Agent.ImageAttach do
     end)
   end
 
-  @spec record_texts_attached([DraftAttachment.text_snapshot(), ...]) :: String.t()
+  @spec record_texts_attached([DraftAttachment.text_snapshot() | text_meta(), ...]) :: String.t()
   defp record_texts_attached(snapshots) do
-    Enum.each(snapshots, fn {_kind, source, _label, text} ->
+    Enum.each(snapshots, fn entry ->
+      {_kind, source, _label, size} = text_meta(entry)
+
       Minga.Log.message(
         :info,
         :agent,
-        "Attached #{source} as Text snapshot · #{byte_size(text)} bytes"
+        "Attached #{source} as Text snapshot · #{size} bytes"
       )
     end)
 
@@ -1368,7 +1381,7 @@ defmodule MingaEditor.Agent.ImageAttach do
   end
 
   @spec record_texts_not_attached(
-          [DraftAttachment.text_snapshot(), ...],
+          [DraftAttachment.text_snapshot() | text_meta(), ...],
           not_attached_reason()
         ) :: String.t()
   defp record_texts_not_attached(snapshots, reason) do
