@@ -131,14 +131,14 @@ defmodule MingaAgent.Markdown do
   preserve blank lines and indentation, and an unclosed fence is returned as an
   incomplete code block for streaming output.
 
-  Code block target paths use `infer_target_path/2` semantics, with ordinals
-  counting both fenced and indented blocks.
+  Code block target paths are inferred from the last file path appearing before each rendered block's starting source line (counting both fenced and indented blocks).
   """
   @spec parse_blocks(String.t()) :: [block()]
   def parse_blocks(text) when is_binary(text) do
     lines = String.split(text, "\n")
-    {blocks, code_count} = parse_block_lines(lines, [], {:prose, [], false}, 0)
-    paths = infer_target_paths(lines, code_count, true, nil, [])
+    {blocks, _code_count} = parse_block_lines(lines, [], {:prose, [], false}, 0)
+    ranges = collect_code_block_ranges(lines, 0, {:prose, false}, 0, []) |> Enum.reverse()
+    paths = infer_target_paths_for_ranges(lines, ranges, 0, nil, [])
     reverse_blocks_with_paths(blocks, paths, [])
   end
 
@@ -801,10 +801,9 @@ defmodule MingaAgent.Markdown do
   end
 
   @doc """
-  Infers the target file path for a code block from surrounding markdown text.
+  Infers the target file path for the 0-based rendered code block ordinal (counting both indented and fenced blocks as in `parse_blocks/1`).
 
-  Scans the text before the nth opening fence (0-indexed), or the entire text
-  if that fence is absent. Returns the last backtick-wrapped file path, or nil.
+  Scans the text before that block's starting source line for the last backtick-wrapped file path, or returns nil.
 
   ## Examples
 
@@ -815,97 +814,50 @@ defmodule MingaAgent.Markdown do
       nil
   """
   @spec infer_target_path(String.t(), non_neg_integer()) :: String.t() | nil
-  def infer_target_path(text, code_block_index) when is_binary(text) do
-    lines = String.split(text, "\n")
-    text_before = text_before_nth_code_block(lines, code_block_index)
-    extract_last_file_path(text_before)
-  end
-
-  @doc "Infers the target file path for the 0-based rendered code block ordinal (counting both indented and fenced blocks as in `parse_blocks/1`)."
-  @spec infer_rendered_target_path(String.t(), non_neg_integer()) :: String.t() | nil
-  def infer_rendered_target_path(text, code_block_index)
+  def infer_target_path(text, code_block_index)
       when is_binary(text) and is_integer(code_block_index) and code_block_index >= 0 do
-    case Enum.find(code_block_line_ranges(text), fn {_start_line, _end_line, idx} ->
-           idx == code_block_index
-         end) do
+    lines = String.split(text, "\n")
+    ranges = collect_code_block_ranges(lines, 0, {:prose, false}, 0, []) |> Enum.reverse()
+
+    case Enum.find(ranges, fn {_start_line, _end_line, idx} -> idx == code_block_index end) do
       nil ->
         nil
 
-      {start_line, _end_line, _idx} ->
-        text
-        |> String.split("\n")
-        |> Enum.take(start_line)
-        |> Enum.join("\n")
-        |> extract_last_file_path()
+      range ->
+        lines |> infer_target_paths_for_ranges([range], 0, nil, []) |> hd()
     end
   end
-
-  @spec text_before_nth_code_block([String.t()], non_neg_integer()) :: String.t()
-  defp text_before_nth_code_block(lines, target_index) do
-    target_fence = target_index * 2
-
-    {before_lines, _} =
-      Enum.reduce_while(lines, {[], 0}, fn line, {acc, fence_count} ->
-        accumulate_before_fence(fence_line?(line), line, acc, fence_count, target_fence)
-      end)
-
-    before_lines |> Enum.reverse() |> Enum.join("\n")
-  end
-
-  @spec accumulate_before_fence(
-          boolean(),
-          String.t(),
-          [String.t()],
-          non_neg_integer(),
-          non_neg_integer()
-        ) ::
-          {:cont | :halt, {[String.t()], non_neg_integer()}}
-  defp accumulate_before_fence(true, _line, acc, fence_count, target_fence)
-       when fence_count == target_fence,
-       do: {:halt, {acc, fence_count}}
-
-  defp accumulate_before_fence(true, line, acc, fence_count, _target_fence),
-    do: {:cont, {[line | acc], fence_count + 1}}
-
-  defp accumulate_before_fence(false, line, acc, fence_count, _target_fence),
-    do: {:cont, {[line | acc], fence_count}}
 
   @file_path_pattern ~r/`([a-zA-Z0-9_\-\.\/]+\.[a-zA-Z0-9]+)`/
 
-  # A path match cannot cross a newline, so scanning each line preserves the
-  # prefix regex's non-overlapping matches. Count raw fence lines, independent
-  # of how the semantic parser classifies them, and keep paths in reverse order
-  # to align with the pending blocks.
-  @spec infer_target_paths(
+  # Matches cannot cross newlines; returns paths reversed to align with `parse_blocks/1` pending blocks.
+  @spec infer_target_paths_for_ranges(
           [String.t()],
+          [{non_neg_integer(), non_neg_integer(), non_neg_integer()}],
           non_neg_integer(),
-          boolean(),
           String.t() | nil,
           [String.t() | nil]
         ) :: [String.t() | nil]
-  defp infer_target_paths(_lines, 0, _opening?, _last_path, paths), do: paths
+  defp infer_target_paths_for_ranges(_lines, [], _line_idx, _last_path, paths), do: paths
 
-  defp infer_target_paths([], remaining, _opening?, last_path, paths) do
-    Enum.reduce(1..remaining, paths, fn _, acc -> [last_path | acc] end)
+  defp infer_target_paths_for_ranges([], ranges, _line_idx, last_path, paths) do
+    Enum.reduce(ranges, paths, fn _range, acc -> [last_path | acc] end)
   end
 
-  defp infer_target_paths([line | rest], remaining, opening?, last_path, paths) do
-    case fence_line?(line) do
-      true when opening? and remaining == 1 ->
-        [last_path | paths]
+  defp infer_target_paths_for_ranges(
+         lines,
+         [{start_line, _end_line, _idx} | rest_ranges],
+         line_idx,
+         last_path,
+         paths
+       )
+       when line_idx == start_line do
+    infer_target_paths_for_ranges(lines, rest_ranges, line_idx, last_path, [last_path | paths])
+  end
 
-      true when opening? ->
-        next_path = extract_last_file_path(line) || last_path
-        infer_target_paths(rest, remaining - 1, false, next_path, [last_path | paths])
-
-      true ->
-        next_path = extract_last_file_path(line) || last_path
-        infer_target_paths(rest, remaining, true, next_path, paths)
-
-      false ->
-        next_path = extract_last_file_path(line) || last_path
-        infer_target_paths(rest, remaining, opening?, next_path, paths)
-    end
+  defp infer_target_paths_for_ranges([line | rest_lines], ranges, line_idx, last_path, paths) do
+    next_path = extract_last_file_path(line) || last_path
+    infer_target_paths_for_ranges(rest_lines, ranges, line_idx + 1, next_path, paths)
   end
 
   @spec extract_last_file_path(String.t()) :: String.t() | nil

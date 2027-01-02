@@ -360,13 +360,23 @@ defmodule MingaEditor.Commands.AgentTranscriptSearchTest do
       second_path = Path.join(tmp_dir, "second.ex")
       third_path = Path.join(tmp_dir, "third.ex")
 
+      message_text =
+        "Indented `#{first_path}`:\n\n    first = :indented\n\nFenced `#{second_path}`:\n```elixir\ndef second, do: :needle\n```\nLater mention `#{third_path}`"
+
+      # Displayed card paths from Markdown.parse_blocks/1 must match the apply targets for both cards.
+      displayed_paths =
+        for %{kind: :code_block, target_path: path} <-
+              MingaAgent.Markdown.parse_blocks(message_text),
+            do: path
+
+      assert displayed_paths == [first_path, second_path]
+
       state =
         conversation_state(
           with_file_buffer?: false,
           messages: [
             {:user, "Show examples"},
-            {:assistant,
-             "Indented `#{first_path}`:\n\n    first = :indented\n\nFenced `#{second_path}`:\n```elixir\ndef second, do: :needle\n```\nLater mention `#{third_path}`"}
+            {:assistant, message_text}
           ]
         )
 

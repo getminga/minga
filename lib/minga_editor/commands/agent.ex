@@ -2471,7 +2471,7 @@ defmodule MingaEditor.Commands.Agent do
          %Panel{focused_transcript_item: {entry_id, block_index}} = panel
        ) do
     case focused_code_block(panel, entry_id, block_index) do
-      {:ok, _msg, text, block, idx} -> apply_code_block(state, text, block, idx, :rendered)
+      {:ok, _msg, text, block, idx} -> apply_code_block(state, text, block, idx)
       :none -> state
     end
   end
@@ -2517,21 +2517,9 @@ defmodule MingaEditor.Commands.Agent do
     end
   end
 
-  @spec apply_code_block(
-          state(),
-          String.t(),
-          Markdown.code_block(),
-          non_neg_integer(),
-          :fenced | :rendered
-        ) :: state()
-  defp apply_code_block(state, message_text, block, block_index, ordering \\ :fenced) do
-    inferred_path =
-      case ordering do
-        :rendered -> Markdown.infer_rendered_target_path(message_text, block_index)
-        :fenced -> Markdown.infer_target_path(message_text, block_index)
-      end
-
-    case inferred_path do
+  @spec apply_code_block(state(), String.t(), Markdown.code_block(), non_neg_integer()) :: state()
+  defp apply_code_block(state, message_text, block, block_index) do
+    case Markdown.infer_target_path(message_text, block_index) do
       nil ->
         NoticeWorkflow.publish(
           state,

@@ -626,7 +626,7 @@ defmodule MingaAgent.MarkdownTest do
                Markdown.parse_blocks("    one\n\n \t")
     end
 
-    test "code paths use full-text fence ordinals and fall back to the last path" do
+    test "code paths use rendered block source positions and match infer_target_path/2" do
       text = """
       Update `lib/earlier.ex` then `lib/first.ex`lib/not_a_match.ex`
           indented
@@ -644,11 +644,28 @@ defmodule MingaAgent.MarkdownTest do
       blocks = Markdown.parse_blocks(text)
       paths = for %{kind: :code_block, target_path: path} <- blocks, do: path
 
-      assert paths == ["lib/first.ex", "lib/closing.ex", "lib/fallback.ex"]
+      assert paths == ["lib/first.ex", "lib/first.ex", "lib/closing.ex"]
       assert paths == Enum.map(0..2, &Markdown.infer_target_path(text, &1))
     end
 
-    test "raw fence markers count even when parsed as part of indented code" do
+    test "mixed indented and fenced blocks resolve each card's own preceding path" do
+      text = """
+      Update `lib/a.ex`:
+
+          indented = :a
+
+      Update `lib/b.ex`:
+      ```elixir
+      fenced = :b
+      ```
+      """
+
+      paths = for %{kind: :code_block, target_path: path} <- Markdown.parse_blocks(text), do: path
+      assert paths == ["lib/a.ex", "lib/b.ex"]
+      assert paths == Enum.map(0..1, &Markdown.infer_target_path(text, &1))
+    end
+
+    test "raw fence markers inside indented code do not shift later block paths" do
       text = """
           ``` `lib/indented.ex`
           ```
