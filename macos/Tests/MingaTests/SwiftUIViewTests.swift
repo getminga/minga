@@ -2964,6 +2964,9 @@ struct AgentChatViewTests {
         .environment(\.motionPaused, true)
 
         let inspected = try sut.inspect()
+        // Presented inside SwiftUI `.popover`, which provides its own rounded chrome and border.
+        // An outer stroked overlay on the content view clips against the system popover corners and arrow.
+        #expect((try? inspected.vStack().overlay()) == nil)
         #expect(try inspected.find(text: "fix-6688-skill-completion").string() == "fix-6688-skill-completion")
         #expect(try inspected.find(text: "Project").string() == "Project")
         #expect(try inspected.find(text: longPath).string() == longPath)

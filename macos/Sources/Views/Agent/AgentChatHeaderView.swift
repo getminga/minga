@@ -669,11 +669,6 @@ struct AgentWorkingFolderPopover: View {
         }
         .frame(minWidth: boundedMinWidth, idealWidth: boundedWidth, maxWidth: boundedWidth, alignment: .leading)
         .background(theme.popupBg)
-        .clipShape(RoundedRectangle(cornerRadius: ConversationMetrics.cardRadius))
-        .overlay(
-            RoundedRectangle(cornerRadius: ConversationMetrics.cardRadius)
-                .strokeBorder(theme.popupBorder, lineWidth: Spacing.pixel)
-        )
         .onDisappear {
             copiedResetTask?.cancel()
             copiedResetTask = nil
