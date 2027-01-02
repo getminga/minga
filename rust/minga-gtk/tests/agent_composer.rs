@@ -3239,6 +3239,128 @@ fn test_model_routing_pressure_and_session_details(
         &mut frame_seq,
     );
     settle(&window);
+
+    // Regression: when Session Details is open and GTK focus remains on the invoking pressure cue,
+    // plain Escape and q must take priority over panel shortcuts so the first press closes the card
+    // and leaves focus on the invoking control.
+    {
+        let pill_target = composer
+            .model_pill_focus_button()
+            .expect("model pill reachable while Session Details is open");
+        let pressure_target = composer
+            .context_pressure_focus_button()
+            .expect("pressure cue reachable while Session Details is open");
+        let extras: Vec<gtk::Widget> = vec![
+            pill_target.clone().upcast(),
+            pressure_target.clone().upcast(),
+        ];
+        pressure_target.grab_focus();
+        settle(&window);
+        assert!(pressure_target.has_focus() || pressure_target.is_focus());
+
+        let restored = Rc::new(std::cell::Cell::new(false));
+        let sent_keys = Rc::new(RefCell::new(Vec::<char>::new()));
+        let route_key = |chrome: &Chrome, keyval: gdk::Key, state: gdk::ModifierType| {
+            let restored = Rc::clone(&restored);
+            if let Some(ch) = minga_gtk::surface::popover_card::float_popup_dismiss_key(
+                chrome.popover_card(PopoverCardSurface::FloatPopup, 0),
+                keyval,
+                state,
+            ) {
+                sent_keys.borrow_mut().push(ch);
+                return Some(glib::Propagation::Stop);
+            }
+            minga_gtk::surface::panels::route_panel_key_press_with_extras(
+                [None, None, None],
+                &extras,
+                || restored.set(true),
+                keyval,
+                state,
+                true,
+            )
+        };
+
+        assert_eq!(
+            route_key(&chrome, gdk::Key::Escape, gdk::ModifierType::empty()),
+            Some(glib::Propagation::Stop)
+        );
+        assert_eq!(sent_keys.borrow().as_slice(), &['\x1b']);
+        assert!(
+            !restored.get(),
+            "first Escape must not leave the pressure cue"
+        );
+        assert!(pressure_target.has_focus() || pressure_target.is_focus());
+
+        assert_eq!(
+            route_key(&chrome, gdk::Key::q, gdk::ModifierType::empty()),
+            Some(glib::Propagation::Stop)
+        );
+        assert_eq!(sent_keys.borrow().as_slice(), &['\x1b', 'q']);
+        assert!(
+            !restored.get(),
+            "first q must not be swallowed by panel routing"
+        );
+        assert!(pressure_target.has_focus() || pressure_target.is_focus());
+
+        for (key, mods) in [
+            (gdk::Key::q, gdk::ModifierType::CONTROL_MASK),
+            (gdk::Key::q, gdk::ModifierType::ALT_MASK),
+            (gdk::Key::q, gdk::ModifierType::SUPER_MASK),
+            (gdk::Key::q, gdk::ModifierType::SHIFT_MASK),
+            (gdk::Key::Q, gdk::ModifierType::SHIFT_MASK),
+            (gdk::Key::Escape, gdk::ModifierType::CONTROL_MASK),
+            (gdk::Key::Escape, gdk::ModifierType::SHIFT_MASK),
+        ] {
+            assert_eq!(
+                minga_gtk::surface::popover_card::float_popup_dismiss_key(
+                    chrome.popover_card(PopoverCardSurface::FloatPopup, 0),
+                    key,
+                    mods,
+                ),
+                None,
+                "chord {key:?}+{mods:?} must not trigger Session Details dismissal"
+            );
+        }
+
+        // Same behavior when invoked from model_pill_btn.
+        pill_target.grab_focus();
+        settle(&window);
+        sent_keys.borrow_mut().clear();
+        assert_eq!(
+            route_key(&chrome, gdk::Key::q, gdk::ModifierType::empty()),
+            Some(glib::Propagation::Stop)
+        );
+        assert_eq!(
+            route_key(&chrome, gdk::Key::Escape, gdk::ModifierType::empty()),
+            Some(glib::Propagation::Stop)
+        );
+        assert_eq!(sent_keys.borrow().as_slice(), &['q', '\x1b']);
+        assert!(!restored.get());
+        assert!(pill_target.has_focus() || pill_target.is_focus());
+
+        // Once Session Details closes, Escape falls back to normal panel exit.
+        present_card(&mut model, &mut chrome, None, &frappe.roles, &mut frame_seq);
+        sent_keys.borrow_mut().clear();
+        assert_eq!(
+            route_key(&chrome, gdk::Key::Escape, gdk::ModifierType::empty()),
+            Some(glib::Propagation::Stop)
+        );
+        assert!(sent_keys.borrow().is_empty());
+        assert!(
+            restored.get(),
+            "Escape after close must restore focus from the panel"
+        );
+
+        // Re-present Session Details for the provenance checks below.
+        present_card(
+            &mut model,
+            &mut chrome,
+            Some(unknown_tokens_card.clone()),
+            &frappe.roles,
+            &mut frame_seq,
+        );
+        settle(&window);
+    }
     let mut card_labels = Vec::<gtk::Label>::new();
     collect_descendants(&float_popup.widget(), &mut card_labels);
     let unknown_text: String = card_labels

@@ -117,6 +117,31 @@ struct BlockRenderCtx<'a> {
     sink: &'a IntentSink,
 }
 
+/// Returns the dismissal character (`'\x1b'` or `'q'`) when a visible, focused float popup with a `"close"` action should receive plain `Escape` or `q` ahead of panel shortcuts.
+pub fn float_popup_dismiss_key(
+    card: Option<&PopoverCardChrome>,
+    keyval: gtk::gdk::Key,
+    state: gtk::gdk::ModifierType,
+) -> Option<char> {
+    if state.intersects(
+        gtk::gdk::ModifierType::CONTROL_MASK
+            | gtk::gdk::ModifierType::ALT_MASK
+            | gtk::gdk::ModifierType::SUPER_MASK
+            | gtk::gdk::ModifierType::SHIFT_MASK,
+    ) {
+        return None;
+    }
+    let held = card.filter(|c| c.visible() && c.card.focused != 0)?;
+    if !held.card.actions.iter().any(|a| a.action_id == b"close") {
+        return None;
+    }
+    match keyval {
+        gtk::gdk::Key::Escape => Some('\x1b'),
+        gtk::gdk::Key::q => Some('q'),
+        _ => None,
+    }
+}
+
 /// Optional editor geometry hook so anchored popover cards follow `(anchor_row, anchor_col)`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AnchorMetrics {
