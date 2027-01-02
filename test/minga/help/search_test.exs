@@ -271,14 +271,15 @@ defmodule Minga.Help.SearchTest do
     end
   end
 
-  test "sidebar discovery leads with the supported registration and its placement limit", %{
+  test "sidebar discovery leads with registration and both placements", %{
     reference: reference
   } do
     for query <- ["sidebar", "right sidebar", "register an extension sidebar"] do
       assert {:matches, [%{"id" => @sidebar_registration, "context" => "extension"} = first | _]} =
                Search.query(reference, query, 3)
 
-      assert first["summary"] =~ "`placement: :left`"
+      assert first["summary"] =~ "`:left`"
+      assert first["summary"] =~ "`placement: :right`"
     end
   end
 

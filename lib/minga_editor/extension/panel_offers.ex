@@ -8,6 +8,7 @@ defmodule MingaEditor.Extension.PanelOffers do
   alias Minga.RenderModel.UI.PopoverCard.Action, as: CardAction
   alias MingaEditor.Agent.SemanticUI.Registry
   alias MingaEditor.{Commands, State}
+  alias MingaEditor.SidebarCapacity
   alias MingaEditor.Extension.AsyncJob
   alias MingaEditor.Extension.NativeFocus
   alias MingaEditor.Extension.Sidebar.Offers, as: SidebarOffers
@@ -129,6 +130,7 @@ defmodule MingaEditor.Extension.PanelOffers do
   @typep panel_binding :: {Publication.version(), %{pos_integer() => target()}} | nil
   @type frame_binding ::
           panel_binding()
+          | {:sidebar_layout, SidebarCapacity.context(), frame_binding()}
           | {:extension_offers, panel_binding(), SidebarOffers.target()}
   @type wire_action ::
           {:simple, pos_integer(), String.t(), non_neg_integer()}
@@ -146,12 +148,27 @@ defmodule MingaEditor.Extension.PanelOffers do
   @doc "Combines the extension offers prepared in one immutable frame."
   @spec frame_binding(State.t(), SidebarOffers.target() | nil) ::
           frame_binding()
-  def frame_binding(state, nil), do: frame_binding(state)
-  def frame_binding(state, sidebar), do: {:extension_offers, frame_binding(state), sidebar}
+  def frame_binding(state, nil), do: SidebarCapacity.wrap(state, frame_binding(state))
+
+  def frame_binding(state, sidebar),
+    do: SidebarCapacity.wrap(state, {:extension_offers, frame_binding(state), sidebar})
 
   @doc "Attaches the Sessions controls and logical rows from the actual projected list."
   @spec with_sessions_binding(frame_binding(), [Minga.RenderModel.UI.StructuredList.t()] | nil) ::
           frame_binding()
+  def with_sessions_binding({:sidebar_layout, context, binding}, lists),
+    do: {:sidebar_layout, context, with_sessions_binding(binding, lists)}
+
+  def with_sessions_binding(
+        {:extension_offers, panels, %{slot: %{value: %{placement: :right}}} = right} = binding,
+        lists
+      ) do
+    case with_sessions_binding(panels, lists) do
+      {:extension_offers, _, stock} -> {:extension_offers, panels, {:pair, stock, right}}
+      _other -> binding
+    end
+  end
+
   def with_sessions_binding({:extension_offers, _, _} = binding, _lists), do: binding
 
   def with_sessions_binding(binding, lists) do
@@ -162,12 +179,22 @@ defmodule MingaEditor.Extension.PanelOffers do
   end
 
   @type binding_version ::
-          Publication.version()
+          {:sidebar_layout, SidebarCapacity.context(), binding_version()}
+          | {:pair, binding_version(), binding_version()}
+          | Publication.version()
           | {:extension_offers, Publication.version() | nil, pos_integer(), reference()}
           | nil
 
   @spec binding_version(frame_binding()) :: binding_version()
   def binding_version(nil), do: nil
+
+  def binding_version({:sidebar_layout, context, binding}),
+    do: {:sidebar_layout, context, binding_version(binding)}
+
+  def binding_version({:extension_offers, panels, {:pair, left, right}}),
+    do:
+      {:pair, binding_version({:extension_offers, panels, left}),
+       binding_version({:extension_offers, nil, right})}
 
   def binding_version({:extension_offers, panels, %{offer: offer, slot: %{value: value}}}),
     do: {:extension_offers, binding_version(panels), offer, value.revision}
@@ -180,6 +207,34 @@ defmodule MingaEditor.Extension.PanelOffers do
   def binding_version({version, _offers}), do: version
 
   @spec frame_applied(State.t(), frame_binding()) :: State.t()
+  def frame_applied(
+        %{extension_surfaces: %{sidebar_view: %{layout: %{context: context}}}} = state,
+        {:sidebar_layout, context, binding}
+      ),
+      do: state |> SidebarCapacity.acknowledge(context) |> frame_applied(binding)
+
+  def frame_applied(
+        %State{extension_surfaces: %{panel_publication: host}} = state,
+        {:extension_offers, panels, {:pair, left, %{slot: %{origin: %{host: host}}} = right}}
+      ) do
+    case left do
+      %{provider: :sessions} ->
+        stock = SidebarOffers.retain_filter_alias(state, left)
+
+        state
+        |> frame_applied(panels)
+        |> State.install_displayed_sidebar_offer({:pair, stock, right})
+
+      %{slot: %{origin: %{host: ^host}}} ->
+        state
+        |> frame_applied(panels)
+        |> State.install_displayed_sidebar_offer({:pair, left, right})
+
+      _retired ->
+        state
+    end
+  end
+
   def frame_applied(
         %State{extension_surfaces: %{panel_publication: host}} = state,
         {:extension_offers, panels, %{slot: %{origin: %{host: host}}} = sidebar}

@@ -1,5 +1,5 @@
 defmodule MingaEditor.Extension.Sidebar do
-  @moduledoc "SDK publication and Editor routing for left sidebars."
+  @moduledoc "SDK publication and Editor routing for native sidebars."
 
   alias Minga.Config.Loader
   alias Minga.Extension.{CallbackInvoker, InvocationContext, Publication, PublicationValidation}
@@ -51,9 +51,20 @@ defmodule MingaEditor.Extension.Sidebar do
     do: surfaces.panel_publication || surfaces.sidebar_registry
 
   @doc """
-  Registers an extension sidebar. Only `placement: :left` is supported.
+  Registers a native sidebar. Omit `placement` for `:left`, or use `placement: :right`
+  to keep File Tree on the left. Other values, including `"right"`, return
+  `{:error, {:invalid, :placement}}`.
 
-  Register with your admitted extension's `{:extension, name}` source, and publish rows with `publish_snapshot/3`. See the [sidebar contributions guide](../../../docs/EXTENSION_API.md#sidebar-contributions) for the registration attributes and action handler.
+  In trusted `config.exs`, use `:config` as the source. From an admitted extension
+  callback, use `{:extension, name}`. Publish rows with `publish_snapshot/3`.
+
+  Each edge shows one sidebar. Showing a list or moving it on config reload leaves an
+  occupied edge's selection intact. Use `focus/2` or the sidebar picker to switch it.
+  In a narrow window, editor panes take priority. If only one sidebar fits, the keyboard
+  target stays visible, even under a picker. Otherwise the left side wins. If neither
+  fits, both wait until the window widens.
+
+  See the [sidebar contributions guide](../../../docs/EXTENSION_API.md#sidebar-contributions) for the registration attributes and action handler.
   """
   @doc minga_search: ["sidebar", "register an extension sidebar"]
   @spec register(source(), register_attrs()) :: Publication.result()
@@ -375,6 +386,15 @@ defmodule MingaEditor.Extension.Sidebar do
   @doc "Returns the Editor-selected sidebar, or its first visible rail by priority."
   @spec active_in_editor(State.t()) :: entry() | nil
   def active_in_editor(%State{} = state) do
+    case __MODULE__.View.edge(state, :right) do
+      %{offer: nil} -> active_left(state)
+      %{entry: %Entry{focused?: true} = right} -> right
+      %{entry: right} -> active_left(state) || right
+    end
+  end
+
+  @spec left_candidate(State.t(), entry() | nil) :: entry() | nil
+  def left_candidate(state, candidate) do
     active =
       case SidebarWorkflow.active_id(state) do
         id when id in @reserved -> BuiltinSurfaces.get(state, id)
@@ -388,7 +408,7 @@ defmodule MingaEditor.Extension.Sidebar do
       _other ->
         builtin = Enum.reduce(BuiltinSurfaces.all(state), nil, &prefer_active_sidebar/2)
 
-        prefer_active_sidebar(state.extension_surfaces.sidebar_view.entry, builtin)
+        prefer_active_sidebar(candidate, builtin)
     end
   end
 
@@ -401,14 +421,17 @@ defmodule MingaEditor.Extension.Sidebar do
   @spec active_left() :: entry() | nil
   def active_left(table \\ @default)
 
-  def active_left(%State{} = state), do: active_in_editor(state)
+  def active_left(%State{extension_surfaces: %{sidebar_view: %{left_fitted?: false}}}), do: nil
+
+  def active_left(%State{} = state),
+    do: left_candidate(state, __MODULE__.View.edge(state, :left).entry)
 
   def active_left(table) do
     with {:ok, host} <- Publication.host(table),
-         {_version, requested, fallback} <- Publication.sidebar_head(host) do
+         {_version, requested, _fallback} <- Publication.sidebar_head(host) do
       case requested_slot(host, requested) do
-        %{value: entry} -> Entry.set_focused(entry, true)
-        nil -> get(host, fallback)
+        %{value: %{placement: :left} = entry} -> Entry.set_focused(entry, true)
+        _other -> Enum.find(visible(host), &(&1.placement == :left))
       end
     else
       _missing -> nil
@@ -449,7 +472,7 @@ defmodule MingaEditor.Extension.Sidebar do
   @doc "Gives the displayed sidebar focus from an admitted pointer action."
   @spec pointer_focus(State.t(), String.t()) :: State.t()
   def pointer_focus(state, id) do
-    case active_in_editor(state) do
+    case __MODULE__.View.by_id(state, id).entry do
       %Entry{id: ^id, source: source} when source != :builtin ->
         state |> SidebarWorkflow.select(id) |> __MODULE__.View.capture()
 
@@ -980,7 +1003,7 @@ defmodule MingaEditor.Extension.Sidebar do
          :ok <-
            Snapshot.fields(attrs,
              description: &PublicationValidation.text?/1,
-             placement: &(&1 == :left),
+             placement: &(&1 in [:left, :right]),
              preferred_width: &(is_integer(&1) and &1 in 1..65_535),
              priority: &is_integer/1,
              semantic_kind: &(is_nil(&1) or PublicationValidation.id?(&1)),

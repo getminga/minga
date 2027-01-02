@@ -347,9 +347,18 @@ public final class ShellHostInput {
 
     public var currentTheme: ThemeColors { theme.current }
 
+    public var trailingSidebarSlot: ActiveSidebarSlot? {
+        extensionSidebarsState.orderedStates.first {
+            $0.list.offer != 0 && $0.list.placement == Wire.StructuredListPlacement.sidebarRight.rawValue
+        }.map { .structuredList($0) }
+    }
+
     /// Derives the active leading sidebar directly from committed surfaces (replacing `gui_sidebars` 0x9F).
     public var activeSidebarSlot: ActiveSidebarSlot? {
-        if let focusedExt = extensionSidebarsState.orderedStates.first(where: { $0.list.offer != 0 && $0.list.focused }) {
+        let leading = extensionSidebarsState.orderedStates.filter {
+            $0.list.offer != 0 && $0.list.placement == Wire.StructuredListPlacement.sidebar.rawValue
+        }
+        if let focusedExt = leading.first(where: { $0.list.focused }) {
             return .structuredList(focusedExt)
         }
         if observatoryListState.list.offer != 0 && observatoryListState.list.focused {
@@ -358,7 +367,7 @@ public final class ShellHostInput {
         if fileTreeState.visible && fileTreeState.focused {
             return .fileTree
         }
-        if let activeExt = extensionSidebarsState.activeState, activeExt.list.offer != 0 {
+        if let activeExt = leading.first {
             return .structuredList(activeExt)
         }
         if observatoryListState.list.offer != 0 {

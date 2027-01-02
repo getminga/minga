@@ -115,7 +115,7 @@ defmodule Minga.Help.ReferenceTest do
     assert {:ok, reference} = Reference.load()
 
     for {id, phrase} <- [
-          {"MingaEditor.Extension.Sidebar.register/2", "placement: :left"},
+          {"MingaEditor.Extension.Sidebar.register/2", "placement: :right"},
           {"MingaEditor.Extension.Sidebar.publish_snapshot/3", "context.item_id"},
           {"MingaEditor.Extension.EditorAPI.navigate_to/4", "unsaved edits"}
         ] do
@@ -128,7 +128,8 @@ defmodule Minga.Help.ReferenceTest do
     assert {:ok, %{"summary" => summary}} =
              Reference.lookup(reference, "MingaEditor.Extension.Sidebar.register/2")
 
-    assert summary =~ "Only `placement: :left` is supported"
+    assert summary =~ "`:left`"
+    assert summary =~ "`placement: :right`"
 
     assert {:ok, navigation} =
              Reference.lookup(reference, "MingaEditor.Extension.EditorAPI.navigate_to/3")

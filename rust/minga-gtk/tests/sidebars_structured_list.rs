@@ -559,14 +559,11 @@ fn exercise_surfaces() {
         .focusable(true)
         .build();
 
-    let body_box = gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .hexpand(true)
-        .vexpand(true)
-        .build();
-    body_box.append(&file_tree.widget());
-    body_box.append(&sidebar.widget());
-    body_box.append(&editor);
+    let body_box = panels::SidebarBody::new(
+        Rc::clone(&sidebar),
+        file_tree.widget(),
+        editor.clone().upcast(),
+    );
 
     let split_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -751,7 +748,44 @@ fn exercise_surfaces() {
         ],
     };
 
+    let mut right = GuiStructuredList {
+        instance_id: 11,
+        placement: StructuredListPlacement::SidebarRight,
+        offer: 502,
+        focused: 0,
+        title: b"Bookmarks".to_vec(),
+        ..ext_list.clone()
+    };
     session.apply(ext_list, &sidebar, &timeline);
+    session.apply(right.clone(), &sidebar, &timeline);
+    let trailing = sidebar.trailing_widget().expect("right column");
+    assert_eq!(body_box.measure(gtk::Orientation::Horizontal, -1).0, 0);
+    for (width, left_width, right_width) in [
+        (1200, 288, 288),
+        (510, 230, 0),
+        (390, 0, 0),
+        (1200, 288, 288),
+    ] {
+        window.set_default_size(width, 600);
+        settle(&window);
+        assert_eq!(body_box.width(), width);
+        assert_eq!(sidebar.widget().is_mapped(), left_width > 0);
+        assert_eq!(trailing.is_mapped(), right_width > 0);
+        let bounds = editor.compute_bounds(&body_box).expect("editor allocation");
+        assert_eq!(bounds.x(), left_width as f32);
+        assert_eq!(bounds.width(), (width - left_width - right_width) as f32);
+        if right_width > 0 {
+            let edge = trailing
+                .compute_bounds(&body_box)
+                .expect("right allocation");
+            assert_eq!(edge.x(), bounds.x() + bounds.width());
+            assert_eq!(edge.width(), right_width as f32);
+        }
+    }
+    right.offer = 0;
+    right.rows.clear();
+    session.apply(right, &sidebar, &timeline);
+    window.set_default_size(900, 600);
     session.apply(timeline_initial.clone(), &sidebar, &timeline);
     settle(&window);
 
@@ -2481,7 +2515,7 @@ fn exercise_surfaces() {
         &timeline,
     );
     settle(&window);
-    assert_eq!(sidebar.widget().width_request(), 336);
+    assert_eq!(sidebar.widget().width(), 336);
     session.apply_cmd(
         Command::GuiStructuredList(ext_resize(701)),
         Some(&file_tree),
@@ -2489,12 +2523,12 @@ fn exercise_surfaces() {
         &timeline,
     );
     settle(&window);
-    assert_eq!(sidebar.widget().width_request(), 336);
+    assert_eq!(sidebar.widget().width(), 336);
     assert_eq!(sidebar.drag_sidebar_width(-500), Some(180));
     assert_eq!(sidebar.drag_sidebar_width(1000), Some(560));
     sidebar.reset_sidebar_width();
     settle(&window);
-    assert_eq!(sidebar.widget().width_request(), 288);
+    assert_eq!(sidebar.widget().width(), 288);
 
     // Extension sidebar distinguishes current_id from selected_id visually and via CSS classes.
     session.apply_cmd(

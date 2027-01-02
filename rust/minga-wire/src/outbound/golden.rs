@@ -357,6 +357,12 @@ fn build(fixture: &Json) -> Option<Outbound> {
             delta_columns: i16_of(v, "DeltaColumns"),
             input_seq: u32_of(v, "InputSeq"),
         }),
+        "sidebar_capacity" => Outbound::SidebarCapacity {
+            window_token: uint(v, "WindowToken"),
+            layout_epoch: uint(v, "LayoutEpoch"),
+            sample_seq: uint(v, "SampleSeq"),
+            slots: u8_of(v, "Slots"),
+        },
         "input_barrier" => Outbound::InputBarrier(InputBarrier {
             input_seq: u32_of(v, "InputSeq"),
         }),

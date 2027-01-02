@@ -40,6 +40,15 @@ package final class EditorCoreSession: FrameCommitAuthority {
     package var session = MingaCoreSession()
     /// Writes one core-encoded status packet to the current connection.
     package var writeStatus: (Data) -> Void
+    package var sidebarGeometry: SidebarGeometry?
+
+    private func publishSidebarContext() {
+        guard let sidebarGeometry else { return }
+        let context = session.chromeSnapshot().sidebarContext
+        guard sidebarGeometry.token != context?.token || sidebarGeometry.epoch != context?.epoch else { return }
+        let splits = session.editorSnapshot().editorChrome.splitSeparators?.verticals.count ?? 0
+        sidebarGeometry.commit(context, splits: splits, write: writeStatus)
+    }
 
     package init(writeStatus: @escaping (Data) -> Void = { _ in }) {
         self.writeStatus = writeStatus
@@ -59,6 +68,7 @@ package final class EditorCoreSession: FrameCommitAuthority {
         while let packet = session.takeOutbound() {
             writeStatus(packet)
         }
+        publishSidebarContext()
     }
 
     package func takeEffects() -> [MingaCoreEffect] {
@@ -79,6 +89,7 @@ package final class EditorCoreSession: FrameCommitAuthority {
 
     package func replaceConnection() {
         session.replaceConnection()
+        sidebarGeometry?.commit(nil, splits: 0, write: writeStatus)
     }
 
     package func fork() -> MingaCoreFork? {
@@ -95,6 +106,7 @@ package final class EditorCoreSession: FrameCommitAuthority {
 
     package func write(_ statuses: [Data]) {
         for status in statuses { writeStatus(status) }
+        publishSidebarContext()
     }
 }
 
@@ -121,4 +133,41 @@ package final class RecordedPacketFramer {
 
     /// The transaction the framed packets left open, waiting for its `commit_frame`, or nil when every frame they began has ended.
     package var openTransaction: MingaFrameIdentity? { framer.openTransaction }
+}
+
+/// Window geometry, independent of the post-chrome editor grid. Both delivery paths
+/// install a new context only after writing the corresponding frame status.
+@MainActor
+package final class SidebarGeometry {
+    fileprivate private(set) var token: UInt64?
+    fileprivate private(set) var epoch: UInt64?
+    private var sequence: UInt64 = 0
+    private var previous: UInt8?
+    private var reservation: CGFloat = 0
+    private var write: ((Data) -> Void)?
+    package var width: CGFloat = 0 { didSet { measure() } }
+
+    package init() {}
+
+    fileprivate func commit(_ context: (token: UInt64, epoch: UInt64)?, splits: Int, write: @escaping (Data) -> Void) {
+        token = context?.token
+        epoch = context?.epoch
+        sequence = 0
+        previous = nil
+        reservation = CGFloat(splits) * (SidebarSizing.contentMinWidth + 1)
+        self.write = write
+        measure()
+    }
+
+    private func measure() {
+        guard let token, let epoch, let write, width > 0, width.isFinite else { return }
+        let room = max(0, width - reservation - SidebarSizing.contentMinWidth)
+        let slots = UInt8(min(2, floor(room / SidebarSizing.narrowMinWidth)))
+        guard previous != slots else { return }
+        sequence += 1
+        let observation = MingaOutboundMessage(opcode: OP_SIDEBAR_CAPACITY, u8s: [slots], u64s: [token, epoch, sequence])
+        guard let packet = MingaOutboundEncoder.encode(observation) else { return }
+        previous = slots
+        write(packet)
+    }
 }

@@ -285,6 +285,14 @@ pub fn build(slots: &OutboundSlots<'_>) -> Option<Outbound> {
             delta_columns: s.i16(0)?,
             input_seq: s.u32s[0],
         }),
+        op::SIDEBAR_CAPACITY if s.u8s[0] <= 2 && !s.u64s[..3].contains(&0) => {
+            Outbound::SidebarCapacity {
+                window_token: s.u64s[0],
+                layout_epoch: s.u64s[1],
+                sample_seq: s.u64s[2],
+                slots: s.u8s[0],
+            }
+        }
         // input_barrier: u32s[0] input seq.
         op::INPUT_BARRIER => Outbound::InputBarrier(InputBarrier {
             input_seq: s.u32s[0],

@@ -103,11 +103,31 @@ defmodule MingaAgent.Tools.MingaHelpTest do
 
       assert [installed, live] = String.split(text, "\n\nCurrent editor commands:", parts: 2)
       assert [@sidebar_registration | _] = match_ids(installed)
-      assert installed =~ "Only `placement: :left` is supported."
+      assert installed =~ "`:left`"
+      assert installed =~ "`placement: :right`"
       refute installed =~ fact.id
       assert live =~ fact.id
       refute live =~ @sidebar_registration
       assert byte_size(text) <= 2_048
+    end
+  end
+
+  test "exact sidebar registration lookup explains both sources and edges without a continuation" do
+    assert {:ok, %{"status" => "entry", "text" => text}} = answer(@sidebar_registration)
+    assert byte_size(text) <= 2_048
+
+    for phrase <- [
+          "`:left`",
+          "`placement: :right`",
+          "trusted `config.exs`",
+          "`:config`",
+          "admitted extension",
+          "{:extension, name}",
+          "{:error, {:invalid, :placement}}",
+          "occupied edge",
+          "narrow window"
+        ] do
+      assert text =~ phrase
     end
   end
 

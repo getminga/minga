@@ -1,13 +1,26 @@
 defmodule MingaEditor.Extension.Sidebar.View do
-  @moduledoc "Pins the Editor’s left rail selection and the extension snapshot prepared for display."
+  @moduledoc "Pins both rail presentations at one publication head. The selected rail leads for keyboard routing."
 
   alias Minga.Extension.Publication
-  alias MingaEditor.Extension.Sidebar
+  alias MingaEditor.Extension.{NativeFocus, Sidebar}
   alias MingaEditor.Extension.Sidebar.{Entry, Offers}
   alias MingaEditor.Shell.Traditional.{SessionsSidebarWorkflow, SidebarWorkflow}
+  alias MingaEditor.SidebarCapacity
   alias MingaEditor.State
 
-  defstruct [:head, :selected, :focus_lineage, :selection_marker, :slot, :entry, :offer, :offered]
+  defstruct [
+    :head,
+    :selected,
+    :focus_lineage,
+    :selection_marker,
+    :slot,
+    :entry,
+    :offer,
+    :offered,
+    :peer,
+    :layout,
+    left_fitted?: true
+  ]
 
   @type t :: %__MODULE__{
           head: Publication.sidebar_head() | nil,
@@ -17,94 +30,106 @@ defmodule MingaEditor.Extension.Sidebar.View do
           slot: Publication.slot() | nil,
           entry: Entry.t() | nil,
           offer: pos_integer() | nil,
-          offered: Offers.extension_target() | nil
+          offered: Offers.extension_target() | nil,
+          peer: t() | nil,
+          layout: SidebarCapacity.t() | nil,
+          left_fitted?: boolean()
         }
 
-  @doc "Applies newly published focus requests and captures a single immutable sidebar view."
+  @spec edge(State.t(), Entry.placement()) :: t()
+  def edge(state, placement), do: find(state, &(&1.entry.placement == placement))
+
+  @spec by_id(State.t(), String.t()) :: t()
+  def by_id(state, id), do: find(state, &(&1.entry.id == id))
+
+  @spec by_offer(t(), pos_integer()) :: t() | nil
+  def by_offer(%{offer: offer} = view, offer), do: view
+  def by_offer(%{peer: %{offer: offer} = peer}, offer), do: peer
+  def by_offer(_view, _offer), do: nil
+
+  defp find(%{extension_surfaces: %{sidebar_view: view}}, predicate) do
+    Enum.find([view, view.peer], %__MODULE__{}, &(&1 && &1.entry && predicate.(&1)))
+  end
+
+  @doc "Applies explicit requests once, retaining the other edge independently of keyboard selection."
   @spec capture(State.t()) :: State.t()
-  def capture(%State{extension_surfaces: %{sidebar_view: prior}} = state) do
-    case Publication.host(Sidebar.table_for(state)) do
-      {:ok, host} -> capture_host(state, prior, host, Publication.sidebar_head(host))
-      {:error, _unavailable} -> state
-    end
-  end
+  def capture(%State{} = state) do
+    state = SidebarCapacity.reconcile(state)
+    prior = state.extension_surfaces.sidebar_view
 
-  @spec capture_host(State.t(), t(), Publication.t(), Publication.sidebar_head() | nil) ::
-          State.t()
-  defp capture_host(state, %{head: nil}, _host, {_version, nil, nil}), do: state
+    with {:ok, host} <- Publication.host(Sidebar.table_for(state)),
+         {_, request, _} = head <- Publication.sidebar_head(host) do
+      requested =
+        if prior.head == nil or elem(prior.head, 1) != request,
+          do: Sidebar.requested_slot(host, request)
 
-  defp capture_host(state, prior, host, {_version, request, fallback} = head) do
-    active_id = SidebarWorkflow.active_id(state)
-    new_request? = prior.head == nil or elem(prior.head, 1) != request
-    requested = if new_request?, do: Sidebar.requested_slot(host, request)
-    id = if requested, do: elem(requested.key, 3), else: active_id
+      id = if requested, do: requested.value.id, else: SidebarWorkflow.active_id(state)
+      slots = candidates(state, host, prior, head)
+      selected = selection(state, slots, id, requested)
+      left = prepare(state, slots, selected, :left, head, host)
+      right = prepare(state, slots, selected, :right, head, host)
 
-    selected = requested || selected_slot(prior, host, head, id)
-
-    selected =
-      if new_request? and request != nil and is_nil(requested),
-        do: nil,
-        else: admit_selection(selected, prior, id, new_request? and requested != nil)
-
-    slot = selected || fallback_slot(prior, host, head, fallback)
-    advice_slot = advice_slot(host, slot)
-
-    if Publication.sidebar_head(host) == head do
-      install(state, prior, head, requested, id, selected, slot, advice_slot)
+      if Publication.sidebar_head(host) == head do
+        state
+        |> install_selection(requested, selected, id)
+        |> install_layout(prior, left, right)
+      else
+        state
+      end
     else
-      # This owner publishes before its wakeup. Leave the entire prior view
-      # intact until the pending message gives us a fresh capture.
-      state
+      _unavailable -> state
     end
   end
 
-  defp capture_host(state, _prior, _host, nil), do: state
+  @spec install_layout(State.t(), t(), t(), t()) :: State.t()
+  defp install_layout(state, prior, left, right) do
+    candidate = Sidebar.left_candidate(state, left.entry)
 
-  @spec selected_slot(t(), Publication.t(), Publication.sidebar_head(), String.t() | nil) ::
-          Publication.slot() | nil
-  defp selected_slot(_prior, _host, _head, id)
-       when id in [nil, "file_tree", "observatory", "sessions"],
-       do: nil
+    {left_fit, right_fit} =
+      SidebarCapacity.fit(prior.layout, candidate != nil, right.selected != nil)
 
-  defp selected_slot(%{head: head, selected: {_, _, _, id}, slot: slot}, _host, head, id),
-    do: slot
+    left = if left_fit, do: present_left(state, left), else: defer(left)
+    right = if right_fit, do: right, else: defer(right)
 
-  defp selected_slot(_prior, host, _head, id), do: Publication.sidebar(host, id)
+    state =
+      if (left.offer != nil and edge(state, :left).offer == nil) or
+           (prior.left_fitted? and not left_fit) do
+        SessionsSidebarWorkflow.withdraw_offer(state)
+      else
+        state
+      end
 
-  @spec fallback_slot(t(), Publication.t(), Publication.sidebar_head(), String.t() | nil) ::
-          Publication.slot() | nil
-  defp fallback_slot(_prior, _host, _head, nil), do: nil
-
-  defp fallback_slot(%{head: head, slot: %{key: {_, _, _, id}} = slot}, _host, head, id),
-    do: slot
-
-  defp fallback_slot(_prior, host, _head, id), do: Publication.sidebar(host, id)
-
-  @spec advice_slot(Publication.t(), Publication.slot() | nil) :: String.t() | nil
-  defp advice_slot(_host, nil), do: nil
-
-  defp advice_slot(host, %{key: {_, _, _, id}}) do
-    Publication.sidebar_replacement(host, :provider, id) || id
+    view = if right.selected, do: %{right | peer: left}, else: %{left | peer: right}
+    State.install_sidebar_view(state, %{view | layout: prior.layout, left_fitted?: left_fit})
   end
 
-  @spec admit_selection(Publication.slot() | nil, t(), String.t() | nil, boolean()) ::
-          Publication.slot() | nil
-  defp admit_selection(
-         %{card_id: card_id, value: %{visible?: true}} = slot,
-         prior,
-         id,
-         new_request?
-       ) do
-    prior_key = prior.selected
+  defp candidates(state, _host, %{head: head}, head) do
+    [edge(state, :left).slot, edge(state, :right).slot] |> Enum.reject(&is_nil/1)
+  end
+
+  defp candidates(_state, host, _prior, _head) do
+    host
+    |> Publication.sidebar_ids()
+    |> Enum.map(&Publication.sidebar(host, &1))
+    |> Enum.filter(&match?(%{value: %{visible?: true}}, &1))
+    |> Enum.sort_by(&{&1.value.priority, &1.value.id})
+  end
+
+  defp selection(state, slots, id, requested) do
+    slot = Enum.find(slots, &(&1.value.id == id))
+    prior = by_id(state, id)
 
     cond do
-      new_request? ->
+      slot == nil ->
+        nil
+
+      prior.entry && prior.entry.placement != slot.value.placement ->
+        nil
+
+      requested != nil or prior.selected == nil ->
         slot
 
-      prior_key == nil or elem(prior_key, 3) != id ->
-        slot
-
-      prior_key != slot.key or not match?(%{card_id: ^card_id}, prior.slot) ->
+      prior.selected != slot.key or prior.slot.card_id != slot.card_id ->
         nil
 
       match?({_, false}, slot.value.focus_request) and
@@ -116,61 +141,51 @@ defmodule MingaEditor.Extension.Sidebar.View do
     end
   end
 
-  defp admit_selection(_hidden, _prior, _id, _new_request?), do: nil
+  defp prepare(state, slots, selected, placement, head, host) do
+    prior = edge(state, placement)
+    eligible = Enum.filter(slots, &(&1.value.placement == placement))
+    retained = Enum.find(eligible, &(prior.slot && prior.slot.key == &1.key))
 
-  @spec install(
-          State.t(),
-          t(),
-          Publication.sidebar_head(),
-          Publication.slot() | nil,
-          String.t() | nil,
-          Publication.slot() | nil,
-          Publication.slot() | nil,
-          String.t() | nil
-        ) :: State.t()
-  defp install(state, prior, head, requested, id, selected, slot, advice_slot) do
-    state = install_selection(state, requested, selected, id)
-    entry = if slot, do: Entry.set_focused(slot.value, selected != nil)
+    slot =
+      if selected && selected.value.placement == placement,
+        do: selected,
+        else: retained || List.first(eligible)
 
-    view = %__MODULE__{
-      head: head,
-      selected: if(selected, do: selected.key),
-      focus_lineage: focus_lineage(prior, selected),
-      selection_marker: if(selected, do: selected.value.focus_request),
-      slot: slot,
-      entry: entry
-    }
+    if slot do
+      focused = slot == selected
+      advice = Publication.sidebar_replacement(host, :provider, slot.value.id) || slot.value.id
+      {offer, target} = bind(prior, slot, advice)
 
-    state = State.install_sidebar_view(state, view)
-
-    if slot &&
-         match?(
-           %Entry{id: id, source: source}
-           when id not in ["git_status", "file_tree", "sessions", "observatory"] and
-                  source != :builtin,
-           Sidebar.active_in_editor(state)
-         ) do
-      {offer, offered} = bind(prior, slot, advice_slot)
-
-      state =
-        if prior.offer == nil, do: SessionsSidebarWorkflow.withdraw_offer(state), else: state
-
-      State.install_sidebar_view(state, %{view | offer: offer, offered: offered})
+      %__MODULE__{
+        head: head,
+        selected: if(focused, do: slot.key),
+        selection_marker: if(focused, do: slot.value.focus_request),
+        focus_lineage: if(focused, do: prior.focus_lineage || make_ref()),
+        slot: slot,
+        entry: Entry.set_focused(slot.value, focused),
+        offer: offer,
+        offered: target
+      }
     else
-      state
+      %__MODULE__{head: head}
     end
   end
 
-  @spec focus_lineage(t(), Publication.slot() | nil) :: reference() | nil
-  defp focus_lineage(_prior, nil), do: nil
+  defp defer(view) do
+    entry = if view.entry, do: Entry.set_focused(view.entry, false)
+    %{view | entry: entry, offer: nil, offered: nil, focus_lineage: nil}
+  end
 
-  defp focus_lineage(
-         %{selected: key, slot: %{card_id: card_id}, focus_lineage: lineage},
-         %{key: key, card_id: card_id}
-       ),
-       do: lineage
+  defp present_left(state, view) do
+    case Sidebar.left_candidate(state, view.entry) do
+      %Entry{id: id, source: source}
+      when id not in ["git_status", "file_tree", "sessions", "observatory"] and source != :builtin ->
+        view
 
-  defp focus_lineage(_prior, _selected), do: make_ref()
+      _other ->
+        %{view | offer: nil, offered: nil}
+    end
+  end
 
   @doc "Retires shortcut focus across exclusive cover without dropping the selected rail."
   @spec interrupt_focus(State.t()) :: State.t()
@@ -180,18 +195,11 @@ defmodule MingaEditor.Extension.Sidebar.View do
   def interrupt_focus(%State{extension_surfaces: %{sidebar_view: view}} = state),
     do: State.install_sidebar_view(state, %{view | focus_lineage: make_ref()})
 
-  @spec install_selection(
-          State.t(),
-          Publication.slot() | nil,
-          Publication.slot() | nil,
-          String.t() | nil
-        ) ::
-          State.t()
   defp install_selection(state, requested, selected, id) do
     cond do
       requested && selected ->
         state
-        |> MingaEditor.Extension.NativeFocus.select_legacy_rail()
+        |> NativeFocus.select_legacy_rail()
         |> SidebarWorkflow.apply_selection(id)
         |> SessionsSidebarWorkflow.sidebar_focused(id)
 
@@ -203,37 +211,51 @@ defmodule MingaEditor.Extension.Sidebar.View do
     end
   end
 
-  @spec bind(t(), Publication.slot(), String.t()) :: {pos_integer(), Offers.extension_target()}
   defp bind(
          %{
            offer: offer,
-           offered: %{slot: %{key: key, revision: revision}, advice_slot: advice_slot} = target
+           offered: %{slot: %{key: key, revision: revision}, advice_slot: advice} = target
          },
          %{key: key, revision: revision} = slot,
-         advice_slot
+         advice
        )
        when offer != nil,
        do: {offer, %{target | slot: slot, selected: elem(slot.value.selection, 0)}}
 
-  defp bind(_prior, slot, advice_slot) do
+  defp bind(_prior, slot, advice) do
     offer = Publication.next_wire_id()
-    {offer, Offers.bind(offer, slot, advice_slot)}
+    {offer, Offers.bind(offer, slot, advice)}
   end
 
-  @doc "Returns the active sidebar and its exact native controls from the same pinned view."
-  @spec frame(State.t()) :: {Entry.t() | nil, Offers.extension_target() | nil}
-  def frame(%State{extension_surfaces: %{sidebar_view: view}} = state) do
-    case Sidebar.active_in_editor(state) do
-      %Entry{source: source} = entry when source != :builtin and view.offer != nil ->
-        focused? =
-          if MingaEditor.Extension.NativeFocus.legacy_rail?(state),
-            do: entry.focused?,
-            else: MingaEditor.Extension.NativeFocus.focused?(state, :rail, view.offer)
+  @spec frame(State.t()) :: {Entry.t() | nil, Offers.target() | nil}
+  def frame(state) do
+    left_entry =
+      if state.extension_surfaces.sidebar_view.left_fitted?, do: Sidebar.active_left(state)
 
-        {%{entry | offer: view.offer, focused?: focused?}, view.offered}
-
-      other ->
-        {other, nil}
-    end
+    {left, binding} = project(state, left_entry, edge(state, :left))
+    right = edge(state, :right)
+    {left, Offers.pair(binding, right.offered)}
   end
+
+  @spec right_frame(State.t()) :: Entry.t() | nil
+  def right_frame(state) do
+    right = edge(state, :right)
+    {entry, _} = project(state, right.entry, right)
+    entry
+  end
+
+  defp project(state, %Entry{} = entry, %{offer: offer} = view) when offer != nil do
+    focused =
+      if NativeFocus.legacy_rail?(state),
+        do: entry.focused?,
+        else: NativeFocus.focused?(state, :rail, offer)
+
+    {%{
+       entry
+       | offer: offer,
+         focused?: focused and MingaEditor.FocusOwner.exclusive_modal(state) == :none
+     }, view.offered}
+  end
+
+  defp project(_state, entry, _view), do: {entry, nil}
 end

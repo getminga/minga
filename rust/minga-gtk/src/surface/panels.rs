@@ -14,7 +14,7 @@ use gtk::{gdk, glib, pango};
 use gtk4 as gtk;
 use minga_frontend_core::StructuredListChrome;
 use minga_wire::generated::enums::{
-    StructuredListControlKind, StructuredListStatus, StructuredListSurface,
+    StructuredListControlKind, StructuredListPlacement, StructuredListStatus, StructuredListSurface,
 };
 use minga_wire::outbound::GuiAction;
 
@@ -23,6 +23,9 @@ use super::home::HomeSurface;
 use super::popover_card::ExtensionPanelCardsView;
 use super::{IntentSink, Presented, Surface, SurfaceKind};
 use crate::editor::columns::checked_text;
+
+mod sidebar_body;
+pub use sidebar_body::{SidebarBody, sidebar_slots};
 
 /// The surfaces this module owns.
 pub const KINDS: [SurfaceKind; 4] = [
@@ -177,6 +180,11 @@ pub fn route_panel_key_press_with_extras(
                 stops.push(Stop::Panel(panel));
             }
         }
+        if let Some(root) = sidebar.and_then(Surface::trailing_widget)
+            && let Some(control) = find_first_focusable_control(&root)
+        {
+            stops.push(Stop::Card { root, control });
+        }
         if let Some(Panel {
             inner: PanelInner::ExtensionCards(view),
         }) = extension_panels
@@ -195,7 +203,7 @@ pub fn route_panel_key_press_with_extras(
             .iter()
             .position(|stop| match stop {
                 Stop::Editor => false,
-                Stop::Panel(panel) => panel.focus_inside(),
+                Stop::Panel(panel) => widget_has_focus(&panel.widget()),
                 Stop::Card { root, .. } => widget_has_focus(root),
                 Stop::Extra(widget) => widget_has_focus(widget),
             })
@@ -293,6 +301,16 @@ pub(super) const SESSIONS_INSTANCE: u64 = 726_079_627_764_575_566;
 pub fn active_extension_rail(
     chrome: &crate::shell::chrome::Chrome,
 ) -> Option<&StructuredListChrome> {
+    if let Some(right) = chrome
+        .structured_lists_for(StructuredListSurface::ExtensionSidebar)
+        .find(|list| {
+            list.visible()
+                && list.drawer.placement == StructuredListPlacement::SidebarRight
+                && list.drawer.focused != 0
+        })
+    {
+        return Some(right);
+    }
     let Some(super::LeadingSidebarSlot::ExtensionSidebar(id)) =
         super::active_leading_sidebar(chrome)
     else {
@@ -307,21 +325,26 @@ pub fn active_extension_rail(
 }
 
 struct SidebarStructuredListView {
+    placement: StructuredListPlacement,
+    trailing: Option<Box<SidebarStructuredListView>>,
     sink: IntentSink,
     root: gtk::Box,
     content: gtk::Box,
     divider: gtk::Box,
     user_width: Rc<Cell<Option<i32>>>,
-    default_width: Rc<Cell<i32>>,
+    default_width: Cell<i32>,
+    focused: Cell<bool>,
+    splits: Cell<usize>,
     observatory: Rc<StructuredListDrawer>,
     extensions: RefCell<HashMap<u64, Rc<StructuredListDrawer>>>,
 }
 
 impl SidebarStructuredListView {
-    fn new(sink: IntentSink) -> Self {
+    fn new(sink: IntentSink, placement: StructuredListPlacement) -> Self {
+        let right = placement == StructuredListPlacement::SidebarRight;
         let root = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .width_request(EXTENSION_SIDEBAR_WIDTH_PX)
+            .overflow(gtk::Overflow::Hidden)
             .hexpand(false)
             .vexpand(true)
             .visible(false)
@@ -349,7 +372,7 @@ impl SidebarStructuredListView {
         ]);
 
         let user_width = Rc::new(Cell::new(None::<i32>));
-        let default_width = Rc::new(Cell::new(EXTENSION_SIDEBAR_WIDTH_PX));
+        let default_width = Cell::new(EXTENSION_SIDEBAR_WIDTH_PX);
 
         let drag = gtk::GestureDrag::builder().button(1).build();
         let drag_start = Rc::new(Cell::new(None::<(i32, Option<f64>)>));
@@ -357,7 +380,7 @@ impl SidebarStructuredListView {
         let root_weak = root.downgrade();
         drag.connect_drag_begin(move |gesture, _, _| {
             capture.set(root_weak.upgrade().map(|r| {
-                let start_width = r.width().max(r.width_request());
+                let start_width = r.width();
                 let surface_x = gesture
                     .current_event()
                     .and_then(|event| event.position())
@@ -378,9 +401,10 @@ impl SidebarStructuredListView {
                             .map(|(x, _)| x),
                     )
                     .map_or(dx, |(start, current)| current - start);
+                let delta_x = if right { -delta_x } else { delta_x };
                 let next = clamped_sidebar_width(start_width, delta_x);
                 width_store.set(Some(next));
-                r.set_width_request(next);
+                r.queue_resize();
             }
         });
         let capture = Rc::clone(&drag_start);
@@ -391,14 +415,13 @@ impl SidebarStructuredListView {
 
         let double_click = gtk::GestureClick::builder().button(1).build();
         let width_reset = Rc::clone(&user_width);
-        let default_reset = Rc::clone(&default_width);
         let root_weak = root.downgrade();
         double_click.connect_pressed(move |_, n_press, _, _| {
             if n_press == 2
                 && let Some(r) = root_weak.upgrade()
             {
                 width_reset.set(None);
-                r.set_width_request(default_reset.get());
+                r.queue_resize();
             }
         });
         divider.add_controller(double_click);
@@ -409,18 +432,38 @@ impl SidebarStructuredListView {
         ));
         content.append(&observatory.root_widget());
         root.append(&content);
-        root.append(&divider);
+        if right {
+            root.prepend(&divider);
+        } else {
+            root.append(&divider);
+        }
 
         Self {
+            placement,
+            trailing: (!right).then(|| {
+                Box::new(Self::new(
+                    sink.clone(),
+                    StructuredListPlacement::SidebarRight,
+                ))
+            }),
             sink,
             root,
             content,
             divider,
             user_width,
             default_width,
+            focused: Cell::new(false),
+            splits: Cell::new(0),
             observatory,
             extensions: RefCell::new(HashMap::new()),
         }
+    }
+
+    fn keyboard_column(&self) -> &Self {
+        self.trailing
+            .as_deref()
+            .filter(|column| column.focus_inside())
+            .unwrap_or(self)
     }
 
     fn sidebar_divider(&self) -> gtk::Widget {
@@ -428,16 +471,16 @@ impl SidebarStructuredListView {
     }
 
     fn drag_sidebar_width(&self, delta_x: i32) -> i32 {
-        let start_width = self.root.width().max(self.root.width_request());
+        let start_width = self.root.width();
         let next = clamped_sidebar_width(start_width, f64::from(delta_x));
         self.user_width.set(Some(next));
-        self.root.set_width_request(next);
+        self.root.queue_resize();
         next
     }
 
     fn reset_sidebar_width(&self) {
         self.user_width.set(None);
-        self.root.set_width_request(self.default_width.get());
+        self.root.queue_resize();
     }
 
     fn kind(&self) -> SurfaceKind {
@@ -532,6 +575,9 @@ impl SidebarStructuredListView {
     }
 
     fn present(&self, model: Presented<'_>) {
+        if let Some(right) = &self.trailing {
+            right.present(model);
+        }
         let obs = model
             .chrome
             .structured_list(StructuredListSurface::Observatory)
@@ -539,7 +585,7 @@ impl SidebarStructuredListView {
         let visible_exts: Vec<&StructuredListChrome> = model
             .chrome
             .structured_lists_for(StructuredListSurface::ExtensionSidebar)
-            .filter(|list| list.visible())
+            .filter(|list| list.visible() && list.drawer.placement == self.placement)
             .collect();
 
         let live_ids: HashSet<u64> = visible_exts
@@ -569,7 +615,13 @@ impl SidebarStructuredListView {
             }
         }
 
-        let active = super::active_leading_sidebar(model.chrome);
+        let active = if self.placement == StructuredListPlacement::SidebarRight {
+            visible_exts
+                .first()
+                .map(|list| super::LeadingSidebarSlot::ExtensionSidebar(list.drawer.instance_id))
+        } else {
+            super::active_leading_sidebar(model.chrome)
+        };
         let active_ext_id = match active {
             Some(super::LeadingSidebarSlot::ExtensionSidebar(id)) => Some(id),
             _ => None,
@@ -594,9 +646,20 @@ impl SidebarStructuredListView {
         } else {
             EXTENSION_SIDEBAR_WIDTH_PX
         };
-        self.default_width.set(default_width);
-        self.root
-            .set_width_request(self.user_width.get().unwrap_or(default_width));
+        let focused = visible_exts.iter().any(|list| list.drawer.focused != 0);
+        let splits = model
+            .chrome
+            .split_separators()
+            .map_or(0, |s| s.verticals.len());
+        let changed = self.default_width.replace(default_width) != default_width;
+        let focus_changed = self.focused.replace(focused) != focused;
+        let topology_changed = self.splits.replace(splits) != splits;
+        if changed || focus_changed || topology_changed {
+            self.root.queue_resize();
+            if let Some(parent) = self.root.parent() {
+                parent.queue_allocate();
+            }
+        }
 
         if show_obs {
             self.observatory.present_chrome(obs);
@@ -930,7 +993,10 @@ impl Panel {
         debug_assert!(KINDS.contains(&kind));
         let inner = match kind {
             SurfaceKind::EmptyState => PanelInner::Home(HomeSurface::new(sink)),
-            SurfaceKind::Sidebar => PanelInner::Sidebar(SidebarStructuredListView::new(sink)),
+            SurfaceKind::Sidebar => PanelInner::Sidebar(SidebarStructuredListView::new(
+                sink,
+                StructuredListPlacement::Sidebar,
+            )),
             SurfaceKind::EditTimeline => PanelInner::EditTimeline(EditTimelineStripView::new(sink)),
             SurfaceKind::Extension => {
                 PanelInner::ExtensionCards(ExtensionPanelCardsView::new(sink))
@@ -997,7 +1063,13 @@ impl Panel {
     /// Returns true while this panel is visible.
     pub fn is_visible(&self) -> bool {
         match &self.inner {
-            PanelInner::Sidebar(view) => view.root.is_visible(),
+            PanelInner::Sidebar(view) => {
+                view.root.is_visible()
+                    || view
+                        .trailing
+                        .as_ref()
+                        .is_some_and(|right| right.root.is_visible())
+            }
             PanelInner::EditTimeline(view) => view.root.is_visible(),
             PanelInner::Home(_) | PanelInner::ExtensionCards(_) => self.widget().is_visible(),
         }
@@ -1027,7 +1099,13 @@ impl Panel {
     /// Returns true while this panel is visible and waiting for an async row bind to restore keyboard focus.
     pub fn has_pending_focus(&self) -> bool {
         match &self.inner {
-            PanelInner::Sidebar(view) => view.has_pending_focus(),
+            PanelInner::Sidebar(view) => {
+                view.has_pending_focus()
+                    || view
+                        .trailing
+                        .as_ref()
+                        .is_some_and(|right| right.has_pending_focus())
+            }
             PanelInner::Home(_) | PanelInner::EditTimeline(_) | PanelInner::ExtensionCards(_) => {
                 false
             }
@@ -1038,6 +1116,9 @@ impl Panel {
     pub fn clear_pending_focus(&self) {
         if let PanelInner::Sidebar(view) = &self.inner {
             view.clear_pending_focus();
+            if let Some(right) = &view.trailing {
+                right.clear_pending_focus();
+            }
         }
     }
 
@@ -1071,7 +1152,7 @@ impl Panel {
     /// Dispatches an actionable header hint matching `key_char` when this panel supports header hints.
     pub fn dispatch_hint_key(&self, key_char: char) -> bool {
         match &self.inner {
-            PanelInner::Sidebar(view) => view.dispatch_hint_key(key_char),
+            PanelInner::Sidebar(view) => view.keyboard_column().dispatch_hint_key(key_char),
             PanelInner::Home(_) | PanelInner::EditTimeline(_) | PanelInner::ExtensionCards(_) => {
                 false
             }
@@ -1081,7 +1162,7 @@ impl Panel {
     /// Returns true while a sidebar inline filter entry owns GTK keyboard focus.
     pub fn text_entry_focused(&self) -> bool {
         match &self.inner {
-            PanelInner::Sidebar(view) => view.text_entry_focused(),
+            PanelInner::Sidebar(view) => view.keyboard_column().text_entry_focused(),
             PanelInner::Home(_) | PanelInner::EditTimeline(_) | PanelInner::ExtensionCards(_) => {
                 false
             }
@@ -1091,21 +1172,21 @@ impl Panel {
     /// Commits the focused sidebar filter query and exits filter editing mode.
     pub fn finish_filter(&self) {
         if let PanelInner::Sidebar(view) = &self.inner {
-            view.finish_filter();
+            view.keyboard_column().finish_filter();
         }
     }
 
     /// Clears the focused sidebar filter query and exits filter editing mode.
     pub fn clear_filter(&self) {
         if let PanelInner::Sidebar(view) = &self.inner {
-            view.clear_filter();
+            view.keyboard_column().clear_filter();
         }
     }
 
     /// Returns true while this panel is visible and holds GTK keyboard focus.
     pub fn focus_inside(&self) -> bool {
         match &self.inner {
-            PanelInner::Sidebar(view) => view.focus_inside(),
+            PanelInner::Sidebar(view) => view.keyboard_column().focus_inside(),
             PanelInner::EditTimeline(view) => view.focus_inside(),
             PanelInner::ExtensionCards(view) => view.overlay_widgets().iter().any(widget_has_focus),
             PanelInner::Home(_) => false,
@@ -1123,6 +1204,7 @@ impl Panel {
         let PanelInner::Sidebar(view) = &self.inner else {
             return false;
         };
+        let view = view.keyboard_column();
         view.root.is_visible()
             && view.extensions.borrow().iter().any(|(&id, drawer)| {
                 let root = drawer.root_widget();
@@ -1140,7 +1222,14 @@ impl Panel {
         let PanelInner::Sidebar(view) = &self.inner else {
             return None;
         };
-        let list = active_extension_rail(chrome)?;
+        let view = view.keyboard_column();
+        let list = chrome
+            .structured_lists_for(StructuredListSurface::ExtensionSidebar)
+            .find(|list| {
+                list.visible()
+                    && list.drawer.placement == view.placement
+                    && list.drawer.instance_id != SESSIONS_INSTANCE
+            })?;
         let drawers = view.extensions.borrow();
         let drawer = drawers.get(&list.drawer.instance_id)?;
         let root = drawer.root_widget();
@@ -1173,6 +1262,13 @@ impl Panel {
 }
 
 impl Surface for Panel {
+    fn trailing_widget(&self) -> Option<gtk::Widget> {
+        match &self.inner {
+            PanelInner::Sidebar(view) => view.trailing.as_ref().map(|right| right.widget()),
+            _ => None,
+        }
+    }
+
     fn kind(&self) -> SurfaceKind {
         match &self.inner {
             PanelInner::Home(home) => home.kind(),
@@ -1202,6 +1298,10 @@ impl Surface for Panel {
 }
 
 impl Surface for Rc<Panel> {
+    fn trailing_widget(&self) -> Option<gtk::Widget> {
+        Panel::trailing_widget(self)
+    }
+
     fn kind(&self) -> SurfaceKind {
         Panel::kind(self)
     }

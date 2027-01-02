@@ -45,8 +45,10 @@ public struct StructuredListView: View {
     public var body: some View {
         let list = state.list
         Group {
-            if list.placement == Wire.StructuredListPlacement.sidebar.rawValue {
+            if list.placement == Wire.StructuredListPlacement.sidebar.rawValue ||
+                list.placement == Wire.StructuredListPlacement.sidebarRight.rawValue {
                 sidebarBody(list)
+                    .allowsHitTesting(!list.flags.contains(.requiresFocusForHitTesting) || list.focused)
             } else if list.placement == Wire.StructuredListPlacement.strip.rawValue {
                 stripBody(list)
             } else {

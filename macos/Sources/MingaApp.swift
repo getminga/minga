@@ -69,6 +69,9 @@ struct MingaApp: App {
                     }
                 }
             )
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                    appDelegate.sidebarGeometry.width = width
+                }
                 .environment(\.editorFocusPolicy, appDelegate.appState.editorNSView?.focusPolicy)
                 .environment(\.agentPromptSurface, appDelegate.appState.editorNSView.map { AgentPromptSurface(editor: $0) })
                 .environment(\.anatomyPartRecorder, appDelegate.anatomyPartRecorder)
@@ -674,6 +677,7 @@ struct MingaMenuCommands: Commands {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let appState: AppState
+    fileprivate let sidebarGeometry = SidebarGeometry()
     fileprivate let anatomyPartRecorder: AnatomyPartRecorder?
 
     private var beamManager: BEAMProcessManager?
@@ -887,6 +891,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let core = EditorCoreSession { [weak self] status in
             self?.encoder?.sendCoreStatus(status)
         }
+
+        core.sidebarGeometry = sidebarGeometry
 
         // Command dispatcher.
         let disp = CommandDispatcher(

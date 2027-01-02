@@ -37,6 +37,12 @@ use crate::generated::opcodes;
 pub enum Outbound {
     KeyPress(KeyPress),
     Resize(Resize),
+    SidebarCapacity {
+        window_token: u64,
+        layout_epoch: u64,
+        sample_seq: u64,
+        slots: u8,
+    },
     Ready(Ready),
     MouseEvent(MouseEvent),
     CapabilitiesUpdated(CapabilitiesUpdated),
@@ -66,6 +72,7 @@ impl Outbound {
         match self {
             Outbound::KeyPress(_) => opcodes::KEY_PRESS,
             Outbound::Resize(_) => opcodes::RESIZE,
+            Outbound::SidebarCapacity { .. } => opcodes::SIDEBAR_CAPACITY,
             Outbound::Ready(_) => opcodes::READY,
             Outbound::MouseEvent(_) => opcodes::MOUSE_EVENT,
             Outbound::CapabilitiesUpdated(_) => opcodes::CAPABILITIES_UPDATED,
@@ -101,6 +108,18 @@ pub fn encode_outbound(message: &Outbound, out: &mut Vec<u8>) -> Result<(), Enco
     let written = match message {
         Outbound::KeyPress(m) => m.encode(out),
         Outbound::Resize(m) => m.encode(out),
+        Outbound::SidebarCapacity {
+            window_token,
+            layout_epoch,
+            sample_seq,
+            slots,
+        } => {
+            out.extend_from_slice(&window_token.to_be_bytes());
+            out.extend_from_slice(&layout_epoch.to_be_bytes());
+            out.extend_from_slice(&sample_seq.to_be_bytes());
+            out.push(*slots);
+            Ok(())
+        }
         Outbound::Ready(m) => m.encode(out),
         Outbound::MouseEvent(m) => m.encode(out),
         Outbound::CapabilitiesUpdated(m) => m.encode(out),

@@ -773,6 +773,7 @@ public enum Wire {
         case drawer = 0
         case sidebar = 1
         case strip = 2
+        case sidebarRight = 3
     }
 
     /// High-level lifecycle status displayed in a structured list surface header.

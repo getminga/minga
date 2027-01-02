@@ -16,6 +16,13 @@ defmodule MingaEditor.Extension.Sidebar do
   @typedoc """
   Registration attributes for `register/2`.
 
+  Supply a unique string `id` and `display_name`. Use `:config` in trusted `config.exs`
+  or `{:extension, name}` in an admitted extension callback. Only `placement: :left`
+  (default) and `placement: :right` are valid. Other values return `{:error, {:invalid, :placement}}`.
+
+  Use `focus/2` to switch an occupied edge. If a narrow window fits only one sidebar,
+  the keyboard target takes priority, then the left. Deferred lists return when space allows.
+
   Action handlers receive the editor state, an action string and a context map. Return the updated state or `{:schedule, state, async_job}`. A replacement can return `:unhandled` so the built-in implementation handles the logical action.
 
   Set `:notify_on_close?` to receive `"close"` with `%{row_id: 0}` once after the editor hides and unfocuses the sidebar. Work proposed while an earlier offer was visible cannot reopen that sidebar after it closes.
@@ -23,9 +30,7 @@ defmodule MingaEditor.Extension.Sidebar do
   @type register_attrs :: map() | keyword()
 
   @doc """
-  Registers an extension sidebar on the left. This build has no right-sidebar placement.
-
-  From an admitted extension callback, use `{:extension, name}` as the source, with the name from the extension declaration. Supply a unique string `id`, a `display_name`, and `placement: :left`. To handle actions, supply `action_handler: {Module, :function}` with arguments `(editor, action, context)`. See `t:register_attrs/0` and the [sidebar contributions guide](https://github.com/getminga/minga/blob/main/docs/EXTENSION_API.md#sidebar-contributions).
+  Register a sidebar with `placement: :left` (default) or `placement: :right`. See `t:register_attrs/0`.
   """
   @spec register(source(), register_attrs()) :: :ok | {:error, term()}
   def register(_source, _attrs), do: raise("minga_sdk is compile-time only")

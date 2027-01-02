@@ -586,6 +586,7 @@ public struct ContentView<EditorSurface: View>: View {
     @State private var bottomDrawerHeight: CGFloat = 0
     @State private var workspaceWidth: CGFloat = 800
     @State private var sidebarWidth: CGFloat = SidebarSizing.defaultWidth
+    @State private var rightSidebarWidth: CGFloat = SidebarSizing.columnWidth * 36
     @Namespace private var frontendExtensionNamespace
 
     let frameProbe: ContentViewFrameProbe?
@@ -708,23 +709,41 @@ public struct ContentView<EditorSurface: View>: View {
                 UnifiedToolbarHost(input: shellInput) { input in
                     unifiedToolbar(input, focusedFile: focusedFile)
                 }
-                SidebarSplitLayout(contentMinimum: SidebarSizing.contentMinWidth) {
-                    SidebarHost(input: shellInput) { input in
-                        sidebarBody(input)
-                            .onAppear { applyActiveSidebarPreferredWidth(input) }
-                            .onChange(of: input.activeSidebarSlot) { _, _ in
-                                applyActiveSidebarPreferredWidth(input)
+                GeometryReader { shell in
+                    let split = sidebarAllocation(shellInput, width: shell.size.width)
+                    HStack(spacing: 0) {
+                        SidebarHost(input: shellInput) { input in
+                            if split.left > 0 {
+                                sidebarBody(input)
+                                    .onAppear { applyActiveSidebarPreferredWidth(input) }
+                                    .onChange(of: input.activeSidebarSlot) { _, _ in
+                                        applyActiveSidebarPreferredWidth(input)
+                                    }
                             }
-                    }
-                    // The sidebar's resize handle straddles the boundary, so the sidebar draws and hit tests above the content column.
-                    .zIndex(1)
-                    EditorColumnHost(input: shellInput) { input in
-                        editorBody(
-                            input,
-                            editorInput: editorInput,
-                            editorOverlayInput: editorOverlayInput,
-                            metrics: metrics
-                        )
+                        }
+                        .frame(width: split.left)
+                        .zIndex(1)
+                        EditorColumnHost(input: shellInput) { input in
+                            editorBody(
+                                input,
+                                editorInput: editorInput,
+                                editorOverlayInput: editorOverlayInput,
+                                metrics: metrics
+                            )
+                        }
+                        .frame(width: max(0, shell.size.width - split.left - split.right))
+                        .clipped()
+                        SidebarHost(input: shellInput) { input in
+                            if split.right > 0, let slot = input.trailingSidebarSlot {
+                                SidebarContainer(
+                                    input: input, activeSlot: slot,
+                                    sendAction: translatedAction(FrontendActionComposition.outbound),
+                                    sidebarWidth: $rightSidebarWidth, frameProbe: frameProbe
+                                )
+                            }
+                        }
+                        .frame(width: split.right)
+                        .zIndex(1)
                     }
                 }
                 StatusBarHost(input: shellInput) { input in
@@ -751,6 +770,22 @@ public struct ContentView<EditorSurface: View>: View {
             .environment(\.themeColors, windowOverlayInput.currentTheme)
             .frameNativeDrawProbe(domain: .windowOverlay, metrics: metrics)
         }
+    }
+
+    private func sidebarAllocation(_ input: ShellHostInput, width: CGFloat) -> (left: CGFloat, right: CGFloat) {
+        let panels = input.extensionPanelsState.cards(for: .dockRight)
+        let reservation = panels.map {
+            panelCrossSize($0, cellExtent: editorGeometry().cellWidth, basis: width, minimum: 160)
+        }.max() ?? 0
+        let right = input.trailingSidebarSlot
+        let focused: Bool
+        if case .structuredList(let rail) = right { focused = rail.list.focused } else { focused = false }
+        return SidebarSizing.allocation(
+            available: width - reservation,
+            left: input.activeSidebarSlot == nil ? 0 : sidebarWidth,
+            right: right == nil ? 0 : rightSidebarWidth,
+            rightFocused: focused
+        )
     }
 
     private func applyActiveSidebarPreferredWidth(_ input: ShellHostInput) {

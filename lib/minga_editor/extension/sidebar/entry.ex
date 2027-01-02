@@ -12,7 +12,7 @@ defmodule MingaEditor.Extension.Sidebar.Entry do
   @type source :: ContributionCleanup.contribution_source()
 
   @typedoc "Sidebar placement."
-  @type placement :: :left
+  @type placement :: :left | :right
 
   @typedoc "Action handler invoked through the editor action pipeline."
   @type action_handler ::

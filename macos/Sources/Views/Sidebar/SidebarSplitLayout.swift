@@ -42,3 +42,19 @@ struct SidebarSplitLayout: Layout {
         return SidebarSizing.presentedLeadingWidth(available: available, ideal: ideal, minimum: minimum, contentMinimum: contentMinimum)
     }
 }
+
+extension SidebarSizing {
+    /// Reserve both minima first. Temporary fit constraints never write either preference.
+    static func allocation(available: CGFloat, left: CGFloat, right: CGFloat, rightFocused: Bool) -> (left: CGFloat, right: CGFloat) {
+        let budget = max(0, available - contentMinWidth)
+        let minimum = narrowMinWidth
+        guard budget >= minimum else { return (0, 0) }
+        let rightFirst = rightFocused && right > 0
+        let first = rightFirst ? right : left
+        let second = rightFirst ? left : right
+        let reserve = second > 0 && budget >= 2 * minimum ? minimum : 0
+        let primary = min(first, budget - reserve)
+        let secondary = budget - primary >= minimum ? min(second, budget - primary) : 0
+        return rightFirst ? (secondary, primary) : (primary, secondary)
+    }
+}

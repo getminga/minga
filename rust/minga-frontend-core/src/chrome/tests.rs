@@ -5831,7 +5831,7 @@ fn picker_presentation_section_0x0b_defaults_and_overrides() {
 
 #[test]
 fn extension_sidebar_uses_wire_surface_id_7_not_discriminant_6() {
-    use minga_wire::generated::enums::StructuredListSurface;
+    use minga_wire::generated::enums::{StructuredListPlacement, StructuredListSurface};
     use minga_wire::generated::messages::GuiStructuredList;
 
     assert_eq!(StructuredListSurface::ExtensionSidebar.to_wire(), 7);
@@ -5848,6 +5848,8 @@ fn extension_sidebar_uses_wire_surface_id_7_not_discriminant_6() {
                     surface_id: StructuredListSurface::ExtensionSidebar,
                     instance_id: 42,
                     offer: 9,
+                    replace_rows: 1,
+                    placement: StructuredListPlacement::Sidebar,
                     title: b"Git Status".to_vec(),
                     ..GuiStructuredList::default()
                 }),

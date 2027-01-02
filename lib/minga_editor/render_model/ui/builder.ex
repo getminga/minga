@@ -225,8 +225,37 @@ defmodule MingaEditor.RenderModel.UI.Builder do
     {extension_sidebars, cache} =
       build_cached_extension_sidebars(cache, active_left, sessions_instance_id)
 
-    lists = base ++ sessions_list ++ [observatory, edit_timeline | extension_sidebars]
+    right = ctx.intent.frame.extension_surfaces.right_sidebar
+
+    active_right =
+      if right,
+        do: %{
+          right
+          | focused?: right.focused? and ctx.intent.frame.focus_owner.surface == :sessions_sidebar
+        }
+
+    {right_lists, cache} = build_right(cache, active_right)
+
+    lists =
+      base ++ sessions_list ++ [observatory, edit_timeline | extension_sidebars] ++ right_lists
+
     {lists, cache}
+  end
+
+  defp build_right(cache, nil), do: {[], SurfaceCache.evict(cache, :right_sidebar)}
+
+  defp build_right(cache, entry) do
+    key = StructuredListBuilder.extension_sidebar_dep_key(entry)
+
+    case SurfaceCache.fetch(cache, :right_sidebar, key) do
+      {:ok, model} ->
+        {[model], cache}
+
+      :miss ->
+        model = StructuredListBuilder.build_extension_sidebar(entry)
+        model = %{model | placement: :sidebar_right, dep_key: key}
+        {[model], SurfaceCache.put(cache, :right_sidebar, key, model)}
+    end
   end
 
   @spec build_cached_observatory(

@@ -46,7 +46,8 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoder do
       |> Enum.sort()
 
     Enum.reduce(removed, {[], caches}, fn {surface_id, instance_id} = key, {acc, cache_acc} ->
-      cmd = encode_command(StructuredList.hidden(surface_id, :sidebar, instance_id), 1, [])
+      {:snapshot, {_, placement, _}, _} = Map.fetch!(cache_acc.last_structured_lists, key)
+      cmd = encode_command(StructuredList.hidden(surface_id, placement, instance_id), 1, [])
       next_cache = Map.delete(cache_acc.last_structured_lists, key)
       {[cmd | acc], %{cache_acc | last_structured_lists: next_cache}}
     end)
@@ -149,7 +150,7 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoder do
   @spec plan_snapshot(StructuredList.t(), tuple() | nil) ::
           :noop | {0 | 1, [Row.t()], tuple()}
   defp plan_snapshot(%StructuredList{} = model, prior) do
-    meta = metadata(model)
+    meta = {model.offer, model.placement, metadata(model)}
     rows_changed_key = rows_key(model)
     next_cursor = {:snapshot, meta, rows_changed_key}
 
@@ -157,8 +158,8 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoder do
       {:snapshot, ^meta, ^rows_changed_key} ->
         :noop
 
-      {:snapshot, prev_meta, prev_rows_key}
-      when elem(prev_meta, 0) == model.offer and prev_rows_key === rows_changed_key ->
+      {:snapshot, {offer, placement, _}, ^rows_changed_key}
+      when offer == model.offer and placement == model.placement ->
         {0, [], next_cursor}
 
       _ ->

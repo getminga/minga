@@ -18,7 +18,7 @@ pub use minga_model::{MAX_FRAME_COMMANDS, MAX_STAGING_BYTES, MAX_WINDOW_ROWS};
 use minga_wire::Command;
 use minga_wire::generated::enums::{
     AgentQueueAction, BriefMarkdownBlockKind, FrameRejectionReason, GuiPickerLabelStyle,
-    GuiPickerRowLayout, StructuredListSurface, SubagentSettingSource,
+    GuiPickerRowLayout, StructuredListPlacement, StructuredListSurface, SubagentSettingSource,
 };
 use minga_wire::generated::messages::{
     AssetPut, AssetRelease, GuiActMenu, GuiAgentChatPaneTarget, GuiAgentQueue, GuiCompletion,
@@ -239,6 +239,7 @@ pub struct Chrome {
     file_tree: Option<Arc<FileTreeChrome>>,
     /// The `gui_file_tree_selection` the BEAM sent since the last file tree command, whether or not it landed.
     file_tree_selection: Option<Arc<GuiFileTreeSelection>>,
+    sidebar_context: Option<(u64, u64)>,
     structured_lists: BTreeMap<(u8, u64), Arc<StructuredListChrome>>,
     popover_cards: BTreeMap<(u8, u64), Arc<PopoverCardChrome>>,
     /// The cards of the last notification list a frame sent since the last keyframe, oldest first.
@@ -310,6 +311,32 @@ pub struct Staged {
 impl Chrome {
     pub fn window(&self, window_id: u16) -> Option<&WindowChrome> {
         self.windows.get(&window_id)
+    }
+
+    /// Only the committed shell context may authorize a geometry observation.
+    pub fn sidebar_context(&self) -> Option<(u64, u64)> {
+        self.sidebar_context
+    }
+
+    fn check_sidebar_slots(&self) -> Result<(), FrameRejectionReason> {
+        let mut slots = [None; 2];
+        let mut focused = false;
+        for list in self.structured_lists_for(StructuredListSurface::ExtensionSidebar) {
+            if !list.visible() {
+                continue;
+            }
+            let right = list.drawer.placement == StructuredListPlacement::SidebarRight;
+            let index = usize::from(right);
+            if slots[index].is_some()
+                || slots[1 - index] == Some(list.drawer.offer)
+                || (focused && list.drawer.focused != 0)
+            {
+                return Err(FrameRejectionReason::DecodeFailure);
+            }
+            slots[index] = Some(list.drawer.offer);
+            focused |= list.drawer.focused != 0;
+        }
+        Ok(())
     }
 
     pub fn focus(&self) -> Option<&GuiFocusOwner> {
@@ -1251,8 +1278,28 @@ impl Chrome {
                     }
                     chrome.file_tree_selection = Some(Arc::new(selection.clone()));
                 }
+                Command::GuiSidebarLayoutContext(context) => {
+                    chrome.sidebar_context = Some((context.window_token, context.layout_epoch));
+                }
                 Command::GuiStructuredList(list) => {
                     check_structured_list(list)?;
+                    if list.placement == StructuredListPlacement::SidebarRight
+                        && list.surface_id != StructuredListSurface::ExtensionSidebar
+                    {
+                        return Err(FrameRejectionReason::DecodeFailure.into());
+                    }
+                    if list.surface_id == StructuredListSurface::ExtensionSidebar
+                        && list.offer != 0
+                        && list.replace_rows != 1
+                        && !chrome
+                            .structured_list_instance(list.surface_id, list.instance_id)
+                            .is_some_and(|prior| {
+                                prior.drawer.placement == list.placement
+                                    && prior.drawer.offer == list.offer
+                            })
+                    {
+                        return Err(INVALID_ROWS.into());
+                    }
                     let key = (list.surface_id.to_wire(), list.instance_id);
                     if list.offer == 0 && list.surface_id == StructuredListSurface::ExtensionSidebar
                     {
@@ -1346,6 +1393,7 @@ impl Chrome {
                 }
             }
         }
+        chrome.check_sidebar_slots()?;
         check_extension_panel_offers(&chrome)?;
         chrome.check_snapshot_drawer_stage()?;
         chrome.theme = next.theme().clone();

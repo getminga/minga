@@ -29,6 +29,15 @@ defmodule MingaEditor.Extension.NativeFocus do
   def in_flight({:extension_offers, panels, _}, frame_id, :card, offer),
     do: in_flight(panels, frame_id, :card, offer)
 
+  def in_flight({:extension_offers, panels, {:pair, _, _} = pair}, frame_id, :rail, offer),
+    do:
+      in_flight(
+        {:extension_offers, panels, SidebarOffers.lookup(pair, offer)},
+        frame_id,
+        :rail,
+        offer
+      )
+
   def in_flight({{epoch, _}, offers}, frame_id, :card, offer) do
     case PanelOffers.shortcut_scope(Map.get(offers, offer)) do
       nil -> nil
@@ -131,15 +140,15 @@ defmodule MingaEditor.Extension.NativeFocus do
 
   @doc "Retires rail focus when an acknowledged frame replaces its provider with Sessions or no rail."
   @spec retire_removed_rail(State.t()) :: State.t()
-  def retire_removed_rail(
-        %{extension_surfaces: %{displayed_sidebar_offer: %{provider: :extension}}} = state
-      ),
-      do: state
-
   def retire_removed_rail(state) do
     case occurrence(state) do
-      {:rail, _, _} = focus -> outside(state, :document, focus)
-      _not_rail -> state
+      {:rail, offer, _} = focus ->
+        if SidebarOffers.extension_offer?(state, offer),
+          do: state,
+          else: outside(state, :document, focus)
+
+      _not_rail ->
+        state
     end
   end
 
@@ -194,6 +203,7 @@ defmodule MingaEditor.Extension.NativeFocus do
   def selected_rail_key(%State{extension_surfaces: %{sidebar_view: view}} = state) do
     cond do
       legacy_rail?(state) -> view.selected
+      view.peer && focused?(state, :rail, view.peer.offer) -> view.peer.slot.key
       focused?(state, :rail, view.offer) -> view.slot.key
       true -> nil
     end
@@ -242,7 +252,7 @@ defmodule MingaEditor.Extension.NativeFocus do
   end
 
   defp acknowledged_scope(state, {:rail, offer, lineage}) do
-    target = state.extension_surfaces.displayed_sidebar_offer
+    target = SidebarOffers.lookup(state.extension_surfaces.displayed_sidebar_offer, offer)
 
     with %{offer: ^offer} <- target,
          scope when scope != nil <- SidebarOffers.shortcut_scope(target) do
