@@ -555,7 +555,68 @@ defmodule MingaAgent.Session.JobLedgerTest do
 
       interrupted = JobLedger.interrupt_running(ledger, :restart, @later)
       assert JobLedger.interrupted?(interrupted)
-      assert Enum.map(JobLedger.summary(interrupted, 0), & &1.id) == []
+      # Unresolved failed verification record stays in summary even when ended_limit is 0.
+      assert Enum.map(JobLedger.summary(interrupted, 0), & &1.id) == [second_done.id]
+    end
+
+    test "summary retains unresolved failed verification records even after unrelated commands age them out" do
+      {:ok, failed_test, ledger} =
+        JobLedger.admit(
+          JobLedger.new(),
+          %{command: "mix test", cwd: ".", background?: true, timeout_secs: 60},
+          1,
+          @now
+        )
+
+      ledger =
+        JobLedger.settle(
+          ledger,
+          failed_test.id,
+          failed_test.epoch,
+          :failed,
+          1,
+          @output,
+          @later
+        )
+
+      ledger =
+        Enum.reduce(1..20, ledger, fn i, acc ->
+          {:ok, rec, acc} =
+            JobLedger.admit(
+              acc,
+              %{command: "echo ok #{i}", cwd: ".", background?: true, timeout_secs: 60},
+              1,
+              @now
+            )
+
+          JobLedger.settle(acc, rec.id, rec.epoch, :completed, 0, @output, @later)
+        end)
+
+      summary = JobLedger.summary(ledger)
+      assert Enum.any?(summary, &(&1.id == failed_test.id))
+      assert JobLedger.failed_verification?(ledger)
+
+      {:ok, passed_test, ledger} =
+        JobLedger.admit(
+          ledger,
+          %{command: "mix test", cwd: ".", background?: true, timeout_secs: 60},
+          1,
+          @now
+        )
+
+      ledger =
+        JobLedger.settle(
+          ledger,
+          passed_test.id,
+          passed_test.epoch,
+          :completed,
+          0,
+          @output,
+          @later
+        )
+
+      refute JobLedger.failed_verification?(ledger)
+      refute Enum.any?(JobLedger.summary(ledger), &(&1.id == failed_test.id))
     end
   end
 

@@ -1186,14 +1186,14 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
           job_rows = Enum.map(entry.jobs, &job_entry_row(&1, parent_row, now))
 
           child_rows =
-            Enum.map(subagents, fn %{item: %Entry{} = child} ->
+            Enum.flat_map(subagents, fn %{item: %Entry{} = child} ->
               child_state = normalize_entry_state(Entry.outcome(child))
               child_sort = child.changed_at
 
               {child_detail, child_expanded} =
                 entry_details(child, child_state, false, child.failure)
 
-              %{
+              child_row = %{
                 key: "subagent:#{key}:#{child.task_id || inspect(child.pid)}",
                 kind: :subagent,
                 row_id: 1,
@@ -1210,7 +1210,9 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
                 approval: child.approval,
                 approval_offer: approval_offer(child.approval),
                 unreviewed?: false,
-                child_count: 0,
+                child_count: length(child.jobs),
+                has_jobs?: child.jobs != [],
+                has_subagents?: false,
                 parent_key: key,
                 depth: 1,
                 subtitle: child_subtitle(child, child_state, reason_now),
@@ -1224,6 +1226,8 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
                 bucket: :attention,
                 sort_at: child_sort
               }
+
+              [child_row | Enum.map(child.jobs, &job_entry_row(&1, child_row, now))]
             end)
 
           [parent_row | child_rows ++ job_rows]
@@ -1297,7 +1301,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
       unreviewed?: false,
       child_count: 0,
       parent_key: parent.key,
-      depth: 1,
+      depth: parent.depth + 1,
       subtitle: TasksDrawerBuilder.job_words(job),
       detail: "",
       expanded_detail: "",
@@ -1910,7 +1914,10 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
         jobs != [] and (filtering? or not MapSet.member?(sidebar.collapsed_jobs, row.key))
 
       shown_children =
-        if(subagents_expanded?, do: subagents, else: []) ++
+        if(subagents_expanded?,
+          do: expand_subagents(subagents, children_by_parent, sidebar),
+          else: []
+        ) ++
           if jobs_visible?, do: jobs, else: []
 
       cond do
@@ -1941,7 +1948,10 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
 
   @spec filter_scope([row_entry()], SessionsSidebar.scope()) :: [row_entry()]
   defp filter_scope(entries, :all) do
-    needs_you_parents = needs_you_parent_keys(entries)
+    needs_you_keys =
+      for entry <- entries, entry.state == :needs_you, into: MapSet.new(), do: entry.key
+
+    needs_you_parents = ancestor_keys(entries, needs_you_keys)
 
     Enum.filter(entries, fn entry ->
       not archived_visibility?(entry) or entry.state == :needs_you or
@@ -1950,7 +1960,8 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
   end
 
   defp filter_scope(entries, :active) do
-    active_parents = active_parent_keys(entries)
+    active_keys = for entry <- entries, active_entry?(entry), into: MapSet.new(), do: entry.key
+    active_parents = ancestor_keys(entries, active_keys)
 
     Enum.filter(entries, fn entry ->
       active_entry?(entry) or MapSet.member?(active_parents, entry.key)
@@ -1959,22 +1970,33 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
 
   defp filter_scope(entries, :archived), do: Enum.filter(entries, &archived_visibility?/1)
 
-  @spec needs_you_parent_keys([row_entry()]) :: MapSet.t(String.t())
-  defp needs_you_parent_keys(entries) do
-    for entry <- entries,
-        entry.state == :needs_you,
-        is_binary(entry.parent_key),
-        into: MapSet.new(),
-        do: entry.parent_key
+  @spec ancestor_keys([row_entry()], MapSet.t(String.t())) :: MapSet.t(String.t())
+  defp ancestor_keys(entries, seed_keys) do
+    parent_by_key =
+      for entry <- entries,
+          is_binary(entry.parent_key),
+          into: %{},
+          do: {entry.key, entry.parent_key}
+
+    expand_ancestors(MapSet.to_list(seed_keys), parent_by_key, MapSet.new())
   end
 
-  @spec active_parent_keys([row_entry()]) :: MapSet.t(String.t())
-  defp active_parent_keys(entries) do
-    for entry <- entries,
-        active_entry?(entry),
-        is_binary(entry.parent_key),
-        into: MapSet.new(),
-        do: entry.parent_key
+  @spec expand_ancestors([String.t()], %{String.t() => String.t()}, MapSet.t(String.t())) ::
+          MapSet.t(String.t())
+  defp expand_ancestors([], _parent_by_key, acc), do: acc
+
+  defp expand_ancestors([key | rest], parent_by_key, acc) do
+    case Map.get(parent_by_key, key) do
+      parent when is_binary(parent) ->
+        if MapSet.member?(acc, parent) do
+          expand_ancestors(rest, parent_by_key, acc)
+        else
+          expand_ancestors([parent | rest], parent_by_key, MapSet.put(acc, parent))
+        end
+
+      nil ->
+        expand_ancestors(rest, parent_by_key, acc)
+    end
   end
 
   @spec filter_query([row_entry()], String.t()) :: [row_entry()]
@@ -1995,12 +2017,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
             into: MapSet.new(),
             do: entry.key
 
-      matched_parents =
-        for entry <- entries,
-            MapSet.member?(matched_keys, entry.key),
-            is_binary(entry.parent_key),
-            into: MapSet.new(),
-            do: entry.parent_key
+      matched_parents = ancestor_keys(entries, matched_keys)
 
       Enum.filter(entries, fn entry ->
         MapSet.member?(matched_keys, entry.key) or MapSet.member?(matched_parents, entry.key)

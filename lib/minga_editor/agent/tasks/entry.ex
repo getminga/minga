@@ -718,21 +718,8 @@ defmodule MingaEditor.Agent.Tasks.Entry do
   @spec failed_verification_job?(t()) :: boolean()
   def failed_verification_job?(%__MODULE__{jobs: jobs}) do
     jobs
-    |> Enum.reduce(MapSet.new(), fn %JobRecord{} = job, failed_keys ->
-      key = job.name || job.command
-
-      case job.status do
-        {:terminal, outcome, _code} when outcome in [:failed, :timeout, :crashed] ->
-          MapSet.put(failed_keys, key)
-
-        {:terminal, :completed, 0} ->
-          MapSet.delete(failed_keys, key)
-
-        _running_cancelled_or_interrupted ->
-          failed_keys
-      end
-    end)
-    |> MapSet.size()
+    |> MingaAgent.Session.JobLedger.unresolved_failed_records()
+    |> map_size()
     |> Kernel.>(0)
   end
 

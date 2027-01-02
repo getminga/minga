@@ -802,5 +802,90 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilderTest do
       assert saved_row.state == :blocked
       assert saved_row.bucket == :today
     end
+
+    test "expanding a worker subagent projects its running jobs with owner-bound controls" do
+      now = 1_700_000_000_000
+      dt = DateTime.from_unix!(div(now, 1_000))
+      p_parent = spawn_dummy_session()
+      p_worker = spawn_dummy_session()
+
+      worker_job =
+        MingaAgent.Session.JobLedger.Record.admit(
+          "job-w1",
+          4,
+          %{
+            command: "mix test test/worker_test.exs",
+            cwd: ".",
+            background?: true,
+            timeout_secs: 60
+          },
+          dt
+        )
+
+      entries = %{
+        p_parent => %Entry{
+          pid: p_parent,
+          seq: 1,
+          task_id: "parent-sess",
+          title: "Coordinator",
+          started_at: now - 60_000,
+          changed_at: now - 1_000,
+          status: :idle,
+          turns: 1
+        },
+        p_worker => %Entry{
+          pid: p_worker,
+          parent: p_parent,
+          seq: 2,
+          task_id: "worker-sess",
+          title: "Worker agent",
+          started_at: now - 30_000,
+          changed_at: now - 500,
+          status: :thinking,
+          jobs: [worker_job]
+        }
+      }
+
+      sidebar = %SessionsSidebar{
+        visible?: true,
+        expanded_subagents: MapSet.new(["session:parent-sess"])
+      }
+
+      state = editor_with_tasks(entries, sidebar)
+      list = SessionsSidebarBuilder.build_for_editor(state, true, now: now, saved_sessions: [])
+
+      parent_row = Enum.find(list.rows, &(&1.title == "Coordinator"))
+      worker_row = Enum.find(list.rows, &(&1.title == "Worker agent"))
+      job_row = Enum.find(list.rows, &(&1.title == "mix test test/worker_test.exs"))
+
+      assert worker_row.depth == 1
+      assert worker_row.parent_id == parent_row.id
+      assert job_row.depth == 2
+      assert job_row.parent_id == worker_row.id
+      assert job_row.subtitle == "Job · job-w1"
+      assert Enum.map(job_row.actions, & &1.action_id) == ["stop_job"]
+
+      idx = SessionsSidebarBuilder.index(state, sidebar, now, [], [])
+      job_entry = Enum.find(idx.entries, &(&1.kind == :job))
+      assert job_entry.pid == p_worker
+      assert job_entry.session_id == "worker-sess"
+      assert job_entry.job_epoch == 4
+
+      query_idx =
+        SessionsSidebarBuilder.index(
+          state,
+          %SessionsSidebar{visible?: true, query: "worker_test"},
+          now,
+          [],
+          []
+        )
+
+      assert Enum.map(query_idx.entries, & &1.title) == [
+               "Today",
+               "Coordinator",
+               "Worker agent",
+               "mix test test/worker_test.exs"
+             ]
+    end
   end
 end
