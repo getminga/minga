@@ -175,6 +175,16 @@ impl Presented {
             f64::from(col) * cell_w
         }
     }
+
+    fn insertion_x_at_col(&self, row: usize, col: u32, cell_w: f64) -> f64 {
+        if self.proportional
+            && let Some(shaped) = self.shaped_row(row)
+        {
+            shaped.insertion_x_at_col(col, cell_w)
+        } else {
+            f64::from(col) * cell_w
+        }
+    }
 }
 
 type AccessibleChildSig = (u32, u8, String, i32, i32, i32, i32);
@@ -766,7 +776,7 @@ impl EditorView {
             metrics.map(|m| {
                 let origin_x =
                     state.presented.text_x - f64::from(state.presented.scroll_left) * m.cell_w;
-                let x = origin_x + state.presented.x_at_col(row, col, m.cell_w);
+                let x = origin_x + state.presented.insertion_x_at_col(row, col, m.cell_w);
                 let y = row as f64 * m.pitch - state.presented.top_px;
                 (x, y, m.pitch)
             })
@@ -896,7 +906,7 @@ impl EditorView {
             } else {
                 u32::from(cap.end_col)
             };
-            let caret_x = origin_x + presented.x_at_col(row, col, metrics.cell_w);
+            let caret_x = origin_x + presented.insertion_x_at_col(row, col, metrics.cell_w);
             return (
                 PointerCell {
                     row,
@@ -911,7 +921,7 @@ impl EditorView {
             && let Some(shaped) = presented.shaped_row(row)
         {
             let col = shaped.snap_col_at_x(x - origin_x, metrics.cell_w);
-            let caret_x = origin_x + shaped.x_at_col(col, metrics.cell_w);
+            let caret_x = origin_x + shaped.insertion_x_at_col(col, metrics.cell_w);
             return (
                 PointerCell {
                     row,
@@ -1910,9 +1920,14 @@ impl EditorView {
                         .any(|cap| col >= cap.start_col && col < cap.end_col);
                 }
                 if proportional {
-                    let (sx, sw) = shaped.caret_span_at_col(u32::from(col), cw);
-                    caret_local_x = sx;
-                    caret_w = sw;
+                    if c.shape == CursorShape::Beam {
+                        caret_local_x = shaped.insertion_x_at_col(u32::from(col), cw);
+                        caret_w = cw;
+                    } else {
+                        let (sx, sw) = shaped.caret_span_at_col(u32::from(col), cw);
+                        caret_local_x = sx;
+                        caret_w = sw;
+                    }
                 } else {
                     caret_local_x = f64::from(col) * cw;
                     caret_w = cw;

@@ -200,6 +200,28 @@ pub struct VisualCluster {
     pub end_col: u32,
     pub x: f64,
     pub width: f64,
+    /// True when Pango resolved this cluster in a right-to-left bidi run (`analysis.level() & 1 == 1`).
+    pub rtl: bool,
+}
+
+impl VisualCluster {
+    /// Visual x of the logical start boundary (`start_col`): left edge for LTR, right edge for RTL.
+    pub fn leading_edge_x(&self) -> f64 {
+        if self.rtl {
+            self.x + self.width
+        } else {
+            self.x
+        }
+    }
+
+    /// Visual x of the logical end boundary (`end_col`): right edge for LTR, left edge for RTL.
+    pub fn trailing_edge_x(&self) -> f64 {
+        if self.rtl {
+            self.x
+        } else {
+            self.x + self.width
+        }
+    }
 }
 
 /// One row ready to draw in any theme.
@@ -259,6 +281,27 @@ impl ShapedRow {
         }
     }
 
+    /// Visual x of the logical insertion boundary at `col` (for Insert beam carets and drop carets).
+    /// Respects bidi run direction so logical end of an RTL run sits at its visual left edge.
+    pub fn insertion_x_at_col(&self, col: u32, cell_w: f64) -> f64 {
+        if !self.proportional {
+            return f64::from(col) * cell_w;
+        }
+        if let Some(cluster) = self.cluster_at_col(col) {
+            return cluster.leading_edge_x();
+        }
+        if col >= self.width_cols {
+            if let Some(&(_, idx)) = self.by_col.last()
+                && let Some(last) = self.visual_clusters.get(idx)
+                && (col == self.width_cols || last.rtl)
+            {
+                return last.trailing_edge_x();
+            }
+            return self.width_px + f64::from(col - self.width_cols) * cell_w;
+        }
+        0.0
+    }
+
     /// Horizontal `(x, width)` of the character or capsule covering display column `col`, for block and underline carets.
     pub fn caret_span_at_col(&self, col: u32, cell_w: f64) -> (f64, f64) {
         if !self.proportional {
@@ -272,12 +315,7 @@ impl ShapedRow {
             };
             return (cluster.x, w);
         }
-        let x = if col >= self.width_cols {
-            self.width_px + f64::from(col - self.width_cols) * cell_w
-        } else {
-            0.0
-        };
-        (x, cell_w)
+        (self.insertion_x_at_col(col, cell_w), cell_w)
     }
 
     /// Merged visual `(x, width)` intervals covering logical column range `[start_col, end_col)`.
@@ -332,7 +370,7 @@ impl ShapedRow {
         self.width_cols
     }
 
-    /// Maps a row-local logical x coordinate to the nearest display-column insertion boundary (midpoint snapping for drop carets and capsule edges).
+    /// Maps a row-local logical x coordinate to the nearest display-column insertion boundary (midpoint snapping for drop carets and capsule edges), respecting bidi run direction.
     pub fn snap_col_at_x(&self, local_x: f64, cell_w: f64) -> u32 {
         if !self.proportional {
             return if cell_w > 0.0 {
@@ -345,17 +383,34 @@ impl ShapedRow {
             return 0;
         };
         if local_x <= first.x {
-            return first.start_col;
+            return if first.rtl {
+                first.end_col
+            } else {
+                first.start_col
+            };
         }
         for cluster in &self.visual_clusters {
             if local_x < cluster.x + cluster.width {
                 let mid = cluster.x + cluster.width * 0.5;
-                return if local_x < mid {
+                return if cluster.rtl {
+                    if local_x < mid {
+                        cluster.end_col
+                    } else {
+                        cluster.start_col
+                    }
+                } else if local_x < mid {
                     cluster.start_col
                 } else {
                     cluster.end_col
                 };
             }
+        }
+        if let Some(last) = self.visual_clusters.last() {
+            return if last.rtl {
+                last.start_col
+            } else {
+                last.end_col
+            };
         }
         self.width_cols
     }
@@ -734,6 +789,7 @@ pub fn shape_row_proportional(
                     end_col: end,
                     x: cap_x,
                     width: cap_width,
+                    rtl: false,
                 });
                 pen_pango += cap_width * scale;
                 shaped.capsules.push(Capsule {
@@ -901,6 +957,7 @@ fn shape_run_proportional(
         let offset = start + item.offset() as usize;
         let length = item.length() as usize;
         let analysis = item.analysis();
+        let is_rtl = analysis.level() & 1 == 1;
         let mut glyphs = pango::GlyphString::new();
         pango::shape_full(
             &text[offset..offset + length],
@@ -953,6 +1010,7 @@ fn shape_run_proportional(
                     end_col: cluster_end,
                     x: cluster_x / scale,
                     width: f64::from(pen) / scale,
+                    rtl: is_rtl,
                 });
                 *pen_pango += f64::from(pen);
             }
@@ -1165,36 +1223,42 @@ mod tests {
                 end_col: 1,
                 x: 0.0,
                 width: 4.0,
+                rtl: false,
             },
             VisualCluster {
                 start_col: 1,
                 end_col: 2,
                 x: 4.0,
                 width: 4.0,
+                rtl: false,
             },
             VisualCluster {
                 start_col: 2,
                 end_col: 3,
                 x: 8.0,
                 width: 14.0,
+                rtl: false,
             },
             VisualCluster {
                 start_col: 3,
                 end_col: 4,
                 x: 22.0,
                 width: 14.0,
+                rtl: false,
             },
             VisualCluster {
                 start_col: 4,
                 end_col: 6,
                 x: 36.0,
                 width: 18.0,
+                rtl: false,
             },
             VisualCluster {
                 start_col: 6,
                 end_col: 8,
                 x: 54.0,
                 width: 18.0,
+                rtl: false,
             },
         ];
         let by_col = vec![(0, 0), (1, 1), (2, 2), (3, 3), (4, 4), (6, 5)];
@@ -1240,24 +1304,28 @@ mod tests {
                 end_col: 4,
                 x: 0.0,
                 width: 9.0,
+                rtl: true,
             },
             VisualCluster {
                 start_col: 2,
                 end_col: 3,
                 x: 9.0,
                 width: 6.0,
+                rtl: true,
             },
             VisualCluster {
                 start_col: 1,
                 end_col: 2,
                 x: 15.0,
                 width: 8.0,
+                rtl: true,
             },
             VisualCluster {
                 start_col: 0,
                 end_col: 1,
                 x: 23.0,
                 width: 10.0,
+                rtl: true,
             },
         ];
         let rtl_by_col = vec![(0, 3), (1, 2), (2, 1), (3, 0)];
@@ -1273,7 +1341,15 @@ mod tests {
         assert_eq!(rtl.x_at_col(1, 10.0), 15.0);
         assert_eq!(rtl.x_at_col(2, 10.0), 9.0);
         assert_eq!(rtl.x_at_col(3, 10.0), 0.0);
-        assert_eq!(rtl.x_at_col(4, 10.0), 33.0);
+        assert_eq!(rtl.insertion_x_at_col(0, 10.0), 33.0);
+        assert_eq!(rtl.insertion_x_at_col(1, 10.0), 23.0);
+        assert_eq!(rtl.insertion_x_at_col(2, 10.0), 15.0);
+        assert_eq!(rtl.insertion_x_at_col(3, 10.0), 9.0);
+        assert_eq!(rtl.insertion_x_at_col(4, 10.0), 0.0);
+        assert_eq!(rtl.snap_col_at_x(0.0, 10.0), 4);
+        assert_eq!(rtl.snap_col_at_x(2.0, 10.0), 4);
+        assert_eq!(rtl.snap_col_at_x(7.0, 10.0), 3);
+        assert_eq!(rtl.snap_col_at_x(33.0, 10.0), 0);
         assert_eq!(rtl.col_at_x(2.0, 10.0), 3);
         assert_eq!(rtl.col_at_x(12.0, 10.0), 2);
         assert_eq!(rtl.col_at_x(19.0, 10.0), 1);

@@ -1437,6 +1437,64 @@ fn child() {
             !rtl_sel.is_empty() && rtl_sel.iter().all(|&(_, w)| w > 0.5),
             "RTL selection range 0..2 must produce positive-width visual span, got {rtl_sel:?}"
         );
+        // Mounted RTL Insert beam at logical end (col 4) sits at the visual left edge (x = 0),
+        // and Insert beam at logical start (col 0) sits at the visual right edge (width_px).
+        let mut rtl_insert_end = rtl_chat.clone();
+        rtl_insert_end.prompt.cursor_col = 4;
+        rtl_insert_end.prompt.vim_mode = 1; // INSERT (Beam)
+        composer.present_chat(&rtl_insert_end, None, Some(frappe.roles.clone()), false);
+        settle(&window);
+        let end_beam = composer
+            .editor_view()
+            .caret_rect()
+            .expect("RTL end Insert beam has caret_rect");
+        assert_eq!(
+            end_beam.x(),
+            0,
+            "RTL Insert beam at logical end (col 4) must sit at visual left edge x=0, got {}",
+            end_beam.x()
+        );
+        // Dropping at the visual left edge (x=0) snaps to logical end (col 4) at x=0.
+        let (drop_end_cell, drop_end_caret) = composer
+            .editor_view()
+            .snapped_cell_at(0.0, metrics.pitch * 0.5);
+        assert_eq!(
+            drop_end_cell.col, 4,
+            "dropping at visual left edge of RTL draft must snap to col 4 (after final letter)"
+        );
+        assert!(
+            drop_end_caret.is_some_and(|(cx, _, _)| cx.abs() < 0.01),
+            "drop caret at logical end of RTL draft must sit at x=0, got {drop_end_caret:?}"
+        );
+        // Dropping at the visual right edge snaps to logical start (col 0) at width_px.
+        let (drop_start_cell, drop_start_caret) = composer
+            .editor_view()
+            .snapped_cell_at(rtl_shaped.width_px, metrics.pitch * 0.5);
+        assert_eq!(
+            drop_start_cell.col, 0,
+            "dropping at visual right edge of RTL draft must snap to col 0 (before first letter)"
+        );
+        assert!(
+            drop_start_caret.is_some_and(|(cx, _, _)| (cx - rtl_shaped.width_px).abs() < 0.5),
+            "drop caret at logical start of RTL draft must sit at width_px ({}), got {drop_start_caret:?}",
+            rtl_shaped.width_px
+        );
+        // Insert beam at logical start (col 0) sits at visual right edge (width_px).
+        let mut rtl_insert_start = rtl_chat.clone();
+        rtl_insert_start.prompt.cursor_col = 0;
+        rtl_insert_start.prompt.vim_mode = 1; // INSERT (Beam)
+        composer.present_chat(&rtl_insert_start, None, Some(frappe.roles.clone()), false);
+        settle(&window);
+        let start_beam = composer
+            .editor_view()
+            .caret_rect()
+            .expect("RTL start Insert beam has caret_rect");
+        assert!(
+            (f64::from(start_beam.x()) - rtl_shaped.width_px).abs() <= 1.0,
+            "RTL Insert beam at logical start (col 0) must sit at visual right edge ({}), got {}",
+            rtl_shaped.width_px,
+            start_beam.x()
+        );
 
         // Fixed-grid shape_row must stay non-proportional so code editor line annotations anchor past the text (not at 0 px).
         let mono_font = FontSpec {
