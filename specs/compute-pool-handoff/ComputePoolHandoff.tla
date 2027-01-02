@@ -51,6 +51,7 @@ CONSTANTS
     Owners,
     Jobs,
     MaxEpoch,
+    AllowPull,
     AllowCrashes,
     AllowDirtyDest,
     AllowTurnBusy,
@@ -61,6 +62,7 @@ ASSUME Owners \subseteq {"laptop", "devbox", "mini"}
 ASSUME "laptop" \in Owners /\ "devbox" \in Owners
 ASSUME Jobs \subseteq {"check", "side_effect"}
 ASSUME MaxEpoch \in 2..3
+ASSUME AllowPull \in BOOLEAN
 ASSUME AllowCrashes \in BOOLEAN
 ASSUME AllowDirtyDest \in BOOLEAN
 ASSUME AllowTurnBusy \in BOOLEAN
@@ -77,7 +79,8 @@ ASSUME Defect \in {
     "no_stage_seq",
     "non_idempotent_commit",
     "ignore_unknown_unadmitted",
-    "silent_drop_pull"
+    "silent_drop_pull",
+    "discard_fence_while_preparing"
 }
 
 HostOS(h) == IF h = "devbox" THEN "linux" ELSE "macos"
@@ -144,6 +147,11 @@ Init ==
 
 ActiveOwners == {h \in Owners : ownerRec[h].state \in {"active", "preparing"}}
 
+HasUnreconciledInheritedJob(h) ==
+    \E j \in Jobs :
+        ownerRec[h].ledger[j].status \in {"running", "unknown"}
+        /\ ownerRec[h].ledger[j].epoch < ownerRec[h].epoch
+
 \* Clear dirty state on a non-active host (user commits/stashes or accepts fresh worktree).
 ClearDestDirty(h) ==
     /\ destDirty[h]
@@ -175,6 +183,7 @@ OwnerFinishTurn(h) ==
 \* client.seenEpoch) without peeking at global ownerRec[src]. An orphaned "staged" host from a
 \* prior aborted transfer can also issue /join.
 RequestPull(req) ==
+    /\ AllowPull
     /\ pull.status = "idle"
     /\ req # client.attached
     /\ ownerRec[req].state \in {"none", "transferred", "staged"}
@@ -383,6 +392,8 @@ SourceHandleStageAck(msg) ==
                    worker, runsCount, client, crashed>>
 
 \* Source crash before relinquish recovers active while preserving its monotonic outStageSeq.
+\* In-flight fence_reply messages to the crashed process may be lost, so recovery requests a
+\* fresh fence_req whenever an inherited older-epoch running/unknown job remains unreconciled.
 \* If a /join pull requester was waiting on this attempt, notify it with pull_refused (monitor DOWN).
 SourceCrashBeforeRelinquish(src) ==
     /\ AllowCrashes
@@ -394,10 +405,19 @@ SourceCrashBeforeRelinquish(src) ==
                THEN {[kind |-> "pull_refused", req |-> ownerRec[src].pullRequester,
                       src |-> src, knownEpoch |-> ownerRec[src].epoch]}
                ELSE {}
+           survivingNet ==
+               {m \in net :
+                   ~(m.kind = "fence_reply"
+                     /\ m.owner = src
+                     /\ m.epoch = ownerRec[src].epoch)}
+           refence ==
+               IF HasUnreconciledInheritedJob(src) /\ Defect # "discard_fence_while_preparing"
+               THEN {[kind |-> "fence_req", owner |-> src, epoch |-> ownerRec[src].epoch]}
+               ELSE {}
        IN /\ ownerRec' = [ownerRec EXCEPT ![src].state = "active",
                                           ![src].peer = "none",
                                           ![src].pullRequester = "none"]
-          /\ net' = net \cup refusal
+          /\ net' = survivingNet \cup refusal \cup refence
     /\ UNCHANGED <<pull, maxCommittedRev, committedJobs, destDirty, consumedCount,
                    worker, runsCount, client>>
 
@@ -641,30 +661,35 @@ OwnerRetryUnknown(h, j) ==
 \* older-epoch running OR unknown attempt absent from msg.admitted[j] is provably unadmitted
 \* (and its older dispatch is fenced out), so it can be safely re-issued at the new epoch even
 \* for side-effecting jobs without risking double execution.
+\* While the owner is "preparing" an outgoing handoff at msg.epoch, preserve fence_reply in net
+\* rather than discarding it so an aborted handoff (such as a dirty-checkout refusal) reconciles
+\* once it returns to "active"; once ownership advances or relinquishes, discard obsolete replies.
 OwnerReconcileFenceReply(msg) ==
     /\ msg \in net
     /\ msg.kind = "fence_reply"
     /\ LET h == msg.owner
-       IN IF ownerRec[h].state = "active" /\ ownerRec[h].epoch = msg.epoch
-          THEN LET e == ownerRec[h].epoch
-                   eligibleStatuses ==
-                       IF Defect = "ignore_unknown_unadmitted"
-                       THEN {"running"}
-                       ELSE {"running", "unknown"}
-                   toReissue == {j \in Jobs :
-                       ownerRec[h].ledger[j].status \in eligibleStatuses
-                       /\ ownerRec[h].ledger[j].epoch < e
-                       /\ ownerRec[h].ledger[j].attempt \notin msg.admitted[j]}
-                   reDispatches == {[kind |-> "dispatch", owner |-> h, epoch |-> e,
-                                     job |-> j, attempt |-> ownerRec[h].ledger[j].attempt]
-                                    : j \in toReissue}
-               IN /\ ownerRec' = [ownerRec EXCEPT ![h].ledger = [j \in Jobs |->
-                        IF j \in toReissue
-                        THEN [ownerRec[h].ledger[j] EXCEPT !.status = "running", !.epoch = e]
-                        ELSE ownerRec[h].ledger[j]]]
-                  /\ net' = (net \ {msg}) \cup reDispatches
-          ELSE /\ net' = net \ {msg}
-               /\ UNCHANGED ownerRec
+       IN /\ (Defect = "discard_fence_while_preparing"
+              \/ ~(ownerRec[h].state = "preparing" /\ ownerRec[h].epoch = msg.epoch))
+          /\ IF ownerRec[h].state = "active" /\ ownerRec[h].epoch = msg.epoch
+             THEN LET e == ownerRec[h].epoch
+                      eligibleStatuses ==
+                          IF Defect = "ignore_unknown_unadmitted"
+                          THEN {"running"}
+                          ELSE {"running", "unknown"}
+                      toReissue == {j \in Jobs :
+                          ownerRec[h].ledger[j].status \in eligibleStatuses
+                          /\ ownerRec[h].ledger[j].epoch < e
+                          /\ ownerRec[h].ledger[j].attempt \notin msg.admitted[j]}
+                      reDispatches == {[kind |-> "dispatch", owner |-> h, epoch |-> e,
+                                        job |-> j, attempt |-> ownerRec[h].ledger[j].attempt]
+                                       : j \in toReissue}
+                  IN /\ ownerRec' = [ownerRec EXCEPT ![h].ledger = [j \in Jobs |->
+                           IF j \in toReissue
+                           THEN [ownerRec[h].ledger[j] EXCEPT !.status = "running", !.epoch = e]
+                           ELSE ownerRec[h].ledger[j]]]
+                     /\ net' = (net \ {msg}) \cup reDispatches
+             ELSE /\ net' = net \ {msg}
+                  /\ UNCHANGED ownerRec
     /\ UNCHANGED <<pull, maxCommittedRev, committedJobs, destDirty, consumedCount,
                    worker, runsCount, client, crashed>>
 
@@ -783,6 +808,23 @@ ResultConsumedAtMostOnce ==
 
 SideEffectAtMostOnce ==
     ("side_effect" \in Jobs) => runsCount["side_effect"] <= 1
+
+\* Every running or unknown job on the active owner must retain a live path to completion:
+\* the worker is running it, retains its unacked result, a result_msg or non-stale dispatch
+\* for that attempt is in flight, or an active fence_req/fence_reply for this owner epoch
+\* will reconcile the inherited older-epoch attempt.
+RunningJobHasLiveBacking ==
+    \A h \in ActiveOwners, j \in Jobs :
+        LET entry == ownerRec[h].ledger[j]
+        IN entry.status \in {"running", "unknown"} =>
+            \/ (worker.running[j].active /\ worker.running[j].attempt = entry.attempt)
+            \/ (worker.retained[j].present /\ worker.retained[j].attempt = entry.attempt)
+            \/ (\E m \in net : m.kind = "result_msg" /\ m.job = j /\ m.attempt = entry.attempt)
+            \/ (\E m \in net : m.kind = "dispatch" /\ m.job = j /\ m.attempt = entry.attempt
+                               /\ m.epoch >= worker.highestEpoch)
+            \/ (entry.epoch < ownerRec[h].epoch
+                /\ \E m \in net : m.kind \in {"fence_req", "fence_reply"}
+                                  /\ m.owner = h /\ m.epoch = ownerRec[h].epoch)
 
 \* Action property: waking client's discovered owner epoch never regresses.
 ClientEpochNeverRegresses ==
