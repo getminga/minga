@@ -396,6 +396,12 @@ fn chat_section_staged_bytes(section: &AgentChatSection) -> usize {
             .saturating_add(wf.detail.len())
             .saturating_add(wf.remote_host.len()),
         AgentChatSection::SendErrorRecovery(r) => r.action_label.len(),
+        AgentChatSection::ModelRouting(r) => r
+            .route_label
+            .len()
+            .saturating_add(r.credential_profile.len())
+            .saturating_add(r.capabilities_label.len())
+            .saturating_add(r.session_details_hint.len()),
         AgentChatSection::DraftAttachmentItems(items) => items
             .items
             .iter()

@@ -1556,6 +1556,11 @@ impl Shell {
                 }
                 return propagation;
             }
+            if let Some(chat) = shell.agent_chat.as_ref().and_then(|s| s.as_chat())
+                && let Some(propagation) = chat.handle_model_popover_key(keyval, state)
+            {
+                return propagation;
+            }
             let ctx = shell.window_capture_context();
             let press = keys::WindowKeyPress {
                 controller,
@@ -1585,6 +1590,12 @@ impl Shell {
                 return glib::Propagation::Proceed;
             }
             let panel_keys_allowed = !shell.committed_owner_blocks_panel_focus();
+            if panel_keys_allowed
+                && let Some(chat) = shell.agent_chat.as_ref().and_then(|s| s.as_chat())
+                && let Some(propagation) = chat.handle_model_pill_key(keyval, state)
+            {
+                return propagation;
+            }
             if panel_keys_allowed && shell.file_tree.focus_inside() {
                 let has_chord = state.intersects(
                     gdk::ModifierType::CONTROL_MASK
@@ -1676,6 +1687,17 @@ impl Shell {
                     }
                 }
             }
+            if let Some(codepoint) = minga_gtk::surface::popover_card::float_popup_dismiss_key(
+                shell.chrome.borrow().popover_card(
+                    minga_wire::generated::enums::PopoverCardSurface::FloatPopup,
+                    0,
+                ),
+                keyval,
+                state,
+            ) {
+                shell.send_key(codepoint, 0);
+                return glib::Propagation::Stop;
+            }
             let mut extra_chat_controls: Vec<gtk::Widget> = Vec::new();
             if let Some(chat) = shell.agent_chat.as_ref().and_then(|s| s.as_chat()) {
                 if let Some(btn) = chat.peek_footer_button() {
@@ -1686,6 +1708,12 @@ impl Shell {
                 }
                 if let Some(badge) = chat.working_folder_button() {
                     extra_chat_controls.push(badge.upcast());
+                }
+                if let Some(btn) = chat.model_pill_button() {
+                    extra_chat_controls.push(btn.upcast());
+                }
+                if let Some(btn) = chat.context_pressure_button() {
+                    extra_chat_controls.push(btn.upcast());
                 }
                 if let Some(btn) = chat.error_recovery_button() {
                     extra_chat_controls.push(btn.upcast());

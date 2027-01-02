@@ -73,6 +73,7 @@ public final class MingaConversationSnapshot: @unchecked Sendable {
             stopping: raw.stopping,
             workingFolder: workingFolder,
             sendErrorRecovery: sendErrorRecovery,
+            modelRouting: modelRouting,
             draftAttachmentItems: draftAttachmentItems
         )
     }
@@ -148,6 +149,19 @@ public final class MingaConversationSnapshot: @unchecked Sendable {
             kind: raw.kind,
             actionLabel: MingaText.display(raw.action_label),
             pending: raw.pending
+        )
+    }
+
+    private var modelRouting: MingaAgentModelRouting? {
+        var raw = CMingaMacosCore.MingaAgentModelRouting()
+        guard minga_conversation_snapshot_chat_model_routing(handle, &raw) else { return nil }
+        return MingaAgentModelRouting(
+            routeLabel: MingaText.display(raw.route_label),
+            credentialProfile: MingaText.display(raw.credential_profile),
+            capabilitiesLabel: MingaText.display(raw.capabilities_label),
+            contextPressurePercent: raw.context_pressure_percent <= 100 ? raw.context_pressure_percent : nil,
+            contextPressureHigh: raw.context_pressure_high,
+            sessionDetailsHint: MingaText.display(raw.session_details_hint)
         )
     }
 
@@ -228,6 +242,8 @@ public struct MingaAgentChat: Sendable, Equatable {
     public let workingFolder: MingaAgentWorkingFolder?
     /// Optional inline recovery action attached to a `gui_agent_transcript` error row (section 0x1D).
     public let sendErrorRecovery: MingaAgentSendErrorRecovery?
+    /// Secret-free active model route, credential profile, capabilities, context pressure, and session details key hint (section 0x1F).
+    public let modelRouting: MingaAgentModelRouting?
     /// Retained draft text-snapshot items shown as chips with filename and Remove action (section 0x20).
     public let draftAttachmentItems: [MingaDraftAttachmentItem]
 
@@ -243,6 +259,7 @@ public struct MingaAgentChat: Sendable, Equatable {
         stopping: false,
         workingFolder: nil,
         sendErrorRecovery: nil,
+        modelRouting: nil,
         draftAttachmentItems: []
     )
 }
@@ -261,6 +278,32 @@ public struct MingaDraftAttachmentItem: Sendable, Equatable, Identifiable {
         self.kind = kind
         self.label = label
         self.byteSize = byteSize
+    }
+}
+
+/// Secret-free active model route, credential profile, capabilities, context pressure, and session details key hint (section 0x1F).
+public struct MingaAgentModelRouting: Sendable, Equatable {
+    public let routeLabel: String
+    public let credentialProfile: String
+    public let capabilitiesLabel: String
+    public let contextPressurePercent: UInt8?
+    public let contextPressureHigh: Bool
+    public let sessionDetailsHint: String
+
+    public init(
+        routeLabel: String,
+        credentialProfile: String,
+        capabilitiesLabel: String,
+        contextPressurePercent: UInt8?,
+        contextPressureHigh: Bool,
+        sessionDetailsHint: String
+    ) {
+        self.routeLabel = routeLabel
+        self.credentialProfile = credentialProfile
+        self.capabilitiesLabel = capabilitiesLabel
+        self.contextPressurePercent = contextPressurePercent
+        self.contextPressureHigh = contextPressureHigh
+        self.sessionDetailsHint = sessionDetailsHint
     }
 }
 

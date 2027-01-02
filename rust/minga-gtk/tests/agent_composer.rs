@@ -954,14 +954,15 @@ fn child() {
     collect_descendants(&menu_root, &mut menu_buttons);
     assert_eq!(
         menu_buttons.len(),
-        10,
-        "3 thinking options + 7 overflow commands = 10 menu buttons"
+        11,
+        "3 thinking options + 8 overflow commands = 11 menu buttons"
     );
-    // Click "High" thinking option (index 2), "Draft Attachments" (index 3), "Tasks" (index 4), and "Move to Project…" (index 7)
+    // Click "High" thinking option (index 2), "Draft Attachments" (index 3), "Tasks" (index 4), "Session Details" (index 7), and "Move to Project…" (index 8)
     menu_buttons[2].emit_clicked();
     menu_buttons[3].emit_clicked();
     menu_buttons[4].emit_clicked();
     menu_buttons[7].emit_clicked();
+    menu_buttons[8].emit_clicked();
 
     assert_eq!(
         sent.borrow().as_slice(),
@@ -990,6 +991,9 @@ fn child() {
             }),
             Outbound::GuiAction(GuiAction::ExecuteCommand {
                 name: b"agent_checklist".to_vec(),
+            }),
+            Outbound::GuiAction(GuiAction::ExecuteCommand {
+                name: b"agent_session_details".to_vec(),
             }),
             Outbound::GuiAction(GuiAction::ExecuteCommand {
                 name: b"agent_move_to_project".to_vec(),
@@ -2737,4 +2741,758 @@ fn child() {
     assert!(chat_impl.working_folder_button().is_none());
 
     integ_win.destroy();
+
+    test_model_routing_pressure_and_session_details(&themes, &sheet, capture_dir.as_deref());
+}
+
+fn test_model_routing_pressure_and_session_details(
+    themes: &[style::BundledTheme],
+    sheet: &Stylesheet,
+    capture_dir: Option<&Path>,
+) {
+    use minga_gtk::surface::popover_card::PopoverCardSurfaceView;
+    use minga_wire::generated::enums::{
+        PopoverBlockKind, PopoverCardSurface, PopoverExtentKind, PopoverPlacement, PopoverSize,
+        PopoverTone,
+    };
+    use minga_wire::generated::messages::{
+        GuiAgentChatModelRouting, GuiPopoverCard, PopoverAction, PopoverBlock, PopoverSpan,
+    };
+
+    let sent = Rc::new(RefCell::new(Vec::<Outbound>::new()));
+    let log = Rc::clone(&sent);
+    let sink = IntentSink::new(move |m| {
+        log.borrow_mut().push(m.clone());
+        true
+    });
+
+    let composer = AgentComposer::new(sink.clone());
+    let float_popup = PopoverCardSurfaceView::new(SurfaceKind::FloatPopup, sink.clone());
+
+    let overlay = gtk::Overlay::builder()
+        .hexpand(true)
+        .vexpand(true)
+        .css_classes(["minga-surface"])
+        .build();
+    let column = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(0)
+        .hexpand(true)
+        .vexpand(true)
+        .css_classes(["minga-surface"])
+        .build();
+    let spacer = gtk::Box::builder().hexpand(true).vexpand(true).build();
+    column.append(&spacer);
+    column.append(&composer.widget());
+    overlay.set_child(Some(&column));
+    overlay.add_overlay(&float_popup.widget());
+
+    let window = gtk::Window::builder()
+        .default_width(560)
+        .default_height(260)
+        .decorated(false)
+        .child(&overlay)
+        .build();
+    window.present();
+
+    let frappe = &themes[1];
+    sheet.set_roles(&frappe.roles);
+
+    // 1. Quiet state at 74% (below high-water mark): no pressure cue, routing present in hover card.
+    let mut quiet = base_chat();
+    quiet.model_pill = "Sonnet 4 \u{00b7} Med".as_bytes().to_vec();
+    quiet.model_routing = Some(GuiAgentChatModelRouting {
+        route_label: b"Anthropic Direct (Messages API)".to_vec(),
+        credential_profile: b"API key".to_vec(),
+        capabilities_label: b"Tools, vision".to_vec(),
+        context_pressure_percent: 74,
+        context_pressure_high: 0,
+        session_details_hint: b"SPC m u".to_vec(),
+    });
+    composer.present_chat(&quiet, None, Some(frappe.roles.clone()), false);
+    settle(&window);
+
+    let pressure_btn = composer.context_pressure_button();
+    assert!(
+        !pressure_btn.is_visible(),
+        "74% (high=0) must keep resting chrome quiet"
+    );
+    assert!(
+        composer.model_pill_button().can_focus(),
+        "model pill must be keyboard focusable"
+    );
+
+    let hover_popover = composer.model_hover_popover();
+    let hover_child = hover_popover.child().expect("hover card child");
+    let mut hover_labels = Vec::<gtk::Label>::new();
+    collect_descendants(&hover_child, &mut hover_labels);
+    let hover_text: String = hover_labels
+        .iter()
+        .map(|l| l.text().to_string())
+        .collect::<Vec<_>>()
+        .join(" ");
+    for expected in [
+        "Route",
+        "Anthropic Direct (Messages API)",
+        "Credential",
+        "API key",
+        "Capabilities",
+        "Tools, vision",
+        "SPC m u",
+        "usage",
+    ] {
+        assert!(
+            hover_text.contains(expected),
+            "inspection card missing {expected:?}; got {hover_text:?}"
+        );
+    }
+
+    // Footer usage button emits agent_session_details.
+    let usage_btn = find_descendant::<gtk::Button>(&hover_child, |b| {
+        b.has_css_class("minga-model-hover-action")
+    })
+    .expect("usage action button exists in inspection card");
+    usage_btn.emit_clicked();
+    assert!(sent.borrow().iter().any(|m| matches!(
+        m,
+        Outbound::GuiAction(GuiAction::ExecuteCommand { name })
+            if name == b"agent_session_details"
+    )));
+    sent.borrow_mut().clear();
+
+    // 2. High-water-mark state (82%, high=1): pressure cue appears and emits agent_session_details.
+    let mut high = quiet.clone();
+    high.model_routing = Some(GuiAgentChatModelRouting {
+        route_label: b"Anthropic Direct (Messages API)".to_vec(),
+        credential_profile: b"API key".to_vec(),
+        capabilities_label: b"Tools, vision".to_vec(),
+        context_pressure_percent: 82,
+        context_pressure_high: 1,
+        session_details_hint: b"SPC m u".to_vec(),
+    });
+    composer.present_chat(&high, None, Some(frappe.roles.clone()), false);
+    settle(&window);
+    assert!(pressure_btn.is_visible());
+    let pressure_lbl = find_descendant::<gtk::Label>(pressure_btn.upcast_ref(), |_| true)
+        .expect("pressure cue label");
+    assert_eq!(pressure_lbl.text(), "82%");
+    pressure_btn.emit_clicked();
+    assert!(sent.borrow().iter().any(|m| matches!(
+        m,
+        Outbound::GuiAction(GuiAction::ExecuteCommand { name })
+            if name == b"agent_session_details"
+    )));
+    sent.borrow_mut().clear();
+
+    // Overflow menu includes Session Details and emits agent_session_details.
+    let overflow_pop = composer
+        .overflow_menu_button()
+        .popover()
+        .expect("overflow popover");
+    let overflow_child = overflow_pop.child().expect("overflow popover child");
+    let details_item = find_descendant::<gtk::Button>(&overflow_child, |b| {
+        find_descendant::<gtk::Label>(b.upcast_ref(), |l| l.text() == "Session Details").is_some()
+    })
+    .expect("Session Details menu item exists");
+    details_item.emit_clicked();
+    assert!(sent.borrow().iter().any(|m| matches!(
+        m,
+        Outbound::GuiAction(GuiAction::ExecuteCommand { name })
+            if name == b"agent_session_details"
+    )));
+    sent.borrow_mut().clear();
+
+    // 3. Unknown window (255, high=1) hides pressure cue.
+    let mut unknown = high.clone();
+    unknown.model_routing = Some(GuiAgentChatModelRouting {
+        context_pressure_percent: 255,
+        context_pressure_high: 1,
+        ..high.model_routing.clone().expect("routing present")
+    });
+    composer.present_chat(&unknown, None, Some(frappe.roles.clone()), false);
+    assert!(!pressure_btn.is_visible());
+
+    // Restore high-water mark for keyboard/capture regression checks and visual captures across all 3 bundled themes.
+    composer.present_chat(&high, None, Some(frappe.roles.clone()), false);
+    settle(&window);
+
+    // Blocker 1 regression: F6 panel cycling reaches both model_pill_focus_button and context_pressure_focus_button.
+    let pill_target = composer
+        .model_pill_focus_button()
+        .expect("visible model pill must be exposed for F6 panel cycling");
+    let pressure_target = composer
+        .context_pressure_focus_button()
+        .expect("visible high-pressure cue must be exposed for F6 panel cycling");
+    let extras: Vec<gtk::Widget> = vec![
+        pill_target.clone().upcast(),
+        pressure_target.clone().upcast(),
+    ];
+    let primary_restored = Rc::new(std::cell::Cell::new(false));
+    let restored_flag = Rc::clone(&primary_restored);
+    let restore = || restored_flag.set(true);
+
+    // Starting outside extra controls, F6 enters model_pill_btn.
+    let f6_enter = minga_gtk::surface::panels::route_panel_key_press_with_extras(
+        [None, None, None],
+        &extras,
+        restore,
+        gdk::Key::F6,
+        gdk::ModifierType::empty(),
+        true,
+    );
+    assert_eq!(f6_enter, Some(glib::Propagation::Stop));
+    settle(&window);
+    assert!(
+        pill_target.has_focus() || pill_target.is_focus(),
+        "first F6 must focus the model pill button"
+    );
+
+    // While model_pill_btn is focused, Ctrl+F10, Alt+k, and Ctrl+i must not toggle the inspection popover.
+    for (key, mods) in [
+        (gdk::Key::F10, gdk::ModifierType::CONTROL_MASK),
+        (gdk::Key::k, gdk::ModifierType::ALT_MASK),
+        (gdk::Key::i, gdk::ModifierType::CONTROL_MASK),
+    ] {
+        assert_eq!(
+            composer.handle_model_pill_key(key, mods),
+            None,
+            "chord {key:?}+{mods:?} must pass through"
+        );
+        assert!(!hover_popover.is_visible());
+    }
+
+    // Plain F10, k, i, and Menu toggle the popover open and closed via capture routing.
+    for key in [gdk::Key::k, gdk::Key::i, gdk::Key::Menu, gdk::Key::F10] {
+        assert_eq!(
+            composer.handle_model_pill_key(key, gdk::ModifierType::empty()),
+            Some(glib::Propagation::Stop),
+            "plain {key:?} must open model inspection popover"
+        );
+        settle(&window);
+        assert!(hover_popover.is_visible());
+        assert!(hover_popover.is_autohide());
+
+        // Blocker 2a: chorded Escape / q must pass through while keyboard-opened.
+        for (dismiss_key, mods) in [
+            (gdk::Key::q, gdk::ModifierType::CONTROL_MASK),
+            (gdk::Key::q, gdk::ModifierType::ALT_MASK),
+            (gdk::Key::q, gdk::ModifierType::SUPER_MASK),
+            (gdk::Key::Escape, gdk::ModifierType::CONTROL_MASK),
+        ] {
+            assert_eq!(
+                composer.handle_model_popover_key(dismiss_key, mods),
+                None,
+                "chord {dismiss_key:?}+{mods:?} must never be swallowed"
+            );
+            assert!(hover_popover.is_visible());
+        }
+
+        // Blocker 2b: plain Escape / q dismisses and keeps focus on model_pill_btn (never restores primary focus).
+        let dismiss_key = if key == gdk::Key::k || key == gdk::Key::Menu {
+            gdk::Key::Escape
+        } else {
+            gdk::Key::q
+        };
+        primary_restored.set(false);
+        assert_eq!(
+            composer.handle_model_popover_key(dismiss_key, gdk::ModifierType::empty()),
+            Some(glib::Propagation::Stop)
+        );
+        settle(&window);
+        assert!(!hover_popover.is_visible());
+        assert!(
+            pill_target.has_focus() || pill_target.is_focus(),
+            "dismissing with {dismiss_key:?} must leave focus on model_pill_btn"
+        );
+        assert!(
+            !primary_restored.get(),
+            "dismissing keyboard popover must not trigger restore_primary_focus"
+        );
+    }
+
+    // F6 from model_pill_btn advances to context_pressure_btn.
+    let f6_next = minga_gtk::surface::panels::route_panel_key_press_with_extras(
+        [None, None, None],
+        &extras,
+        restore,
+        gdk::Key::F6,
+        gdk::ModifierType::empty(),
+        true,
+    );
+    assert_eq!(f6_next, Some(glib::Propagation::Stop));
+    settle(&window);
+    assert!(
+        pressure_target.has_focus() || pressure_target.is_focus(),
+        "second F6 must advance focus to the high-pressure cue button"
+    );
+
+    // Blocker 2c: mouse-hover popover (kb_open == false) must NOT swallow Escape or move focus.
+    composer.editor_view().grab_focus();
+    settle(&window);
+    hover_popover.set_autohide(false);
+    hover_popover.popup();
+    settle(&window);
+    assert!(hover_popover.is_visible());
+    assert_eq!(
+        composer.handle_model_popover_key(gdk::Key::Escape, gdk::ModifierType::empty()),
+        None,
+        "Escape during mouse-hover must not be swallowed"
+    );
+    assert!(
+        hover_popover.is_visible(),
+        "mouse-hover Escape must leave dismissal/Insert exit to normal BEAM routing"
+    );
+    assert!(
+        !pill_target.has_focus() && !pill_target.is_focus(),
+        "mouse-hover Escape must not steal focus to model_pill_btn"
+    );
+    hover_popover.popdown();
+    settle(&window);
+
+    // Below high-water mark, context_pressure_focus_button returns None so F6 skips it.
+    composer.present_chat(&quiet, None, Some(frappe.roles.clone()), false);
+    assert!(composer.context_pressure_focus_button().is_none());
+    composer.present_chat(&high, None, Some(frappe.roles.clone()), false);
+
+    for theme in themes {
+        sheet.set_roles(&theme.roles);
+        composer.present_chat(&high, None, Some(theme.roles.clone()), false);
+
+        window.set_default_size(560, 180);
+        overlay.set_size_request(560, 180);
+        let normal_png = render_png(&window, overlay.upcast_ref(), 560, 180);
+        maybe_save(
+            capture_dir,
+            &format!("routing-pressure-normal-{}.png", theme.id),
+            &normal_png,
+        );
+
+        window.set_default_size(320, 180);
+        overlay.set_size_request(320, 180);
+        let narrow_png = render_png(&window, overlay.upcast_ref(), 320, 180);
+        maybe_save(
+            capture_dir,
+            &format!("routing-pressure-narrow-{}.png", theme.id),
+            &narrow_png,
+        );
+    }
+
+    // Build a Session Details PopoverCard matching PopoverCardBuilder.session_details_card/1.
+    let kv = |label: &str, value: &str| PopoverBlock {
+        kind: PopoverBlockKind::KeyValue,
+        label: label.as_bytes().to_vec(),
+        spans: vec![PopoverSpan {
+            tone: PopoverTone::None,
+            flags: 0,
+            text: value.as_bytes().to_vec(),
+            link_id: 0,
+        }],
+        ..PopoverBlock::default()
+    };
+    let heading = |text: &str| PopoverBlock {
+        kind: PopoverBlockKind::Heading,
+        level: 3,
+        spans: vec![PopoverSpan {
+            tone: PopoverTone::None,
+            flags: 1,
+            text: text.as_bytes().to_vec(),
+            link_id: 0,
+        }],
+        ..PopoverBlock::default()
+    };
+    let session_details_card = |tokens_text: &str, cost_text: &str| GuiPopoverCard {
+        surface_id: PopoverCardSurface::FloatPopup,
+        card_id: 0,
+        offer: 99,
+        focused: 1,
+        placement: PopoverPlacement::Floating,
+        size_hint: PopoverSize::Large,
+        extent_kind: PopoverExtentKind::Lines,
+        extent_value: 28,
+        flags: 0x01 | 0x04 | 0x08,
+        title: b"Session Details".to_vec(),
+        subtitle: b"Inspect routing & budget".to_vec(),
+        actions: vec![PopoverAction {
+            action_id: b"close".to_vec(),
+            label: b"Close".to_vec(),
+            key: b"esc / q".to_vec(),
+            accessibility_label: b"Close session details. Shortcut: Escape or q".to_vec(),
+            tone: PopoverTone::Accent,
+        }],
+        blocks: vec![
+            heading("Model & Routing"),
+            kv("Route", "Anthropic Direct (Messages API)"),
+            kv("Credential", "API key"),
+            kv("Capabilities", "Tools, vision"),
+            PopoverBlock {
+                kind: PopoverBlockKind::Rule,
+                ..PopoverBlock::default()
+            },
+            heading("Usage & Cost"),
+            kv("Tokens", tokens_text),
+            kv("Cost", cost_text),
+            PopoverBlock {
+                kind: PopoverBlockKind::Rule,
+                ..PopoverBlock::default()
+            },
+            heading("Context Budget (Pre-Send)"),
+            PopoverBlock {
+                kind: PopoverBlockKind::Progress,
+                label: b"Context window".to_vec(),
+                value: 8200,
+                text: b"164,000 / 200,000 (82%)".to_vec(),
+                ..PopoverBlock::default()
+            },
+            kv("Remaining headroom", "36,000 tokens"),
+        ],
+        ..GuiPopoverCard::default()
+    };
+
+    let unknown_tokens_card =
+        session_details_card("Unknown (no usage reported)", "Unknown (no usage reported)");
+    let zero_tokens_card = session_details_card(
+        "in 0 \u{00b7} out 0 \u{00b7} cache r unavailable / w unavailable",
+        "$0.00",
+    );
+
+    let publish = |model: &mut Model, chrome: &mut Chrome, seq: u32, cmds: Vec<Command>| {
+        let rf = ReferenceFrame::committed(1, seq, 0, cmds);
+        let minga_reference::FrameEnd::Commit(commit) = rf.end() else {
+            unreachable!()
+        };
+        let frame = Frame {
+            begin: rf.begin(),
+            commands: rf.commands(),
+            end: FrameEnd::Commit(commit),
+        };
+        let (status, staged) = model.apply_staged(&frame, |next, f| chrome.stage(next, f));
+        assert!(
+            matches!(status, Some(minga_model::Status::Applied(_))),
+            "frame {seq} was not applied: {status:?}"
+        );
+        *chrome = staged.expect("frame staged").chrome;
+    };
+
+    let roles_theme_cmd = |roles: &RoleColors| {
+        let mut by_slot: std::collections::HashMap<u8, (u8, u8, u8)> = ColorRole::ALL
+            .iter()
+            .map(|r| {
+                let c = roles.get(*r);
+                (r.slot(), (c.0, c.1, c.2))
+            })
+            .collect();
+        let bg = roles.get(ColorRole::Surface);
+        let fg = roles.get(ColorRole::Text);
+        let muted = roles.get(ColorRole::TextMuted);
+        let sel = minga_gtk::editor::EditorTheme::from_roles(roles).selection;
+        by_slot.insert(0x01, (bg.0, bg.1, bg.2));
+        by_slot.insert(0x02, (fg.0, fg.1, fg.2));
+        by_slot.insert(0x50, (muted.0, muted.1, muted.2));
+        by_slot.insert(0x5B, (sel.0, sel.1, sel.2));
+        let slots = theme_slots(1)
+            .into_iter()
+            .map(|mut s| {
+                if let Some(&(r, g, b)) = by_slot.get(&s.slot_id) {
+                    s.r = r;
+                    s.g = g;
+                    s.b = b;
+                }
+                s
+            })
+            .collect();
+        Command::GuiTheme(GuiTheme { slots })
+    };
+
+    let mut model = Model::default();
+    let mut chrome = Chrome::default();
+    let mut frame_seq = 1u32;
+    let present_card = |model: &mut Model,
+                        chrome: &mut Chrome,
+                        card: Option<GuiPopoverCard>,
+                        roles: &RoleColors,
+                        seq: &mut u32| {
+        let mut cmds = vec![roles_theme_cmd(roles)];
+        if let Some(c) = card {
+            cmds.push(Command::GuiPopoverCard(c));
+        } else {
+            cmds.push(Command::GuiPopoverCard(GuiPopoverCard {
+                surface_id: PopoverCardSurface::FloatPopup,
+                card_id: 0,
+                offer: 0,
+                ..GuiPopoverCard::default()
+            }));
+        }
+        publish(model, chrome, *seq, cmds);
+        *seq += 1;
+        float_popup.present(Presented {
+            committed: model.committed(),
+            chrome,
+        });
+    };
+
+    // Unknown provenance renders "Unknown (no usage reported)", distinct from reported zero.
+    present_card(
+        &mut model,
+        &mut chrome,
+        Some(unknown_tokens_card.clone()),
+        &frappe.roles,
+        &mut frame_seq,
+    );
+    settle(&window);
+
+    // Regression: when Session Details is open and GTK focus remains on the invoking pressure cue,
+    // plain Escape and q must take priority over panel shortcuts so the first press closes the card
+    // and leaves focus on the invoking control.
+    {
+        let pill_target = composer
+            .model_pill_focus_button()
+            .expect("model pill reachable while Session Details is open");
+        let pressure_target = composer
+            .context_pressure_focus_button()
+            .expect("pressure cue reachable while Session Details is open");
+        let extras: Vec<gtk::Widget> = vec![
+            pill_target.clone().upcast(),
+            pressure_target.clone().upcast(),
+        ];
+        pressure_target.grab_focus();
+        settle(&window);
+        assert!(pressure_target.has_focus() || pressure_target.is_focus());
+
+        let restored = Rc::new(std::cell::Cell::new(false));
+        let sent_keys = Rc::new(RefCell::new(Vec::<char>::new()));
+        let route_key = |chrome: &Chrome, keyval: gdk::Key, state: gdk::ModifierType| {
+            let restored = Rc::clone(&restored);
+            if let Some(ch) = minga_gtk::surface::popover_card::float_popup_dismiss_key(
+                chrome.popover_card(PopoverCardSurface::FloatPopup, 0),
+                keyval,
+                state,
+            ) {
+                sent_keys.borrow_mut().push(ch);
+                return Some(glib::Propagation::Stop);
+            }
+            minga_gtk::surface::panels::route_panel_key_press_with_extras(
+                [None, None, None],
+                &extras,
+                || restored.set(true),
+                keyval,
+                state,
+                true,
+            )
+        };
+
+        assert_eq!(
+            route_key(&chrome, gdk::Key::Escape, gdk::ModifierType::empty()),
+            Some(glib::Propagation::Stop)
+        );
+        assert_eq!(sent_keys.borrow().as_slice(), &['\x1b']);
+        assert!(
+            !restored.get(),
+            "first Escape must not leave the pressure cue"
+        );
+        assert!(pressure_target.has_focus() || pressure_target.is_focus());
+
+        assert_eq!(
+            route_key(&chrome, gdk::Key::q, gdk::ModifierType::empty()),
+            Some(glib::Propagation::Stop)
+        );
+        assert_eq!(sent_keys.borrow().as_slice(), &['\x1b', 'q']);
+        assert!(
+            !restored.get(),
+            "first q must not be swallowed by panel routing"
+        );
+        assert!(pressure_target.has_focus() || pressure_target.is_focus());
+
+        for (key, mods) in [
+            (gdk::Key::q, gdk::ModifierType::CONTROL_MASK),
+            (gdk::Key::q, gdk::ModifierType::ALT_MASK),
+            (gdk::Key::q, gdk::ModifierType::SUPER_MASK),
+            (gdk::Key::q, gdk::ModifierType::SHIFT_MASK),
+            (gdk::Key::Q, gdk::ModifierType::SHIFT_MASK),
+            (gdk::Key::Escape, gdk::ModifierType::CONTROL_MASK),
+            (gdk::Key::Escape, gdk::ModifierType::SHIFT_MASK),
+        ] {
+            assert_eq!(
+                minga_gtk::surface::popover_card::float_popup_dismiss_key(
+                    chrome.popover_card(PopoverCardSurface::FloatPopup, 0),
+                    key,
+                    mods,
+                ),
+                None,
+                "chord {key:?}+{mods:?} must not trigger Session Details dismissal"
+            );
+        }
+
+        // Same behavior when invoked from model_pill_btn.
+        pill_target.grab_focus();
+        settle(&window);
+        sent_keys.borrow_mut().clear();
+        assert_eq!(
+            route_key(&chrome, gdk::Key::q, gdk::ModifierType::empty()),
+            Some(glib::Propagation::Stop)
+        );
+        assert_eq!(
+            route_key(&chrome, gdk::Key::Escape, gdk::ModifierType::empty()),
+            Some(glib::Propagation::Stop)
+        );
+        assert_eq!(sent_keys.borrow().as_slice(), &['q', '\x1b']);
+        assert!(!restored.get());
+        assert!(pill_target.has_focus() || pill_target.is_focus());
+
+        // Once Session Details closes, Escape falls back to normal panel exit.
+        present_card(&mut model, &mut chrome, None, &frappe.roles, &mut frame_seq);
+        sent_keys.borrow_mut().clear();
+        assert_eq!(
+            route_key(&chrome, gdk::Key::Escape, gdk::ModifierType::empty()),
+            Some(glib::Propagation::Stop)
+        );
+        assert!(sent_keys.borrow().is_empty());
+        assert!(
+            restored.get(),
+            "Escape after close must restore focus from the panel"
+        );
+
+        // Re-present Session Details for the picker-precedence and provenance checks below.
+        present_card(
+            &mut model,
+            &mut chrome,
+            Some(unknown_tokens_card.clone()),
+            &frappe.roles,
+            &mut frame_seq,
+        );
+        settle(&window);
+
+        // Regression: with Session Details open behind the native model picker, overlay capture
+        // runs ahead of float_popup_dismiss_key so plain q proceeds to the native query field
+        // instead of taking the raw BEAM key path.
+        let notice = minga_gtk::overlay::Notice::new();
+        let resync = minga_gtk::overlay::ResyncOverlay::new(|| {});
+        sent_keys.borrow_mut().clear();
+        let picker_route = |picker_owns: bool, keyval: gdk::Key, state: gdk::ModifierType| {
+            if let Some(prop) = minga_gtk::overlay::route_overlay_key_press(
+                false,
+                picker_owns,
+                &notice,
+                &resync,
+                || restored.set(true),
+                keyval,
+                state,
+            ) {
+                return Some(prop);
+            }
+            if let Some(ch) = minga_gtk::surface::popover_card::float_popup_dismiss_key(
+                chrome.popover_card(PopoverCardSurface::FloatPopup, 0),
+                keyval,
+                state,
+            ) {
+                sent_keys.borrow_mut().push(ch);
+                return Some(glib::Propagation::Stop);
+            }
+            None
+        };
+        assert_eq!(
+            picker_route(true, gdk::Key::q, gdk::ModifierType::empty()),
+            Some(glib::Propagation::Proceed),
+            "native picker query field must receive plain q even while Session Details is visible"
+        );
+        assert!(
+            sent_keys.borrow().is_empty(),
+            "picker-owned q must not be sent as a raw Session Details dismissal key"
+        );
+        assert_eq!(
+            picker_route(false, gdk::Key::q, gdk::ModifierType::empty()),
+            Some(glib::Propagation::Stop),
+            "without native picker ownership, plain q still dismisses Session Details"
+        );
+        assert_eq!(sent_keys.borrow().as_slice(), &['q']);
+    }
+    let mut card_labels = Vec::<gtk::Label>::new();
+    collect_descendants(&float_popup.widget(), &mut card_labels);
+    let unknown_text: String = card_labels
+        .iter()
+        .map(|l| l.text().to_string())
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(unknown_text.contains("Unknown (no usage reported)"));
+    assert!(!unknown_text.contains("in 0"));
+
+    // Reported zero renders explicit zeros without "Unknown".
+    present_card(
+        &mut model,
+        &mut chrome,
+        Some(zero_tokens_card),
+        &frappe.roles,
+        &mut frame_seq,
+    );
+    settle(&window);
+    card_labels.clear();
+    collect_descendants(&float_popup.widget(), &mut card_labels);
+    let zero_text: String = card_labels
+        .iter()
+        .map(|l| l.text().to_string())
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(zero_text.contains("in 0"));
+    assert!(zero_text.contains("$0.00"));
+
+    // Clicking Close emits SurfaceAction close on FloatPopup (130).
+    let close_btn = find_descendant::<gtk::Button>(&float_popup.widget(), |b| {
+        find_descendant::<gtk::Label>(b.upcast_ref(), |l| l.text() == "Close").is_some()
+    })
+    .expect("Session Details Close button exists");
+    close_btn.emit_clicked();
+    assert!(sent.borrow().iter().any(|m| matches!(
+        m,
+        Outbound::GuiAction(GuiAction::SurfaceAction {
+            surface_id: 130,
+            offer: 99,
+            action_id,
+            row_id: 0,
+        }) if action_id == b"close"
+    )));
+
+    // Render Session Details and model inspection card across all 3 themes at normal & narrow widths.
+    let mut theme_model = Model::default();
+    let mut theme_chrome = Chrome::default();
+    for (theme_seq, theme) in (1u32..).zip(themes.iter()) {
+        sheet.set_roles(&theme.roles);
+        composer.present_chat(&high, None, Some(theme.roles.clone()), false);
+        publish(
+            &mut theme_model,
+            &mut theme_chrome,
+            theme_seq,
+            vec![
+                roles_theme_cmd(&theme.roles),
+                Command::GuiPopoverCard(unknown_tokens_card.clone()),
+            ],
+        );
+        float_popup.set_available_height(520);
+        float_popup.present(Presented {
+            committed: theme_model.committed(),
+            chrome: &theme_chrome,
+        });
+
+        window.set_default_size(640, 520);
+        overlay.set_size_request(640, 520);
+        let sd_normal = render_png(&window, overlay.upcast_ref(), 640, 520);
+        maybe_save(
+            capture_dir,
+            &format!("session-details-normal-{}.png", theme.id),
+            &sd_normal,
+        );
+
+        window.set_default_size(340, 520);
+        overlay.set_size_request(340, 520);
+        let sd_narrow = render_png(&window, overlay.upcast_ref(), 340, 520);
+        maybe_save(
+            capture_dir,
+            &format!("session-details-narrow-{}.png", theme.id),
+            &sd_narrow,
+        );
+    }
+
+    // Dismissing hides float_popup cleanly.
+    present_card(&mut model, &mut chrome, None, &frappe.roles, &mut frame_seq);
+    assert!(!float_popup.widget().is_visible());
+
+    window.destroy();
 }

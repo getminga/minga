@@ -2185,6 +2185,16 @@ typedef struct MingaDraftAttachmentItem {
     uint32_t byte_size;
 } MingaDraftAttachmentItem;
 
+/** Secret-free active model route, credential profile, capabilities, context pressure, and session details key hint (section 0x1F). */
+typedef struct MingaAgentModelRouting {
+    MingaBytes route_label;
+    MingaBytes credential_profile;
+    MingaBytes capabilities_label;
+    uint8_t context_pressure_percent;
+    bool context_pressure_high;
+    MingaBytes session_details_hint;
+} MingaAgentModelRouting;
+
 /** The window a split conversation's header focuses (section 0x18). */
 typedef struct MingaAgentPaneTarget {
     uint16_t window_id;
@@ -2212,6 +2222,7 @@ bool minga_conversation_snapshot_chat_thinking_option(const MingaConversationSna
 bool minga_conversation_snapshot_chat_context_usage(const MingaConversationSnapshot *snapshot, MingaAgentChatPair *out);
 bool minga_conversation_snapshot_chat_working_folder(const MingaConversationSnapshot *snapshot, MingaAgentWorkingFolder *out);
 bool minga_conversation_snapshot_chat_send_error_recovery(const MingaConversationSnapshot *snapshot, MingaAgentSendErrorRecovery *out);
+bool minga_conversation_snapshot_chat_model_routing(const MingaConversationSnapshot *snapshot, MingaAgentModelRouting *out);
 bool minga_conversation_snapshot_chat_draft_attachment_item(const MingaConversationSnapshot *snapshot, size_t index, MingaDraftAttachmentItem *out);
 /** Whether both hold the very chat one gui_agent_chat set; a chat sent again, even unchanged, is a new one. A NULL `previous` stands for a fresh session's hidden chat. */
 bool minga_conversation_snapshot_same_chat(const MingaConversationSnapshot *snapshot, const MingaConversationSnapshot *previous);

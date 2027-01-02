@@ -1019,6 +1019,27 @@ impl AgentChatSurface {
         self.composer.handle_changes_popover_key(keyval)
     }
 
+    /// Routes window-level capture keys while the composer's model inspection popover is open.
+    pub fn handle_model_popover_key(
+        &self,
+        keyval: gdk::Key,
+        mods: gdk::ModifierType,
+    ) -> Option<glib::Propagation> {
+        self.composer.handle_model_popover_key(keyval, mods)
+    }
+
+    /// Routes window-level capture keys while the composer's model pill holds keyboard focus.
+    pub fn handle_model_pill_key(
+        &self,
+        keyval: gdk::Key,
+        mods: gdk::ModifierType,
+    ) -> Option<glib::Propagation> {
+        if !self.body_box.is_visible() || !self.composer_slot.is_visible() {
+            return None;
+        }
+        self.composer.handle_model_pill_key(keyval, mods)
+    }
+
     /// Clears transient drop/preview state on BEAM reconnect.
     pub fn reset_connection_state(&self) {
         self.drop_context.borrow_mut().reset_connection();
@@ -1088,6 +1109,22 @@ impl AgentChatSurface {
             return None;
         }
         self.transcript.scratch_move_button()
+    }
+
+    /// Returns the live, visible, sensitive composer model pill when reachable by `F6` panel cycling.
+    pub fn model_pill_button(&self) -> Option<gtk::Button> {
+        if !self.body_box.is_visible() || !self.composer_slot.is_visible() {
+            return None;
+        }
+        self.composer.model_pill_focus_button()
+    }
+
+    /// Returns the live, visible, sensitive composer context pressure cue when reachable by `F6` panel cycling.
+    pub fn context_pressure_button(&self) -> Option<gtk::Button> {
+        if !self.body_box.is_visible() || !self.composer_slot.is_visible() {
+            return None;
+        }
+        self.composer.context_pressure_focus_button()
     }
 
     /// Returns the live, visible, sensitive composer working-folder badge when present (including in disconnected chats).
