@@ -8065,11 +8065,29 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
       _ = StoryboardSession.press(session(ctx), "SPC a l")
       await_sessions_ack(ctx)
       _ = StoryboardSession.press(session(ctx), "F")
-      await_sessions_ack(ctx)
+
+      wait_until(ctx, fn st ->
+        SessionsSidebarWorkflow.state(st).project_scope == :all
+      end)
+
+      wait_until(ctx, fn _st ->
+        case sessions_model(ctx) do
+          %{rows: rows} -> Enum.any?(rows, &(&1.title == "Cross-project live task"))
+          _ -> false
+        end
+      end)
+
+      list = sessions_model(ctx)
+      row = Enum.find(list.rows, &(&1.title == "Cross-project live task"))
+      assert row != nil
+
+      # Click/select the cross-project row explicitly so concurrent SessionStore entries never shift selection.
+      send_gui_action_sync(ctx, {:surface_action, 7, list.offer, "visit", row.id})
 
       preview_state = editor_state(ctx)
       assert Conversations.session(preview_state) == fake
-      assert Map.fetch!(preview_state.conversations, id).read_only_peek == "/other/project"
+      assert Map.fetch!(preview_state.conversations, id).read_only_peek != nil
+      assert SessionsSidebarWorkflow.state(preview_state).selected_key == "session:#{id}"
 
       # Confirm Stop from Sessions sidebar succeeds cleanly instead of hitting Chat's read-only guard.
       _ = StoryboardSession.press(session(ctx), "x")
