@@ -169,6 +169,8 @@ defmodule MingaAgent.TurnUsageTest do
              } = normalized
 
       assert TurnUsage.add(TurnUsage.new(), legacy) == normalized
+      assert TurnUsage.format_short(legacy) == "↑10 ↓5 $0.01"
+      assert TurnUsage.format_cost(legacy) == "$0.01"
 
       combined = TurnUsage.add(legacy, legacy)
       assert combined.input == 20
@@ -191,6 +193,8 @@ defmodule MingaAgent.TurnUsageTest do
       }
 
       assert TurnUsage.empty?(legacy_zero)
+      assert TurnUsage.format_short(legacy_zero) == "tokens unavailable cost unknown"
+      assert TurnUsage.format_cost(legacy_zero) == "Unknown"
 
       assert %TurnUsage{
                tokens_provenance: :unknown,

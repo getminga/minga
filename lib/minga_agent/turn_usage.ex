@@ -176,17 +176,20 @@ defmodule MingaAgent.TurnUsage do
   def format_tokens(count, :reported), do: delimit(count)
 
   @doc "Formats a cost value respecting its provenance so unknown prices never collapse to `$0.00`."
-  @spec format_cost(t()) :: String.t()
-  def format_cost(%__MODULE__{cost_provenance: :unknown}), do: "Unknown"
-
-  def format_cost(%__MODULE__{cost_provenance: :estimated, cost: cost}),
-    do: "~" <> format_usd(cost)
-
-  def format_cost(%__MODULE__{cost_provenance: :reported, cost: cost}), do: format_usd(cost)
+  @spec format_cost(usage_input()) :: String.t()
+  def format_cost(%{__struct__: __MODULE__} = usage) do
+    case normalize(usage) do
+      %__MODULE__{cost_provenance: :unknown} -> "Unknown"
+      %__MODULE__{cost_provenance: :estimated, cost: cost} -> "~" <> format_usd(cost)
+      %__MODULE__{cost_provenance: :reported, cost: cost} -> format_usd(cost)
+    end
+  end
 
   @doc "Formats the usage as a short summary string for display."
-  @spec format_short(t()) :: String.t()
-  def format_short(%__MODULE__{} = u) do
+  @spec format_short(usage_input()) :: String.t()
+  def format_short(%{__struct__: __MODULE__} = usage) do
+    u = normalize(usage)
+
     tokens =
       if u.tokens_provenance == :unknown and u.input == 0 and u.output == 0 do
         "tokens unavailable"
