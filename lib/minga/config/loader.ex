@@ -1760,7 +1760,7 @@ defmodule Minga.Config.Loader do
 
   defp trusted_project(root, inputs) when is_binary(root) do
     case Consent.check(root, consent_opts(inputs)) do
-      {:ok, _status, _inspection} -> Sources.admit(root)
+      {:ok, _status, %{sources: sources}} -> {:ok, sources}
       {:untrusted, reason, %{sources: %{root: canonical}}} -> {:untrusted, canonical, reason}
       {:error, reason} -> {:error, reason}
     end

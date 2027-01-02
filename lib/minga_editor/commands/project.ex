@@ -109,19 +109,43 @@ defmodule MingaEditor.Commands.Project do
     end
   end
 
-  def execute(state, :project_trust_force) do
+  def execute(state, :project_trust_force), do: trust_project(state, consent_opts())
+
+  def execute(state, :project_untrust), do: untrust_project(state, consent_opts())
+
+  def execute(state, :project_add) do
+    default = project_add_default()
+    PromptUI.open(state, MingaEditor.UI.Prompt.ProjectAdd, default: default)
+  end
+
+  def execute(state, :project_new) do
+    ModalWorkflow.open(state, {:new_project, NewProjectPayload.new()})
+  end
+
+  def execute(state, :project_remove) do
+    PickerUI.open(state, MingaEditor.UI.Picker.ProjectRemoveSource)
+  end
+
+  @typedoc "Options accepted by `trust_project/2` and `untrust_project/2`."
+  @type trust_option :: Consent.option() | {:reload?, boolean()}
+
+  @doc "Records explicit trust for the active project using `opts`."
+  @spec trust_project(state(), [trust_option()]) :: state()
+  def trust_project(state, opts \\ []) when is_list(opts) do
+    {reload?, consent_opts} = Keyword.pop(opts, :reload?, true)
+
     case active_project_root(state) do
       nil ->
         NoticeWorkflow.publish(state, "No active project")
 
       root ->
-        case Consent.trust!(root, consent_opts()) do
+        case Consent.trust!(root, consent_opts) do
           {:ok, canonical, _digest} ->
             folder = UserPaths.collapse_home(canonical)
 
             state
             |> ProjectTrustDrawerWorkflow.close()
-            |> maybe_reload_project_config(canonical)
+            |> maybe_reload_project_config(canonical, reload?, consent_opts)
             |> NoticeWorkflow.publish("Trusted project #{folder}")
 
           {:error, reason} ->
@@ -135,33 +159,24 @@ defmodule MingaEditor.Commands.Project do
     end
   end
 
-  def execute(state, :project_untrust) do
+  @doc "Revokes stored trust for the active project using `opts`."
+  @spec untrust_project(state(), [trust_option()]) :: state()
+  def untrust_project(state, opts \\ []) when is_list(opts) do
+    {reload?, consent_opts} = Keyword.pop(opts, :reload?, true)
+
     case active_project_root(state) do
       nil ->
         NoticeWorkflow.publish(state, "No active project")
 
       root ->
-        :ok = Consent.untrust!(root, consent_opts())
+        :ok = Consent.untrust!(root, consent_opts)
         folder = UserPaths.collapse_home(root)
 
         state
         |> ProjectTrustDrawerWorkflow.close()
-        |> maybe_reload_project_config(root)
+        |> maybe_reload_project_config(root, reload?, consent_opts)
         |> NoticeWorkflow.publish("Revoked trust for #{folder}")
     end
-  end
-
-  def execute(state, :project_add) do
-    default = project_add_default()
-    PromptUI.open(state, MingaEditor.UI.Prompt.ProjectAdd, default: default)
-  end
-
-  def execute(state, :project_new) do
-    ModalWorkflow.open(state, {:new_project, NewProjectPayload.new()})
-  end
-
-  def execute(state, :project_remove) do
-    PickerUI.open(state, MingaEditor.UI.Picker.ProjectRemoveSource)
   end
 
   @spec active_project?(GenServer.server()) :: boolean()
@@ -197,9 +212,14 @@ defmodule MingaEditor.Commands.Project do
     :exit, _ -> nil
   end
 
-  @spec maybe_reload_project_config(state(), String.t() | nil) :: state()
-  defp maybe_reload_project_config(state, target) do
-    if state.effect_scheduler != nil and Process.whereis(Minga.Config.Loader) != nil do
+  @spec maybe_reload_project_config(state(), String.t() | nil, boolean(), [Consent.option()]) ::
+          state()
+  defp maybe_reload_project_config(state, target, reload?, consent_opts) do
+    isolated_store? = Keyword.has_key?(consent_opts, :store_path)
+
+    if reload? and state.session.session_started? and state.effect_scheduler != nil and
+         Process.whereis(Minga.Config.Loader) != nil and
+         (not isolated_store? or safe_consent_store() == Keyword.get(consent_opts, :store_path)) do
       BufferManagement.reload_config(state, Minga.Config, [target])
     else
       state

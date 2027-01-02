@@ -203,7 +203,8 @@ defmodule MingaEditor.Shell.Traditional.ProjectTrustDrawerWorkflow do
   @spec reload_after_trust_change(EditorState.t(), String.t() | nil, String.t() | nil) ::
           EditorState.t()
   defp reload_after_trust_change(state, target, nil) do
-    if state.effect_scheduler != nil and Process.whereis(Minga.Config.Loader) != nil do
+    if state.session.session_started? and state.effect_scheduler != nil and
+         Process.whereis(Minga.Config.Loader) != nil do
       BufferManagement.reload_config(state, Minga.Config, [target])
     else
       state
@@ -211,8 +212,8 @@ defmodule MingaEditor.Shell.Traditional.ProjectTrustDrawerWorkflow do
   end
 
   defp reload_after_trust_change(state, _target, _test_consent_store) do
-    if state.effect_scheduler != nil and Process.whereis(Minga.Config.Loader) != nil and
-         Config.consent_store() != nil do
+    if state.session.session_started? and state.effect_scheduler != nil and
+         Process.whereis(Minga.Config.Loader) != nil and Config.consent_store() != nil do
       BufferManagement.reload_config(state, Minga.Config, [state.workspace.file_tree.project_root])
     else
       state
