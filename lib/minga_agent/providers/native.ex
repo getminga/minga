@@ -488,7 +488,7 @@ defmodule MingaAgent.Providers.Native do
       options_server: options_server,
       hook_registry: hook_registry,
       consent_store: consent_store,
-      explicit_config?: Keyword.has_key?(opts, :config),
+      explicit_config?: not is_nil(Keyword.get(opts, :config)),
       explicit_mcp_servers?: Keyword.has_key?(opts, :mcp_servers)
     }
 
@@ -529,7 +529,7 @@ defmodule MingaAgent.Providers.Native do
       configured_mcp_configs =
         opts
         |> configured_mcp_servers(config, subscriber, read_only?)
-        |> filter_untrusted_project_mcp(project_trusted?)
+        |> filter_untrusted_project_mcp(project_trusted?, project_root, consent_opts)
 
       updated_config = %{config | mcp_servers: configured_mcp_configs}
 
@@ -540,7 +540,7 @@ defmodule MingaAgent.Providers.Native do
             registry_configs:
               registry_mcp_servers
               |> filter_registry_mcp_servers(opts, read_only?)
-              |> filter_untrusted_project_mcp(project_trusted?)
+              |> filter_untrusted_project_mcp(project_trusted?, project_root, consent_opts)
           )
         )
 
@@ -752,9 +752,16 @@ defmodule MingaAgent.Providers.Native do
         end
       end
 
+    consent_opts = consent_opts_for(state.consent_store)
+
     configured_mcp =
       if state.explicit_mcp_servers? do
-        filter_untrusted_project_mcp(state.configured_mcp_configs, trusted?)
+        filter_untrusted_project_mcp(
+          state.configured_mcp_configs,
+          trusted?,
+          state.project_root,
+          consent_opts
+        )
       else
         mcp_opts =
           case state.mcp_enabled_override do
@@ -764,7 +771,7 @@ defmodule MingaAgent.Providers.Native do
 
         mcp_opts
         |> configured_mcp_servers(config, state.subscriber, false)
-        |> filter_untrusted_project_mcp(trusted?)
+        |> filter_untrusted_project_mcp(trusted?, state.project_root, consent_opts)
       end
 
     {%{config | mcp_servers: configured_mcp}, configured_mcp}
@@ -820,16 +827,40 @@ defmodule MingaAgent.Providers.Native do
           nil -> if Minga.Extensions.MCP.enabled?(), do: MCPServerRegistry.configs(), else: []
         end
 
-      trusted? = Consent.trusted?(state.project_root, consent_opts_for(state.consent_store))
-      filter_untrusted_project_mcp(configs, trusted?)
+      consent_opts = consent_opts_for(state.consent_store)
+      trusted? = Consent.trusted?(state.project_root, consent_opts)
+      filter_untrusted_project_mcp(configs, trusted?, state.project_root, consent_opts)
     end
   end
 
-  @spec filter_untrusted_project_mcp([MCPServerConfig.t()], boolean()) :: [MCPServerConfig.t()]
-  defp filter_untrusted_project_mcp(configs, true), do: configs
+  @spec filter_untrusted_project_mcp(
+          [MCPServerConfig.t()],
+          boolean(),
+          String.t(),
+          [Consent.option()]
+        ) :: [MCPServerConfig.t()]
+  defp filter_untrusted_project_mcp(configs, trusted?, project_root, consent_opts) do
+    canon_project = canonical_or_expanded(project_root)
 
-  defp filter_untrusted_project_mcp(configs, false) do
-    Enum.reject(configs, &match?(%{source: {:project, _}}, &1))
+    Enum.filter(configs, fn
+      %{source: {:project, source_root}} when is_binary(source_root) ->
+        if canonical_or_expanded(source_root) == canon_project do
+          trusted?
+        else
+          Consent.trusted?(source_root, consent_opts)
+        end
+
+      _non_project ->
+        true
+    end)
+  end
+
+  @spec canonical_or_expanded(String.t()) :: String.t()
+  defp canonical_or_expanded(path) do
+    case Minga.Project.Root.canonical_path(path) do
+      {:ok, canonical} -> canonical
+      {:error, _reason} -> Path.expand(path)
+    end
   end
 
   @spec consent_opts_for(String.t() | nil) :: [Consent.option()]
@@ -1752,16 +1783,13 @@ defmodule MingaAgent.Providers.Native do
     end)
   end
 
-  @spec format_mcp_source(
-          MCPServerConfig.t()
-          | Minga.Extension.ContributionCleanup.contribution_source()
-        ) ::
-          String.t()
+  @spec format_mcp_source(MCPServerConfig.t() | MCPServerConfig.source()) :: String.t()
   defp format_mcp_source(%MCPServerConfig{source: source}), do: format_mcp_source(source)
   defp format_mcp_source(:config), do: "config"
   defp format_mcp_source(:builtin), do: "builtin"
   defp format_mcp_source({:bundle, name}), do: "bundle:#{name}"
   defp format_mcp_source({:extension, name}), do: "extension:#{name}"
+  defp format_mcp_source({:project, root}), do: "project:#{root}"
 
   @spec mcp_server_status(map(), String.t()) :: :not_started | :running | :errored
   defp mcp_server_status(state, server_name) do

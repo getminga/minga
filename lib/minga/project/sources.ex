@@ -249,21 +249,24 @@ defmodule Minga.Project.Sources do
   defp inspect_config(%__MODULE__{config: {:ok, %{path: path, content: content}}} = sources, opts) do
     {ext_count, path_roots} = static_extension_info(path, content)
 
-    hashed_ext_roots =
-      Enum.map(path_roots, fn ext_path ->
-        case Trust.code_root(ext_path, sources.user_id, opts) do
-          {:ok, canon} -> {:ok, ext_path, hash_code_tree(canon, sources.user_id, opts)}
-          {:error, reason} -> {:refused, ext_path, reason}
-        end
-      end)
+    {hashed_ext_roots, truncation_refusal} =
+      Enum.map_reduce(path_roots, nil, &inspect_extension_root(&1, sources.user_id, opts, &2))
 
     has_ext? = ext_count > 0
 
     detail =
-      case ext_count do
-        0 -> "Elixir project config"
-        1 -> "Elixir project config (declares 1 extension)"
-        n -> "Elixir project config (declares #{n} extensions)"
+      case {truncation_refusal, ext_count} do
+        {{:too_many_entries, _root, _limit} = reason, _count} ->
+          Trust.explain(reason, @config_file)
+
+        {nil, 0} ->
+          "Elixir project config"
+
+        {nil, 1} ->
+          "Elixir project config (declares 1 extension)"
+
+        {nil, n} ->
+          "Elixir project config (declares #{n} extensions)"
       end
 
     manifest = {:ok, :crypto.hash(:sha256, content), hashed_ext_roots}
@@ -273,10 +276,25 @@ defmodule Minga.Project.Sources do
       title: @config_file,
       detail: detail,
       path: path,
-      refused: nil
+      refused: truncation_refusal
     }
 
     {manifest, [item], has_ext?}
+  end
+
+  @spec inspect_extension_root(
+          String.t(),
+          Trust.user_id() | nil,
+          [Trust.option()],
+          Trust.code_refusal() | nil
+        ) :: {term(), Trust.code_refusal() | nil}
+  defp inspect_extension_root(ext_path, user_id, opts, refusal) do
+    with {:ok, canon} <- Trust.code_root(ext_path, user_id, opts),
+         {:ok, tree_hash} <- hash_code_tree(canon, user_id, opts) do
+      {{:ok, ext_path, tree_hash}, refusal}
+    else
+      {:error, reason} -> {{:refused, ext_path, reason}, refusal || reason}
+    end
   end
 
   @spec static_extension_info(String.t(), binary()) :: {non_neg_integer(), [String.t()]}
@@ -522,17 +540,29 @@ defmodule Minga.Project.Sources do
     {manifest_entries, items} =
       Enum.map_reduce(plugins, [], fn
         {name, {:ok, canon_root}}, acc ->
-          tree_hash = hash_code_tree(canon_root, sources.user_id, opts)
+          case hash_code_tree(canon_root, sources.user_id, opts) do
+            {:ok, tree_hash} ->
+              item = %{
+                category: :plugins,
+                title: name,
+                detail: Path.relative_to(canon_root, sources.root),
+                path: canon_root,
+                refused: nil
+              }
 
-          item = %{
-            category: :plugins,
-            title: name,
-            detail: Path.relative_to(canon_root, sources.root),
-            path: canon_root,
-            refused: nil
-          }
+              {{name, {:ok, canon_root, tree_hash}}, [item | acc]}
 
-          {{name, {:ok, canon_root, tree_hash}}, [item | acc]}
+            {:error, reason} ->
+              item = %{
+                category: :plugins,
+                title: name,
+                detail: Trust.explain(reason, name),
+                path: canon_root,
+                refused: reason
+              }
+
+              {{name, {:refused, reason}}, [item | acc]}
+          end
 
         {name, {:error, reason}}, acc ->
           item = %{
@@ -588,6 +618,51 @@ defmodule Minga.Project.Sources do
       end)
 
     {Enum.reverse(manifest), Enum.reverse(items)}
+  end
+
+  @doc """
+  Returns true when `dir` is strictly inside `root` (at a path segment boundary) and every intermediate directory can be inspected for `AGENTS.md` without crossing skipped directories, `CACHEDIR.TAG` directories, or symlinks.
+  """
+  @spec instruction_dir_allowed?(String.t(), String.t()) :: boolean()
+  def instruction_dir_allowed?(root, dir) when is_binary(root) and is_binary(dir) do
+    root_parts = Path.split(root)
+    dir_parts = Path.split(dir)
+
+    case strip_prefix_parts(dir_parts, root_parts) do
+      {:ok, relative_segments} ->
+        not File.exists?(Path.join(root, "CACHEDIR.TAG")) and
+          instruction_segments_allowed?(root, relative_segments)
+
+      :error ->
+        false
+    end
+  end
+
+  @spec strip_prefix_parts([String.t()], [String.t()]) :: {:ok, [String.t()]} | :error
+  defp strip_prefix_parts(rest, []), do: {:ok, rest}
+
+  defp strip_prefix_parts([seg | dir_rest], [seg | root_rest]),
+    do: strip_prefix_parts(dir_rest, root_rest)
+
+  defp strip_prefix_parts(_dir_parts, _root_parts), do: :error
+
+  @spec instruction_segments_allowed?(String.t(), [String.t()]) :: boolean()
+  defp instruction_segments_allowed?(_current, []), do: true
+
+  defp instruction_segments_allowed?(_current, [seg | _rest]) when seg in @skipped_walk_dirs,
+    do: false
+
+  defp instruction_segments_allowed?(current, [seg | rest]) do
+    next = Path.join(current, seg)
+
+    case File.lstat(next) do
+      {:ok, %File.Stat{type: :directory}} ->
+        not File.exists?(Path.join(next, "CACHEDIR.TAG")) and
+          instruction_segments_allowed?(next, rest)
+
+      _other ->
+        false
+    end
   end
 
   @spec discover_agents_md_paths(String.t()) :: [String.t()]
@@ -698,35 +773,43 @@ defmodule Minga.Project.Sources do
           [trust_item()]
         ) :: {[term()], [trust_item()]}
   defp inspect_existing_skill_dir(root, rel_dir, dir, user_id, opts, m_acc, i_acc) do
-    case Trust.code_root(dir, user_id, opts) do
-      {:ok, canon_dir} ->
-        entries = discover_skill_entries(canon_dir)
-        tree_hash = hash_code_tree(canon_dir, user_id, opts)
+    with {:ok, canon_dir} <- Trust.code_root(dir, user_id, opts),
+         {:ok, tree_hash} <- hash_code_tree(canon_dir, user_id, opts) do
+      entries = discover_skill_entries(canon_dir)
 
-        new_items =
-          Enum.map(entries, fn {skill_name, skill_file} ->
-            %{
-              category: :skills,
-              title: "#{rel_dir}/#{skill_name}",
-              detail: "Agent skill",
-              path: skill_file,
-              refused: nil
-            }
-          end)
+      new_items =
+        Enum.map(entries, fn {skill_name, skill_file} ->
+          %{
+            category: :skills,
+            title: "#{rel_dir}/#{skill_name}",
+            detail: "Agent skill",
+            path: skill_file,
+            refused: nil
+          }
+        end)
 
-        {[{rel_dir, {:ok, tree_hash}} | m_acc], Enum.reverse(new_items) ++ i_acc}
+      {[{rel_dir, {:ok, tree_hash}} | m_acc], Enum.reverse(new_items) ++ i_acc}
+    else
+      {:error, {:too_many_entries, canon_dir, _limit} = reason} ->
+        refused_skill_dir(rel_dir, canon_dir, reason, m_acc, i_acc)
 
       {:error, reason} ->
-        item = %{
-          category: :skills,
-          title: rel_dir,
-          detail: Trust.explain(reason, rel_dir),
-          path: Path.join(root, rel_dir),
-          refused: reason
-        }
-
-        {[{rel_dir, {:refused, reason}} | m_acc], [item | i_acc]}
+        refused_skill_dir(rel_dir, Path.join(root, rel_dir), reason, m_acc, i_acc)
     end
+  end
+
+  @spec refused_skill_dir(String.t(), String.t(), Trust.code_refusal(), [term()], [trust_item()]) ::
+          {[term()], [trust_item()]}
+  defp refused_skill_dir(rel_dir, path, reason, m_acc, i_acc) do
+    item = %{
+      category: :skills,
+      title: rel_dir,
+      detail: Trust.explain(reason, rel_dir),
+      path: path,
+      refused: reason
+    }
+
+    {[{rel_dir, {:refused, reason}} | m_acc], [item | i_acc]}
   end
 
   @spec discover_skill_entries(String.t()) :: [{String.t(), String.t()}]
@@ -779,15 +862,24 @@ defmodule Minga.Project.Sources do
     end
   end
 
-  @spec hash_code_tree(String.t(), Trust.user_id() | nil, [Trust.option()]) :: binary()
+  @spec hash_code_tree(String.t(), Trust.user_id() | nil, [Trust.option()]) ::
+          {:ok, binary()} | {:error, {:too_many_entries, String.t(), pos_integer()}}
   defp hash_code_tree(canon_root, user_id, opts) do
     limit = Keyword.get(opts, :entry_limit, Trust.code_entry_limit())
-    {entries, _left} = collect_code_entries(canon_root, canon_root, user_id, opts, limit, [])
 
-    entries
-    |> Enum.sort()
-    |> :erlang.term_to_binary([:deterministic])
-    |> then(&:crypto.hash(:sha256, &1))
+    case collect_code_entries(canon_root, canon_root, user_id, opts, limit, []) do
+      {:ok, entries, _left} ->
+        digest =
+          entries
+          |> Enum.sort()
+          |> :erlang.term_to_binary([:deterministic])
+          |> then(&:crypto.hash(:sha256, &1))
+
+        {:ok, digest}
+
+      :truncated ->
+        {:error, {:too_many_entries, canon_root, limit}}
+    end
   end
 
   @spec collect_code_entries(
@@ -797,13 +889,11 @@ defmodule Minga.Project.Sources do
           [Trust.option()],
           non_neg_integer(),
           [term()]
-        ) :: {[term()], non_neg_integer()}
-  defp collect_code_entries(_root, _dir, _user_id, _opts, 0, acc), do: {acc, 0}
-
+        ) :: {:ok, [term()], non_neg_integer()} | :truncated
   defp collect_code_entries(root, dir, user_id, opts, left, acc) do
     case File.ls(dir) do
       {:ok, names} -> collect_code_dir_names(root, dir, names, user_id, opts, left, acc)
-      {:error, reason} -> {[{Path.relative_to(dir, root), :ls_error, reason} | acc], left}
+      {:error, reason} -> {:ok, [{Path.relative_to(dir, root), :ls_error, reason} | acc], left}
     end
   end
 
@@ -815,18 +905,25 @@ defmodule Minga.Project.Sources do
           [Trust.option()],
           non_neg_integer(),
           [term()]
-        ) :: {[term()], non_neg_integer()}
+        ) :: {:ok, [term()], non_neg_integer()} | :truncated
+  defp collect_code_dir_names(_root, _dir, [], _user_id, _opts, left, acc),
+    do: {:ok, acc, left}
+
   defp collect_code_dir_names(root, dir, names, user_id, opts, left, acc) do
     names
     |> Enum.sort()
-    |> Enum.reduce_while({acc, left}, fn
-      _name, {a, 0} ->
-        {:halt, {a, 0}}
+    |> Enum.reduce_while({:ok, acc, left}, fn
+      _name, {:ok, _a, 0} ->
+        {:halt, :truncated}
 
-      name, {a, l} ->
+      name, {:ok, a, l} ->
         path = Path.join(dir, name)
         rel = Path.relative_to(path, root)
-        {:cont, collect_one_code_entry(root, path, rel, user_id, opts, l - 1, a)}
+
+        case collect_one_code_entry(root, path, rel, user_id, opts, l - 1, a) do
+          {:ok, next_acc, next_left} -> {:cont, {:ok, next_acc, next_left}}
+          :truncated -> {:halt, :truncated}
+        end
     end)
   end
 
@@ -838,7 +935,7 @@ defmodule Minga.Project.Sources do
           [Trust.option()],
           non_neg_integer(),
           [term()]
-        ) :: {[term()], non_neg_integer()}
+        ) :: {:ok, [term()], non_neg_integer()} | :truncated
   defp collect_one_code_entry(root, path, rel, user_id, opts, left, acc) do
     case File.lstat(path) do
       {:ok, %File.Stat{type: :directory}} ->
@@ -851,17 +948,17 @@ defmodule Minga.Project.Sources do
             {:error, reason} -> {:error, reason}
           end
 
-        {[{rel, :regular, digest} | acc], left}
+        {:ok, [{rel, :regular, digest} | acc], left}
 
       {:ok, %File.Stat{type: :symlink}} ->
         target = File.read_link(path)
-        {[{rel, :symlink, target} | acc], left}
+        {:ok, [{rel, :symlink, target} | acc], left}
 
       {:ok, %File.Stat{type: type}} ->
-        {[{rel, :other, type} | acc], left}
+        {:ok, [{rel, :other, type} | acc], left}
 
       {:error, reason} ->
-        {[{rel, :stat_error, reason} | acc], left}
+        {:ok, [{rel, :stat_error, reason} | acc], left}
     end
   end
 end

@@ -11,6 +11,10 @@ defmodule MingaAgent.MCP.ServerConfig do
   @enforce_keys [:name, :command]
   defstruct [:name, :command, :cwd, args: [], env: %{}, enabled: true, source: :config]
 
+  @typedoc "Source that declared an MCP server."
+  @type source ::
+          Minga.Extension.ContributionCleanup.contribution_source() | {:project, String.t()}
+
   @typedoc "One MCP stdio server declaration."
   @type t :: %__MODULE__{
           name: String.t(),
@@ -19,7 +23,7 @@ defmodule MingaAgent.MCP.ServerConfig do
           env: %{String.t() => String.t()},
           cwd: String.t() | nil,
           enabled: boolean(),
-          source: Minga.Extension.ContributionCleanup.contribution_source()
+          source: source()
         }
 
   @doc "Passes only connection details to MCP. Enablement and contribution ownership stay with the agent."
@@ -69,14 +73,14 @@ defmodule MingaAgent.MCP.ServerConfig do
     do: {:error, "MCP server config must be a map or nil, got: #{safe_inspect(other)}"}
 
   @doc """
-  Fixes the program and the working directory of a server that a project declares.
+  Fixes the program, working directory, and source of a server that a project declares.
 
-  Both come from whoever examined the project (`Minga.Project.Sources.process/5`), and they replace whatever the declaration said: a project's own data never chooses the directory its server starts in.
+  Both executable and working directory come from whoever examined the project (`Minga.Project.Sources.process/5`), and they replace whatever the declaration said: a project's own data never chooses the directory its server starts in. Tagging `source: {:project, cwd}` lets providers revoke project servers immediately when trust is revoked.
   """
   @spec started_from(t(), String.t(), String.t()) :: t()
   def started_from(%__MODULE__{} = config, executable, cwd)
       when is_binary(executable) and is_binary(cwd),
-      do: %{config | command: executable, cwd: cwd}
+      do: %{config | command: executable, cwd: cwd, source: {:project, cwd}}
 
   @doc """
   Gives a server the directory it starts in when its declaration names none.
@@ -210,8 +214,7 @@ defmodule MingaAgent.MCP.ServerConfig do
     end
   end
 
-  @spec fetch_source(map()) ::
-          {:ok, Minga.Extension.ContributionCleanup.contribution_source()} | {:error, String.t()}
+  @spec fetch_source(map()) :: {:ok, source()} | {:error, String.t()}
   defp fetch_source(config) do
     case fetch(config, :source) do
       nil -> {:ok, :config}

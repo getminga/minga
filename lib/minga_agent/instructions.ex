@@ -21,6 +21,9 @@ defmodule MingaAgent.Instructions do
   alias MingaAgent.Instruction
   alias Minga.Core.Plural
   alias Minga.Project.Consent
+  alias Minga.Project.Root
+  alias Minga.Project.Sources
+  alias Minga.Project.Trust
   alias Minga.UserPaths
 
   @typedoc "A discovered instruction file."
@@ -48,8 +51,8 @@ defmodule MingaAgent.Instructions do
   def discover(project_root, current_file, opts) when is_binary(project_root) do
     if project_trusted?(project_root, opts) do
       global_instructions() ++
-        project_instructions(project_root) ++
-        directory_instructions(project_root, current_file)
+        project_instructions(project_root, opts) ++
+        directory_instructions(project_root, current_file, opts)
     else
       global_instructions()
     end
@@ -140,55 +143,89 @@ defmodule MingaAgent.Instructions do
   defp global_instructions do
     config_dir = System.get_env("XDG_CONFIG_HOME") || Path.join(System.user_home!(), ".config")
     path = Path.join([config_dir, "minga", "AGENTS.md"])
-    read_instruction("Global Instructions", path)
+    read_global_instruction("Global Instructions", path)
   end
 
-  @spec project_instructions(String.t()) :: [instruction()]
-  defp project_instructions(project_root) do
-    root_path = Path.join(project_root, "AGENTS.md")
-    config_path = Path.join([project_root, ".minga", "AGENTS.md"])
+  @spec project_instructions(String.t(), [option()]) :: [instruction()]
+  defp project_instructions(project_root, opts) do
+    canon_root = canonical_or_expanded(project_root)
+    root_path = Path.join(canon_root, "AGENTS.md")
+    config_path = Path.join([canon_root, ".minga", "AGENTS.md"])
+    user_id = Keyword.get_lazy(opts, :user_id, &Trust.current_user_id/0)
+    trust_opts = trust_opts(opts)
 
-    read_instruction("Project Instructions", root_path) ++
-      read_instruction("Project Config Instructions", config_path)
+    read_project_instruction("Project Instructions", root_path, user_id, trust_opts) ++
+      read_project_instruction("Project Config Instructions", config_path, user_id, trust_opts)
   end
 
-  @spec directory_instructions(String.t(), String.t() | nil) :: [instruction()]
-  defp directory_instructions(_project_root, nil), do: []
+  @spec directory_instructions(String.t(), String.t() | nil, [option()]) :: [instruction()]
+  defp directory_instructions(_project_root, nil, _opts), do: []
 
-  defp directory_instructions(project_root, current_file) do
-    file_dir = Path.dirname(current_file)
-    abs_root = Path.expand(project_root)
-    abs_dir = Path.expand(file_dir)
+  defp directory_instructions(project_root, current_file, opts) do
+    canon_root = canonical_or_expanded(project_root)
+    abs_dir = current_file |> Path.dirname() |> Path.expand()
+    user_id = Keyword.get_lazy(opts, :user_id, &Trust.current_user_id/0)
+    trust_opts = trust_opts(opts)
 
-    walk_up(abs_dir, abs_root)
+    walk_up(abs_dir, canon_root, user_id, trust_opts)
   end
 
   # Walks up from `dir` toward `root`, collecting AGENTS.md files at each level.
-  # Skips the root itself (already handled by project_instructions).
-  # Returns files ordered from root-adjacent to most specific (deepest first reversed).
-  @spec walk_up(String.t(), String.t()) :: [instruction()]
-  defp walk_up(dir, root) when dir == root, do: []
+  # Skips the root itself (already handled by project_instructions) and rejects
+  # sibling prefix collisions, skipped dirs, CACHEDIR.TAG dirs, and symlinked dirs.
+  @spec walk_up(String.t(), String.t(), Trust.user_id() | nil, [Trust.option()]) :: [
+          instruction()
+        ]
+  defp walk_up(dir, root, _user_id, _trust_opts) when dir == root, do: []
 
-  defp walk_up(dir, root) do
-    if String.starts_with?(dir, root) do
+  defp walk_up(dir, root, user_id, trust_opts) do
+    if Sources.instruction_dir_allowed?(root, dir) do
       parent = Path.dirname(dir)
-      parent_results = walk_up(parent, root)
+      parent_results = walk_up(parent, root, user_id, trust_opts)
 
       path = Path.join(dir, "AGENTS.md")
       relative = Path.relative_to(path, root)
       label = "Directory Instructions (#{relative})"
 
-      parent_results ++ read_instruction(label, path)
+      parent_results ++ read_project_instruction(label, path, user_id, trust_opts)
     else
       []
     end
   end
 
-  @spec read_instruction(String.t(), String.t()) :: [instruction()]
-  defp read_instruction(label, path) do
+  @spec canonical_or_expanded(String.t()) :: String.t()
+  defp canonical_or_expanded(path) do
+    case Root.canonical_path(path) do
+      {:ok, canonical} -> canonical
+      {:error, _reason} -> Path.expand(path)
+    end
+  end
+
+  @spec trust_opts([option()]) :: [Trust.option()]
+  defp trust_opts(opts),
+    do: Keyword.drop(opts, [:trusted?, :store_path, :consent_store, :broadcast?])
+
+  @spec read_global_instruction(String.t(), String.t()) :: [instruction()]
+  defp read_global_instruction(label, path) do
     case File.read(path) do
       {:ok, content} when content != "" ->
         [%Instruction{label: label, path: path, content: content}]
+
+      _ ->
+        []
+    end
+  end
+
+  @spec read_project_instruction(
+          String.t(),
+          String.t(),
+          Trust.user_id() | nil,
+          [Trust.option()]
+        ) :: [instruction()]
+  defp read_project_instruction(label, path, user_id, trust_opts) do
+    case Trust.read_config_file(path, user_id, trust_opts) do
+      {:ok, content, canon} when content != "" ->
+        [%Instruction{label: label, path: canon, content: content}]
 
       _ ->
         []

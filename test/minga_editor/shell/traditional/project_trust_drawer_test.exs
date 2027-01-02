@@ -196,4 +196,52 @@ defmodule MingaEditor.Shell.Traditional.ProjectTrustDrawerTest do
     next = ProjectTrustWorkflow.on_project_activated(state, root, store_path: store)
     assert ProjectTrustDrawerWorkflow.shown(next) == nil
   end
+
+  test "drawer refuses stale approval when project changes on disk after opening and refreshes in place",
+       %{tmp_dir: _dir} = raw_ctx do
+    ctx = Map.merge(raw_ctx, start_editor(""))
+    {root, store} = make_untrusted_project(ctx)
+
+    Minga.Test.Call.replace_state(ctx.editor, fn state ->
+      ProjectTrustDrawerWorkflow.open(state, root: root, consent_store: store)
+    end)
+
+    state = editor_state(ctx)
+    initial = ProjectTrustDrawerWorkflow.shown(state)
+    assert %ProjectTrustDrawer{status: :never_trusted, digest: old_digest} = initial
+
+    # Tamper with .minga.exs after opening the drawer.
+    File.write!(Path.join(root, ".minga.exs"), "use Minga.Config\nset :tab_width, 16\n")
+
+    rejected = ProjectTrustDrawerWorkflow.trust(state)
+    refute Consent.trusted?(root, store_path: store)
+
+    refreshed = ProjectTrustDrawerWorkflow.shown(rejected)
+    assert %ProjectTrustDrawer{status: :never_trusted, digest: new_digest} = refreshed
+    refute new_digest == old_digest
+
+    assert Enum.any?(
+             rejected.feedback.notifications.items,
+             &(&1.level == :error and &1.title =~ "changed before approval")
+           )
+  end
+
+  test "drawer approval with isolated consent_store never schedules reload on global Loader",
+       %{tmp_dir: _dir} = raw_ctx do
+    ctx = Map.merge(raw_ctx, start_editor(""))
+    {root, store} = make_untrusted_project(ctx)
+
+    Minga.Test.Call.replace_state(ctx.editor, fn state ->
+      ProjectTrustDrawerWorkflow.open(state, root: root, consent_store: store)
+    end)
+
+    state = editor_state(ctx)
+    before_project_config = Minga.Config.Loader.project_config()
+
+    approved = ProjectTrustDrawerWorkflow.trust(state)
+    assert ProjectTrustDrawerWorkflow.shown(approved) == nil
+    assert Consent.trusted?(root, store_path: store)
+    assert approved.shell_runtime.state.notice.message =~ "Trusted project"
+    assert Minga.Config.Loader.project_config() == before_project_config
+  end
 end

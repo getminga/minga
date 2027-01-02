@@ -170,8 +170,8 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @typep publish_state ::
            :not_published
-           | {:published, boolean()}
-           | {:published_cleanup_error, boolean(), move_error()}
+           | {:published, boolean(), boolean()}
+           | {:published_cleanup_error, boolean(), boolean(), move_error()}
            | {:publish_error, move_error()}
 
   @typep task_attempt :: create_attempt() | nil
@@ -2717,7 +2717,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           keyword()
         ) :: execute_result()
   defp resolve_move_publish_result(
-         {:published, moved_any?},
+         {:published, moved_any?, was_empty?},
          session,
          _source,
          canonical,
@@ -2725,7 +2725,10 @@ defmodule MingaEditor.Agent.ProjectMove do
          _superseded,
          opts
        ) do
-    trusted? = if moved_any?, do: trust_moved_destination(canonical, session, opts), else: false
+    trusted? =
+      if moved_any? and was_empty?,
+        do: trust_moved_destination(canonical, session, opts),
+        else: false
 
     case maybe_refresh_session_prefix(session, committed_folder, moved_any?, opts) do
       :ok ->
@@ -2738,7 +2741,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   defp resolve_move_publish_result(
-         {:published_cleanup_error, moved_any?, err},
+         {:published_cleanup_error, moved_any?, _was_empty?, err},
          session,
          _source,
          _canonical,
@@ -9717,7 +9720,6 @@ defmodule MingaEditor.Agent.ProjectMove do
         refresh_moved_prefix(session, canonical, committed_folder, moved_any?, was_empty?, opts)
 
       {:cleanup_error, moved_any?, reason} ->
-        if moved_any? and was_empty?, do: _ = trust_moved_destination(canonical, session, opts)
         _ = maybe_refresh_session_prefix(session, committed_folder, moved_any?, opts)
         {:error, reason}
 
@@ -11488,8 +11490,10 @@ defmodule MingaEditor.Agent.ProjectMove do
           {:ok, canonical, created?, receipt, dest_check, committed_folder, observed,
            :not_published}
         else
+          was_empty? = destination_consent_empty?(canonical, session, opts)
+
           publish_result =
-            publish_after_commit(prestage, source, canonical, dest_check, opts)
+            publish_after_commit(prestage, source, canonical, dest_check, was_empty?, opts)
 
           {:ok, canonical, created?, receipt, dest_check, committed_folder, observed,
            publish_result}
@@ -11505,6 +11509,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           WorkingFolder.t(),
           String.t(),
           destination_check(),
+          boolean(),
           keyword()
         ) :: publish_state()
   defp publish_after_commit(
@@ -11512,15 +11517,16 @@ defmodule MingaEditor.Agent.ProjectMove do
          {:scratch, scratch_dir} = scratch,
          canonical,
          dest_check,
+         was_empty?,
          opts
        ) do
     with :ok <- ensure_destination_intact_for_opts(dest_check, opts),
          :ok <- publish_prestaged_scratch(prestage, scratch_dir, canonical, opts) do
       _ = WorkingFolder.cleanup_if_empty(scratch)
-      {:published, prestage.items != []}
+      {:published, prestage.items != [], was_empty?}
     else
       {:cleanup_error, reason} ->
-        {:published_cleanup_error, prestage.items != [], reason}
+        {:published_cleanup_error, prestage.items != [], was_empty?, reason}
 
       {:error, reason} ->
         {:publish_error, reason}

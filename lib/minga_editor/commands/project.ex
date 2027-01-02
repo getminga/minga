@@ -148,6 +148,22 @@ defmodule MingaEditor.Commands.Project do
             |> maybe_reload_project_config(canonical, reload?, consent_opts)
             |> NoticeWorkflow.publish("Trusted project #{folder}")
 
+          {:error, {:store_error, reason}} ->
+            folder = UserPaths.collapse_home(root)
+
+            NoticeWorkflow.publish_failure(
+              state,
+              "Cannot save trust decision for #{folder}: #{inspect(reason)}"
+            )
+
+          {:error, {:stale_digest, _canonical, _digest}} ->
+            folder = UserPaths.collapse_home(root)
+
+            NoticeWorkflow.publish_failure(
+              state,
+              "Project #{folder} changed during approval. Run :trust to inspect it again."
+            )
+
           {:error, reason} ->
             folder = UserPaths.collapse_home(root)
 

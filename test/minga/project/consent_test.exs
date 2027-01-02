@@ -172,5 +172,53 @@ defmodule Minga.Project.ConsentTest do
 
       assert {:untrusted, :never_trusted, _} = Consent.check(root, opts)
     end
+
+    test "trust!/2 rejects stale :expected_digest without writing to the store", ctx do
+      root = make_project(ctx)
+      opts = store_opts(ctx)
+      config = Path.join(root, ".minga.exs")
+      File.write!(config, "use Minga.Config\nset :tab_width, 2\n")
+
+      assert {:untrusted, :never_trusted, %{digest: old_digest}} = Consent.check(root, opts)
+
+      File.write!(config, "use Minga.Config\nset :tab_width, 8\n")
+      assert {:untrusted, :never_trusted, %{digest: new_digest}} = Consent.check(root, opts)
+      refute new_digest == old_digest
+
+      assert {:error, {:stale_digest, canonical, ^new_digest}} =
+               Consent.trust!(root, Keyword.put(opts, :expected_digest, old_digest))
+
+      assert {:ok, ^canonical} = Minga.Project.Root.canonical_path(root)
+      refute Consent.trusted?(root, opts)
+      assert Consent.list(opts) == []
+    end
+
+    test "inspect_trust and trust!/2 fail closed when a code tree exceeds :entry_limit", ctx do
+      root = make_project(ctx)
+      opts = store_opts(ctx)
+      plugin_dir = Path.join([root, ".minga", "plugins", "big_plugin"])
+      File.mkdir_p!(plugin_dir)
+
+      for i <- 1..4 do
+        File.write!(Path.join(plugin_dir, "file_#{i}.ex"), "defmodule M#{i}, do: :ok\n")
+      end
+
+      limited_opts = Keyword.put(opts, :entry_limit, 4)
+
+      assert {:ok, inspection} = Sources.inspect_trust(root, limited_opts)
+      plugin_item = Enum.find(inspection.items, &(&1.category == :plugins))
+      assert plugin_item.refused == nil
+
+      tight_opts = Keyword.put(opts, :entry_limit, 3)
+
+      assert {:ok, truncated_inspection} = Sources.inspect_trust(root, tight_opts)
+      truncated_item = Enum.find(truncated_inspection.items, &(&1.category == :plugins))
+      assert {:too_many_entries, _canon, 3} = truncated_item.refused
+      assert truncated_item.detail =~ "holds more than 3 files and folders"
+
+      assert {:error, {:too_many_entries, _canon, 3}} = Consent.trust!(root, tight_opts)
+      refute Consent.trusted?(root, opts)
+      assert Consent.list(opts) == []
+    end
   end
 end

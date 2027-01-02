@@ -110,7 +110,12 @@ defmodule MingaEditor.Shell.Traditional.ProjectTrustDrawerWorkflow do
         target = drawer.canonical_root || drawer.root
         consent_opts = consent_opts(drawer.consent_store)
 
-        case Consent.trust!(target, consent_opts) do
+        trust_opts =
+          if is_binary(drawer.digest),
+            do: Keyword.put(consent_opts, :expected_digest, drawer.digest),
+            else: consent_opts
+
+        case Consent.trust!(target, trust_opts) do
           {:ok, canonical, _digest} ->
             folder = UserPaths.collapse_home(canonical)
 
@@ -118,6 +123,38 @@ defmodule MingaEditor.Shell.Traditional.ProjectTrustDrawerWorkflow do
             |> close()
             |> reload_after_trust_change(canonical, drawer.consent_store)
             |> NoticeWorkflow.publish("Trusted project #{folder}")
+
+          {:error, {:stale_digest, _canonical, _current_digest}} ->
+            folder = UserPaths.collapse_home(target)
+
+            refreshed =
+              ProjectTrustDrawer.inspect_root(
+                GroupedDrawer.next_offer(),
+                target,
+                consent_store: drawer.consent_store
+              )
+
+            state
+            |> replace(refreshed)
+            |> NoticeWorkflow.publish_failure(
+              "Project #{folder} changed before approval. Review the updated items and try again."
+            )
+
+          {:error, {:too_many_entries, _root, _limit} = reason} ->
+            folder = UserPaths.collapse_home(target)
+
+            NoticeWorkflow.publish_failure(
+              state,
+              "Cannot trust #{folder}: #{Trust.explain(reason, folder)}"
+            )
+
+          {:error, {:store_error, reason}} ->
+            folder = UserPaths.collapse_home(target)
+
+            NoticeWorkflow.publish_failure(
+              state,
+              "Cannot save trust decision for #{folder}: #{inspect(reason)}"
+            )
 
           {:error, reason} ->
             folder = UserPaths.collapse_home(target)
@@ -202,19 +239,12 @@ defmodule MingaEditor.Shell.Traditional.ProjectTrustDrawerWorkflow do
 
   @spec reload_after_trust_change(EditorState.t(), String.t() | nil, String.t() | nil) ::
           EditorState.t()
-  defp reload_after_trust_change(state, target, nil) do
-    if state.session.session_started? and state.effect_scheduler != nil and
+  defp reload_after_trust_change(state, target, consent_store) do
+    store_matches? = is_nil(consent_store) or active_consent_store() == consent_store
+
+    if store_matches? and state.session.session_started? and state.effect_scheduler != nil and
          Process.whereis(Minga.Config.Loader) != nil do
       BufferManagement.reload_config(state, Minga.Config, [target])
-    else
-      state
-    end
-  end
-
-  defp reload_after_trust_change(state, _target, _test_consent_store) do
-    if state.session.session_started? and state.effect_scheduler != nil and
-         Process.whereis(Minga.Config.Loader) != nil and Config.consent_store() != nil do
-      BufferManagement.reload_config(state, Minga.Config, [state.workspace.file_tree.project_root])
     else
       state
     end

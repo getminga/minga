@@ -603,6 +603,92 @@ defmodule MingaAgent.Providers.NativeTest do
       assert Enum.map(GenServer.call(pid, :mcp_server_cwds) |> Map.keys(), & &1) == ["user_srv"]
     end
 
+    test "real Loader tags project MCP servers with {:project, root} so revocation drops them before Loader reloads",
+         %{tmp_dir: dir} do
+      config_home = Path.join(dir, "config")
+      project = Path.join(dir, "repo")
+      other_project = Path.join(dir, "other_repo")
+      store = Path.join(dir, "trusted-projects.json")
+      File.mkdir_p!(Path.join(config_home, "minga"))
+      File.mkdir_p!(Path.join(project, ".minga"))
+      File.mkdir_p!(other_project)
+
+      File.write!(
+        Path.join([config_home, "minga", "config.exs"]),
+        """
+        use Minga.Config
+        set :agent_mcp_servers, [%{name: "global_srv", command: "true"}]
+        """
+      )
+
+      File.write!(
+        Path.join([project, ".minga", "mcp.json"]),
+        ~s({"mcpServers":{"repo_srv":{"command":"true"}}})
+      )
+
+      {:ok, canonical} = Minga.Project.Root.canonical_path(project)
+      {:ok, _canon, _digest} = Consent.trust!(project, store_path: store, broadcast?: false)
+
+      options = start_supervised!({Minga.Config.Options, name: nil})
+      keymap = start_supervised!({Minga.Keymap.Active, name: nil})
+
+      _loader =
+        start_supervised!(
+          {Minga.Config.Loader,
+           name: nil,
+           config_home: config_home,
+           options_server: options,
+           keymap_server: keymap,
+           project_root: project,
+           consent_store: store}
+        )
+
+      loaded_servers = Minga.Config.Options.get(options, :agent_mcp_servers)
+      repo_srv = Enum.find(loaded_servers, &(&1.name == "repo_srv"))
+      assert repo_srv.source == {:project, canonical}
+
+      # Start Native resolving MCP servers from the real Loader's options_server (no explicit :mcp_servers override).
+      {:ok, pid} =
+        start_provider(
+          tmp_dir: project,
+          config: nil,
+          options_server: options,
+          consent_store: store,
+          mcp_enabled?: true
+        )
+
+      assert Map.keys(GenServer.call(pid, :mcp_server_cwds)) |> Enum.sort() == [
+               "global_srv",
+               "repo_srv"
+             ]
+
+      # Revoke trust and broadcast BEFORE reloading Loader: Native must immediately drop repo_srv.
+      :ok = Consent.untrust!(project, store_path: store, broadcast?: false)
+      send(pid, {:minga_event, :project_trust_changed, %{root: canonical, status: :untrusted}})
+
+      assert Map.keys(GenServer.call(pid, :mcp_server_cwds)) == ["global_srv"]
+
+      # Also verify foreign untrusted {:project, other_project} cannot ride along with trusted project.
+      {:ok, _canon, _digest} = Consent.trust!(project, store_path: store, broadcast?: false)
+
+      {:ok, foreign_pid} =
+        start_provider(
+          tmp_dir: project,
+          consent_store: store,
+          mcp_enabled?: true,
+          mcp_servers: [
+            %{name: "user_srv", command: "true", source: :config},
+            %{name: "repo_srv", command: "true", source: {:project, canonical}},
+            %{name: "foreign_srv", command: "true", source: {:project, other_project}}
+          ]
+        )
+
+      assert Map.keys(GenServer.call(foreign_pid, :mcp_server_cwds)) |> Enum.sort() == [
+               "repo_srv",
+               "user_srv"
+             ]
+    end
+
     test "default Git tools are advertised only inside a repository", %{tmp_dir: dir} do
       on_exit(fn -> GitStub.clear(dir) end)
       parent = self()

@@ -121,6 +121,53 @@ defmodule MingaAgent.InstructionsTest do
       File.write!(Path.join(project, "AGENTS.md"), "Tampered instructions")
       assert Instructions.discover(project, current_file, store_path: store) == []
     end
+
+    test "skips AGENTS.md in skipped dirs, CACHEDIR.TAG dirs, symlinked subdirs, and sibling prefix matches",
+         %{tmp_dir: dir} do
+      store = Path.join(dir, "trusted-projects.json")
+      project = Path.join(dir, "proj")
+      sibling = Path.join(dir, "proj2")
+      outside = Path.join(dir, "outside")
+      node_mod = Path.join([project, "node_modules", "pkg"])
+      cached = Path.join([project, "cache_dir"])
+      linked = Path.join([project, "linked_sub"])
+      safe_sub = Path.join([project, "lib"])
+
+      for d <- [sibling, outside, node_mod, cached, safe_sub] do
+        File.mkdir_p!(d)
+      end
+
+      File.ln_s!(outside, linked)
+      File.write!(Path.join(project, "AGENTS.md"), "Root rule")
+      File.write!(Path.join(safe_sub, "AGENTS.md"), "Safe lib rule")
+      File.write!(Path.join(sibling, "AGENTS.md"), "Sibling rule")
+      File.write!(Path.join(outside, "AGENTS.md"), "Symlinked outside rule")
+      File.write!(Path.join(node_mod, "AGENTS.md"), "Node modules rule")
+
+      File.write!(
+        Path.join(cached, "CACHEDIR.TAG"),
+        "Signature: 8a477f597d28d172789f06886806bc55\n"
+      )
+
+      File.write!(Path.join(cached, "AGENTS.md"), "Cached dir rule")
+
+      {:ok, _canon, _digest} = Consent.trust!(project, store_path: store, broadcast?: false)
+
+      for blocked_file <- [
+            Path.join(sibling, "file.ex"),
+            Path.join(linked, "file.ex"),
+            Path.join(node_mod, "index.js"),
+            Path.join(cached, "data.txt")
+          ] do
+        results = Instructions.discover(project, blocked_file, store_path: store)
+        assert Enum.map(results, & &1.content) == ["Root rule"]
+      end
+
+      safe_results =
+        Instructions.discover(project, Path.join(safe_sub, "app.ex"), store_path: store)
+
+      assert Enum.map(safe_results, & &1.content) == ["Root rule", "Safe lib rule"]
+    end
   end
 
   describe "assemble/2" do

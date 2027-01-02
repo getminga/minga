@@ -33,11 +33,19 @@ defmodule Minga.Project.Consent do
           trusted_at: String.t()
         }
 
+  @typedoc "Why `trust!/2` refused to record consent."
+  @type trust_error ::
+          Trust.config_refusal()
+          | {:too_many_entries, root :: String.t(), limit :: pos_integer()}
+          | {:stale_digest, canonical_root :: String.t(), current_digest :: String.t()}
+          | {:store_error, term()}
+
   @typedoc "Options accepted by `Minga.Project.Consent` functions."
   @type option ::
           Trust.option()
           | {:store_path, String.t()}
           | {:broadcast?, boolean()}
+          | {:expected_digest, String.t()}
 
   @doc "Returns the default trust store path under the user's data directory."
   @spec default_store_path() :: String.t()
@@ -75,23 +83,54 @@ defmodule Minga.Project.Consent do
 
   @doc """
   Records explicit trust for `root` at its current canonical root and content digest.
+
+  When `:expected_digest` is given, refuses with `{:error, {:stale_digest, canonical, digest}}` if the project changed on disk since the caller inspected it. Refuses with `{:error, {:too_many_entries, root, limit}}` if any code tree exceeded the inspection entry limit.
   """
-  @spec trust!(String.t()) :: {:ok, String.t(), String.t()} | {:error, Trust.config_refusal()}
-  @spec trust!(String.t(), [option()]) ::
-          {:ok, String.t(), String.t()} | {:error, Trust.config_refusal()}
+  @spec trust!(String.t()) :: {:ok, String.t(), String.t()} | {:error, trust_error()}
+  @spec trust!(String.t(), [option()]) :: {:ok, String.t(), String.t()} | {:error, trust_error()}
   def trust!(root, opts \\ []) when is_binary(root) and is_list(opts) do
-    with {:ok, %{sources: %{root: canonical}, digest: digest}} <-
-           Sources.inspect_trust(root, trust_opts(opts)) do
-      store_path = store_path(opts)
-      trusted_at = DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()
+    expected_digest = Keyword.get(opts, :expected_digest)
 
-      :ok =
-        update_store(store_path, fn projects ->
-          Map.put(projects, canonical, %{"hash" => digest, "trusted_at" => trusted_at})
-        end)
-
+    with {:ok, %{sources: %{root: canonical}, digest: digest, items: items}} <-
+           Sources.inspect_trust(root, trust_opts(opts)),
+         :ok <- check_no_truncation(items),
+         :ok <- check_expected_digest(canonical, digest, expected_digest),
+         :ok <- write_trust_record(store_path(opts), canonical, digest) do
       maybe_broadcast(opts, %{root: canonical, status: :trusted, digest: digest})
       {:ok, canonical, digest}
+    end
+  end
+
+  @spec check_no_truncation([Sources.trust_item()]) ::
+          :ok | {:error, {:too_many_entries, String.t(), pos_integer()}}
+  defp check_no_truncation(items) do
+    case Enum.find_value(items, fn
+           %{refused: {:too_many_entries, _root, _limit} = reason} -> reason
+           _other -> nil
+         end) do
+      nil -> :ok
+      reason -> {:error, reason}
+    end
+  end
+
+  @spec check_expected_digest(String.t(), String.t(), String.t() | nil) ::
+          :ok | {:error, {:stale_digest, String.t(), String.t()}}
+  defp check_expected_digest(_canonical, _digest, nil), do: :ok
+  defp check_expected_digest(_canonical, digest, digest), do: :ok
+
+  defp check_expected_digest(canonical, digest, _different),
+    do: {:error, {:stale_digest, canonical, digest}}
+
+  @spec write_trust_record(String.t(), String.t(), String.t()) ::
+          :ok | {:error, {:store_error, term()}}
+  defp write_trust_record(store_path, canonical, digest) do
+    trusted_at = DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()
+
+    case update_store(store_path, fn projects ->
+           Map.put(projects, canonical, %{"hash" => digest, "trusted_at" => trusted_at})
+         end) do
+      :ok -> :ok
+      {:error, reason} -> {:error, {:store_error, reason}}
     end
   end
 
@@ -110,15 +149,15 @@ defmodule Minga.Project.Consent do
         {:error, _reason} -> expanded
       end
 
-    :ok =
-      update_store(store_path, fn projects ->
-        projects
-        |> Map.delete(canonical)
-        |> Map.delete(expanded)
-      end)
-
-    maybe_broadcast(opts, %{root: canonical, status: :untrusted})
-    :ok
+    with :ok <-
+           update_store(store_path, fn projects ->
+             projects
+             |> Map.delete(canonical)
+             |> Map.delete(expanded)
+           end) do
+      maybe_broadcast(opts, %{root: canonical, status: :untrusted})
+      :ok
+    end
   end
 
   @doc """
@@ -224,7 +263,7 @@ defmodule Minga.Project.Consent do
   end
 
   @spec trust_opts([option()]) :: [Trust.option()]
-  defp trust_opts(opts), do: Keyword.drop(opts, [:store_path, :broadcast?])
+  defp trust_opts(opts), do: Keyword.drop(opts, [:store_path, :broadcast?, :expected_digest])
 
   @spec default_store?([option()]) :: boolean()
   defp default_store?(opts), do: not Keyword.has_key?(opts, :store_path)

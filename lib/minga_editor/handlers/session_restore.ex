@@ -182,14 +182,26 @@ defmodule MingaEditor.Handlers.SessionRestore do
   defp maybe_reload_restored_project(state, root) do
     loader_root = safe_loader_project_root()
     expanded = Path.expand(root)
+    canonical = canonical_or_expanded(expanded)
 
     if state.session.session_started? and state.effect_scheduler != nil and
          state.interaction.options_server == Minga.Config.Options and
-         Process.whereis(Minga.Config.Loader) != nil and loader_root != expanded and
-         reload_needed_for_restore?(loader_root, expanded) do
+         Process.whereis(Minga.Config.Loader) != nil and
+         canonical_or_expanded(loader_root) != canonical and
+         reload_needed_for_restore?(loader_root, canonical) do
       {Commands.BufferManagement.reload_config(state, Minga.Config, [expanded]), true}
     else
       {state, false}
+    end
+  end
+
+  @spec canonical_or_expanded(String.t() | nil) :: String.t() | nil
+  defp canonical_or_expanded(nil), do: nil
+
+  defp canonical_or_expanded(path) when is_binary(path) do
+    case Minga.Project.Root.canonical_path(path) do
+      {:ok, canonical} -> canonical
+      {:error, _reason} -> Path.expand(path)
     end
   end
 
