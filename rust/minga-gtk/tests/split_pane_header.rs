@@ -3,7 +3,8 @@
 //! GTK4 window on Xvfb.
 //!
 //! Verifies file breadcrumbs (wide and narrow compression), Devicon tinting focused vs unfocused,
-//! modified dot, review badge, click-to-focus (`GuiAction::FocusWindow`), `GuiAction::PaneRowFit`
+//! modified dot, review badge, click-to-focus (`GuiAction::FocusWindow`), click-to-switch
+//! (`GuiAction::ExecuteCommand` `buffer_list` / `agent_tasks` when focused), `GuiAction::PaneRowFit`
 //! emission/deduplication and full-window hiding (`shows_label == false`), agent split Jump Bar
 //! (`Session › title`) + `PaneTarget` click-to-focus, `:backdrop` resting state, and all 3
 //! bundled themes (`catppuccin_frappe`, `catppuccin_latte`, `astrodark`).
@@ -265,8 +266,8 @@ fn child() {
     });
     assert!(header.is_shown());
     assert!(
-        !header.is_clickable(),
-        "focused header must not focus on click"
+        header.is_clickable(),
+        "focused file header must be clickable to open the file switcher"
     );
     let _ = render_png(&window, container.upcast_ref(), 900, 80);
 
@@ -289,10 +290,15 @@ fn child() {
         "focused Devicon glyph must set Pango foreground color attribute"
     );
 
-    // Click when focused emits nothing.
+    // Click when focused emits buffer_list (SPC ,).
     header_sent.borrow_mut().clear();
     click_widget(&header.widget(), 24.0, 16.0);
-    assert!(header_sent.borrow().is_empty());
+    assert_eq!(
+        header_sent.borrow().as_slice(),
+        &[Outbound::GuiAction(GuiAction::ExecuteCommand {
+            name: b"buffer_list".to_vec(),
+        })]
+    );
 
     // Unfocused narrow width compresses breadcrumbs and review badge, drops tint, and emits FocusWindow on click.
     let mut unfocused_identity = deep_identity.clone();
@@ -593,7 +599,7 @@ fn child() {
         })]
     );
 
-    // When focused, agent Jump Bar still absorbs pointer hits (preventing bleed-through) and emits no FocusWindow.
+    // When focused, agent Jump Bar still absorbs pointer hits (preventing bleed-through) and emits agent_tasks (SPC a l).
     apply_frame(
         &mut ag_model,
         &mut ag_chrome,
@@ -635,7 +641,7 @@ fn child() {
         committed: ag_model.committed(),
         chrome: &ag_chrome,
     });
-    assert!(!chat.pane_label().is_clickable());
+    assert!(chat.pane_label().is_clickable());
     assert!(
         agent_widget.contains(
             f64::from(label_bounds.x() + 12.0),
@@ -645,7 +651,12 @@ fn child() {
     );
     ag_sent.borrow_mut().clear();
     click_widget(&chat.pane_label().widget(), 12.0, 12.0);
-    assert!(ag_sent.borrow().is_empty());
+    assert_eq!(
+        ag_sent.borrow().as_slice(),
+        &[Outbound::GuiAction(GuiAction::ExecuteCommand {
+            name: b"agent_tasks".to_vec(),
+        })]
+    );
 
     window.close();
 }

@@ -413,7 +413,8 @@ impl Shell {
             let metrics = shell.editor.cell_metrics();
             let origin = shell
                 .editor
-                .widget()
+                .active_view()
+                .map_or_else(|| shell.editor.widget(), |v| v.upcast())
                 .compute_point(&act_widget, &gtk::graphene::Point::new(0.0, 0.0))
                 .map(|p| (f64::from(p.x()), f64::from(p.y())));
             let caret_view = if shell.composer_focused() {
@@ -485,12 +486,15 @@ impl Shell {
                     };
                 }
                 let metrics = shell.editor.cell_metrics();
+                // Anchor grid popups to the displayed pane body (below the 32 px Jump Bar)
+                // rather than the outer editor host widget.
+                let anchor_widget: gtk::Widget = shell
+                    .editor
+                    .active_view()
+                    .map_or_else(|| shell.editor.widget(), |v| v.upcast());
                 let (origin_x, origin_y) = parent
                     .and_then(|parent| {
-                        shell
-                            .editor
-                            .widget()
-                            .compute_point(&parent, &gtk::graphene::Point::new(0.0, 0.0))
+                        anchor_widget.compute_point(&parent, &gtk::graphene::Point::new(0.0, 0.0))
                     })
                     .map_or((0.0, 0.0), |p| (f64::from(p.x()), f64::from(p.y())));
                 minga_gtk::surface::popover_card::AnchorMetrics {
