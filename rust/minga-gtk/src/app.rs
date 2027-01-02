@@ -703,7 +703,7 @@ impl Shell {
                             foreground,
                         }));
                         shell.run_effects(remaining);
-                        shell.present();
+                        shell.present(None);
                         if had_retry_focus {
                             shell.restore_primary_focus();
                         }
@@ -806,6 +806,7 @@ impl Shell {
         let Some(staged) = staged else {
             return Handled::with_effects(status, Box::new(|| {}));
         };
+        let rail_request = panels::CommittedRailFocus::request(&chrome, &staged.chrome);
         self.storyboard_stats.borrow_mut().frames_committed += 1;
         *self.chrome.borrow_mut() = staged.chrome;
         #[cfg(feature = "visible-response")]
@@ -824,9 +825,9 @@ impl Shell {
         Handled::with_effects(
             status,
             Box::new(move || {
+                // Delivery queues frame_applied before presentation and its focus observations.
                 shell.run_effects(effects);
-                shell.present();
-                // Delivery queues frame_applied on this writer before running effects.
+                shell.present(rail_request);
                 shell.measure_sidebars();
                 shell.settle_extension_escape();
             }),
@@ -966,7 +967,7 @@ impl Shell {
     }
 
     /// Presents the published model to every surface.
-    fn present(&self) {
+    fn present(&self, rail_request: Option<panels::CommittedRailFocus>) {
         self.presenting.set(true);
         self.apply_theme();
         self.apply_font();
@@ -986,7 +987,7 @@ impl Shell {
             .flatten()
             .any(panels::Panel::focus_inside)
             || self.file_tree.focus_inside();
-        let (switcher_open, picker_owns_focus, focus_surface) = {
+        let (switcher_open, picker_owns_focus, picker_open, focus_surface) = {
             let model = self.model.borrow();
             let chrome = self.chrome.borrow();
             let presented = Presented {
@@ -1001,11 +1002,17 @@ impl Shell {
             (
                 chrome.is_switcher_open(),
                 chrome.picker_query_owns_focus(),
+                chrome.is_open(minga_gtk::surface::SurfaceKind::Picker),
                 chrome.focus().map(|f| f.surface),
             )
         };
         // Bottom Switcher docks in the TasksDrawer slot when open; hiding drawers_box preserves drawer state across Switcher toggles without showing two bottom drawers at once.
         self.drawers_box.set_visible(!switcher_open);
+        let panel_focus_blocked = self.committed_owner_blocks_panel_focus();
+        let rail_request = self
+            .sidebar_panel
+            .as_deref()
+            .zip(rail_request.filter(|_| !picker_open && !panel_focus_blocked));
         focus::reconcile_post_present_focus(
             focus::PostPresentFocus {
                 picker_owns_focus,
@@ -1014,6 +1021,7 @@ impl Shell {
                 resync_retry_has_focus: self.resync.retry_has_focus(),
                 focus_surface,
                 agent_composer_focused: self.composer_focused(),
+                rail_request,
                 picker: &self.picker,
                 new_project_modal: &self.new_project_modal,
                 onboarding: &self.onboarding,
@@ -1045,7 +1053,7 @@ impl Shell {
         {
             view.grab_focus();
         }
-        if self.committed_owner_blocks_panel_focus() {
+        if panel_focus_blocked {
             let panel_focused = self
                 .panel_focus_targets()
                 .into_iter()

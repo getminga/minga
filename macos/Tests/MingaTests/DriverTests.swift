@@ -272,6 +272,7 @@ struct DriverHandlerTests {
         let spy: SpyEncoder
         let controller: DriverController
         let completions: NativeCompletionQueue
+        let harness: CoreFrameHarness
     }
 
     private final class DragReceiver: NSView {
@@ -323,13 +324,14 @@ struct DriverHandlerTests {
         try #require(dispatcher.committedEditorSnapshot?.frameSeq == frame)
     }
 
-    private func mount() throws -> Mounted {
+    private func mount(windowVisible: Bool = true) throws -> Mounted {
         let fontManager = FontManager(name: "Menlo", size: 13, scale: 1)
         let completions = NativeCompletionQueue()
         var factories = offscreenNativeTestFactories()
         factories.observeCompletion = { _, completion in completions.append(completion) }
         let renderer = try #require(makeOffscreenRenderer(factories: factories, fontManager: fontManager))
-        let dispatcher = CoreFrameHarness().makeDispatcher(cols: Self.cols, rows: Self.rows, guiState: GUIState())
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(cols: Self.cols, rows: Self.rows, guiState: GUIState())
         let spy = SpyEncoder()
         let editor = EditorNSView(
             encoder: spy, dispatcher: dispatcher, coreTextRenderer: renderer, fontManager: fontManager,
@@ -352,14 +354,14 @@ struct DriverHandlerTests {
         window.isReleasedWhenClosed = false
         window.contentView = editor
         // AppKit routes a scroll event only into a window that is on screen; a driven app's window always is.
-        window.orderFrontRegardless()
+        if windowVisible { window.orderFrontRegardless() }
         window.makeFirstResponder(editor)
         try commit(editor, frame: 1)
         drawAtNextPresentationBoundary(editor)
         try completions.completePresentation(0)
         try #require(dispatcher.visibleEditorSnapshot?.frameSeq == 1)
         let controller = DriverController(session: DriverSession(editor: editor, anatomyPartRecorder: nil, quit: {}, observedPanelDirectory: { _ in nil }))
-        return Mounted(editor: editor, window: window, spy: spy, controller: controller, completions: completions)
+        return Mounted(editor: editor, window: window, spy: spy, controller: controller, completions: completions, harness: harness)
     }
 
     private func reply(_ text: String) throws -> [String: Any] {
@@ -741,6 +743,139 @@ struct DriverHandlerTests {
         #expect(mounted.window.firstResponder === trailing)
         publish(echo: trailingEscape)
         #expect(mounted.window.firstResponder === editor)
+    }
+
+    @Test("Committed rail focus transfers between mounted responders and resumes native row keys after picker cancellation")
+    func committedExtensionRailFocusTransfersAndRestoresAfterPicker() throws {
+        let mounted = try mount()
+        let (editor, window) = (mounted.editor, mounted.window)
+        defer { window.close() }
+        let dispatcher = editor.dispatcher
+        let policy = editor.focusPolicy
+#if DEBUG
+        policy.activatesApplication = false
+#endif
+        dispatcher.editorFocusPolicy = policy
+        let document = Wire.FocusOwner(responder: 0, surface: 0, windowID: 1, generation: 0)
+        let pickerOwner = Wire.FocusOwner(responder: 1, surface: Wire.FocusOwner.pickerSurface, windowID: 1, generation: 7)
+        let rows = [
+            Wire.StructuredListRow(id: 1, flags: [.actionable], title: "First"),
+            Wire.StructuredListRow(id: 2, flags: [.actionable], title: "Second"),
+        ]
+
+        var frame: UInt32 = 1
+        func publish(
+            leftFocused: Bool = false, rightFocused: Bool = false, rightTitle: String = "Right",
+            owner: Wire.FocusOwner? = nil, picker: Data = Data()
+        ) {
+            let left = Wire.StructuredList(
+                surface: .extensionSidebar, instanceID: 92, placement: Wire.StructuredListPlacement.sidebar.rawValue,
+                offer: 501, focused: leftFocused, flags: [], selectedID: 1, currentID: 0, title: "Left",
+                hints: [], empty: nil, rows: rows
+            )
+            let right = Wire.StructuredList(
+                surface: .extensionSidebar, instanceID: 11, placement: Wire.StructuredListPlacement.sidebarRight.rawValue,
+                offer: 502, focused: rightFocused, flags: [], selectedID: 1, currentID: 0, title: rightTitle,
+                hints: [], empty: nil, rows: rows
+            )
+            let base = frame
+            frame += 1
+            mounted.harness.send(
+                CoreFrameHarness.delta(frameSeq: frame, base: base), to: dispatcher,
+                coreOnly: CoreFrameHarness.structuredList(right) + CoreFrameHarness.structuredList(left)
+                    + (owner.map { CoreFrameHarness.focusOwner($0) } ?? Data()) + picker
+            )
+        }
+        func keys(_ input: String) throws {
+            for key in try DriverKey.sequence(input) {
+                for event in DriverEvents.keyEvents(key, windowNumber: window.windowNumber, timestamp: 0) {
+                    window.sendEvent(event)
+                }
+            }
+        }
+        func visits() -> [[UInt64]] {
+            mounted.spy.actions.compactMap { action in
+                guard case .surfaceAction(.structuredList(.extensionSidebar), let offer, "visit", let row) = action else { return nil }
+                return [offer, row]
+            }
+        }
+
+        publish(owner: document)
+        let states = dispatcher.guiState.extensionSidebarsState.orderedStates
+        let left = StructuredListKeyboardResponder(frame: NSRect(x: 0, y: 0, width: 100, height: 100))
+        let right = StructuredListKeyboardResponder(frame: NSRect(x: 100, y: 0, width: 100, height: 100))
+        let rails: [(StructuredListKeyboardResponder, UInt64, NativePanelFocusKind)] = [
+            (left, 92, .sidebar), (right, 11, .trailingSidebar),
+        ]
+        for (view, instance, kind) in rails {
+            editor.addSubview(view)
+            let state = try #require(states.first { $0.list.instanceID == instance })
+            view.configure(state: state, kind: kind, focusPolicy: policy, sendAction: {
+                mounted.spy.send(FrontendActionComposition.outbound($0))
+            })
+        }
+
+        // Echoing the offer already focused by F6 must not reset the row.
+        try keys("<F6><Down>")
+        publish(leftFocused: true)
+        try keys("<CR>")
+        #expect(visits() == [[501, 2]])
+
+        var responderAtACK: NSResponder?
+        mounted.harness.core.writeStatus = { [weak window] data in
+            #expect(data.dropFirst(4).first == 0x0A)
+            responderAtACK = window?.firstResponder
+        }
+        defer { mounted.harness.core.writeStatus = { _ in } }
+
+        publish(rightFocused: true)
+        #expect(responderAtACK === left)
+        #expect(window.firstResponder === right)
+        try keys("<Down><CR>")
+        #expect(visits().last == [502, 2])
+
+        try keys("<S-F6>")
+        publish(rightFocused: true, rightTitle: "Right updated")
+        try keys("<Up><CR>")
+        #expect(visits().last == [501, 1])
+        try keys("<F6>")
+
+        // The driven window can acquire the picker without becoming key.
+        // Cancellation revokes that lease before SwiftUI removes the field.
+        let query = PickerNSTextField(frame: NSRect(x: 0, y: 100, width: 200, height: 24))
+        let queryStyle = InlineEditFieldStyle(
+            textColor: .primary, selectionBackgroundColor: .accentColor,
+            selectionForegroundColor: .primary, insertionPointColor: .accentColor
+        )
+        var pickerActions: [PickerQueryField.Action] = []
+        let coordinator = PickerQueryField.Coordinator(
+            sendAction: { pickerActions.append($0) }, style: queryStyle,
+            binds: { $0 == KeyPressIdentity(codepoint: 27, modifiers: 0) }
+        )
+        query.isEditable = true
+        query.delegate = coordinator
+        editor.addSubview(query)
+        coordinator.reconcileFocusPolicy(policy, field: query)
+        publish(owner: pickerOwner, picker: CoreFrameHarness.picker(.init(title: "Pick", queryGeneration: 7, activationGeneration: 7)))
+        try #require(window.firstResponder === query || query.currentEditor() === window.firstResponder)
+        query.selectText(nil)
+        let fieldEditor = try #require(query.currentEditor())
+        try #require(window.firstResponder === fieldEditor)
+        try keys("<Esc>")
+        #expect(pickerActions == [.keyPress(codepoint: 27, modifiers: 0)])
+
+        publish(rightFocused: true, owner: document, picker: CoreFrameHarness.picker(nil))
+        #expect(responderAtACK === fieldEditor)
+        #expect(window.firstResponder === right)
+        try keys("<Down><CR>")
+        #expect(visits() == [[501, 2], [502, 2], [501, 1], [502, 2]])
+
+        // A late SwiftUI mount must not leave the other rail handling Return.
+        left.removeFromSuperview()
+        publish(leftFocused: true)
+        #expect(window.firstResponder === editor)
+        try keys("<CR>")
+        #expect(visits().count == 4)
     }
 
     @Test("waitFrame accepts an input barrier echo even when the editor keeps its existing presented snapshot",

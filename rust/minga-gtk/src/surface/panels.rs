@@ -23,6 +23,7 @@ use super::home::HomeSurface;
 use super::popover_card::ExtensionPanelCardsView;
 use super::{IntentSink, Presented, Surface, SurfaceKind};
 use crate::editor::columns::checked_text;
+use crate::shell::chrome::Chrome;
 
 mod sidebar_body;
 pub use sidebar_body::SidebarBody;
@@ -297,6 +298,31 @@ pub fn route_panel_key_press_with_extras(
 
 /// Sessions shares surface 7 but has a reserved, deterministic instance ID.
 pub(super) const SESSIONS_INSTANCE: u64 = 726_079_627_764_575_566;
+
+/// The exact presented drawer requested by a change in the committed rail mark.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct CommittedRailFocus {
+    placement: StructuredListPlacement,
+    instance: u64,
+    offer: u64,
+}
+
+impl CommittedRailFocus {
+    pub fn request(previous: &Chrome, committed: &Chrome) -> Option<Self> {
+        Self::marked(committed).filter(|&target| Some(target) != Self::marked(previous))
+    }
+
+    fn marked(chrome: &Chrome) -> Option<Self> {
+        chrome
+            .structured_lists_for(StructuredListSurface::ExtensionSidebar)
+            .find(|list| list.visible() && list.drawer.focused != 0)
+            .map(|list| Self {
+                placement: list.drawer.placement,
+                instance: list.drawer.instance_id,
+                offer: list.drawer.offer,
+            })
+    }
+}
 
 struct SidebarStructuredListView {
     placement: StructuredListPlacement,
@@ -1202,10 +1228,30 @@ impl Panel {
             })
     }
 
-    pub fn extension_rail_keyboard_focus(
-        &self,
-        chrome: &crate::shell::chrome::Chrome,
-    ) -> Option<(u64, gtk::Widget)> {
+    /// Gives an explicitly marked rail its native row responder, not the first
+    /// control on whichever sidebar happens to be focused.
+    pub fn focus_committed_rail(&self, target: CommittedRailFocus) -> bool {
+        let PanelInner::Sidebar(left) = &self.inner else {
+            return false;
+        };
+        let column = match target.placement {
+            StructuredListPlacement::Sidebar => Some(left),
+            StructuredListPlacement::SidebarRight => left.trailing.as_deref(),
+            _ => None,
+        };
+        let Some(column) = column.filter(|view| view.root.is_mapped()) else {
+            return false;
+        };
+        let drawer = column.extensions.borrow().get(&target.instance).cloned();
+        let Some(drawer) = drawer.filter(|drawer| drawer.can_focus_marked_rail(target.offer))
+        else {
+            return false;
+        };
+        drawer.focus_rail_rows()
+            || find_first_focusable_control(&drawer.root_widget()).is_some_and(|w| w.grab_focus())
+    }
+
+    pub fn extension_rail_keyboard_focus(&self, chrome: &Chrome) -> Option<(u64, gtk::Widget)> {
         let PanelInner::Sidebar(view) = &self.inner else {
             return None;
         };

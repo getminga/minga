@@ -17,12 +17,15 @@ use std::time::{Duration, Instant};
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 use gtk4 as gtk;
-use minga_gtk::shell::focus::{ExtensionFocusStream, LocalExtensionFocus};
+use minga_gtk::shell::focus::{self, ExtensionFocusStream, LocalExtensionFocus, PostPresentFocus};
 use minga_gtk::shell::intents::ExtensionFocusClass;
 use minga_gtk::shell::keys::{self, KeyRoute, PhysicalSpaceEvent};
 use minga_gtk::style::{Stylesheet, bundled_themes};
 use minga_gtk::surface::file_tree::FileTree;
-use minga_gtk::surface::panels::{self, Panel};
+use minga_gtk::surface::new_project_modal::NewProjectModal;
+use minga_gtk::surface::onboarding::OnboardingSurface;
+use minga_gtk::surface::panels::{self, CommittedRailFocus, Panel};
+use minga_gtk::surface::picker::Picker;
 use minga_gtk::surface::{
     Chrome, IntentSink, Placement, Presented, Surface, SurfaceKind, SurfacePlacement,
 };
@@ -36,7 +39,8 @@ use minga_wire::generated::enums::{
     StructuredListSurface, StructuredListTone,
 };
 use minga_wire::generated::messages::{
-    GuiStructuredList, StructuredListControl, StructuredListHint, StructuredListRow,
+    GuiFocusOwner, GuiPicker, GuiPickerHeader, GuiPickerQuery, GuiStructuredList,
+    StructuredListControl, StructuredListHint, StructuredListRow,
 };
 use minga_wire::hand::gui_file_tree::{GuiFileTree, TreeState};
 use minga_wire::outbound::{GuiAction, Outbound, SpaceLeaderGesture};
@@ -55,6 +59,7 @@ fn main() {
             .expect("GTK settings")
             .set_gtk_enable_animations(false);
         exercise_surfaces();
+        exercise_committed_rail_focus();
         exercise_extension_rail_space();
         return;
     }
@@ -169,6 +174,26 @@ fn header_pixels(window: &gtk::Window, header: &gtk::Widget) -> [[u8; 3]; 4] {
     })
 }
 
+fn press_native_keys(window: &gtk::Window, keys: &[&str]) {
+    let xid = window
+        .surface()
+        .and_downcast::<gdk_x11::X11Surface>()
+        .expect("X11 test window")
+        .xid()
+        .to_string();
+    let output = ProcessCommand::new("xdotool")
+        .args(["windowfocus", "--sync", &xid, "key"])
+        .args(keys)
+        .output()
+        .expect("xdotool sends physical GTK events");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    settle(window);
+}
+
 fn flush() {
     let context = glib::MainContext::default();
     while context.iteration(false) {}
@@ -278,11 +303,22 @@ impl Session {
         timeline: &Panel,
         input_seq: u32,
     ) {
-        let mut commands = Vec::new();
-        if self.frame_seq == 0 {
-            commands.push(theme(1));
+        let _ = self.commit(vec![command], input_seq);
+        let presented = Presented {
+            committed: self.model.committed(),
+            chrome: &self.chrome,
+        };
+        if let Some(ft) = file_tree {
+            ft.present(presented);
         }
-        commands.push(command);
+        sidebar.present(presented);
+        timeline.present(presented);
+    }
+
+    fn commit(&mut self, mut commands: Vec<Command>, input_seq: u32) -> Option<CommittedRailFocus> {
+        if self.frame_seq == 0 {
+            commands.insert(0, theme(1));
+        }
         let frame = ReferenceFrame::committed(1, self.frame_seq + 1, self.frame_seq, commands);
         let minga_reference::FrameEnd::Commit(end) = frame.end() else {
             unreachable!("committed test frame")
@@ -301,17 +337,180 @@ impl Session {
         );
         assert!(matches!(status, Some(Status::Applied(_))), "{status:?}");
         self.frame_seq += 1;
-        self.chrome = staged.expect("frame committed").chrome;
-        let presented = Presented {
-            committed: self.model.committed(),
-            chrome: &self.chrome,
-        };
-        if let Some(ft) = file_tree {
-            ft.present(presented);
-        }
-        sidebar.present(presented);
-        timeline.present(presented);
+        let next = staged.expect("frame committed").chrome;
+        let rail_request = CommittedRailFocus::request(&self.chrome, &next);
+        self.chrome = next;
+        rail_request
     }
+}
+
+fn exercise_committed_rail_focus() {
+    let (sink, sent, _) = recording_sink();
+    let sidebar = Rc::new(Panel::new(SurfaceKind::Sidebar, sink.clone()));
+    let picker = Rc::new(Picker::new(sink.clone()));
+    let modal = NewProjectModal::new(sink.clone());
+    let onboarding = OnboardingSurface::new(sink);
+    let editor = gtk::Box::builder().focusable(true).build();
+    let file_tree = gtk::Box::builder().visible(false).build();
+    let body = panels::SidebarBody::new(
+        Rc::clone(&sidebar),
+        file_tree.upcast(),
+        editor.clone().upcast(),
+    );
+    let overlay = gtk::Overlay::builder().child(&body).build();
+    overlay.add_overlay(&picker.widget());
+    let window = gtk::Window::builder()
+        .default_width(1000)
+        .default_height(600)
+        .decorated(false)
+        .child(&overlay)
+        .build();
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    keys.connect_key_pressed({
+        let sidebar = Rc::clone(&sidebar);
+        let picker = Rc::clone(&picker);
+        let editor = editor.clone();
+        move |_, keyval, _, state| {
+            if picker.query_has_focus() {
+                return glib::Propagation::Proceed;
+            }
+            panels::route_panel_key_press(
+                Some(&sidebar),
+                None,
+                || {
+                    editor.grab_focus();
+                },
+                keyval,
+                state,
+                true,
+            )
+            .unwrap_or(glib::Propagation::Stop)
+        }
+    });
+    window.add_controller(keys);
+
+    let mut session = Session::new();
+    let mut present = |commands| {
+        let picker_had_focus = picker.query_has_focus();
+        let request = session.commit(commands, 0);
+        let model = Presented {
+            committed: session.model.committed(),
+            chrome: &session.chrome,
+        };
+        sidebar.present(model);
+        picker.present(model);
+        focus::reconcile_post_present_focus(
+            PostPresentFocus {
+                picker_owns_focus: session.chrome.picker_query_owns_focus(),
+                picker_had_focus,
+                modal_was_open: false,
+                resync_retry_has_focus: false,
+                focus_surface: session.chrome.focus().map(|owner| owner.surface),
+                agent_composer_focused: false,
+                rail_request: request.map(|target| (sidebar.as_ref(), target)),
+                picker: &picker,
+                new_project_modal: &modal,
+                onboarding: &onboarding,
+                home_panel: None,
+            },
+            || {},
+            || {
+                editor.grab_focus();
+            },
+        );
+    };
+
+    let offer = |instance_id, placement, offer, label: &str| GuiStructuredList {
+        surface_id: StructuredListSurface::ExtensionSidebar,
+        instance_id,
+        placement,
+        offer,
+        title: label.as_bytes().to_vec(),
+        status: StructuredListStatus::Ready,
+        selected_id: 1,
+        replace_rows: 1,
+        rows: (1..=2)
+            .map(|id| StructuredListRow {
+                id,
+                flags: ROW_ACTIONABLE,
+                title: format!("{label} {id}").into_bytes(),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let left = offer(92, StructuredListPlacement::Sidebar, 501, "Left");
+    let right = offer(11, StructuredListPlacement::SidebarRight, 502, "Right");
+    let mark = |list: &GuiStructuredList, focused| {
+        Command::GuiStructuredList(GuiStructuredList {
+            replace_rows: 0,
+            rows: Vec::new(),
+            focused,
+            ..list.clone()
+        })
+    };
+    let visit = |offer, row| (7, offer, b"visit".to_vec(), row);
+    present(vec![
+        Command::GuiStructuredList(right.clone()),
+        Command::GuiStructuredList(left.clone()),
+    ]);
+    window.present();
+    settle(&window);
+    assert!(editor.grab_focus());
+
+    present(vec![mark(&left, 1)]);
+    press_native_keys(&window, &["Return"]);
+    assert_eq!(sent.take(), [visit(501, 1)]);
+
+    present(vec![mark(&right, 1), mark(&left, 0)]);
+    press_native_keys(&window, &["Tab", "Return"]);
+    assert_eq!(sent.take(), [visit(502, 2)]);
+
+    present(vec![
+        mark(&right, 0),
+        Command::GuiPicker(GuiPicker {
+            header: Some(GuiPickerHeader {
+                visible: 1,
+                activation_generation: 7,
+                list_revision: 1,
+                title: b"Switch sidebar".to_vec(),
+                ..Default::default()
+            }),
+            query: Some(GuiPickerQuery {
+                generation: 1,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        Command::GuiFocusOwner(GuiFocusOwner {
+            surface: 8,
+            responder: 1,
+            generation: 7,
+            ..Default::default()
+        }),
+    ]);
+    settle(&window);
+    assert!(picker.query_has_focus(), "picker covers both native rails");
+    press_native_keys(&window, &["Escape"]);
+    present(vec![
+        Command::GuiPicker(GuiPicker::default()),
+        Command::GuiFocusOwner(GuiFocusOwner::default()),
+        mark(&right, 1),
+    ]);
+    press_native_keys(&window, &["Tab", "Return"]);
+    assert_eq!(sent.take(), [visit(502, 2)]);
+
+    // An unchanged committed mark must not overwrite a local navigation stop.
+    let left_row = buttons_under(&sidebar.widget())
+        .into_iter()
+        .find(|button| button_has_text(button, "Left 1"))
+        .expect("left row");
+    assert!(left_row.grab_focus());
+    present(vec![]);
+    press_native_keys(&window, &["Return"]);
+    assert_eq!(sent.take(), [visit(501, 1)]);
+    window.close();
 }
 
 fn exercise_extension_rail_space() {
@@ -496,25 +695,7 @@ fn exercise_extension_rail_space() {
     window.present();
     settle(&window);
     assert!(button.grab_focus());
-    let xid = window
-        .surface()
-        .and_downcast::<gdk_x11::X11Surface>()
-        .unwrap()
-        .xid()
-        .to_string();
-    let press = |keys: &[&str]| {
-        let output = ProcessCommand::new("xdotool")
-            .args(["windowfocus", "--sync", &xid, "key"])
-            .args(keys)
-            .output()
-            .expect("xdotool sends physical GTK events");
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        settle(&window);
-    };
+    let press = |keys: &[&str]| press_native_keys(&window, keys);
     press(&["g", "space"]);
     assert_eq!(messages.borrow()[0], edge(11, b"rail_enter"));
     assert!(

@@ -80,7 +80,7 @@ package enum ApplicationCommitEffect: Equatable {
 
 private enum CommitEffect {
     case application(ApplicationCommitEffect)
-    case nativeFocus(Wire.FocusOwner, changed: Bool)
+    case nativeFocus(ownerChanged: Bool?)
     case warningLog(String)
 }
 
@@ -761,13 +761,13 @@ package final class CommandDispatcher {
                 )
                 finalImpact.formUnion(.shell)
             }
-            if let owner = chrome.focusOwner {
-                if let policy = editorFocusPolicy {
-                    let changed = policy.publishFocusOwner(owner)
-                    effects.append(.nativeFocus(owner, changed: changed))
-                } else {
-                    effects.append(.application(.focusOwnerChanged(owner)))
+            if let policy = editorFocusPolicy {
+                if chrome.focusOwner != nil || chrome.extensionSidebars != nil {
+                    let changed = chrome.focusOwner.map { policy.publishFocusOwner($0) }
+                    effects.append(.nativeFocus(ownerChanged: changed))
                 }
+            } else if let owner = chrome.focusOwner {
+                effects.append(.application(.focusOwnerChanged(owner)))
             }
         }
         published = publication.result
@@ -1136,8 +1136,8 @@ package final class CommandDispatcher {
         switch effect {
         case .application(let applicationEffect):
             applicationEffectSink(applicationEffect)
-        case .nativeFocus(let owner, let changed):
-            editorFocusPolicy?.reconcileFocusOwner(owner, changed: changed)
+        case .nativeFocus(let changed):
+            editorFocusPolicy?.reconcileCommittedFocus(ownerChanged: changed)
         case .warningLog(let message):
             PortLogger.warn(message)
         }

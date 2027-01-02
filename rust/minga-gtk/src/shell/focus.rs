@@ -254,7 +254,7 @@ impl ExtensionFocusStream {
 use crate::surface::Surface;
 use crate::surface::new_project_modal::NewProjectModal;
 use crate::surface::onboarding::OnboardingSurface;
-use crate::surface::panels::Panel;
+use crate::surface::panels::{CommittedRailFocus, Panel};
 use crate::surface::picker::Picker;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -318,6 +318,7 @@ pub struct PostPresentFocus<'a> {
     pub resync_retry_has_focus: bool,
     pub focus_surface: Option<u8>,
     pub agent_composer_focused: bool,
+    pub rail_request: Option<(&'a Panel, CommittedRailFocus)>,
     pub picker: &'a Picker,
     pub new_project_modal: &'a NewProjectModal,
     pub onboarding: &'a OnboardingSurface,
@@ -332,6 +333,17 @@ pub fn reconcile_post_present_focus(
     let home_wants_focus = ctx
         .home_panel
         .is_some_and(|panel| panel.home_composer_wants_focus());
+    if !ctx.picker_owns_focus
+        && !ctx.resync_retry_has_focus
+        && !ctx.new_project_modal.owns_input()
+        && !ctx.onboarding.owns_input()
+        && !home_wants_focus
+        && !ctx.agent_composer_focused
+        && let Some((panel, target)) = ctx.rail_request
+        && panel.focus_committed_rail(target)
+    {
+        return;
+    }
     let mut focus_agent = Some(focus_agent_composer);
     let mut focus_ed = Some(focus_editor);
     match picker_focus_transition(
