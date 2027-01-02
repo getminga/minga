@@ -262,4 +262,36 @@ extension AgentPromptPresentationTests {
         ])
     }
 
+    @Test("Paperclip opens native attach chooser on first click and text snapshot chips remove by offer and row id")
+    func paperclipAndSnapshotChips() throws {
+        let state = AgentChatState(prompt: "", promptMode: .insert, promptVisibleRows: 1)
+        state.update(
+            visible: true, status: .idle, model: "", thinkingLevel: "",
+            prompt: "", promptLineCount: 1, promptCursorLine: 0, promptCursorCol: 0,
+            promptMode: .insert, promptVisibleRows: 1, promptCompletion: nil,
+            draftAttachmentCount: 1, draftAttachmentOffer: 55, promptFocused: true
+        )
+        state.setDraftAttachmentItems([
+            AgentDraftAttachmentItem(rowID: 3, kind: .file, label: "notes.txt", byteSize: 420)
+        ])
+
+        var actions: [AgentPromptView.Action] = []
+        let view = AgentPromptView(state: state, isInsertMode: true, sendAction: { actions.append($0) })
+            .environment(\.themeColors, ThemeColors())
+
+        let buttons = try view.inspect().findAll(ViewType.Button.self)
+        let attachButton = try #require(buttons.first { (try? $0.accessibilityLabel().string()) == "Attach files" })
+        try attachButton.tap()
+        #expect(actions == [.attachFiles])
+
+        let removeButton = try #require(buttons.first { (try? $0.accessibilityLabel().string()) == "Remove notes.txt text snapshot" })
+        try removeButton.tap()
+        #expect(actions == [.attachFiles, .removeDraftSnapshot(offer: 55, rowID: 3)])
+
+        let texts = try view.inspect().findAll(ViewType.Text.self).compactMap { try? $0.string() }
+        #expect(texts.contains("Text snapshot"))
+        #expect(texts.contains("notes.txt"))
+        #expect(texts.contains("Drop images or text files"))
+    }
+
 }

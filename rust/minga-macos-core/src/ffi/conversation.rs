@@ -62,6 +62,8 @@ pub struct MingaAgentChat {
     pub scroll_gen: u32,
     /// Whether an in-flight stop request for the displayed turn is awaiting settlement (section 0x1E).
     pub stopping: bool,
+    /// Number of retained draft text-snapshot items (section 0x20), read by index.
+    pub draft_attachment_item_count: usize,
 }
 
 impl Default for MingaAgentChat {
@@ -97,6 +99,7 @@ impl Default for MingaAgentChat {
             scroll_cmd: 0,
             scroll_gen: 0,
             stopping: false,
+            draft_attachment_item_count: 0,
         }
     }
 }
@@ -257,6 +260,27 @@ impl Default for MingaAgentSendErrorRecovery {
     }
 }
 
+/// One retained draft text-snapshot item shown as a chip with filename and Remove action (section 0x20).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct MingaDraftAttachmentItem {
+    pub row_id: u64,
+    pub kind: u8,
+    pub label: MingaBytes,
+    pub byte_size: u32,
+}
+
+impl Default for MingaDraftAttachmentItem {
+    fn default() -> Self {
+        Self {
+            row_id: 0,
+            kind: 0,
+            label: NO_BYTES,
+            byte_size: 0,
+        }
+    }
+}
+
 /// Borrows the conversation behind a snapshot pointer, or `None` for NULL.
 ///
 /// # Safety
@@ -378,6 +402,7 @@ pub unsafe extern "C" fn minga_conversation_snapshot_chat(
                 scroll_cmd: chat.scroll_cmd,
                 scroll_gen: chat.scroll_gen,
                 stopping: chat.stopping,
+                draft_attachment_item_count: chat.draft_attachment_items.len(),
             })
         })
     }
@@ -715,6 +740,30 @@ pub unsafe extern "C" fn minga_conversation_snapshot_chat_send_error_recovery(
                 kind: recovery.kind.to_wire(),
                 action_label: bytes(&recovery.action_label),
                 pending: recovery.pending != 0,
+            })
+        })
+    }
+}
+
+/// Writes retained draft text-snapshot item `index` (section 0x20). Returns false when there is no such item.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_conversation_snapshot_chat_draft_attachment_item(
+    snapshot: *const MingaConversationSnapshot,
+    index: usize,
+    out: *mut MingaDraftAttachmentItem,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_chat(snapshot, out, |chat| {
+            let item = chat.draft_attachment_items.get(index)?;
+            Some(MingaDraftAttachmentItem {
+                row_id: item.row_id,
+                kind: item.kind.to_wire(),
+                label: bytes(&item.label),
+                byte_size: item.byte_size,
             })
         })
     }

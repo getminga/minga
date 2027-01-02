@@ -956,3 +956,70 @@ fn stopping_section_decodes_and_rejects_invalid_pending() {
     let err = decode_command(&bad_bytes, 0).expect_err("pending=2 must be rejected");
     assert_eq!(err.kind, ErrorKind::UnknownEnumValue);
 }
+
+#[test]
+fn draft_attachment_items_section_decodes_and_rejects_invalid_kind() {
+    use crate::generated::encode::encode_gui_agent_chat_draft_attachment_items;
+    use crate::generated::enums::DraftAttachmentKind;
+    use crate::generated::messages::{DraftAttachmentItem, GuiAgentChatDraftAttachmentItems};
+    use crate::hand::gui_request::{RequestType, decode as decode_gui_request};
+
+    let items = GuiAgentChatDraftAttachmentItems {
+        items: vec![
+            DraftAttachmentItem {
+                row_id: 1,
+                kind: DraftAttachmentKind::File,
+                label: b"notes.txt".to_vec(),
+                byte_size: 42,
+            },
+            DraftAttachmentItem {
+                row_id: 2,
+                kind: DraftAttachmentKind::Selection,
+                label: b"lib/app.ex:1-8".to_vec(),
+                byte_size: 120,
+            },
+        ],
+    };
+    let mut body = Vec::new();
+    encode_gui_agent_chat_draft_attachment_items(&items, &mut body).unwrap();
+    let mut packet = vec![GUI_AGENT_CHAT, 2, 0x01, 0, 2, 1, 0, 0x20];
+    packet.extend_from_slice(&(body.len() as u16).to_be_bytes());
+    packet.extend_from_slice(&body);
+
+    let (cmd, end) = decode_command(&packet, 0).expect("valid 0x20 decodes");
+    assert_eq!(end, packet.len());
+    match cmd {
+        Command::GuiAgentChat(chat) => {
+            assert_eq!(
+                chat.sections.last(),
+                Some(&AgentChatSection::DraftAttachmentItems(items))
+            );
+        }
+        other => panic!("expected GuiAgentChat, got {other:?}"),
+    }
+
+    // Invalid kind byte (4) is rejected.
+    let mut bad_body = vec![1u8];
+    bad_body.extend_from_slice(&1u64.to_be_bytes());
+    bad_body.push(4u8);
+    bad_body.extend_from_slice(&5u16.to_be_bytes());
+    bad_body.extend_from_slice(b"a.txt");
+    bad_body.extend_from_slice(&5u32.to_be_bytes());
+    let mut bad_packet = vec![GUI_AGENT_CHAT, 2, 0x01, 0, 2, 1, 0, 0x20];
+    bad_packet.extend_from_slice(&(bad_body.len() as u16).to_be_bytes());
+    bad_packet.extend_from_slice(&bad_body);
+    let err = decode_command(&bad_packet, 0).expect_err("invalid kind must fail");
+    assert_eq!(err.kind, ErrorKind::UnknownEnumValue);
+
+    // gui_request attach_files (2) decodes cleanly.
+    let mut req_body = Vec::new();
+    req_body.extend_from_slice(&7u32.to_be_bytes());
+    req_body.push(2u8);
+    req_body.extend_from_slice(&4u16.to_be_bytes());
+    req_body.extend_from_slice(b"/tmp");
+    let req =
+        decode_gui_request(&mut Cursor::new(&req_body)).expect("attach_files gui_request decodes");
+    assert_eq!(req.request_id, 7);
+    assert_eq!(req.request_type, RequestType::AttachFiles);
+    assert_eq!(req.suggested_path, b"/tmp");
+}

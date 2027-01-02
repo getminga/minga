@@ -1157,7 +1157,7 @@ fn child() {
     attach_btn.emit_clicked();
     assert!(composer_sent.borrow().iter().any(|m| matches!(
         m,
-        Outbound::GuiAction(GuiAction::ExecuteCommand { name }) if name == b"agent_draft_attachments"
+        Outbound::GuiAction(GuiAction::ExecuteCommand { name }) if name == b"agent_attach_files"
     )));
 
     let attach_picker = base_popup_chrome(

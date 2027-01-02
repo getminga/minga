@@ -1675,6 +1675,7 @@ extension CommandDispatcher {
             state.setTitle(chat.title)
             state.setWorkingFolder(chat.workingFolder)
             state.setSendErrorRecovery(chat.sendErrorRecovery)
+            state.setDraftAttachmentItems(chat.draftAttachmentItems)
             state.setContextUsage(chat.contextUsage)
             state.setPendingModelChange(chat.pendingModelChange)
             state.setThinkingOptions(chat.thinkingOptions)
@@ -1733,6 +1734,7 @@ struct AgentChatProjection: Sendable {
     let modelPill: String
     let workingFolder: AgentWorkingFolder?
     let sendErrorRecovery: AgentSendErrorRecovery?
+    let draftAttachmentItems: [AgentDraftAttachmentItem]
     let focusedEntryID: UInt32
     let focusedBlockIndex: Int32
     let railToggleEntryID: UInt32
@@ -1791,6 +1793,16 @@ struct AgentChatProjection: Sendable {
                         kind: kind,
                         actionLabel: recovery.actionLabel,
                         pending: recovery.pending
+                    )
+                }
+            },
+            draftAttachmentItems: chat.draftAttachmentItems.compactMap { item in
+                AgentDraftAttachmentItem.Kind(wire: item.kind).map { kind in
+                    AgentDraftAttachmentItem(
+                        rowID: item.rowID,
+                        kind: kind,
+                        label: item.label,
+                        byteSize: item.byteSize
                     )
                 }
             },

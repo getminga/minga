@@ -535,7 +535,7 @@ public enum MingaCoreEffect: Sendable, Equatable {
     case registerFont(id: UInt8, family: String)
     /// `presentation_operation`: an operation that waits until the shell has presented its target. `postcondition` is the wire byte.
     case presentationOperation(operationID: UInt64, targetToken: UInt64, windowID: UInt16, applicationRevision: UInt32, postcondition: UInt8)
-    /// `gui_request`: open the native file dialog. `kind` is the wire byte (0 open, 1 save as). The suggested path reads with U+FFFD where the BEAM's bytes were not UTF-8, and `suggestedPathIsExact` is false then: it only prefills the dialog, and the user chooses the path it returns.
+    /// `gui_request`: open the native file dialog. `kind` is the wire byte (0 open, 1 save as, 2 attach files). The suggested path reads with U+FFFD where the BEAM's bytes were not UTF-8, and `suggestedPathIsExact` is false then: it only prefills the dialog, and the user chooses the path it returns.
     case fileDialog(requestID: UInt32, kind: UInt8, suggestedPath: String, suggestedPathIsExact: Bool)
     /// `gui_file_location_action`: reveal `path` in the file manager (kind 0) or open a terminal there (kind 1). `openable` is false when the shell must not act on the path (not UTF-8, not absolute, or holding a NUL); `path` is then only display text.
     case fileLocation(kind: UInt8, path: String, openable: Bool)

@@ -1078,7 +1078,7 @@ impl HomeSurface {
         if !self.inner.root.is_visible() || self.inner.composer_image_offer.get() == 0 {
             return None;
         }
-        let preview = ConversationDropPreview::from_paths(paths);
+        let preview = ConversationDropPreview::images_only_from_paths(paths);
         self.inner.drop_overlay.show(preview.clone());
         Some(preview)
     }
@@ -1414,7 +1414,7 @@ impl HomeInner {
                                 let local_paths: Vec<PathBuf> =
                                     files.iter().filter_map(|f| f.path()).collect();
                                 let refined = if !local_paths.is_empty() {
-                                    ConversationDropPreview::from_paths(&local_paths)
+                                    ConversationDropPreview::images_only_from_paths(&local_paths)
                                 } else {
                                     let name = files
                                         .first()
@@ -1423,10 +1423,7 @@ impl HomeInner {
                                         ConversationDropPreview::raw_image(name)
                                     } else {
                                         ConversationDropPreview::from_candidates(&[
-                                            DroppedCandidate {
-                                                name,
-                                                is_image: false,
-                                            },
+                                            DroppedCandidate::unsupported(name),
                                         ])
                                     }
                                 };
@@ -1444,11 +1441,9 @@ impl HomeInner {
                         drop(drag);
                         inner.drop_overlay.show(preview);
                     } else {
-                        let preview =
-                            ConversationDropPreview::from_candidates(&[DroppedCandidate {
-                                name: None,
-                                is_image: false,
-                            }]);
+                        let preview = ConversationDropPreview::from_candidates(&[
+                            DroppedCandidate::unsupported(None),
+                        ]);
                         drag.preview = Some(preview.clone());
                         drop(drag);
                         inner.drop_overlay.show(preview);
@@ -1661,7 +1656,7 @@ impl HomeInner {
             self.record_local_refusal("The Home draft changed. Drop the files again.");
             return false;
         }
-        let preview = ConversationDropPreview::from_paths(paths);
+        let preview = ConversationDropPreview::images_only_from_paths(paths);
         if preview.verdict == DropVerdict::Refused {
             let msg = format!("{} {}", preview.caption, preview.reason);
             self.record_local_refusal(msg.trim());

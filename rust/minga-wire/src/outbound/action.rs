@@ -21,6 +21,8 @@ pub const SURFACE_REMOTE_CONVERSATION: u8 = 196;
 pub const SURFACE_AGENT_ERROR_RECOVERY: u8 = 198;
 /// Host-owned focus observations carrying the committed offer of an extension card on surface 131.
 pub const SURFACE_EXTENSION_CARD_FOCUS: u8 = 199;
+/// Draft text-snapshot removal action on `surface_action` (`0x89`, v161, #6700).
+pub const SURFACE_AGENT_DRAFT_ATTACHMENTS: u8 = 201;
 /// Singleton offer id carried by singleton surfaces (`192`, `193`, `194`, `195`).
 pub const SINGLETON_OFFER: u64 = 1;
 

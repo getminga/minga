@@ -398,8 +398,8 @@ enum StoryboardCapture {
         switch scenario {
         case "minga.composer.image.drag.transcript": return ([file("shot.png")], false)
         case "minga.composer.image.drag.composer": return ([file("shot.png"), file("diagram.png")], true)
-        case "minga.composer.image.drag.refused": return ([file("notes.txt")], false)
-        case "minga.composer.image.drag.mixed": return ([file("shot.png"), file("diagram.png"), file("notes.txt")], false)
+        case "minga.composer.image.drag.refused": return ([file("notes.bmp")], false)
+        case "minga.composer.image.drag.mixed": return ([file("shot.png"), file("diagram.png"), file("notes.bmp")], false)
         default: return nil
         }
     }

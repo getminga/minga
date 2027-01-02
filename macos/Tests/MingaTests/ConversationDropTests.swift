@@ -38,19 +38,41 @@ struct ConversationDropPreviewTests {
         #expect(preview.caption == "Drop to attach 1 image")
     }
 
+    @Test("a single eligible text file shows a Text snapshot preview with the caret")
+    func singleText() {
+        let preview = ConversationDropPreview(files: files("notes.txt"), caret: caret)
+        #expect(preview.verdict == .attach)
+        #expect(preview.contentKind == .text)
+        #expect(preview.attachesAnything)
+        #expect(preview.caption == "Drop to attach notes.txt")
+        #expect(preview.reason == "· Text snapshot")
+        #expect(preview.caret == caret)
+    }
+
     @Test("a drag where nothing attaches is refused, says why and has no caret")
     func refused() {
-        let preview = ConversationDropPreview(files: files("notes.txt"), caret: caret)
+        let preview = ConversationDropPreview(files: files("notes.bmp"), caret: caret)
         #expect(preview.verdict == .refused)
         #expect(!preview.attachesAnything)
-        #expect(preview.caption == "Can't attach notes.txt")
-        #expect(preview.reason == "· PNG, JPEG, GIF or WebP only")
+        #expect(preview.caption == "Can't attach notes.bmp")
+        #expect(preview.reason == "· Images or UTF-8 text files only")
         #expect(preview.caret == nil)
+    }
+
+    @Test("a mixed drag of supported images and text attaches all with a breakdown caption")
+    func mixedSupported() {
+        let preview = ConversationDropPreview(files: files("a.png", "notes.txt"), caret: caret)
+        #expect(preview.verdict == .attach)
+        #expect(preview.contentKind == .mixed)
+        #expect(preview.attachesAnything)
+        #expect(preview.caption == "Drop to attach 2 files")
+        #expect(preview.reason == "· 1 image, 1 text snapshot")
+        #expect(preview.caret == caret)
     }
 
     @Test("a mixed drag counts what attaches and what is skipped")
     func mixed() {
-        let preview = ConversationDropPreview(files: files("a.png", "b.jpg", "notes.txt"), caret: caret)
+        let preview = ConversationDropPreview(files: files("a.png", "b.jpg", "notes.bmp"), caret: caret)
         #expect(preview.verdict == .mixed)
         #expect(preview.attachesAnything)
         #expect(preview.caption == "Attach 2")

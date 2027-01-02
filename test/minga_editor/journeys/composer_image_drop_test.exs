@@ -1768,9 +1768,17 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       assert editor_state(ctx).workspace.agent_ui.draft_save.attachments == []
     end
 
-    test "agent_attach_files is not exposed in the command picker before frontend decoder support lands" do
-      names = Enum.map(MingaEditor.Commands.Agent.__commands__(), & &1.name)
-      refute :agent_attach_files in names
+    test "agent_attach_files is registered in the command picker and invokes the native file chooser",
+         %{editor_ctx: ctx} do
+      command =
+        Enum.find(MingaEditor.Commands.Agent.__commands__(), &(&1.name == :agent_attach_files))
+
+      assert command != nil
+      refute command.requires_buffer
+      assert command.description == "Attach files to an Agent draft"
+
+      next_state = command.execute.(editor_state(ctx))
+      assert match?({:attach_files, _request_id, %{owner: _}}, next_state.frontend.file_dialog)
     end
 
     test "pending text snapshots and follow-up texts stay out of OTP diagnostic reports", %{

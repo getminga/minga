@@ -978,3 +978,59 @@ fn stopping_stores_section_0x1e_and_clears_when_omitted() {
     ));
     assert!(!model.committed().conversation().chat().stopping);
 }
+
+#[test]
+fn draft_attachment_items_store_section_0x20_and_clear_when_omitted() {
+    use minga_wire::generated::enums::DraftAttachmentKind;
+    use minga_wire::generated::messages::{DraftAttachmentItem, GuiAgentChatDraftAttachmentItems};
+
+    let mut model = model_with_transcript();
+    assert!(
+        model
+            .committed()
+            .conversation()
+            .chat()
+            .draft_attachment_items
+            .is_empty()
+    );
+
+    let items = vec![DraftAttachmentItem {
+        row_id: 1,
+        kind: DraftAttachmentKind::File,
+        label: b"notes.txt".to_vec(),
+        byte_size: 42,
+    }];
+    applied(apply(
+        &mut model,
+        &delta(
+            2,
+            vec![chat_command(vec![
+                visible_header(1),
+                AgentChatSection::DraftAttachmentItems(GuiAgentChatDraftAttachmentItems {
+                    items: items.clone(),
+                }),
+            ])],
+        ),
+    ));
+    assert_eq!(
+        model
+            .committed()
+            .conversation()
+            .chat()
+            .draft_attachment_items,
+        items
+    );
+
+    applied(apply(
+        &mut model,
+        &delta(3, vec![chat_command(vec![visible_header(1)])]),
+    ));
+    assert!(
+        model
+            .committed()
+            .conversation()
+            .chat()
+            .draft_attachment_items
+            .is_empty()
+    );
+}

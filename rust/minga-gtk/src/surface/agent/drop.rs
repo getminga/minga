@@ -29,14 +29,33 @@ use crate::style::{self, metrics};
 /// Supported image file extensions (case-insensitive), matching macOS `DroppedFileCandidate.imageExtensions`.
 pub const IMAGE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
 
+/// Image extensions Minga recognizes but refuses rather than treating as text (matches `MingaAgent.ImageInput`).
+pub const UNSUPPORTED_IMAGE_EXTENSIONS: [&str; 8] =
+    ["bmp", "heic", "heif", "svg", "tif", "tiff", "avif", "ico"];
+
+/// Known non-text binary extensions refused in drag previews; the BEAM still validates bytes on release.
+pub const BINARY_EXTENSIONS: [&str; 39] = [
+    "bin", "pdf", "zip", "tar", "gz", "tgz", "xz", "bz2", "7z", "rar", "dmg", "pkg", "iso", "exe",
+    "dll", "so", "dylib", "o", "a", "wasm", "mp3", "mp4", "m4a", "mov", "avi", "mkv", "wav",
+    "flac", "ogg", "woff", "woff2", "ttf", "otf", "eot", "db", "sqlite", "sqlite3", "class", "pyc",
+];
+
 /// Supported raw image MIME types in preference order (lossless / native formats first).
 pub const RAW_IMAGE_MIMES: [&str; 4] = ["image/png", "image/webp", "image/gif", "image/jpeg"];
+
+/// What kind of attachment candidate a dragged file represents by name alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CandidateKind {
+    Image,
+    Text,
+    Unsupported,
+}
 
 /// One dragged item as the drop preview judges it before release.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DroppedCandidate {
     pub name: Option<String>,
-    pub is_image: bool,
+    pub kind: CandidateKind,
 }
 
 impl DroppedCandidate {
@@ -46,18 +65,54 @@ impl DroppedCandidate {
             .and_then(|n| n.to_str())
             .filter(|s| !s.is_empty())
             .map(str::to_string);
-        let is_image = path
+        let kind = match path.extension().and_then(|e| e.to_str()) {
+            Some(ext) if is_image_extension(ext) => CandidateKind::Image,
+            Some(ext) if is_unsupported_image_extension(ext) || is_binary_extension(ext) => {
+                CandidateKind::Unsupported
+            }
+            _ => CandidateKind::Text,
+        };
+        Self { name, kind }
+    }
+
+    pub fn from_path_images_only(path: &Path) -> Self {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let kind = if path
             .extension()
             .and_then(|e| e.to_str())
-            .is_some_and(is_image_extension);
-        Self { name, is_image }
+            .is_some_and(is_image_extension)
+        {
+            CandidateKind::Image
+        } else {
+            CandidateKind::Unsupported
+        };
+        Self { name, kind }
+    }
+
+    pub fn unsupported(name: Option<String>) -> Self {
+        Self {
+            name: name.filter(|s| !s.is_empty()),
+            kind: CandidateKind::Unsupported,
+        }
     }
 
     pub fn raw_image(suggested_name: Option<String>) -> Self {
         Self {
             name: suggested_name.filter(|s| !s.is_empty()),
-            is_image: true,
+            kind: CandidateKind::Image,
         }
+    }
+
+    pub fn is_image(&self) -> bool {
+        self.kind == CandidateKind::Image
+    }
+
+    pub fn is_text(&self) -> bool {
+        self.kind == CandidateKind::Text
     }
 }
 
@@ -65,6 +120,18 @@ impl DroppedCandidate {
 pub fn is_image_extension(ext: &str) -> bool {
     let lower = ext.to_ascii_lowercase();
     IMAGE_EXTENSIONS.contains(&lower.as_str())
+}
+
+/// Whether `ext` is a recognized image format Minga refuses to attach or treat as text.
+pub fn is_unsupported_image_extension(ext: &str) -> bool {
+    let lower = ext.to_ascii_lowercase();
+    UNSUPPORTED_IMAGE_EXTENSIONS.contains(&lower.as_str())
+}
+
+/// Whether `ext` is a known non-text binary extension refused during drag previews.
+pub fn is_binary_extension(ext: &str) -> bool {
+    let lower = ext.to_ascii_lowercase();
+    BINARY_EXTENSIONS.contains(&lower.as_str()) || lower == "beam"
 }
 
 /// Whether `mime` is a raw image MIME type accepted by `drop_image_data`.
@@ -104,19 +171,31 @@ pub enum DropVerdict {
     Refused,
 }
 
+/// Kind of supported items in a drop preview, used to pick the caption icon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DropContentKind {
+    Images,
+    Text,
+    Mixed,
+    None,
+}
+
 /// Preview state rendered on the conversation drag overlay (`ConversationDropPreview` on macOS).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConversationDropPreview {
     pub verdict: DropVerdict,
+    pub content_kind: DropContentKind,
     pub caption: String,
     pub reason: String,
 }
 
 impl ConversationDropPreview {
     pub fn from_candidates(candidates: &[DroppedCandidate]) -> Self {
-        let images: Vec<&DroppedCandidate> = candidates.iter().filter(|c| c.is_image).collect();
-        let skipped = candidates.len().saturating_sub(images.len());
-        if images.is_empty() {
+        let images: Vec<&DroppedCandidate> = candidates.iter().filter(|c| c.is_image()).collect();
+        let texts: Vec<&DroppedCandidate> = candidates.iter().filter(|c| c.is_text()).collect();
+        let supported_count = images.len().saturating_add(texts.len());
+        let skipped = candidates.len().saturating_sub(supported_count);
+        if supported_count == 0 {
             let subject = if candidates.len() == 1 {
                 candidates[0]
                     .name
@@ -127,30 +206,76 @@ impl ConversationDropPreview {
             };
             Self {
                 verdict: DropVerdict::Refused,
+                content_kind: DropContentKind::None,
                 caption: format!("Can't attach {subject}"),
-                reason: "\u{00b7} PNG, JPEG, GIF or WebP only".to_string(),
-            }
-        } else if skipped > 0 {
-            Self {
-                verdict: DropVerdict::Mixed,
-                caption: format!("Attach {}", images.len()),
-                reason: format!("\u{00b7} skip {skipped}"),
-            }
-        } else if images.len() == 1 {
-            let name = images[0]
-                .name
-                .clone()
-                .unwrap_or_else(|| "1 image".to_string());
-            Self {
-                verdict: DropVerdict::Attach,
-                caption: format!("Drop to attach {name}"),
-                reason: String::new(),
+                reason: "\u{00b7} Images or UTF-8 text files only".to_string(),
             }
         } else {
-            Self {
-                verdict: DropVerdict::Attach,
-                caption: format!("Drop to attach {} images", images.len()),
-                reason: String::new(),
+            let content_kind = match (images.is_empty(), texts.is_empty()) {
+                (false, true) => DropContentKind::Images,
+                (true, false) => DropContentKind::Text,
+                _ => DropContentKind::Mixed,
+            };
+            if skipped > 0 {
+                Self {
+                    verdict: DropVerdict::Mixed,
+                    content_kind,
+                    caption: format!("Attach {supported_count}"),
+                    reason: format!("\u{00b7} skip {skipped}"),
+                }
+            } else if images.len() == 1 && texts.is_empty() {
+                let name = images[0]
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| "1 image".to_string());
+                Self {
+                    verdict: DropVerdict::Attach,
+                    content_kind: DropContentKind::Images,
+                    caption: format!("Drop to attach {name}"),
+                    reason: String::new(),
+                }
+            } else if texts.is_empty() {
+                Self {
+                    verdict: DropVerdict::Attach,
+                    content_kind: DropContentKind::Images,
+                    caption: format!("Drop to attach {} images", images.len()),
+                    reason: String::new(),
+                }
+            } else if texts.len() == 1 && images.is_empty() {
+                let name = texts[0]
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| "1 file".to_string());
+                Self {
+                    verdict: DropVerdict::Attach,
+                    content_kind: DropContentKind::Text,
+                    caption: format!("Drop to attach {name}"),
+                    reason: "\u{00b7} Text snapshot".to_string(),
+                }
+            } else if images.is_empty() {
+                Self {
+                    verdict: DropVerdict::Attach,
+                    content_kind: DropContentKind::Text,
+                    caption: format!("Drop to attach {} text snapshots", texts.len()),
+                    reason: String::new(),
+                }
+            } else {
+                let img_word = if images.len() == 1 { "image" } else { "images" };
+                let txt_word = if texts.len() == 1 {
+                    "text snapshot"
+                } else {
+                    "text snapshots"
+                };
+                Self {
+                    verdict: DropVerdict::Attach,
+                    content_kind: DropContentKind::Mixed,
+                    caption: format!("Drop to attach {supported_count} files"),
+                    reason: format!(
+                        "\u{00b7} {} {img_word}, {} {txt_word}",
+                        images.len(),
+                        texts.len()
+                    ),
+                }
             }
         }
     }
@@ -161,6 +286,57 @@ impl ConversationDropPreview {
             .map(|p| DroppedCandidate::from_path(p.as_ref()))
             .collect();
         Self::from_candidates(&candidates)
+    }
+
+    /// Image-only preview used by the Home composer, which accepts only images.
+    pub fn images_only_from_paths<P: AsRef<Path>>(paths: &[P]) -> Self {
+        let candidates: Vec<DroppedCandidate> = paths
+            .iter()
+            .map(|p| DroppedCandidate::from_path_images_only(p.as_ref()))
+            .collect();
+        let images = candidates.iter().filter(|c| c.is_image()).count();
+        let skipped = candidates.len().saturating_sub(images);
+        if images == 0 {
+            let subject = if candidates.len() == 1 {
+                candidates[0]
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| "this file".to_string())
+            } else {
+                format!("{} files", candidates.len())
+            };
+            Self {
+                verdict: DropVerdict::Refused,
+                content_kind: DropContentKind::None,
+                caption: format!("Can't attach {subject}"),
+                reason: "\u{00b7} PNG, JPEG, GIF or WebP only".to_string(),
+            }
+        } else if skipped > 0 {
+            Self {
+                verdict: DropVerdict::Mixed,
+                content_kind: DropContentKind::Images,
+                caption: format!("Attach {images}"),
+                reason: format!("\u{00b7} skip {skipped}"),
+            }
+        } else if images == 1 {
+            let name = candidates[0]
+                .name
+                .clone()
+                .unwrap_or_else(|| "1 image".to_string());
+            Self {
+                verdict: DropVerdict::Attach,
+                content_kind: DropContentKind::Images,
+                caption: format!("Drop to attach {name}"),
+                reason: String::new(),
+            }
+        } else {
+            Self {
+                verdict: DropVerdict::Attach,
+                content_kind: DropContentKind::Images,
+                caption: format!("Drop to attach {images} images"),
+                reason: String::new(),
+            }
+        }
     }
 
     pub fn raw_image(suggested_name: Option<String>) -> Self {
@@ -304,6 +480,12 @@ impl ConversationDropOverlay {
                 .remove_css_class("minga-drop-outline-error");
             self.caption_pill
                 .remove_css_class("minga-drop-caption-error");
+            let icon_name = match preview.content_kind {
+                DropContentKind::Images | DropContentKind::None => "image-x-generic-symbolic",
+                DropContentKind::Text => "text-x-generic-symbolic",
+                DropContentKind::Mixed => "mail-attachment-symbolic",
+            };
+            self.caption_icon.set_icon_name(Some(icon_name));
             self.caption_icon.set_visible(true);
         } else {
             self.outline_box.add_css_class("minga-drop-outline-error");
@@ -649,20 +831,40 @@ mod tests {
         assert_eq!(multi.verdict, DropVerdict::Attach);
         assert_eq!(multi.caption, "Drop to attach 2 images");
 
+        let mixed_supported =
+            ConversationDropPreview::from_paths(&["/tmp/a.png", "/tmp/notes.txt"]);
+        assert_eq!(mixed_supported.verdict, DropVerdict::Attach);
+        assert_eq!(mixed_supported.content_kind, DropContentKind::Mixed);
+        assert_eq!(mixed_supported.caption, "Drop to attach 2 files");
+        assert_eq!(mixed_supported.reason, "\u{00b7} 1 image, 1 text snapshot");
+
+        let single_text = ConversationDropPreview::from_paths(&["/tmp/notes.txt"]);
+        assert_eq!(single_text.verdict, DropVerdict::Attach);
+        assert_eq!(single_text.content_kind, DropContentKind::Text);
+        assert_eq!(single_text.caption, "Drop to attach notes.txt");
+        assert_eq!(single_text.reason, "\u{00b7} Text snapshot");
+
         let mixed =
-            ConversationDropPreview::from_paths(&["/tmp/a.png", "/tmp/b.jpg", "/tmp/notes.txt"]);
+            ConversationDropPreview::from_paths(&["/tmp/a.png", "/tmp/b.jpg", "/tmp/notes.bmp"]);
         assert_eq!(mixed.verdict, DropVerdict::Mixed);
         assert_eq!(mixed.caption, "Attach 2");
         assert_eq!(mixed.reason, "\u{00b7} skip 1");
 
-        let refused_one = ConversationDropPreview::from_paths(&["/tmp/notes.txt"]);
+        let refused_one = ConversationDropPreview::from_paths(&["/tmp/notes.bmp"]);
         assert_eq!(refused_one.verdict, DropVerdict::Refused);
         assert!(!refused_one.attaches_anything());
-        assert_eq!(refused_one.caption, "Can't attach notes.txt");
-        assert_eq!(refused_one.reason, "\u{00b7} PNG, JPEG, GIF or WebP only");
+        assert_eq!(refused_one.caption, "Can't attach notes.bmp");
+        assert_eq!(
+            refused_one.reason,
+            "\u{00b7} Images or UTF-8 text files only"
+        );
 
-        let refused_many = ConversationDropPreview::from_paths(&["/tmp/a.txt", "/tmp/b.pdf"]);
+        let refused_many = ConversationDropPreview::from_paths(&["/tmp/a.bmp", "/tmp/b.pdf"]);
         assert_eq!(refused_many.caption, "Can't attach 2 files");
+
+        let home_refused = ConversationDropPreview::images_only_from_paths(&["/tmp/notes.txt"]);
+        assert_eq!(home_refused.verdict, DropVerdict::Refused);
+        assert_eq!(home_refused.reason, "\u{00b7} PNG, JPEG, GIF or WebP only");
 
         let raw_unnamed = ConversationDropPreview::raw_image(None);
         assert_eq!(raw_unnamed.verdict, DropVerdict::Attach);

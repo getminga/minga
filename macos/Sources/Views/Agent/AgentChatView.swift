@@ -234,6 +234,8 @@ public struct AgentChatView: View {
         case openMessageImage(surface: UInt8, messageID: UInt64, sha256: String)
         /// Triggers an action on the session Changes control (`:edit_timeline` structured list).
         case editTimelineAction(offer: UInt64, actionID: String, rowID: UInt64)
+        /// Removes one retained draft text snapshot via singleton `surface_id = 201`.
+        case removeDraftSnapshot(offer: UInt64, rowID: UInt64)
     }
 
     public init(
@@ -339,7 +341,9 @@ public struct AgentChatView: View {
                     case .queue(let generation, let offer, let followUp, let target): .composerQueue(generation: generation, offer: offer, followUp: followUp, target: target)
                     case .abort(let target): .stopTurn(target)
                     case .resume(let target): .continueTurn(target)
+                    case .attachFiles: .executeCommand(name: "agent_attach_files")
                     case .attachments: .executeCommand(name: "agent_draft_attachments")
+                    case .removeDraftSnapshot(let offer, let rowID): .removeDraftSnapshot(offer: offer, rowID: rowID)
                     case .executeCommand(let name): .executeCommand(name: name)
                     case .acceptCompletion(let id): .acceptPromptCompletion(id: id)
                     case .editTimelineAction(let offer, let actionID, let rowID): .editTimelineAction(offer: offer, actionID: actionID, rowID: rowID)

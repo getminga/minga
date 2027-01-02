@@ -1298,6 +1298,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             openPanel.canChooseFiles = true
             openPanel.canChooseDirectories = false
             panel = openPanel
+        case .attachFiles:
+            let openPanel = NSOpenPanel()
+            openPanel.allowsMultipleSelection = true
+            openPanel.canChooseFiles = true
+            openPanel.canChooseDirectories = false
+            openPanel.prompt = "Attach"
+            openPanel.title = "Attach files"
+            if !request.suggestedPath.isEmpty, request.suggestedPath.hasPrefix("/") {
+                openPanel.directoryURL = URL(fileURLWithPath: request.suggestedPath, isDirectory: true)
+            }
+            panel = openPanel
         case .saveAs:
             let savePanel = NSSavePanel()
             configureSavePanel(savePanel, suggestedPath: request.suggestedPath)
@@ -1360,7 +1371,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         switch request.kind {
-        case .open:
+        case .open, .attachFiles:
             let paths = (panel as? NSOpenPanel)?.urls.map(\.path) ?? []
             let outcome: UInt8 = paths.isEmpty ? 0 : 1
             encoder.send(.fileDialogResult(

@@ -42,11 +42,12 @@ use minga_wire::generated::enums::{
 };
 use minga_wire::generated::opcodes::PROTOCOL_VERSION;
 use minga_wire::hand::clipboard_write::ClipboardTarget;
+use minga_wire::hand::gui_request::{GuiRequest, RequestType};
 use minga_wire::hand::gui_theme::{GuiTheme, ThemeSlot};
 use minga_wire::outbound::{
-    ActMenuAction, ApplicationQuitRequest, Capabilities, CapabilitiesV3, FrontendForeground,
-    GuiAction, LogMessage, Outbound, Ready, ReadyBody, Resize, SubagentPeekAction,
-    TasksDrawerInput, TextCommit,
+    ActMenuAction, ApplicationQuitRequest, Capabilities, CapabilitiesV3, FileDialogOutcome,
+    FrontendForeground, GuiAction, LogMessage, Outbound, Ready, ReadyBody, Resize,
+    SubagentPeekAction, TasksDrawerInput, TextCommit,
 };
 
 use crate::window::MingaWindow;
@@ -185,6 +186,8 @@ pub(crate) struct Shell {
     halted: Cell<bool>,
     /// Set by `renderer_shutdown`; the app exits once the current delivery returns.
     exit_requested: Cell<bool>,
+    /// True while a native `gtk::FileDialog` request is open so concurrent requests cancel cleanly.
+    file_dialog_active: Rc<Cell<bool>>,
     /// True during offline Storyboard transcript replay: disables live stdin/stdout connections and desktop notifications.
     storyboard_mode: bool,
     /// Replay metrics accumulated for the current Storyboard transcript.
@@ -401,6 +404,7 @@ impl Shell {
             ime: OnceCell::new(),
             halted: Cell::new(false),
             exit_requested: Cell::new(false),
+            file_dialog_active: Rc::new(Cell::new(false)),
             storyboard_mode,
             storyboard_stats: RefCell::new(ReplayStats::default()),
             primary: RefCell::new(None),
@@ -884,9 +888,112 @@ impl Shell {
                         sink.log_warning(&msg);
                     });
                 }
-                // The Linux shell has no presentation receipts or native file dialog yet, so these have no reader.
-                Effect::PresentationOperation(_) | Effect::FileDialog(_) => {}
+                // The Linux shell has no presentation receipts yet.
+                Effect::PresentationOperation(_) => {}
+                Effect::FileDialog(request) => self.present_file_dialog(request),
             }
+        }
+    }
+
+    fn present_file_dialog(&self, request: GuiRequest) {
+        if self.file_dialog_active.get() || request.request_type != RequestType::AttachFiles {
+            self.sink.action(GuiAction::FileDialogResult {
+                request_id: request.request_id,
+                outcome: FileDialogOutcome::Cancel,
+            });
+            return;
+        }
+
+        let initiating_chat = self.agent_chat.as_ref().and_then(|s| s.as_chat());
+        let initiating_presentation = initiating_chat.map(|c| c.composer().prompt_presentation());
+        let composer_was_focused =
+            initiating_chat.is_some_and(|c| c.composer().editor_view().has_focus());
+        let initiating_input_focused = self
+            .model
+            .borrow()
+            .committed()
+            .conversation()
+            .chat()
+            .input_focused;
+        let should_restore_focus = composer_was_focused || initiating_input_focused;
+
+        let dialog = gtk::FileDialog::builder()
+            .title("Attach files")
+            .accept_label("Attach")
+            .modal(true)
+            .build();
+        if let Ok(suggested) = std::str::from_utf8(&request.suggested_path)
+            && !suggested.is_empty()
+            && suggested.starts_with('/')
+            && std::path::Path::new(suggested).is_dir()
+        {
+            dialog.set_initial_folder(Some(&gio::File::for_path(suggested)));
+        }
+
+        self.file_dialog_active.set(true);
+        let active_flag = Rc::clone(&self.file_dialog_active);
+        let sink = self.sink.clone();
+        let request_id = request.request_id;
+        dialog.open_multiple(
+            Some(self.window.widget()),
+            None::<&gio::Cancellable>,
+            move |result| {
+                active_flag.set(false);
+                let outcome = match result {
+                    Ok(list) => {
+                        let mut paths = Vec::new();
+                        for idx in 0..list.n_items() {
+                            if let Some(obj) = list.item(idx)
+                                && let Ok(file) = obj.downcast::<gio::File>()
+                                && let Some(path) = file.path()
+                            {
+                                paths.push(path.as_os_str().as_encoded_bytes().to_vec());
+                            }
+                        }
+                        if paths.is_empty() {
+                            FileDialogOutcome::Cancel
+                        } else {
+                            FileDialogOutcome::Open(paths)
+                        }
+                    }
+                    Err(_) => FileDialogOutcome::Cancel,
+                };
+                sink.action(GuiAction::FileDialogResult {
+                    request_id,
+                    outcome,
+                });
+
+                if should_restore_focus
+                    && let Some(initiating_pres) = initiating_presentation
+                    && let Some(shell) =
+                        PUMP.with(|p| p.borrow().as_ref().and_then(|w| w.upgrade()))
+                {
+                    shell.restore_composer_focus_if_active(initiating_pres);
+                }
+            },
+        );
+    }
+
+    fn restore_composer_focus_if_active(&self, initiating_presentation: u64) {
+        let Some(chat_surface) = self.agent_chat.as_ref().and_then(|s| s.as_chat()) else {
+            return;
+        };
+        let composer = chat_surface.composer();
+        let focus_is_agent = self.chrome.borrow().focus().is_some_and(|f| f.surface == 2);
+        let same_active_chat = {
+            let model = self.model.borrow();
+            let chat = model.committed().conversation().chat();
+            chat.visible
+                && chat.input_focused
+                && chat.prompt_presentation == initiating_presentation
+                && composer.prompt_presentation() == initiating_presentation
+        };
+        if focus_is_agent
+            && same_active_chat
+            && composer.widget().is_visible()
+            && composer.editor_view().is_mapped()
+        {
+            composer.editor_view().grab_focus();
         }
     }
 

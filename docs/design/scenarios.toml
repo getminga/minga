@@ -2383,30 +2383,47 @@ surfaces = ["split:conversation", "composer", "modeline"]
 states = ["idle"]
 frontends = ["macos"]
 platform_only_reason = "A drag of files over the window is native to macOS; a terminal pastes a dropped file's path instead (minga.composer.image.paste_path)."
-reached_by = "dragging a non-image file over the conversation"
+reached_by = "dragging an unsupported image or binary file over the conversation"
 status = "designed"
 boards = { macos = "Composer_Image.dc.html" }
 exits = [
   { key = "esc", click = "release the drag or drag out of the window", to = "minga.conversation", back = true, note = "Releasing does nothing because nothing in the drag attaches." },
 ]
-notes = "The outline and caption turn to the error role: Can't attach notes.txt · PNG, JPEG, GIF or WebP only. The pointer shows no-drop and there is no caret. The frontend judges types from the names only; the core checks the files after release, and a refusal there flashes the outline once."
+notes = "The outline and caption turn to the error role: Can't attach notes.bmp · Images or UTF-8 text files only. The pointer shows no-drop and there is no caret. The frontend judges types from the names only; the core checks the files after release, and a refusal there flashes the outline once."
 
 [[scenario]]
 id = "minga.composer.image.drag.mixed"
 journey = "minga"
-title = "Dragging images and a file that cannot be attached"
+title = "Dragging images and an unsupported file over the conversation"
 surfaces = ["split:conversation", "composer", "modeline"]
 states = ["idle"]
 frontends = ["macos"]
 platform_only_reason = "A drag of files over the window is native to macOS; a terminal pastes a dropped file's path instead (minga.composer.image.paste_path)."
-reached_by = "dragging image files together with a non-image file over the conversation"
+reached_by = "dragging image or eligible text files together with an unsupported file over the conversation"
 status = "designed"
 boards = { macos = "Composer_Image.dc.html" }
 exits = [
   { key = "", click = "release the drag", to = "minga.composer.image.draft", note = "A drag is a pointer gesture, so no key acts during it." },
   { key = "esc", click = "drag out of the window", to = "minga.conversation", back = true, note = "esc cancels the drag in AppKit; nothing attaches." },
 ]
-notes = "The caption reads Attach 2 · skip 1. On release the images attach and the core's notice names the skipped file."
+notes = "The caption reads Attach 2 · skip 1. On release the supported items attach and the core's notice names the skipped file and why. Eligible UTF-8 text files attach as Text snapshot chips with filename and Remove action."
+
+[[scenario]]
+id = "minga.composer.attach_files"
+journey = "minga"
+title = "Paperclip opens the native multi-select file chooser and displays Text snapshot chips"
+surfaces = ["split:conversation", "composer", "modeline"]
+states = ["idle"]
+frontends = ["macos", "gtk"]
+reached_by = "clicking the paperclip button on the composer or running :agent_attach_files"
+status = "designed"
+boards = { macos = "Composer_Image.dc.html" }
+exits = [
+  { key = "esc", click = "Cancel in native chooser", to = "minga.conversation", back = true, note = "Leaves the draft, focus, caret, and mode untouched." },
+  { key = "↩", click = "Attach in native chooser", to = "minga.conversation", note = "Attaches supported images and eligible UTF-8 text snapshots directly to the initiating draft without a second picker or confirmation." },
+  { key = "SPC a x l", click = "Draft Attachments in composer overflow menu", to = "minga.attachments", note = "Keeps the Draft attachments inspector available separately from @ references." },
+]
+notes = "The composer shows a quiet 'Drop images or text files' hint at rest. Attached text snapshots appear immediately as wrapping chips labeled 'Text snapshot' with filename and Remove action (surface_id 201, remove_snapshot), keeping inline image markers intact. Switching chats while the chooser is open never attaches to a different draft."
 
 [[scenario]]
 id = "minga.composer.image.rejected.too_large"

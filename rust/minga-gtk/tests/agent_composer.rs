@@ -808,7 +808,7 @@ fn child() {
         sent.borrow().as_slice(),
         &[
             Outbound::GuiAction(GuiAction::ExecuteCommand {
-                name: b"agent_draft_attachments".to_vec(),
+                name: b"agent_attach_files".to_vec(),
             }),
             Outbound::GuiAction(GuiAction::ExecuteCommand {
                 name: b"agent_pick_model".to_vec(),
@@ -954,13 +954,14 @@ fn child() {
     collect_descendants(&menu_root, &mut menu_buttons);
     assert_eq!(
         menu_buttons.len(),
-        9,
-        "3 thinking options + 6 overflow commands = 9 menu buttons"
+        10,
+        "3 thinking options + 7 overflow commands = 10 menu buttons"
     );
-    // Click "High" thinking option (index 2), "Tasks" command (index 3), and "Move to Project…" (index 6)
+    // Click "High" thinking option (index 2), "Draft Attachments" (index 3), "Tasks" (index 4), and "Move to Project…" (index 7)
     menu_buttons[2].emit_clicked();
     menu_buttons[3].emit_clicked();
-    menu_buttons[6].emit_clicked();
+    menu_buttons[4].emit_clicked();
+    menu_buttons[7].emit_clicked();
 
     assert_eq!(
         sent.borrow().as_slice(),
@@ -985,6 +986,9 @@ fn child() {
                 name: b"agent_thinking_high".to_vec(),
             }),
             Outbound::GuiAction(GuiAction::ExecuteCommand {
+                name: b"agent_draft_attachments".to_vec(),
+            }),
+            Outbound::GuiAction(GuiAction::ExecuteCommand {
                 name: b"agent_checklist".to_vec(),
             }),
             Outbound::GuiAction(GuiAction::ExecuteCommand {
@@ -993,6 +997,102 @@ fn child() {
         ]
     );
     sent.borrow_mut().clear();
+
+    // Test text snapshot chips (section 0x20), Remove button (surface_id = 201), and quiet drop hint across 3 themes and normal/narrow widths
+    {
+        use minga_wire::generated::enums::DraftAttachmentKind;
+        use minga_wire::generated::messages::DraftAttachmentItem;
+        use minga_wire::outbound::SURFACE_AGENT_DRAFT_ATTACHMENTS;
+
+        let mut chips_chat = base_chat();
+        chips_chat.status = 0;
+        chips_chat.stop_target = None;
+        chips_chat.queue_target = None;
+        chips_chat.draft_attachments.count = 2;
+        chips_chat.draft_attachments.offer = 19;
+        chips_chat.draft_attachment_items = vec![
+            DraftAttachmentItem {
+                row_id: 1,
+                kind: DraftAttachmentKind::File,
+                label: b"notes.txt".to_vec(),
+                byte_size: 420,
+            },
+            DraftAttachmentItem {
+                row_id: 2,
+                kind: DraftAttachmentKind::Selection,
+                label: b"lib/minga_editor/agent/image_attach.ex:197-240".to_vec(),
+                byte_size: 1850,
+            },
+        ];
+
+        // Empty draft rest state with quiet drop hint
+        let mut empty_chat = base_chat();
+        empty_chat.status = 0;
+        empty_chat.stop_target = None;
+        empty_chat.queue_target = None;
+        empty_chat.prompt.prompt.clear();
+        empty_chat.draft_attachment_items.clear();
+
+        for (name, theme) in [
+            ("astrodark", astrodark),
+            ("catppuccin_frappe", frappe),
+            ("catppuccin_latte", latte),
+        ] {
+            sheet.set_roles(&theme.roles);
+            composer.present_chat(&empty_chat, None, Some(theme.roles.clone()), false);
+            let empty_png = render_png(&window, column.upcast_ref(), 520, 220);
+            maybe_save(
+                capture_dir.as_deref(),
+                &format!("6700-composer-empty-{name}.png"),
+                &empty_png,
+            );
+
+            composer.present_chat(&chips_chat, None, Some(theme.roles.clone()), false);
+            let pop_png = render_png(&window, column.upcast_ref(), 520, 260);
+            maybe_save(
+                capture_dir.as_deref(),
+                &format!("6700-composer-snapshots-{name}.png"),
+                &pop_png,
+            );
+
+            let narrow_png = render_png(&window, column.upcast_ref(), 300, 300);
+            maybe_save(
+                capture_dir.as_deref(),
+                &format!("6700-composer-snapshots-narrow-{name}.png"),
+                &narrow_png,
+            );
+        }
+
+        sheet.set_roles(&frappe.roles);
+        composer.present_chat(&chips_chat, None, Some(frappe.roles.clone()), false);
+        let drop_hint: gtk::Label = find_descendant(&composer.widget(), |l: &gtk::Label| {
+            l.has_css_class("minga-composer-drop-hint")
+        })
+        .expect("drop hint label exists");
+        assert!(drop_hint.is_visible());
+        assert_eq!(drop_hint.text(), "Drop images or text files");
+
+        let remove_btns: Vec<gtk::Button> = {
+            let mut out: Vec<gtk::Button> = Vec::new();
+            collect_descendants(&composer.widget(), &mut out);
+            out.into_iter()
+                .filter(|b| b.has_css_class("minga-draft-snapshot-remove"))
+                .collect()
+        };
+        assert_eq!(remove_btns.len(), 2);
+        sent.borrow_mut().clear();
+        remove_btns[0].emit_clicked();
+        assert_eq!(
+            sent.borrow().as_slice(),
+            &[Outbound::GuiAction(GuiAction::SurfaceAction {
+                surface_id: SURFACE_AGENT_DRAFT_ATTACHMENTS,
+                offer: 19,
+                action_id: b"remove_snapshot".to_vec(),
+                row_id: 1,
+            })]
+        );
+        sent.borrow_mut().clear();
+    }
 
     // Test active turn queued placeholder rule
     let mut queued_hint_chat = base_chat();

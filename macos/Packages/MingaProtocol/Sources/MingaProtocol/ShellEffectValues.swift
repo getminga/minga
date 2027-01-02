@@ -32,11 +32,12 @@ public struct ApplicationQuitResponse: Sendable, Equatable {
     }
 }
 
-/// One BEAM-owned request for AppKit's native open or save panel.
+/// One BEAM-owned request for AppKit's native open, save, or attach-files panel.
 public struct NativeFileDialogRequest: Sendable, Equatable {
     public enum Kind: UInt8, Sendable {
         case open = 0
         case saveAs = 1
+        case attachFiles = 2
     }
 
     public let requestID: UInt32

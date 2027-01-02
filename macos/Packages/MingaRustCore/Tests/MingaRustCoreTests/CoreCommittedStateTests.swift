@@ -4151,6 +4151,50 @@ extension CoreCommittedStateTests {
         #expect(f2.ok && f2.framesCommitted == 1)
         #expect(!rust.conversationSnapshot().chat.stopping)
     }
+
+    @Test("Suite 3k2: draft_attachment_items decodes section 0x20, rejects invalid kind, and clears when omitted")
+    func agentChatDraftAttachmentItems() throws {
+        let encodeSection: ([UInt8]) -> Data = { body in
+            var out = Data([OP_GUI_AGENT_CHAT, 2, 0x01, 0, 2, 1, 1, 0x20])
+            out.append(UInt8((body.count >> 8) & 0xFF))
+            out.append(UInt8(body.count & 0xFF))
+            out.append(contentsOf: body)
+            return out
+        }
+
+        let labelBytes = Array("notes.txt".utf8)
+        var body: [UInt8] = [1]
+        body.append(contentsOf: [0, 0, 0, 0, 0, 0, 0, 7]) // row_id = 7
+        body.append(2) // kind = file
+        body.append(UInt8((labelBytes.count >> 8) & 0xFF))
+        body.append(UInt8(labelBytes.count & 0xFF))
+        body.append(contentsOf: labelBytes)
+        body.append(contentsOf: [0, 0, 0, 42]) // byte_size = 42
+
+        var rust = MingaCoreSession()
+        let f1 = rust.feedData(Self.packet4(Self.overlayKeyframe([encodeSection(body)])))
+        #expect(f1.ok && f1.framesCommitted == 1)
+        _ = rust.drainOutbound()
+        #expect(rust.conversationSnapshot().chat.draftAttachmentItems == [
+            MingaDraftAttachmentItem(rowID: 7, kind: 2, label: "notes.txt", byteSize: 42),
+        ])
+
+        var badBody = body
+        badBody[9] = 4 // invalid DraftAttachmentKind
+        var bad = Self.beginFrameCmd(frameSeq: 2, baseFrameSeq: 1, generation: 1)
+        bad.append(encodeSection(badBody))
+        bad.append(Self.commitFrameCmd(frameSeq: 2, inputSeq: 0))
+        let fBad = rust.feedData(Self.packet4(bad))
+        #expect(fBad.framesRejected == 1)
+        #expect(rust.conversationSnapshot().chat.draftAttachmentItems.count == 1)
+
+        var delta2 = Self.beginFrameCmd(frameSeq: 3, baseFrameSeq: 1, generation: 1)
+        delta2.append(Self.agentChatCmd(visible: true))
+        delta2.append(Self.commitFrameCmd(frameSeq: 3, inputSeq: 0))
+        let f2 = rust.feedData(Self.packet4(delta2))
+        #expect(f2.ok && f2.framesCommitted == 1)
+        #expect(rust.conversationSnapshot().chat.draftAttachmentItems.isEmpty)
+    }
 }
 
 // MARK: - Suite 3l: The agent transcript and the subagent peek from the core's committed conversation

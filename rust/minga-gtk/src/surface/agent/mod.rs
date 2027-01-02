@@ -1430,10 +1430,7 @@ fn install_conversation_drop_target(
                                         ConversationDropPreview::raw_image(name)
                                     } else {
                                         ConversationDropPreview::from_candidates(&[
-                                            DroppedCandidate {
-                                                name,
-                                                is_image: false,
-                                            },
+                                            DroppedCandidate::unsupported(name),
                                         ])
                                     }
                                 };
@@ -1455,11 +1452,9 @@ fn install_conversation_drop_target(
                         drop(drag);
                         drop_overlay.show(preview);
                     } else {
-                        let preview =
-                            ConversationDropPreview::from_candidates(&[DroppedCandidate {
-                                name: None,
-                                is_image: false,
-                            }]);
+                        let preview = ConversationDropPreview::from_candidates(&[
+                            DroppedCandidate::unsupported(None),
+                        ]);
                         drag.preview = Some(preview.clone());
                         drop(drag);
                         drop_overlay.show(preview);

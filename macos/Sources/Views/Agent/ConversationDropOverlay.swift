@@ -97,7 +97,13 @@ struct ConversationDropOverlay: View {
     private func caption(_ preview: ConversationDropPreview, ink: Color) -> some View {
         HStack(spacing: Spacing.sm) {
             if preview.attachesAnything {
-                Image(systemName: "photo")
+                let iconName = switch preview.contentKind {
+                case .images: "photo"
+                case .text: "doc.text"
+                case .mixed: "paperclip"
+                case .none: "photo"
+                }
+                Image(systemName: iconName)
                     .font(Typography.font(.small))
                     .foregroundStyle(theme.roleColor(.textMuted))
             }

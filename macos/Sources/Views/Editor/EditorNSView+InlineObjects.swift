@@ -1335,13 +1335,19 @@ private struct DraggedFiles {
         if !urls.isEmpty { return urls.map(DroppedFileCandidate.init(url:)) }
         return promises.flatMap { receiver in
             let types = receiver.fileTypes.isEmpty ? [""] : receiver.fileTypes
-            return types.map { DroppedFileCandidate(name: nil, isImage: Self.isImageType($0)) }
+            return types.map { DroppedFileCandidate(name: nil, kind: Self.candidateKind($0)) }
         }
     }
 
-    private static func isImageType(_ identifier: String) -> Bool {
-        guard let type = UTType(identifier) else { return false }
-        return [UTType.png, .jpeg, .gif, .webP].contains { type.conforms(to: $0) }
+    private static func candidateKind(_ identifier: String) -> DroppedFileCandidate.Kind {
+        guard let type = UTType(identifier) else { return .unsupported }
+        if [UTType.png, .jpeg, .gif, .webP].contains(where: { type.conforms(to: $0) }) {
+            return .image
+        }
+        if [UTType.utf8PlainText, .plainText, .sourceCode, .json, .xml].contains(where: { type.conforms(to: $0) }) {
+            return .text
+        }
+        return .unsupported
     }
 }
 
