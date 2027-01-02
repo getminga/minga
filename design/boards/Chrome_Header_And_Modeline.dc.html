@@ -1,0 +1,591 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Chrome: header bar, persistent Jump Bar, and calm modeline</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --canvas: #232634;
+    --surface: #303446;
+    --surface-bar: #292c3c;
+    --surface-focused-bar: #2c3040;
+    --border: #414559;
+    --divider: rgba(81, 87, 109, 0.55);
+    --text: #c6d0f5;
+    --text-sec: #a5adce;
+    --text-muted: #838ba7;
+    --focus: #8caaee;
+    --minga: #ca9ee6;
+    --needs-you: #ef9f76;
+    --done: #a6d189;
+    --warning: #e5c890;
+    --failure: #e78284;
+    --waiting: #838ba7;
+    --font-ui: -apple-system, 'SF Pro Text', system-ui, sans-serif;
+    --font-mono: ui-monospace, 'SF Mono', Menlo, monospace;
+    --font-serif: 'Instrument Serif', Georgia, serif;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 24px 28px 36px;
+    width: 1440px;
+    background: var(--canvas);
+    color: var(--text);
+    font: 13px/1.45 var(--font-ui);
+    -webkit-font-smoothing: antialiased;
+  }
+  h1 { margin: 0 0 4px; font-size: 18px; font-weight: 650; }
+  .lead { margin: 0 0 22px; color: var(--text-sec); max-width: 1120px; font-size: 13px; }
+  .section { margin-bottom: 26px; }
+  .section-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 8px; }
+  .section-head b { font-size: 13px; font-weight: 650; color: var(--text); }
+  .section-head span { font-size: 12px; color: var(--text-muted); }
+  .win {
+    position: relative;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    overflow: hidden;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24);
+  }
+  .win.allow-pop { overflow: visible; }
+  .win-clip { border-radius: 9px; overflow: hidden; }
+  .header-bar {
+    height: 38px;
+    background: var(--surface-bar);
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    padding: 0 12px;
+    gap: 8px;
+  }
+  .hb-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .lights { display: flex; gap: 7px; flex: none; }
+  .lights i { width: 11px; height: 11px; border-radius: 50%; display: block; }
+  .lights .r { background: #ff5f57; }
+  .lights .y { background: #febc2e; }
+  .lights .g { background: #28c840; }
+  .wm-btn {
+    height: 24px;
+    padding: 0 6px;
+    border-radius: 6px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--text-muted);
+    font-family: var(--font-serif);
+    font-style: italic;
+    font-size: 15px;
+    line-height: 1;
+    white-space: nowrap;
+  }
+  .wm-btn.hover { background: rgba(198, 208, 245, 0.08); color: var(--text); }
+  .seg-ctrl {
+    height: 24px;
+    border-radius: 6px;
+    background: rgba(198, 208, 245, 0.04);
+    border: 1px solid rgba(81, 87, 109, 0.55);
+    display: inline-flex;
+    align-items: center;
+    overflow: hidden;
+    font-size: 12px;
+  }
+  .seg-item {
+    height: 100%;
+    padding: 0 8px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--text);
+    white-space: nowrap;
+  }
+  .seg-item.proj { font-weight: 600; }
+  .seg-item.agents { gap: 8px; }
+  .seg-agent { display: inline-flex; align-items: center; gap: 4px; }
+  .seg-agent.needs { font-weight: 600; }
+  .seg-div { width: 1px; height: 14px; background: rgba(81, 87, 109, 0.45); flex: none; }
+  .hb-right { display: flex; align-items: center; justify-content: flex-end; gap: 4px; min-width: 0; }
+  .nodes-btn {
+    position: relative;
+    height: 24px;
+    padding: 0 6px;
+    border-radius: 6px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--text);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    margin-right: 4px;
+    white-space: nowrap;
+  }
+  .nodes-btn.bare { width: 24px; justify-content: center; padding: 0; color: var(--text-muted); }
+  .nodes-btn.open { background: rgba(198, 208, 245, 0.10); }
+  .nodes-dot {
+    position: absolute;
+    top: 3px;
+    right: 3px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    border: 1.5px solid var(--surface-bar);
+    box-sizing: content-box;
+  }
+  .hb-toggle {
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-muted);
+    flex: none;
+  }
+  .hb-toggle.active { background: rgba(198, 208, 245, 0.10); color: var(--text); }
+  .jump-bar {
+    height: 32px;
+    padding: 0 16px;
+    background: var(--surface-bar);
+    border-bottom: 1px solid rgba(81, 87, 109, 0.35);
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+    position: relative;
+    min-width: 0;
+  }
+  .jump-bar.focused-file { background: var(--surface-focused-bar); }
+  .jump-bar.focused-file::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--focus); }
+  .jump-bar.focused-agent { background: var(--surface-focused-bar); }
+  .jump-bar.focused-agent::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--minga); }
+  .crumb { color: var(--text-muted); white-space: nowrap; }
+  .leaf { color: var(--text); font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .leaf.dim { color: var(--text-muted); font-weight: 400; }
+  .jb-icon { margin-right: 4px; display: inline-flex; color: var(--text-muted); flex: none; }
+  .jb-meta { margin-left: auto; font-size: 11px; color: var(--text-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .mod-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--warning); display: inline-block; margin-left: 4px; flex: none; }
+  .rev-badge { margin-left: 8px; font-size: 11px; color: var(--minga); white-space: nowrap; }
+  .code {
+    padding: 10px 16px;
+    font: 12.5px/1.65 var(--font-mono);
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+  }
+  .ln { display: inline-block; width: 32px; color: var(--text-muted); opacity: 0.6; }
+  .kw { color: var(--minga); }
+  .fn { color: var(--focus); }
+  .st { color: var(--done); }
+  .ty { color: var(--warning); }
+  .modeline {
+    height: 32px;
+    padding: 0 16px;
+    background: var(--surface-bar);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    white-space: nowrap;
+    overflow: hidden;
+  }
+  .mode-pill {
+    padding: 2px 6px;
+    border-radius: 4px;
+    background: var(--focus);
+    color: #232634;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.2;
+    flex: none;
+  }
+  .mode-pill.vis { background: var(--minga); }
+  .ml-seg { display: inline-flex; align-items: center; gap: 6px; color: var(--text); flex: none; }
+  .ml-seg.muted { color: var(--text-muted); }
+  .ml-seg.needs { font-weight: 600; }
+  .ml-seg.mcp-icon { width: 24px; justify-content: center; gap: 0; }
+  .ml-seg.mcp-ctrl { color: var(--warning); font-weight: 600; }
+  .ml-space { flex: 1; min-width: 8px; }
+  .dot-halo {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--needs-you);
+    box-shadow: 0 0 0 2px rgba(239, 159, 118, 0.28);
+    display: inline-block;
+    flex: none;
+  }
+  .dot-sm { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex: none; }
+  .split-grid { display: grid; grid-template-columns: 248px 1px 1fr 1px 1fr; height: 224px; }
+  .vdiv { background: rgba(81, 87, 109, 0.35); }
+  .sidebar { background: var(--surface-bar); display: flex; flex-direction: column; min-width: 0; }
+  .sb-head {
+    height: 32px;
+    padding: 0 12px;
+    border-bottom: 1px solid rgba(81, 87, 109, 0.35);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .sb-head span { color: var(--text-muted); font-weight: 400; font-size: 11px; }
+  .sb-body { padding: 8px; display: flex; flex-direction: column; gap: 4px; }
+  .sb-sec { padding: 4px 6px 2px; font-size: 10.5px; font-weight: 600; letter-spacing: 0.05em; color: var(--text-muted); }
+  .sb-row { padding: 6px 8px; border-radius: 6px; display: flex; gap: 7px; align-items: flex-start; font-size: 12px; border-left: 2.5px solid transparent; }
+  .sb-row.sel { background: rgba(140, 170, 238, 0.12); border-left-color: var(--minga); }
+  .sb-row.ny { border-left-color: var(--needs-you); }
+  .sb-row .sub { font-size: 11px; color: var(--text-muted); }
+  .pane { display: flex; flex-direction: column; min-width: 0; background: var(--surface); }
+  .chat-body { padding: 12px 16px; display: flex; flex-direction: column; gap: 8px; font-size: 12.5px; color: var(--text-sec); }
+  .prompt-card { padding: 8px 12px; border-radius: 8px; background: rgba(65, 69, 89, 0.42); border: 1px solid rgba(81, 87, 109, 0.35); color: var(--text); }
+
+  /* Anchored Connected Nodes popover on surface, header/footer on surface_bar */
+  .nodes-pop {
+    position: absolute;
+    top: 42px;
+    right: 92px;
+    width: 392px;
+    border-radius: 8px;
+    background: var(--surface);
+    border: 1px solid rgba(81, 87, 109, 0.55);
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.42);
+    overflow: hidden;
+    z-index: 5;
+  }
+  .pop-head, .pop-foot {
+    height: 36px;
+    padding: 0 12px;
+    background: var(--surface-bar);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .pop-head { border-bottom: 1px solid rgba(81, 87, 109, 0.35); font-size: 14px; font-weight: 600; }
+  .pop-head .count { margin-left: auto; font-size: 11px; font-weight: 500; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+  .pop-foot { border-top: 1px solid rgba(81, 87, 109, 0.35); font-size: 12px; }
+  .pop-foot .key { margin-left: auto; font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); }
+  .node-row {
+    min-height: 44px;
+    padding: 6px 12px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    border-bottom: 1px solid rgba(81, 87, 109, 0.22);
+  }
+  .node-row:last-child { border-bottom: none; }
+  .node-info { flex: 1; min-width: 0; }
+  .node-name { font-size: 13px; font-weight: 600; color: var(--text); }
+  .node-meta { font-size: 11px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+  .pop-btn {
+    height: 24px;
+    padding: 0 8px;
+    border-radius: 6px;
+    border: 1px solid rgba(81, 87, 109, 0.55);
+    background: rgba(198, 208, 245, 0.05);
+    color: var(--text);
+    font-size: 12px;
+    display: inline-flex;
+    align-items: center;
+    white-space: nowrap;
+  }
+
+  /* Comparison grids */
+  .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .three-col { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+  .stack { display: flex; flex-direction: column; gap: 10px; }
+  .tag-lbl { font-size: 11px; font-weight: 600; color: var(--text-muted); margin-bottom: 4px; text-transform: uppercase; letter-spacing: 0.04em; }
+  .bar-box { border-radius: 8px; border: 1px solid var(--border); overflow: hidden; background: var(--surface-bar); }
+  .narrow-row { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
+</style>
+</head>
+<body>
+  <h1>Header bar, persistent 32 pt Jump Bar, and calm busy modeline</h1>
+  <p class="lead">Target acceptance board for Epic #6804 / #6805. Three non-overlapping chrome bands: window-scoped header bar (when <code>has_header_bar == true</code>), persistent <code>32 pt</code> Jump Bar on single and split GUI panes, and a calm buffer-scoped modeline with icon-only semantic tinting and automatic <code>Frame::Desktop</code> fallback.</p>
+
+  <!-- 1. Single-pane file + Connected Nodes popover -->
+  <div class="section">
+    <div class="section-head"><b>1. Single-pane file + Connected Nodes popover</b><span><code>minga ⌄</code> toggles root Which-Key; <code>Radius.md</code> 24 pt Project and Agents control; <code>[server] 2</code> popover on <code>surface</code> body with <code>surface_bar</code> header/footer (no fake latency placeholder)</span></div>
+    <div class="win allow-pop">
+      <div class="win-clip">
+        <div class="header-bar">
+          <div class="hb-left">
+            <div class="lights"><i class="r"></i><i class="y"></i><i class="g"></i></div>
+            <span class="wm-btn hover">minga <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m4 6 4 4 4-4"/></svg></span>
+          </div>
+          <div class="seg-ctrl">
+            <span class="seg-item proj"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="var(--text-muted)" stroke-width="1.4" stroke-linejoin="round"><path d="M1.8 4.2A1.4 1.4 0 0 1 3.2 2.8h3.1l1.4 1.5h5.1a1.4 1.4 0 0 1 1.4 1.4v6.1a1.4 1.4 0 0 1-1.4 1.4H3.2a1.4 1.4 0 0 1-1.4-1.4z"/></svg> minga</span>
+            <span class="seg-div"></span>
+            <span class="seg-item agents">
+              <span class="seg-agent needs"><span class="dot-halo"></span> 1 needs you</span>
+              <span class="seg-agent"><svg width="10" height="10" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" fill="none" stroke="var(--minga)" stroke-opacity=".3" stroke-width="1.8"/><path d="M8 2.5A5.5 5.5 0 0 1 13.5 8" fill="none" stroke="var(--minga)" stroke-width="1.8" stroke-linecap="round"/><circle cx="13.5" cy="8" r="2" fill="var(--minga)"/></svg> 1 working</span>
+            </span>
+          </div>
+          <div class="hb-right">
+            <span class="nodes-btn open"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="2.4" width="12" height="4.4" rx="1"/><rect x="2" y="9.2" width="12" height="4.4" rx="1"/><circle cx="4.6" cy="4.6" r=".7" fill="currentColor"/><circle cx="4.6" cy="11.4" r=".7" fill="currentColor"/></svg> 2<span class="nodes-dot" style="background:var(--warning)"></span></span>
+            <span class="hb-toggle"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1.8" y="2.5" width="12.4" height="11" rx="2"/><path d="M5.8 2.5v11"/></svg></span>
+            <span class="hb-toggle"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1.8" y="2.5" width="12.4" height="11" rx="2"/><path d="M1.8 9.8h12.4"/></svg></span>
+            <span class="hb-toggle active"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1.8" y="2.5" width="12.4" height="11" rx="2"/><path d="M10.2 2.5v11"/></svg></span>
+          </div>
+        </div>
+        <div class="jump-bar focused-file">
+          <span class="jb-icon"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M1.8 4.2A1.4 1.4 0 0 1 3.2 2.8h3.1l1.4 1.5h5.1a1.4 1.4 0 0 1 1.4 1.4v6.1a1.4 1.4 0 0 1-1.4 1.4H3.2a1.4 1.4 0 0 1-1.4-1.4z"/></svg></span>
+          <span class="crumb">lib</span><span class="crumb">›</span><span class="crumb">ledger</span><span class="crumb">›</span><span class="crumb">search</span><span class="crumb">›</span>
+          <span class="jb-icon" style="color:var(--minga)"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 2h5.2L12.5 5.3V13a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1z"/><path d="M9 2v3.5h3.5"/></svg></span>
+          <span class="leaf">project_search.ex</span><span class="mod-dot"></span>
+          <span class="rev-badge">change 1 of 2</span>
+        </div>
+        <div class="code" style="height: 238px;">
+          <div><span class="ln">256</span><span class="kw">@spec</span> <span class="fn">parse_grep_line</span>(<span class="ty">String</span>.t()) :: {:ok, match()} | :skip</div>
+          <div><span class="ln">257</span><span class="kw">def</span> <span class="fn">parse_grep_line</span>(line) <span class="kw">do</span></div>
+          <div><span class="ln">258</span>  <span class="kw">case</span> <span class="ty">String</span>.split(line, <span class="st">":"</span>, parts: 3) <span class="kw">do</span></div>
+          <div><span class="ln">259</span>    [file, line_str, text] -> parse_line(file, line_str, text)</div>
+          <div><span class="ln">260</span>    _ -> :skip</div>
+          <div><span class="ln">261</span>  <span class="kw">end</span></div>
+          <div><span class="ln">262</span><span class="kw">end</span></div>
+        </div>
+        <div class="modeline">
+          <span class="mode-pill">NORMAL</span>
+          <span class="ml-seg"><span class="dot-sm" style="background:var(--minga)"></span> Minga's edit 1 of 2</span>
+          <span class="ml-seg muted"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="6" r="1.5"/><path d="M4.5 5v6M11.5 7.5c0 2.5-2.3 3.2-7 3.2"/></svg> main</span>
+          <span class="ml-space"></span>
+          <span class="ml-seg"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="var(--failure)" stroke-width="1.6"><circle cx="8" cy="8" r="6"/><path d="m5.8 5.8 4.4 4.4m0-4.4-4.4 4.4"/></svg> 2</span>
+          <span class="ml-seg"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="var(--warning)" stroke-width="1.6"><path d="M8 2.4 14 13H2z"/><path d="M8 6.4v3"/><circle cx="8" cy="11.2" r=".5" fill="var(--warning)"/></svg> 4</span>
+          <span class="ml-seg mcp-icon" title="MCP server on · 1 client"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="var(--done)" stroke-width="1.5" stroke-linecap="round"><path d="M6 2v3.5M10 2v3.5M4.5 5.5h7v2.3a3.5 3.5 0 0 1-7 0zM8 11.3V14"/></svg></span>
+          <span class="ml-seg muted">elixir</span>
+          <span class="ml-seg muted">Ln 258, Col 9</span>
+        </div>
+      </div>
+
+      <!-- Anchored Connected Nodes Popover (0xBB surface_id=9 placement=4) -->
+      <div class="nodes-pop">
+        <div class="pop-head">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="var(--text-muted)" stroke-width="1.4"><rect x="2" y="2.4" width="12" height="4.4" rx="1"/><rect x="2" y="9.2" width="12" height="4.4" rx="1"/><circle cx="4.6" cy="4.6" r=".7" fill="currentColor"/><circle cx="4.6" cy="11.4" r=".7" fill="currentColor"/></svg>
+          Connected Nodes
+          <span class="count">2 of 3 online</span>
+        </div>
+        <div class="node-row">
+          <span class="dot-sm" style="background:var(--done)"></span>
+          <div class="node-info">
+            <div class="node-name">devbox</div>
+            <div class="node-meta">linux-x86_64 · 1 agent · 2 files</div>
+          </div>
+          <span class="pop-btn">Open file</span>
+          <span class="pop-btn">New agent</span>
+        </div>
+        <div class="node-row">
+          <span class="dot-sm" style="background:var(--warning)"></span>
+          <div class="node-info">
+            <div class="node-name">staging</div>
+            <div class="node-meta">reconnecting · last seen 2m ago</div>
+          </div>
+          <span class="pop-btn">Retry</span>
+        </div>
+        <div class="node-row">
+          <span class="dot-sm" style="background:var(--waiting)"></span>
+          <div class="node-info">
+            <div class="node-name">gpu-box</div>
+            <div class="node-meta">linux-arm64 · saved host</div>
+          </div>
+          <span class="pop-btn">Connect</span>
+        </div>
+        <div class="pop-foot">
+          <span>Manage all hosts…</span>
+          <span class="key">SPC a h</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 2. Unbroken 32 pt rail: Sessions sidebar + 1 chat / 2 chats -->
+  <div class="section">
+    <div class="section-head"><b>2. Sessions sidebar + multi-pane Jump Bars</b><span>The <code>32 pt</code> rail aligns flush across Sidebar, File Jump Bar, and Session Jump Bars (untitled session unified to <code>New agent</code>).</span></div>
+    <div class="two-col">
+      <div class="win">
+        <div class="header-bar">
+          <div class="hb-left"><div class="lights"><i class="r"></i><i class="y"></i><i class="g"></i></div><span class="wm-btn">minga <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m4 6 4 4 4-4"/></svg></span></div>
+          <div class="seg-ctrl"><span class="seg-item proj">minga</span><span class="seg-div"></span><span class="seg-item agents"><span class="seg-agent needs"><span class="dot-halo"></span> 1</span><span class="seg-agent"><span class="dot-sm" style="background:var(--minga)"></span> 1</span></span></div>
+          <div class="hb-right"><span class="nodes-btn bare"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="2.4" width="12" height="4.4" rx="1"/><rect x="2" y="9.2" width="12" height="4.4" rx="1"/></svg></span><span class="hb-toggle active"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1.8" y="2.5" width="12.4" height="11" rx="2"/><path d="M5.8 2.5v11"/></svg></span><span class="hb-toggle active"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1.8" y="2.5" width="12.4" height="11" rx="2"/><path d="M10.2 2.5v11"/></svg></span></div>
+        </div>
+        <div class="split-grid">
+          <div class="sidebar">
+            <div class="sb-head">Sessions <span>2 live</span></div>
+            <div class="sb-body">
+              <div class="sb-sec">NEEDS YOU</div>
+              <div class="sb-row ny"><span class="dot-halo" style="margin-top:4px"></span><div>Audit rate limits<div class="sub">devbox · Approve · 1m</div></div></div>
+              <div class="sb-sec">WORKING</div>
+              <div class="sb-row sel"><span class="dot-sm" style="background:var(--minga);margin-top:4px"></span><div>Fix retry jitter<div class="sub">minga · Tests · 12s</div></div></div>
+            </div>
+          </div>
+          <div class="vdiv"></div>
+          <div class="pane">
+            <div class="jump-bar focused-file"><span class="crumb">lib</span><span class="crumb">›</span><span class="leaf">retry.ex</span></div>
+            <div class="code"><div><span class="ln">41</span><span class="kw">def</span> <span class="fn">backoff_ms</span>(n)</div><div><span class="ln">42</span>  min(100*2**n, 30_000)</div></div>
+          </div>
+          <div class="vdiv"></div>
+          <div class="pane">
+            <div class="jump-bar"><span class="crumb">Session</span><span class="crumb">›</span><span class="leaf dim">Fix retry jitter</span><span class="jb-meta">2 min</span></div>
+            <div class="chat-body"><div class="prompt-card">Add 25% jitter to retry backoff.</div><div>Updated <code>backoff_ms/1</code>.</div></div>
+          </div>
+        </div>
+        <div class="modeline"><span class="mode-pill">NORMAL</span><span class="ml-seg muted">main</span><span class="ml-space"></span><span class="ml-seg muted">elixir</span><span class="ml-seg muted">Ln 42, Col 3</span></div>
+      </div>
+
+      <div class="win">
+        <div class="header-bar">
+          <div class="hb-left"><div class="lights"><i class="r"></i><i class="y"></i><i class="g"></i></div><span class="wm-btn">minga <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m4 6 4 4 4-4"/></svg></span></div>
+          <div class="seg-ctrl"><span class="seg-item proj">minga</span><span class="seg-div"></span><span class="seg-item agents"><span class="seg-agent needs"><span class="dot-halo"></span> 1</span><span class="seg-agent"><span class="dot-sm" style="background:var(--minga)"></span> 1</span></span></div>
+          <div class="hb-right"><span class="nodes-btn"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="2.4" width="12" height="4.4" rx="1"/><rect x="2" y="9.2" width="12" height="4.4" rx="1"/></svg> 1</span><span class="hb-toggle active"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1.8" y="2.5" width="12.4" height="11" rx="2"/><path d="M5.8 2.5v11"/></svg></span><span class="hb-toggle active"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1.8" y="2.5" width="12.4" height="11" rx="2"/><path d="M10.2 2.5v11"/></svg></span></div>
+        </div>
+        <div class="split-grid">
+          <div class="sidebar">
+            <div class="sb-head">Sessions <span>2 live</span></div>
+            <div class="sb-body">
+              <div class="sb-sec">NEEDS YOU</div>
+              <div class="sb-row ny"><span class="dot-halo" style="margin-top:4px"></span><div>Audit rate limits<div class="sub">devbox · Approve · 1m</div></div></div>
+              <div class="sb-sec">WORKING</div>
+              <div class="sb-row sel"><span class="dot-sm" style="background:var(--minga);margin-top:4px"></span><div>New agent<div class="sub">minga · Draft</div></div></div>
+            </div>
+          </div>
+          <div class="vdiv"></div>
+          <div class="pane">
+            <div class="jump-bar focused-agent"><span class="dot-sm" style="background:var(--minga);margin-right:4px"></span><span class="leaf">New agent</span></div>
+            <div class="chat-body"><div class="prompt-card">Review retry jitter edge cases.</div><div>Checking attempt 0…</div></div>
+          </div>
+          <div class="vdiv"></div>
+          <div class="pane">
+            <div class="jump-bar"><span class="dot-halo" style="margin-right:4px"></span><span class="crumb">Session</span><span class="crumb">›</span><span class="leaf dim">Audit rate limits</span></div>
+            <div class="chat-body"><div class="prompt-card">Verify Retry-After header parsing on Linux.</div><div>Waiting for shell approval on <code>devbox</code>.</div></div>
+          </div>
+        </div>
+        <div class="modeline"><span class="mode-pill">NORMAL</span><span class="ml-seg muted">main</span><span class="ml-space"></span><span class="ml-seg muted">2 agents</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 3. Calm busy modeline before/after + grouped N notices -->
+  <div class="section">
+    <div class="section-head"><b>3. Calm busy modeline &amp; grouped system notices</b><span>Mode pill is the sole filled background at rest; semantic roles tint marks only while text stays neutral; 2+ system notices fold into <code>N notices</code> (<code>failure</code> octagon + <code>drop: 0</code> if any failure is inside, else <code>warning</code> triangle) and unfold inside <code>SPC h m</code>.</span></div>
+    <div class="stack">
+      <div>
+        <div class="tag-lbl">Before (competing colored labels and verbose strings on Frame::Desktop)</div>
+        <div class="bar-box"><div class="modeline">
+          <span class="mode-pill">NORMAL</span>
+          <span class="ml-seg" style="color:var(--failure);font-weight:600">● @q</span>
+          <span class="ml-seg muted">fix/retry</span>
+          <span class="ml-seg" style="color:var(--needs-you);font-weight:600">● 1 needs you</span>
+          <span class="ml-seg" style="color:var(--minga)">◐ 2 working</span>
+          <span class="ml-seg" style="color:var(--failure);font-weight:600">elixir-ls failed</span>
+          <span class="ml-seg" style="color:var(--warning)">config: defaults</span>
+          <span class="ml-seg" style="color:var(--warning)">Plan limit · 8 PM</span>
+          <span class="ml-seg mcp-ctrl">MCP control</span>
+          <span class="ml-space"></span>
+          <span class="ml-seg" style="color:var(--focus);font-weight:600">More ›</span>
+        </div></div>
+      </div>
+      <div>
+        <div class="tag-lbl">After · failure escalation (octagon, drop: 0) · Frame::Desktop (no header bar)</div>
+        <div class="bar-box"><div class="modeline">
+          <span class="mode-pill">NORMAL</span>
+          <span class="ml-seg"><span class="dot-sm" style="background:var(--failure)"></span> @q</span>
+          <span class="ml-seg muted">fix/retry</span>
+          <span class="ml-seg needs"><span class="dot-halo"></span> 1 needs you</span>
+          <span class="ml-seg"><span class="dot-sm" style="background:var(--minga)"></span> 2 working</span>
+          <span class="ml-seg mcp-ctrl"><svg width="12" height="12" viewBox="0 0 16 16" fill="var(--warning)" stroke="var(--warning)" stroke-width="1"><path d="M6 2v3.5M10 2v3.5M4.5 5.5h7v2.3a3.5 3.5 0 0 1-7 0zM8 11.3V14"/></svg> MCP control</span>
+          <span class="ml-space"></span>
+          <span class="ml-seg"><svg width="12" height="12" viewBox="0 0 16 16" fill="var(--failure)"><polygon points="5,1.5 11,1.5 14.5,5 14.5,11 11,14.5 5,14.5 1.5,11 1.5,5"/><path d="M8 4.8v4" stroke="#232634" stroke-width="1.6" stroke-linecap="round"/><circle cx="8" cy="11.2" r="1" fill="#232634"/></svg> 3 notices</span>
+          <span class="ml-seg"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="var(--text-muted)" stroke-width="1.4"><rect x="2" y="2.4" width="12" height="4.4" rx="1"/><rect x="2" y="9.2" width="12" height="4.4" rx="1"/></svg> 2</span>
+          <span class="ml-seg muted">Ln 240, Col 31</span>
+        </div></div>
+      </div>
+      <div>
+        <div class="tag-lbl">After · warning-only folded notices (triangle, inherits highest drop rank) · has_header_bar == true</div>
+        <div class="bar-box"><div class="modeline">
+          <span class="mode-pill vis">VISUAL</span>
+          <span class="ml-seg muted">4 lines · 142 chars</span>
+          <span class="ml-seg"><span class="dot-sm" style="background:var(--minga)"></span> Minga's edit 1 of 2</span>
+          <span class="ml-seg muted">main</span>
+          <span class="ml-space"></span>
+          <span class="ml-seg"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="var(--failure)" stroke-width="1.6"><circle cx="8" cy="8" r="6"/><path d="m5.8 5.8 4.4 4.4m0-4.4-4.4 4.4"/></svg> 2</span>
+          <span class="ml-seg"><svg width="12" height="12" viewBox="0 0 16 16" fill="var(--warning)"><path d="M8 1.8 14.5 13.5h-13z"/><path d="M8 5.8v3.6" stroke="#232634" stroke-width="1.6" stroke-linecap="round"/><circle cx="8" cy="11.4" r=".9" fill="#232634"/></svg> 2 notices</span>
+          <span class="ml-seg mcp-icon"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="var(--done)" stroke-width="1.5" stroke-linecap="round"><path d="M6 2v3.5M10 2v3.5M4.5 5.5h7v2.3a3.5 3.5 0 0 1-7 0zM8 11.3V14"/></svg></span>
+          <span class="ml-seg muted">elixir</span>
+          <span class="ml-seg muted">Ln 240, Col 31</span>
+        </div></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 4. Narrow collapse ladder -->
+  <div class="section">
+    <div class="section-head"><b>4. Narrow header-bar collapse ladder</b><span><code>720 pt</code> compact counts, <code>420 pt</code> drops trailing toggles and bare <code>0</code>-node icon, <code>160 pt</code> hides centered control and falls back to <code>More ›</code> / <code>SPC h m</code>.</span></div>
+    <div class="narrow-row">
+      <div class="bar-box" style="width: 720px;">
+        <div class="header-bar">
+          <div class="hb-left"><div class="lights"><i class="r"></i><i class="y"></i><i class="g"></i></div><span class="wm-btn">minga ⌄</span></div>
+          <div class="seg-ctrl"><span class="seg-item proj">minga</span><span class="seg-div"></span><span class="seg-item agents"><span class="seg-agent needs"><span class="dot-halo"></span> 1</span><span class="seg-agent"><span class="dot-sm" style="background:var(--minga)"></span> 2</span></span></div>
+          <div class="hb-right"><span class="nodes-btn"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="2.4" width="12" height="4.4" rx="1"/><rect x="2" y="9.2" width="12" height="4.4" rx="1"/></svg> 2</span><span class="hb-toggle active"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1.8" y="2.5" width="12.4" height="11" rx="2"/><path d="M5.8 2.5v11"/></svg></span><span class="hb-toggle"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1.8" y="2.5" width="12.4" height="11" rx="2"/><path d="M1.8 9.8h12.4"/></svg></span><span class="hb-toggle active"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1.8" y="2.5" width="12.4" height="11" rx="2"/><path d="M10.2 2.5v11"/></svg></span></div>
+        </div>
+      </div>
+      <div class="bar-box" style="width: 420px;">
+        <div class="header-bar">
+          <div class="hb-left"><div class="lights"><i class="r"></i><i class="y"></i><i class="g"></i></div><span class="wm-btn">minga ⌄</span></div>
+          <div class="seg-ctrl"><span class="seg-item proj">minga</span><span class="seg-div"></span><span class="seg-item agents"><span class="seg-agent needs"><span class="dot-halo"></span> 1</span><span class="crumb">+2</span></span></div>
+          <div class="hb-right"><span class="nodes-btn"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="2.4" width="12" height="4.4" rx="1"/><rect x="2" y="9.2" width="12" height="4.4" rx="1"/></svg> 2</span></div>
+        </div>
+      </div>
+      <div class="bar-box" style="width: 160px;">
+        <div class="header-bar" style="grid-template-columns: 1fr;">
+          <div class="hb-left"><div class="lights"><i class="r"></i><i class="y"></i><i class="g"></i></div><span class="wm-btn">minga</span></div>
+        </div>
+        <div class="modeline" style="padding: 0 8px;">
+          <span class="mode-pill">N</span>
+          <span class="ml-space"></span>
+          <span class="ml-seg muted">More</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 5. Theme parity strips: Frappé, AstroDark, Latte -->
+  <div class="section">
+    <div class="section-head"><b>5. Theme verification: Catppuccin Frappé, AstroDark, and Catppuccin Latte</b><span>Popover bodies stay on <code>surface</code> (never <code>surface_raised</code>) and modeline labels stay neutral <code>text</code> so all three themes clear contrast checks.</span></div>
+    <div class="three-col">
+      <!-- Frappé -->
+      <div class="win" style="background:#303446;border-color:#414559;color:#c6d0f5;">
+        <div class="header-bar" style="background:#292c3c;">
+          <div class="hb-left"><span class="wm-btn" style="color:#838ba7;">minga ⌄</span></div>
+          <div class="seg-ctrl" style="border-color:rgba(131,139,167,0.35);"><span class="seg-item proj" style="color:#c6d0f5;">minga</span><span class="seg-div" style="background:rgba(131,139,167,0.3);"></span><span class="seg-item"><span class="dot-halo"></span> <b style="color:#c6d0f5;">1</b></span></div>
+          <div class="hb-right"><span class="nodes-btn" style="color:#c6d0f5;">2</span></div>
+        </div>
+        <div class="jump-bar" style="background:#2c3040;border-bottom-color:rgba(131,139,167,0.3);"><span class="crumb" style="color:#838ba7;">lib ›</span><span class="leaf" style="color:#c6d0f5;">retry.ex</span><span style="position:absolute;left:0;right:0;bottom:0;height:2px;background:#8caaee;"></span></div>
+        <div class="modeline" style="background:#292c3c;color:#c6d0f5;"><span class="mode-pill" style="background:#8caaee;color:#232634;">NORMAL</span><span class="ml-seg" style="color:#838ba7;">Frappé</span><span class="ml-space"></span><span class="ml-seg mcp-icon" title="MCP server on"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="#a6d189" stroke-width="1.5" stroke-linecap="round"><path d="M6 2v3.5M10 2v3.5M4.5 5.5h7v2.3a3.5 3.5 0 0 1-7 0zM8 11.3V14"/></svg></span></div>
+      </div>
+
+      <!-- AstroDark -->
+      <div class="win" style="background:#1a1d23;border-color:#3a3e47;color:#adb0bb;">
+        <div class="header-bar" style="background:#111317;">
+          <div class="hb-left"><span class="wm-btn" style="color:#777c89;">minga ⌄</span></div>
+          <div class="seg-ctrl" style="border-color:rgba(119,124,137,0.35);"><span class="seg-item proj" style="color:#adb0bb;">minga</span><span class="seg-div" style="background:rgba(119,124,137,0.3);"></span><span class="seg-item"><span class="dot-sm" style="background:#f5983a;"></span> <b style="color:#adb0bb;">1</b></span></div>
+          <div class="hb-right"><span class="nodes-btn" style="color:#adb0bb;">2</span></div>
+        </div>
+        <div class="jump-bar" style="background:#15181e;border-bottom-color:rgba(119,124,137,0.3);"><span class="crumb" style="color:#777c89;">lib ›</span><span class="leaf" style="color:#adb0bb;">retry.ex</span><span style="position:absolute;left:0;right:0;bottom:0;height:2px;background:#5eb7ff;"></span></div>
+        <div class="modeline" style="background:#111317;color:#adb0bb;"><span class="mode-pill" style="background:#5eb7ff;color:#111317;">NORMAL</span><span class="ml-seg" style="color:#777c89;">AstroDark</span><span class="ml-space"></span><span class="ml-seg mcp-icon" title="MCP server on"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="#75ad47" stroke-width="1.5" stroke-linecap="round"><path d="M6 2v3.5M10 2v3.5M4.5 5.5h7v2.3a3.5 3.5 0 0 1-7 0zM8 11.3V14"/></svg></span></div>
+      </div>
+
+      <!-- Catppuccin Latte -->
+      <div class="win" style="background:#eff1f5;border-color:#bcc0cc;color:#4c4f69;">
+        <div class="header-bar" style="background:#e6e9ef;">
+          <div class="hb-left"><span class="wm-btn" style="color:#6c6f85;">minga ⌄</span></div>
+          <div class="seg-ctrl" style="background:#eff1f5;border-color:rgba(108,111,133,0.42);"><span class="seg-item proj" style="color:#4c4f69;">minga</span><span class="seg-div" style="background:rgba(108,111,133,0.3);"></span><span class="seg-item"><span class="dot-sm" style="background:#d35400;"></span> <b style="color:#4c4f69;">1</b></span></div>
+          <div class="hb-right"><span class="nodes-btn" style="color:#4c4f69;">2</span></div>
+        </div>
+        <div class="jump-bar" style="background:#eaedf3;border-bottom-color:rgba(108,111,133,0.35);"><span class="crumb" style="color:#6c6f85;">lib ›</span><span class="leaf" style="color:#4c4f69;">retry.ex</span><span style="position:absolute;left:0;right:0;bottom:0;height:2px;background:#1e66f5;"></span></div>
+        <div class="modeline" style="background:#e6e9ef;color:#4c4f69;"><span class="mode-pill" style="background:#1e66f5;color:#eff1f5;">NORMAL</span><span class="ml-seg" style="color:#6c6f85;">Latte (AA 6.57:1)</span><span class="ml-space"></span><span class="ml-seg mcp-icon" title="MCP server on"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="#388e25" stroke-width="1.5" stroke-linecap="round"><path d="M6 2v3.5M10 2v3.5M4.5 5.5h7v2.3a3.5 3.5 0 0 1-7 0zM8 11.3V14"/></svg></span></div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

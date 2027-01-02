@@ -4,7 +4,10 @@
 #[path = "../generated/chrome_metrics.rs"]
 mod shared;
 
-pub use shared::{ROW_PITCH, TypeStep, list_drawer, pane_header, radius, spacing, task_review};
+pub use shared::{
+    ROW_PITCH, TypeStep, header_bar, list_drawer, modeline, pane_header, radius, spacing,
+    task_review,
+};
 
 pub mod conversation {
     pub use super::shared::conversation::*;

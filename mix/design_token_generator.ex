@@ -20,6 +20,8 @@ defmodule Minga.Mix.DesignTokenGenerator do
     {"list_drawer", "extension ListDrawerMetrics", "list_drawer"},
     {"list_drawer_fill", "extension ListDrawerFill", "list_drawer"},
     {"pane_header", "nonisolated public enum PaneHeaderMetrics", "pane_header"},
+    {"header_bar", "nonisolated public enum HeaderBarMetrics", "header_bar"},
+    {"modeline", "extension ModelineMetrics", "modeline"},
     {"task_review", "public enum TaskReviewMetrics", "task_review"},
     {"task_review_fit", "extension TaskReviewFit", "task_review"},
     {"conversation", "extension ConversationMetrics", "conversation"},
