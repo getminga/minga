@@ -45,6 +45,15 @@ defmodule MingaAgent.ModelSelectionTest do
              | credential: RouteOwned.new("custom-route", "acct_ro")
            }) == "Route-owned (custom-route · acct_ro)"
 
+    assert ModelSelection.credential_profile(%{
+             base
+             | credential:
+                 RouteOwned.new(
+                   "gateway:1",
+                   "https://user:pass@gw.example.com/private/path?api_key=sk-secret"
+                 )
+           }) == "Route-owned (gateway:1 · gw.example.com)"
+
     assert ModelSelection.credential_profile(%{base | credential: :none}) ==
              "Local (no credentials)"
   end

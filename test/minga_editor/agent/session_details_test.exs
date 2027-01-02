@@ -104,7 +104,8 @@ defmodule MingaEditor.Agent.SessionDetailsTest do
     {state, session, prompt} = editor_with_session(dir, String.duplicate("word ", 20))
 
     draft = SessionDetails.draft_input(state)
-    assert String.length(draft.text) == 100
+    assert draft.text_chars == 100
+    refute Map.has_key?(draft, :text)
     assert draft.image_count == 0
     assert draft.attachment_chars == 0
 
@@ -199,6 +200,25 @@ defmodule MingaEditor.Agent.SessionDetailsTest do
 
       assert closed_no_obs.workspace.agent_ui.panel.session_details == nil
     end
+
+    # A shared subscriber must not receive another requester's draft-dependent reply
+    other =
+      spawn(fn ->
+        receive do
+          :stop -> :ok
+        end
+      end)
+
+    :ok = MingaAgent.Session.subscribe(session, other)
+    other_ref = Process.monitor(other)
+
+    _ = AgentCommands.open_session_details(state)
+    assert_receive {:agent_event, ^session, {:usage_summary, _summary}}
+    {:messages, other_messages} = Process.info(other, :messages)
+    refute Enum.any?(other_messages, &match?({:agent_event, _, {:usage_summary, _}}, &1))
+
+    send(other, :stop)
+    assert_receive {:DOWN, ^other_ref, :process, ^other, _}
   end
 
   test "context progress bar uses effective tokens when reported tokens exceed estimated total" do
@@ -256,8 +276,8 @@ defmodule MingaEditor.Agent.SessionDetailsTest do
     float = Enum.find(cards, &(&1.surface_id == :float_popup))
     progress = Enum.find(float.blocks, &(&1.kind == :progress))
 
-    assert progress.value == 8_000
-    assert progress.text == "80,000 / 100,000 (80%)"
+    assert progress.value == 8_050
+    assert progress.text == "80,500 / 100,000 (80%)"
 
     text_dump = Enum.map_join(float.blocks, "\n", &"#{&1.label} #{&1.text}")
     assert text_dump =~ "~$0.000022"

@@ -53,6 +53,60 @@ defmodule MingaAgent.Session.ContextUsageAndSummaryTest do
     assert async_summary.session_id == summary.session_id
   end
 
+  test "headroom and pressure use the same effective pre-send count when trusted tokens exceed local estimate",
+       context do
+    high_usage_client = fn model, _messages, _options ->
+      stream = [
+        ReqLLM.StreamChunk.text("ok"),
+        ReqLLM.StreamChunk.meta(%{finish_reason: :stop})
+      ]
+
+      {:ok, handle} =
+        ReqLLM.StreamResponse.MetadataHandle.start_link(fn ->
+          %{
+            finish_reason: :stop,
+            usage: %{
+              input_tokens: 190_000,
+              output_tokens: 1_000,
+              usage_reported: %{input: true, output: true}
+            }
+          }
+        end)
+
+      {:ok,
+       %ReqLLM.StreamResponse{
+         stream: stream,
+         metadata_handle: handle,
+         cancel: fn -> :ok end,
+         model: model,
+         context: %ReqLLM.Context{messages: []}
+       }}
+    end
+
+    session = start_session(context, provider_opts: [llm_client: high_usage_client])
+
+    assert :ok = Session.send_prompt(session, "Say hi")
+    await_finished(session)
+
+    report =
+      Session.context_usage(session,
+        draft: %{text_chars: 400, image_count: 0, attachment_chars: 0}
+      )
+
+    if is_integer(report.context_window) do
+      expected_effective = max(report.tokens + report.draft_tokens, report.total_estimated_tokens)
+
+      assert report.pressure_percent ==
+               min(div(expected_effective * 100, report.context_window), 100)
+
+      assert report.headroom_tokens ==
+               max(report.context_window - expected_effective - report.reserve_tokens, 0)
+
+      assert report.pressure_high?
+      assert report.headroom_tokens == 0
+    end
+  end
+
   defp await_finished(session) do
     assert_receive {:agent_event, ^session, {:resumable_boundary, _boundary}}
 

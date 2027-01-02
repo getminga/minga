@@ -2707,8 +2707,9 @@ defmodule MingaAgent.Providers.Native do
     updated_context = Context.append(context, recorded_response(lctx, assistant_message, usage))
     normalized = normalize_usage(usage, lctx.selection)
     report_turn_cost(lctx, normalized)
+    total_usage = accumulate_usage(lctx.accumulated_usage, normalized)
     outcome = Outcome.new(lctx.request, updated_context.messages)
-    {:complete, %Event.AgentEnd{usage: normalized, outcome: outcome}}
+    {:complete, %Event.AgentEnd{usage: total_usage, outcome: outcome}}
   end
 
   defp dispatch_result(
@@ -2724,6 +2725,7 @@ defmodule MingaAgent.Providers.Native do
     normalized = normalize_usage(usage, lctx.selection)
     turn_cost = turn_cost_from_usage(normalized)
     report_turn_cost(lctx, normalized)
+    accumulated = accumulate_usage(lctx.accumulated_usage, normalized)
 
     with {:ok, checkpoint_id} <-
            checkpoint_tool_group(lctx, updated_context.messages, tool_calls),
@@ -2732,7 +2734,8 @@ defmodule MingaAgent.Providers.Native do
       lctx = %{
         lctx
         | turn_count: lctx.turn_count + 1,
-          session_cost: lctx.session_cost + turn_cost
+          session_cost: lctx.session_cost + turn_cost,
+          accumulated_usage: accumulated
       }
 
       run_agent_loop(lctx, {:checkpoint, checkpoint_id})
@@ -2741,6 +2744,12 @@ defmodule MingaAgent.Providers.Native do
         reported_error(lctx, "Durable tool execution failed: #{inspect(reason)}", reason)
     end
   end
+
+  @spec accumulate_usage(Event.token_usage() | nil, Event.token_usage() | nil) ::
+          Event.token_usage() | nil
+  defp accumulate_usage(nil, turn), do: turn
+  defp accumulate_usage(acc, nil), do: acc
+  defp accumulate_usage(acc, turn), do: MingaAgent.TurnUsage.add(acc, turn)
 
   @spec emit_tool_starts(loop_ctx(), String.t(), [ReqLLMAdapter.tool_call()]) :: :ok
   defp emit_tool_starts(lctx, checkpoint_id, tool_calls) do
@@ -5510,16 +5519,19 @@ defmodule MingaAgent.Providers.Native do
   defp normalize_usage(usage, %ModelSelection{} = selection) when is_map(usage) do
     raw_input = usage_value(usage, [:input_tokens, :input], nil)
     raw_output = usage_value(usage, [:output_tokens, :output], nil)
-    raw_cost = usage_value(usage, [:total_cost, :cost], nil)
+    reported = Map.get(usage, :usage_reported)
+
+    input_reported? = token_reported?(reported, :input, raw_input)
+    output_reported? = token_reported?(reported, :output, raw_output)
 
     tokens_provenance =
-      if is_integer(raw_input) or is_integer(raw_output), do: :reported, else: :unknown
+      if input_reported? and output_reported?, do: :reported, else: :unknown
 
-    cost_provenance = if is_number(raw_cost), do: :reported, else: :unknown
+    {cost, cost_provenance} = normalized_cost(usage, tokens_provenance)
 
     normalized = %MingaAgent.TurnUsage{
-      input: if(is_integer(raw_input), do: raw_input, else: 0),
-      output: if(is_integer(raw_output), do: raw_output, else: 0),
+      input: if(input_reported? and is_integer(raw_input), do: raw_input, else: 0),
+      output: if(output_reported? and is_integer(raw_output), do: raw_output, else: 0),
       cache_read:
         usage_value(
           usage,
@@ -5532,7 +5544,7 @@ defmodule MingaAgent.Providers.Native do
           [:cache_creation_input_tokens, :cache_creation, :cache_creation_tokens, :cache_write],
           0
         ),
-      cost: if(is_number(raw_cost), do: raw_cost * 1.0, else: 0.0),
+      cost: cost,
       tokens_provenance: tokens_provenance,
       cost_provenance: cost_provenance
     }
@@ -5540,10 +5552,50 @@ defmodule MingaAgent.Providers.Native do
     priced_usage(normalized, selection)
   end
 
+  @spec token_reported?(term(), atom(), term()) :: boolean()
+  defp token_reported?(reported, key, raw_value) when is_map(reported) do
+    case Map.fetch(reported, key) do
+      {:ok, flag} when is_boolean(flag) -> flag
+      _other -> is_integer(raw_value)
+    end
+  end
+
+  defp token_reported?(_reported, _key, raw_value), do: is_integer(raw_value)
+
+  @spec normalized_cost(map(), MingaAgent.TurnUsage.provenance()) ::
+          {float(), MingaAgent.TurnUsage.provenance()}
+  defp normalized_cost(usage, tokens_provenance) do
+    raw_provider_cost = usage_value(usage, [:provider_cost], nil)
+    raw_catalog_cost = usage_value(usage, [:total_cost, :cost], nil)
+
+    cond do
+      is_number(raw_provider_cost) ->
+        {raw_provider_cost * 1.0, :reported}
+
+      is_number(raw_catalog_cost) and tokens_provenance == :reported ->
+        {raw_catalog_cost * 1.0, :estimated}
+
+      true ->
+        {0.0, :unknown}
+    end
+  end
+
   # Subscription routes report tokens but no per-request dollar cost.
   @spec priced_usage(MingaAgent.TurnUsage.t(), ModelSelection.t()) :: MingaAgent.TurnUsage.t()
   defp priced_usage(usage, %ModelSelection{policy: %{cost_mode: :subscription}}),
     do: %{usage | cost: 0.0, cost_provenance: :unknown}
+
+  defp priced_usage(
+         %MingaAgent.TurnUsage{tokens_provenance: :unknown, cost_provenance: :reported} = usage,
+         %ModelSelection{}
+       ),
+       do: usage
+
+  defp priced_usage(
+         %MingaAgent.TurnUsage{tokens_provenance: :unknown} = usage,
+         %ModelSelection{}
+       ),
+       do: %{usage | cost: 0.0, cost_provenance: :unknown}
 
   defp priced_usage(usage, %ModelSelection{} = selection) do
     CostCalculator.ensure_cost(usage, selection.route.model_id, selection.route.model_provider)

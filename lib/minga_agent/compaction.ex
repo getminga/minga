@@ -326,7 +326,7 @@ defmodule MingaAgent.Compaction do
 
   defp estimate_draft_tokens(draft) when is_map(draft) do
     normalized = normalize_draft_keys(draft)
-    text_tokens = draft_text_tokens(Map.get(normalized, :text))
+    text_tokens = draft_text_tokens(normalized)
     image_tokens = draft_image_tokens(Map.get(normalized, :image_count))
     attachment_tokens = draft_attachment_tokens(normalized)
 
@@ -339,6 +339,7 @@ defmodule MingaAgent.Compaction do
   defp normalize_draft_keys(draft) do
     Map.new(draft, fn
       {"text", v} -> {:text, v}
+      {"text_chars", v} -> {:text_chars, v}
       {"image_count", v} -> {:image_count, v}
       {"attachment_chars", v} -> {:attachment_chars, v}
       {"attachments", v} -> {:attachments, v}
@@ -346,8 +347,13 @@ defmodule MingaAgent.Compaction do
     end)
   end
 
-  @spec draft_text_tokens(term()) :: non_neg_integer()
-  defp draft_text_tokens(text) when is_binary(text), do: chars_tokens(String.length(text))
+  @spec draft_text_tokens(map()) :: non_neg_integer()
+  defp draft_text_tokens(%{text_chars: chars}) when is_integer(chars) and chars >= 0,
+    do: chars_tokens(chars)
+
+  defp draft_text_tokens(%{text: text}) when is_binary(text),
+    do: chars_tokens(String.length(text))
+
   defp draft_text_tokens(_other), do: 0
 
   @spec draft_image_tokens(term()) :: non_neg_integer()

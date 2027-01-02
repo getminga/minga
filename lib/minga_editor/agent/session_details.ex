@@ -20,7 +20,7 @@ defmodule MingaEditor.Agent.SessionDetails do
         }
 
   @type draft_input :: %{
-          text: String.t(),
+          text_chars: non_neg_integer(),
           image_count: non_neg_integer(),
           attachment_chars: non_neg_integer()
         }
@@ -32,7 +32,7 @@ defmodule MingaEditor.Agent.SessionDetails do
     %__MODULE__{offer_id: offer_id, session_id: session_id, summary: summary}
   end
 
-  @doc "Collects the composer's unsent draft text, images, and attachment sizes for pre-send context estimation."
+  @doc "Collects only secret-free draft size counts for pre-send context estimation so unsent prompt text never leaves the editor."
   @spec draft_input(EditorState.t()) :: draft_input()
   def draft_input(%EditorState{workspace: %{agent_ui: agent_ui}}) do
     panel = agent_ui.panel
@@ -41,13 +41,13 @@ defmodule MingaEditor.Agent.SessionDetails do
     attachment_chars = draft_attachment_chars(agent_ui.draft_save)
 
     %{
-      text: text,
+      text_chars: String.length(text),
       image_count: image_count,
       attachment_chars: attachment_chars
     }
   end
 
-  def draft_input(_state), do: %{text: "", image_count: 0, attachment_chars: 0}
+  def draft_input(_state), do: %{text_chars: 0, image_count: 0, attachment_chars: 0}
 
   @spec safe_prompt_text(map()) :: String.t()
   defp safe_prompt_text(%{prompt_buffer: buffer} = panel) when is_pid(buffer) do

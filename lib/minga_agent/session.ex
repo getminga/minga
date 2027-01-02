@@ -8974,7 +8974,7 @@ defmodule MingaAgent.Session do
 
   def handle_cast({:context_usage, reply_to, opts}, state) when is_list(opts) do
     updated =
-      deliver_command_event(
+      deliver_direct_event(
         state,
         reply_to,
         {:context_usage_report, context_usage_report(state, opts)}
@@ -8985,7 +8985,7 @@ defmodule MingaAgent.Session do
 
   def handle_cast({:usage_summary, reply_to, opts}, state) when is_list(opts) do
     updated =
-      deliver_command_event(
+      deliver_direct_event(
         state,
         reply_to,
         {:usage_summary, build_usage_summary(state, opts)}
@@ -23537,6 +23537,15 @@ defmodule MingaAgent.Session do
   end
 
   @spec deliver_command_event(state(), pid() | nil, term()) :: state()
+  @spec deliver_direct_event(state(), pid() | nil, Event.t() | tuple()) :: state()
+  defp deliver_direct_event(state, reply_to, event) when is_pid(reply_to) do
+    send(reply_to, {:agent_event, self(), event})
+    state
+  end
+
+  defp deliver_direct_event(state, nil, event), do: deliver_command_event(state, nil, event)
+
+  @spec deliver_command_event(state(), pid() | nil, Event.t() | tuple()) :: state()
   defp deliver_command_event(state, reply_to, event) do
     state = broadcast(state, event)
 
@@ -24306,11 +24315,18 @@ defmodule MingaAgent.Session do
         context_window: window
       )
 
-    effective_tokens = max(estimate.tokens, breakdown.total_tokens)
+    effective_tokens = max(estimate.tokens + breakdown.draft_tokens, breakdown.total_tokens)
 
     pressure_percent =
       if is_integer(window) and window > 0 do
         min(div(effective_tokens * 100, window), 100)
+      else
+        nil
+      end
+
+    headroom_tokens =
+      if is_integer(window) and window > 0 do
+        max(window - effective_tokens - settings.reserve_tokens, 0)
       else
         nil
       end
@@ -24331,7 +24347,7 @@ defmodule MingaAgent.Session do
       history_tokens: breakdown.history_tokens,
       draft_tokens: breakdown.draft_tokens,
       total_estimated_tokens: breakdown.total_tokens,
-      headroom_tokens: breakdown.headroom_tokens,
+      headroom_tokens: headroom_tokens,
       pressure_percent: pressure_percent,
       pressure_high?: is_integer(pressure_percent) and pressure_percent >= 75
     }

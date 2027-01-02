@@ -196,12 +196,35 @@ defmodule MingaAgent.ModelSelection do
   @spec credential_profile(t()) :: String.t()
   def credential_profile(%__MODULE__{credential: credential}) do
     case credential do
-      %ApiKey{provider: provider, source: :env} -> "#{provider} · API key (env)"
-      %ApiKey{provider: provider, source: :file} -> "#{provider} · API key (credentials file)"
-      %OAuth{provider_key: key, account_id: account_id} -> "OAuth · #{key} (#{account_id})"
-      %RouteOwned{route_id: route_id, account_ref: nil} -> "Route-owned (#{route_id})"
-      %RouteOwned{route_id: route_id, account_ref: ref} -> "Route-owned (#{route_id} · #{ref})"
-      :none -> "Local (no credentials)"
+      %ApiKey{provider: provider, source: :env} ->
+        "#{provider} · API key (env)"
+
+      %ApiKey{provider: provider, source: :file} ->
+        "#{provider} · API key (credentials file)"
+
+      %OAuth{provider_key: key, account_id: account_id} ->
+        "OAuth · #{key} (#{account_id})"
+
+      %RouteOwned{route_id: route_id, account_ref: nil} ->
+        "Route-owned (#{route_id})"
+
+      %RouteOwned{route_id: route_id, account_ref: ref} ->
+        "Route-owned (#{route_id} · #{safe_account_ref(ref)})"
+
+      :none ->
+        "Local (no credentials)"
+    end
+  end
+
+  @spec safe_account_ref(String.t()) :: String.t()
+  defp safe_account_ref(ref) do
+    case URI.parse(ref) do
+      %URI{scheme: scheme, host: host}
+      when is_binary(scheme) and scheme != "" and is_binary(host) and host != "" ->
+        host
+
+      _other ->
+        ref
     end
   end
 
