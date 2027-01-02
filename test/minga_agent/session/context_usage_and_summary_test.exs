@@ -47,6 +47,9 @@ defmodule MingaAgent.Session.ContextUsageAndSummaryTest do
     assert summary.model_routing.credential_profile != ""
     assert summary.model_routing.capabilities_label != ""
     refute summary.model_routing.credential_profile =~ "sk-"
+    assert summary.context.prefix_available?
+    assert summary.context.instructions_tokens > 0
+    assert is_integer(summary.context.tool_schemas_tokens)
 
     assert :ok = Session.request_usage_summary(session, self())
     assert_receive {:agent_event, ^session, {:usage_summary, async_summary}}

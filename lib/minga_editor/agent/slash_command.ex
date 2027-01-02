@@ -2017,6 +2017,9 @@ defmodule MingaEditor.Agent.SlashCommand do
 
     breakdown =
       case usage do
+        %{prefix_available?: false} ->
+          "Pre-send breakdown: instructions and tool declarations unavailable before the first send."
+
         %{
           instructions_tokens: instr,
           tool_schemas_tokens: tools,

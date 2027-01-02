@@ -18,7 +18,9 @@ defmodule MingaAgent.TurnUsage do
           cache_write: non_neg_integer(),
           cost: float(),
           tokens_provenance: provenance(),
-          cost_provenance: provenance()
+          cost_provenance: provenance(),
+          cache_read_reported?: boolean(),
+          cache_write_reported?: boolean()
         }
 
   defstruct input: 0,
@@ -27,7 +29,9 @@ defmodule MingaAgent.TurnUsage do
             cache_write: 0,
             cost: 0.0,
             tokens_provenance: :unknown,
-            cost_provenance: :unknown
+            cost_provenance: :unknown,
+            cache_read_reported?: false,
+            cache_write_reported?: false
 
   @doc "Creates a new empty usage record with `:unknown` provenance."
   @spec new() :: t()
@@ -48,6 +52,9 @@ defmodule MingaAgent.TurnUsage do
 
     default_cost_provenance = if cost != 0.0, do: :reported, else: :unknown
     cost_provenance = Keyword.get(opts, :cost_provenance, default_cost_provenance)
+    cache_default = tokens_provenance != :unknown
+    cache_read_reported? = Keyword.get(opts, :cache_read_reported?, cache_default)
+    cache_write_reported? = Keyword.get(opts, :cache_write_reported?, cache_default)
 
     %__MODULE__{
       input: input,
@@ -56,7 +63,9 @@ defmodule MingaAgent.TurnUsage do
       cache_write: cache_write,
       cost: cost,
       tokens_provenance: tokens_provenance,
-      cost_provenance: cost_provenance
+      cost_provenance: cost_provenance,
+      cache_read_reported?: cache_read_reported?,
+      cache_write_reported?: cache_write_reported?
     }
   end
 
@@ -98,7 +107,9 @@ defmodule MingaAgent.TurnUsage do
           cache_write: total.cache_write + turn.cache_write,
           cost: total.cost + turn.cost,
           tokens_provenance: combine_provenance(total.tokens_provenance, turn.tokens_provenance),
-          cost_provenance: combine_provenance(total.cost_provenance, turn.cost_provenance)
+          cost_provenance: combine_provenance(total.cost_provenance, turn.cost_provenance),
+          cache_read_reported?: total.cache_read_reported? and turn.cache_read_reported?,
+          cache_write_reported?: total.cache_write_reported? and turn.cache_write_reported?
         }
     end
   end

@@ -1175,6 +1175,23 @@ defmodule MingaAgent.Providers.Native do
     {:reply, {:ok, session_state}, state}
   end
 
+  def handle_call(:prefix_estimate, _from, state) do
+    case state.prefix_candidate do
+      %Prefix{instructions: instructions, schemas: schemas} ->
+        {:reply, {:ok, %{instructions: List.wrap(instructions), schemas: List.wrap(schemas)}},
+         state}
+
+      _unprepared ->
+        instructions =
+          state
+          |> system_prompt_parts(state.active_skills, state.selection)
+          |> SystemPrompt.text()
+
+        {schemas, updated} = current_prefix_schemas(state)
+        {:reply, {:ok, %{instructions: [instructions], schemas: schemas}}, updated}
+    end
+  end
+
   def handle_call({:set_thinking_level, _level}, _from, %{prefix_preview: %{}} = state),
     do: {:reply, {:error, :prefix_transition_active}, state}
 
@@ -5519,10 +5536,27 @@ defmodule MingaAgent.Providers.Native do
   defp normalize_usage(usage, %ModelSelection{} = selection) when is_map(usage) do
     raw_input = usage_value(usage, [:input_tokens, :input], nil)
     raw_output = usage_value(usage, [:output_tokens, :output], nil)
+
+    raw_cache_read =
+      usage_value(
+        usage,
+        [:cache_read_input_tokens, :cached_input, :cached_tokens, :cache_read],
+        nil
+      )
+
+    raw_cache_write =
+      usage_value(
+        usage,
+        [:cache_creation_input_tokens, :cache_creation, :cache_creation_tokens, :cache_write],
+        nil
+      )
+
     reported = Map.get(usage, :usage_reported)
 
     input_reported? = token_reported?(reported, :input, raw_input)
     output_reported? = token_reported?(reported, :output, raw_output)
+    cache_read_reported? = token_reported?(reported, :cache_read, raw_cache_read)
+    cache_write_reported? = token_reported?(reported, :cache_write, raw_cache_write)
 
     tokens_provenance =
       if input_reported? and output_reported?, do: :reported, else: :unknown
@@ -5533,20 +5567,14 @@ defmodule MingaAgent.Providers.Native do
       input: if(input_reported? and is_integer(raw_input), do: raw_input, else: 0),
       output: if(output_reported? and is_integer(raw_output), do: raw_output, else: 0),
       cache_read:
-        usage_value(
-          usage,
-          [:cache_read_input_tokens, :cached_input, :cached_tokens, :cache_read],
-          0
-        ),
+        if(cache_read_reported? and is_integer(raw_cache_read), do: raw_cache_read, else: 0),
       cache_write:
-        usage_value(
-          usage,
-          [:cache_creation_input_tokens, :cache_creation, :cache_creation_tokens, :cache_write],
-          0
-        ),
+        if(cache_write_reported? and is_integer(raw_cache_write), do: raw_cache_write, else: 0),
       cost: cost,
       tokens_provenance: tokens_provenance,
-      cost_provenance: cost_provenance
+      cost_provenance: cost_provenance,
+      cache_read_reported?: cache_read_reported?,
+      cache_write_reported?: cache_write_reported?
     }
 
     priced_usage(normalized, selection)
@@ -5565,20 +5593,32 @@ defmodule MingaAgent.Providers.Native do
   @spec normalized_cost(map(), MingaAgent.TurnUsage.provenance()) ::
           {float(), MingaAgent.TurnUsage.provenance()}
   defp normalized_cost(usage, tokens_provenance) do
-    raw_provider_cost = usage_value(usage, [:provider_cost], nil)
+    raw_provider_cost = Map.get(usage, :provider_cost) || Map.get(usage, "provider_cost")
     raw_catalog_cost = usage_value(usage, [:total_cost, :cost], nil)
 
-    cond do
-      is_number(raw_provider_cost) ->
-        {raw_provider_cost * 1.0, :reported}
+    case provider_cost_amount(raw_provider_cost) do
+      amount when is_number(amount) ->
+        {amount * 1.0, :reported}
 
-      is_number(raw_catalog_cost) and tokens_provenance == :reported ->
+      nil when is_number(raw_catalog_cost) and tokens_provenance == :reported ->
         {raw_catalog_cost * 1.0, :estimated}
 
-      true ->
+      _other ->
         {0.0, :unknown}
     end
   end
+
+  @spec provider_cost_amount(term()) :: number() | nil
+  defp provider_cost_amount(cost) when is_number(cost) and cost >= 0, do: cost
+
+  defp provider_cost_amount(cost) when is_map(cost) do
+    case ReqLLM.Usage.ProviderCost.validate(cost) do
+      %{cost: amount} when is_number(amount) and amount >= 0 -> amount
+      nil -> nil
+    end
+  end
+
+  defp provider_cost_amount(_other), do: nil
 
   # Subscription routes report tokens but no per-request dollar cost.
   @spec priced_usage(MingaAgent.TurnUsage.t(), ModelSelection.t()) :: MingaAgent.TurnUsage.t()

@@ -928,9 +928,14 @@ defmodule MingaAgent.Providers.NativeTest do
             fake_llm_client(chunks, %{
               input_tokens: 10,
               output_tokens: 5,
-              provider_cost: 0.002,
+              provider_cost: %{cost: 0.002, byok: false, upstream_cost: nil},
               total_cost: 0.999,
-              usage_reported: %{input: true, output: true}
+              usage_reported: %{
+                input: true,
+                output: true,
+                cache_read: false,
+                cache_write: false
+              }
             })
         )
 
@@ -943,7 +948,9 @@ defmodule MingaAgent.Providers.NativeTest do
                  output: 5,
                  cost: 0.002,
                  tokens_provenance: :reported,
-                 cost_provenance: :reported
+                 cost_provenance: :reported,
+                 cache_read_reported?: false,
+                 cache_write_reported?: false
                }
              } = List.last(events)
 

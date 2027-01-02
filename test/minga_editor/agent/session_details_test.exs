@@ -283,6 +283,70 @@ defmodule MingaEditor.Agent.SessionDetailsTest do
     assert text_dump =~ "~$0.000022"
   end
 
+  test "Session Details renders unavailable prefix components and unreported cache counts honestly" do
+    summary = %{
+      session_id: "sess-unprepared",
+      title: "Before first send",
+      created_at: nil,
+      elapsed_ms: 0,
+      turn_count: 0,
+      tool_call_count: 0,
+      tool_error_count: 0,
+      usage:
+        TurnUsage.new(100, 50, 0, 0, 0.002,
+          tokens_provenance: :reported,
+          cost_provenance: :reported,
+          cache_read_reported?: false,
+          cache_write_reported?: false
+        ),
+      context: %{
+        tokens: 0,
+        reported_tokens: 0,
+        estimated_tokens: 0,
+        reported?: false,
+        messages: 0,
+        estimated_messages: 0,
+        context_window: 200_000,
+        reserve_tokens: 16_384,
+        auto_compaction?: true,
+        compacts_above: 183_616,
+        instructions_tokens: 0,
+        tool_schemas_tokens: 0,
+        history_tokens: 0,
+        draft_tokens: 100,
+        total_estimated_tokens: 100,
+        headroom_tokens: nil,
+        pressure_percent: 0,
+        pressure_high?: false,
+        prefix_available?: false
+      },
+      model_routing: %{
+        model_name: "Sonnet",
+        provider_name: "Anthropic",
+        thinking_level: nil,
+        route_label: "Anthropic Messages",
+        credential_profile: "anthropic · API key (env)",
+        capabilities_label: "Tools · Vision/Images"
+      }
+    }
+
+    state =
+      ScopedInputHelpers.base_state(backend: :gui)
+      |> Workflow.install_agent_ui(
+        %UIState{panel: %UIState.Panel{visible: true}}
+        |> UIState.open_session_details(summary)
+      )
+
+    cards = PopoverCardBuilder.build(Context.from_editor_state(state))
+    float = Enum.find(cards, &(&1.surface_id == :float_popup))
+    text_dump = Enum.map_join(float.blocks, "\n", &"#{&1.label} #{&1.text}")
+
+    assert text_dump =~ "cache r unavailable / w unavailable"
+    assert text_dump =~ "System instructions Unavailable (before first send)"
+    assert text_dump =~ "Tool declarations Unavailable (before first send)"
+    assert text_dump =~ "Remaining headroom Unavailable (prefix not yet prepared)"
+  end
+
   test "Input.SessionDetails swallows typing and paste while preserving underlying state" do
     summary = %{
       session_id: "sess-1",

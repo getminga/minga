@@ -886,6 +886,12 @@ defmodule MingaAgent.Session.Continuation do
     end
   end
 
+  @doc "Returns true when this conversation has captured a selected prefix."
+  @spec has_captured_prefix?(t()) :: boolean()
+  def has_captured_prefix?(%__MODULE__{prefixes: prefixes}) do
+    match?(%Prefix{}, PrefixStore.resolve(prefixes, prefixes.selected))
+  end
+
   @doc "The tool declarations captured with this conversation's selected prefix."
   @spec captured_schemas(t()) :: [map()]
   def captured_schemas(%__MODULE__{prefixes: prefixes}) do

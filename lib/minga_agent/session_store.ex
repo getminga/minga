@@ -3501,7 +3501,9 @@ defmodule MingaAgent.SessionStore do
       "cache_write" => usage.cache_write,
       "cost" => usage.cost,
       "tokens_provenance" => Atom.to_string(usage.tokens_provenance),
-      "cost_provenance" => Atom.to_string(usage.cost_provenance)
+      "cost_provenance" => Atom.to_string(usage.cost_provenance),
+      "cache_read_reported" => usage.cache_read_reported?,
+      "cache_write_reported" => usage.cache_write_reported?
     }
   end
 
@@ -4004,16 +4006,24 @@ defmodule MingaAgent.SessionStore do
 
     default_cost_prov = if cost != 0.0, do: :reported, else: :unknown
 
+    tokens_provenance = parse_provenance(data["tokens_provenance"], default_tokens_prov)
+
     %MingaAgent.TurnUsage{
       input: input,
       output: output,
       cache_read: cache_read,
       cache_write: cache_write,
       cost: cost,
-      tokens_provenance: parse_provenance(data["tokens_provenance"], default_tokens_prov),
-      cost_provenance: parse_provenance(data["cost_provenance"], default_cost_prov)
+      tokens_provenance: tokens_provenance,
+      cost_provenance: parse_provenance(data["cost_provenance"], default_cost_prov),
+      cache_read_reported?: parse_reported_flag(data["cache_read_reported"], cache_read > 0),
+      cache_write_reported?: parse_reported_flag(data["cache_write_reported"], cache_write > 0)
     }
   end
+
+  @spec parse_reported_flag(term(), boolean()) :: boolean()
+  defp parse_reported_flag(flag, _default) when is_boolean(flag), do: flag
+  defp parse_reported_flag(_other, default), do: default
 
   @spec parse_provenance(term(), MingaAgent.TurnUsage.provenance()) ::
           MingaAgent.TurnUsage.provenance()

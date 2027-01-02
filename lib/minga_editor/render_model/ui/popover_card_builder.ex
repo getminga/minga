@@ -527,17 +527,30 @@ defmodule MingaEditor.RenderModel.UI.PopoverCardBuilder do
 
   @spec context_section_blocks(map()) :: [Block.t()]
   defp context_section_blocks(context) do
+    prefix_available? = Map.get(context, :prefix_available?, true)
+
     headroom_value =
-      case context.headroom_tokens do
-        tokens when is_integer(tokens) -> "#{delimit(tokens)} tokens"
-        nil -> "Unknown (context limit unknown)"
+      case {prefix_available?, context.headroom_tokens} do
+        {_, tokens} when is_integer(tokens) -> "#{delimit(tokens)} tokens"
+        {false, nil} -> "Unavailable (prefix not yet prepared)"
+        {true, nil} -> "Unknown (context limit unknown)"
       end
+
+    instructions_value =
+      if prefix_available?,
+        do: "#{delimit(context.instructions_tokens)} tokens (est.)",
+        else: "Unavailable (before first send)"
+
+    tool_schemas_value =
+      if prefix_available?,
+        do: "#{delimit(context.tool_schemas_tokens)} tokens (est.)",
+        else: "Unavailable (before first send)"
 
     [section_heading("Context Budget (Pre-Send)")] ++
       context_progress_blocks(context) ++
       [
-        kv_block("System instructions", "#{delimit(context.instructions_tokens)} tokens (est.)"),
-        kv_block("Tool declarations", "#{delimit(context.tool_schemas_tokens)} tokens (est.)"),
+        kv_block("System instructions", instructions_value),
+        kv_block("Tool declarations", tool_schemas_value),
         kv_block("Conversation history", "#{delimit(context.history_tokens)} tokens (est.)"),
         kv_block("Unsent draft", "#{delimit(context.draft_tokens)} tokens (est.)"),
         kv_block("Output reserve", "#{delimit(context.reserve_tokens)} tokens"),
@@ -560,8 +573,10 @@ defmodule MingaEditor.RenderModel.UI.PopoverCardBuilder do
   defp format_tokens_summary(%TurnUsage{tokens_provenance: prov} = usage) do
     total_tokens = usage.input + usage.output + usage.cache_read + usage.cache_write
     base = TurnUsage.format_tokens(total_tokens, prov)
+    cache_r = if usage.cache_read_reported?, do: delimit(usage.cache_read), else: "unavailable"
+    cache_w = if usage.cache_write_reported?, do: delimit(usage.cache_write), else: "unavailable"
 
-    "#{base} (in #{delimit(usage.input)} · out #{delimit(usage.output)} · cache r #{delimit(usage.cache_read)} / w #{delimit(usage.cache_write)})"
+    "#{base} (in #{delimit(usage.input)} · out #{delimit(usage.output)} · cache r #{cache_r} / w #{cache_w})"
   end
 
   @spec context_progress_blocks(map()) :: [Block.t()]

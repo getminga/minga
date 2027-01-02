@@ -243,7 +243,8 @@ defmodule MingaAgent.Session do
           total_estimated_tokens: non_neg_integer(),
           headroom_tokens: non_neg_integer() | nil,
           pressure_percent: non_neg_integer() | nil,
-          pressure_high?: boolean()
+          pressure_high?: boolean(),
+          prefix_available?: boolean()
         }
 
   @typedoc "Secret-free active model route, credential profile, and capability summary."
@@ -24303,8 +24304,7 @@ defmodule MingaAgent.Session do
     settings = compaction_settings(state)
     window = context_window(state)
 
-    instructions = Continuation.captured_instructions(state.continuation)
-    tool_schemas = Continuation.captured_schemas(state.continuation)
+    {instructions, tool_schemas, prefix_available?} = context_prefix_inputs(state)
 
     breakdown =
       Compaction.budget_breakdown(messages_view,
@@ -24325,7 +24325,7 @@ defmodule MingaAgent.Session do
       end
 
     headroom_tokens =
-      if is_integer(window) and window > 0 do
+      if is_integer(window) and window > 0 and (prefix_available? or estimate.tokens > 0) do
         max(window - effective_tokens - settings.reserve_tokens, 0)
       else
         nil
@@ -24349,8 +24349,47 @@ defmodule MingaAgent.Session do
       total_estimated_tokens: breakdown.total_tokens,
       headroom_tokens: headroom_tokens,
       pressure_percent: pressure_percent,
-      pressure_high?: is_integer(pressure_percent) and pressure_percent >= 75
+      pressure_high?: is_integer(pressure_percent) and pressure_percent >= 75,
+      prefix_available?: prefix_available?
     }
+  end
+
+  @spec context_prefix_inputs(state()) :: {[String.t()], [map()], boolean()}
+  defp context_prefix_inputs(state) do
+    if Continuation.has_captured_prefix?(state.continuation) do
+      {Continuation.captured_instructions(state.continuation),
+       Continuation.captured_schemas(state.continuation), true}
+    else
+      uncommitted_prefix_inputs(state)
+    end
+  end
+
+  @spec uncommitted_prefix_inputs(state()) :: {[String.t()], [map()], boolean()}
+  defp uncommitted_prefix_inputs(%{
+         provider: %{module: MingaAgent.Providers.Native} = provider
+       }) do
+    case ProviderLifecycle.pid(provider) do
+      pid when is_pid(pid) ->
+        case GenServer.call(pid, :prefix_estimate, 2_000) do
+          {:ok, %{instructions: instructions, schemas: schemas}} ->
+            {instructions, schemas, true}
+
+          _other ->
+            {[], [], false}
+        end
+
+      nil ->
+        {[], [], false}
+    end
+  catch
+    :exit, _reason -> {[], [], false}
+  end
+
+  defp uncommitted_prefix_inputs(%{continuation: continuation}) do
+    case Continuation.captured_instructions(continuation) do
+      [] -> {[], [], false}
+      instructions -> {instructions, [], true}
+    end
   end
 
   @spec build_usage_summary(state(), keyword()) :: usage_summary()
