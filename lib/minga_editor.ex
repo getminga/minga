@@ -3086,10 +3086,13 @@ defmodule MingaEditor do
     |> Renderer.render_or_async()
   end
 
-  defp dispatch_witnessed_clipboard_paste(state, %Input.SnapshotDrawer.KeyBinding{offer: offer}) do
+  defp dispatch_witnessed_clipboard_paste(
+         state,
+         %Input.SnapshotDrawer.KeyBinding{} = witness
+       ) do
     state = Input.CUA.SpaceLeader.clear_held_space(state)
 
-    if Input.SnapshotDrawer.focused_offer?(state, offer) do
+    if Input.SnapshotDrawer.admits_gui_action?(state, witness) do
       Input.ClipboardPaste.begin(state)
     else
       state

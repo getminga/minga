@@ -214,6 +214,13 @@ defmodule MingaEditor.Input.SnapshotDrawer do
     end
   end
 
+  @doc "Whether a witnessed document Edit action may proceed under the current drawer state."
+  @spec admits_gui_action?(State.t(), KeyBinding.t()) :: boolean()
+  def admits_gui_action?(state, %KeyBinding{offer: offer, restarted?: restarted?}) do
+    focused_offer?(state, offer) or
+      (not restarted? and focused_drawer(state) == nil and FocusOwner.document_keyboard?(state))
+  end
+
   @spec focused_handler(State.t()) :: module() | nil
   defp focused_handler(state) do
     case focused_drawer(state) do
