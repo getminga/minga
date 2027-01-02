@@ -144,11 +144,11 @@ private extension MingaAccessibilityWorkflowTests {
         )
         let betaChoice = try timed("picker-filter") {
             try client.waitForNode(
-                "a nonselected beta_target.ex picker choice",
+                "the beta_target.ex picker choice",
                 timeout: timeout,
                 query: betaChoiceQuery
             ) {
-                $0.value?.hasPrefix("available") == true
+                $0.value?.hasPrefix("available") == true || $0.value?.hasPrefix("selected") == true
             }
         }
         try require(betaChoice.identifier?.isEmpty == false, "The beta picker choice lacks semantic identity")
@@ -174,10 +174,7 @@ private extension MingaAccessibilityWorkflowTests {
             timeout: timeout,
             node: beta
         )
-        try require(
-            activeFileTabExists(named: "beta_target.ex", client: client),
-            "AX activation did not make beta_target.ex the exact active file tab"
-        )
+        try waitForFocusedFileTitle(named: "beta_target.ex", client: client)
     }
 
     func dismissPickerAndVerifyBeta(app: XCUIApplication, client: AccessibilityClient) throws {
@@ -207,10 +204,7 @@ private extension MingaAccessibilityWorkflowTests {
                 node: beta
             )
         }
-        try require(
-            activeFileTabExists(named: "beta_target.ex", client: client),
-            "Picker dismissal activated a choice instead of returning to beta_target.ex"
-        )
+        try waitForFocusedFileTitle(named: "beta_target.ex", client: client)
     }
 
     func splitAndMoveFocus(app: XCUIApplication, client: AccessibilityClient) throws {
@@ -228,22 +222,35 @@ private extension MingaAccessibilityWorkflowTests {
             "The split did not expose the expected beta fixture in both panes"
         )
 
-        let alphaTab = try client.waitForNode(
-            "the inactive alpha_target.ex tab",
+        try openProjectPicker(app: app, client: client)
+        app.typeText("alpha_target")
+        let alphaChoice = try client.waitForNode(
+            "the alpha_target.ex picker choice",
             timeout: timeout,
-            query: fileTabQuery(named: "alpha_target.ex", client: client)
+            query: client.elements(
+                ofType: .button,
+                identifierPrefix: "picker-choice-",
+                label: "alpha_target.ex"
+            )
         ) {
-            $0.value?.hasPrefix("inactive") == true
+            $0.value?.hasPrefix("available") == true || $0.value?.hasPrefix("selected") == true
         }
-        try timed("tab-ax-activation") { try client.performPress(on: alphaTab) }
+        try timed("picker-ax-switch") {
+            try client.performPress(on: alphaChoice)
+            try client.waitForAbsence(
+                "the picker to dismiss after switching left pane to alpha_target.ex",
+                timeout: timeout,
+                query: findFileChoicesQuery(client: client)
+            )
+        }
 
         let distinctPanes = try distinctAlphaAndBetaPanes(client: client)
         let activeAlpha = try requireNode(
             distinctPanes.first { isEditorPane($0, named: "alpha_target.ex") },
-            "Accessibility activation on the alpha tab did not expose the alpha pane"
+            "Accessibility activation for alpha_target.ex did not expose the alpha pane"
         )
         try client.waitForRawFocus(
-            "alpha AX focus after tab activation",
+            "alpha AX focus after switching left pane",
             timeout: timeout,
             node: activeAlpha
         )
@@ -251,10 +258,11 @@ private extension MingaAccessibilityWorkflowTests {
             activeAlpha.value?.contains("ALPHA PANE λ🙂") == true,
             "Focused alpha pane exposes the wrong text"
         )
+        try waitForFocusedFileTitle(named: "alpha_target.ex", client: client)
 
         let inactiveBeta = try requireNode(
             distinctPanes.first { isEditorPane($0, named: "beta_target.ex") },
-            "The beta pane disappeared after alpha tab activation"
+            "The beta pane disappeared after opening alpha_target.ex in the left pane"
         )
         try timed("pane-ax-focus") { try client.focus(inactiveBeta) }
         try verifyFocusedBeta(client: client)
@@ -271,6 +279,7 @@ private extension MingaAccessibilityWorkflowTests {
             timeout: timeout,
             node: keyboardAlpha
         )
+        try waitForFocusedFileTitle(named: "alpha_target.ex", client: client)
         let unfocusedBeta = try client.waitForNode(
             "beta_target.ex pane after switching left",
             timeout: timeout,
@@ -409,6 +418,7 @@ private extension MingaAccessibilityWorkflowTests {
             try !client.rawElementIsFocused(alpha),
             "Alpha remained AX-focused after focusing the named beta pane"
         )
+        try waitForFocusedFileTitle(named: "beta_target.ex", client: client)
     }
 }
 
@@ -465,10 +475,12 @@ private extension MingaAccessibilityWorkflowTests {
         )
     }
 
-    func activeFileTabExists(named fileName: String, client: AccessibilityClient) throws -> Bool {
-        try client.nodeExists(query: fileTabQuery(named: fileName, client: client)) {
-            $0.value?.hasPrefix("active") == true
-        }
+    func waitForFocusedFileTitle(named fileName: String, client: AccessibilityClient) throws {
+        _ = try client.waitForNode(
+            "the focused file title \(fileName)",
+            timeout: timeout,
+            query: focusedFileQuery(named: fileName, client: client)
+        ) { _ in true }
     }
 
     func isEditorPane(_ node: AccessibilityNode, named fileName: String) -> Bool {
@@ -483,8 +495,12 @@ private extension MingaAccessibilityWorkflowTests {
         )
     }
 
-    func fileTabQuery(named fileName: String, client: AccessibilityClient) -> XCUIElementQuery {
-        client.elements(ofType: .button, label: "File tab \(fileName)")
+    func focusedFileQuery(named fileName: String, client: AccessibilityClient) -> XCUIElementQuery {
+        client.elements(
+            ofType: .any,
+            identifierPrefix: "workspace-focused-file",
+            label: fileName
+        )
     }
 
     func findFileChoicesQuery(client: AccessibilityClient) -> XCUIElementQuery {
