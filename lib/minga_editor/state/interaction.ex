@@ -104,16 +104,6 @@ defmodule MingaEditor.State.Interaction do
             pending_data_drops: %{},
             pending_home_drops: %{}
 
-  @doc "True when this editor uses the default global config, options, project, keymap, and command servers."
-  @spec global_config_owner?(t()) :: boolean()
-  def global_config_owner?(%__MODULE__{} = interaction) do
-    interaction.options_server == Minga.Config.Options and
-      interaction.config_loader == Minga.Config.Loader and
-      interaction.project_server == Minga.Project and
-      interaction.keymap_server == Minga.Keymap.Active and
-      interaction.command_registry == Minga.Command.Registry
-  end
-
   @doc "Records the first key and focus witness of a pending extension shortcut sequence."
   @spec put_extension_shortcut_prefix(t(), MingaEditor.Input.ExtensionShortcuts.prefix() | nil) ::
           t()

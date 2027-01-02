@@ -185,7 +185,7 @@ defmodule MingaEditor.Handlers.SessionRestore do
     canonical = canonical_or_expanded(expanded)
 
     if state.session.session_started? and state.effect_scheduler != nil and
-         MingaEditor.State.Interaction.global_config_owner?(state.interaction) and
+         MingaEditor.ConfigReloadEffect.global_config_owner?(state) and
          Process.whereis(Minga.Config.Loader) != nil and
          canonical_or_expanded(loader_root) != canonical and
          reload_needed_for_restore?(loader_root, canonical) do

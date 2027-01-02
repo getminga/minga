@@ -34,6 +34,17 @@ defmodule MingaEditor.ConfigReloadEffect do
   """
   @type config_state :: {:loaded, LoadFailure.t() | nil} | :unchanged
 
+  @doc "True when this editor uses the default global config, options, project, keymap, command, and events services."
+  @spec global_config_owner?(EditorState.t()) :: boolean()
+  def global_config_owner?(%EditorState{interaction: interaction, extension_surfaces: surfaces}) do
+    interaction.options_server == Minga.Config.Options and
+      interaction.config_loader == Minga.Config.Loader and
+      interaction.project_server == Minga.Project and
+      interaction.keymap_server == Minga.Keymap.Active and
+      interaction.command_registry == Minga.Command.Registry and
+      surfaces.events_registry == Minga.Events.default_registry()
+  end
+
   @doc "Builds a request on the single bounded config-reload resource."
   @spec request() :: Request.t()
   @spec request(module()) :: Request.t()
