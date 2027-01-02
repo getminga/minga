@@ -3078,13 +3078,8 @@ pub fn measure_proportional_metrics(
 }
 
 fn build_proportional_table(context: &pango::Context, font: &FontSpec) -> CachedProportionalTable {
-    let desc = font.description(false, false);
-    let scale = f64::from(pango::SCALE);
-    let layout = pango::Layout::new(context);
-    layout.set_font_description(Some(&desc));
     let measure_dpt = |text: &str| -> u16 {
-        layout.set_text(text);
-        let advance = f64::from(layout.extents().1.width()) / scale;
+        let advance = crate::editor::text::measure_proportional_advance_px(context, font, text);
         (advance.max(0.0) * 10.0)
             .ceil()
             .clamp(1.0, f64::from(u16::MAX)) as u16

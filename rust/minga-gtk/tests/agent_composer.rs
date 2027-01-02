@@ -1437,6 +1437,61 @@ fn child() {
             !rtl_sel.is_empty() && rtl_sel.iter().all(|&(_, w)| w > 0.5),
             "RTL selection range 0..2 must produce positive-width visual span, got {rtl_sel:?}"
         );
+
+        // Fixed-grid shape_row must stay non-proportional so code editor line annotations anchor past the text (not at 0 px).
+        let mono_font = FontSpec {
+            family: "monospace".into(),
+            size_px: 13.0,
+            ..FontSpec::default()
+        };
+        let mono_metrics = CellMetrics::measure(&ctx, &mono_font);
+        let code_row = Row {
+            row_id: 10,
+            content_hash: 10,
+            row_type: 0,
+            text: std::borrow::Cow::Borrowed("let total = 42;"),
+            spans: Vec::new(),
+            inline_objects: Vec::new(),
+        };
+        let shaped_code =
+            minga_gtk::editor::text::shape_row(&ctx, &mono_font, &mono_metrics, &code_row);
+        assert!(
+            !shaped_code.is_proportional(),
+            "fixed-grid shape_row must keep proportional == false"
+        );
+        let expected_end = f64::from(shaped_code.width_cols) * mono_metrics.cell_w;
+        assert!(
+            expected_end > 0.0
+                && (shaped_code.end_x(mono_metrics.cell_w) - expected_end).abs() < 0.001,
+            "fixed-grid line annotation anchor must be {expected_end} px, got {}",
+            shaped_code.end_x(mono_metrics.cell_w)
+        );
+
+        // Wrap metrics must never underestimate the drawn width of full-run shaped drafts with the desktop font.
+        let wrap_metrics = minga_gtk::surface::agent_composer::measure_proportional_metrics(
+            &ctx,
+            &font,
+            f64::from(composer.editor_view().width().max(425)),
+        )
+        .expect("desktop wrap metrics");
+        for sample in [
+            "A".repeat(48),
+            "V".repeat(48),
+            "W".repeat(48),
+            "AVAWATOY".repeat(6),
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJKLMNOPQRSTUV".to_string(),
+        ] {
+            let oracle_px: f64 = sample
+                .bytes()
+                .map(|b| f64::from(wrap_metrics.ascii_advances[(b - 0x20) as usize]) / 10.0)
+                .sum();
+            let drawn = shape_plain(&sample);
+            assert!(
+                oracle_px + 0.001 >= drawn.width_px,
+                "wrap estimate ({oracle_px} px) underestimated drawn width ({} px) for {sample:?}",
+                drawn.width_px
+            );
+        }
     }
 
     // 7c. Render proportional specimen (including real underlined /slash and @file spans, selection, and wide/narrow block cursor) across all three bundled themes for side-by-side visual inspection.

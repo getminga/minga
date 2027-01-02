@@ -468,7 +468,7 @@ pub fn shape_row(
     let cw = metrics.cell_w;
     let mut shaped = ShapedRow {
         width_cols: columns.width(),
-        proportional: true,
+        proportional: false,
         ..ShapedRow::default()
     };
 
@@ -829,6 +829,41 @@ pub fn shape_row_proportional(
     shaped
 }
 
+/// OpenType features disabled in proportional composer layout so shaping matches per-character `WidthOracle.Proportional` advances exactly.
+const PROPORTIONAL_FONT_FEATURES: &str = "liga=0,clig=0,dlig=0,kern=0";
+
+/// Measures the proportional advance of `text` in logical pixels using the exact same `itemize` + `shape_full` path as [`shape_row_proportional`].
+pub fn measure_proportional_advance_px(
+    context: &pango::Context,
+    font: &FontSpec,
+    text: &str,
+) -> f64 {
+    if text.is_empty() {
+        return 0.0;
+    }
+    let scale = f64::from(pango::SCALE);
+    let attributes = pango::AttrList::new();
+    attributes.insert(pango::AttrFontDesc::new(&font.description(false, false)));
+    attributes.insert(pango::AttrFontFeatures::new(PROPORTIONAL_FONT_FEATURES));
+    let items = pango::itemize(context, text, 0, text.len() as i32, &attributes, None);
+    let mut total_pango: i64 = 0;
+    for item in items {
+        let offset = item.offset() as usize;
+        let length = item.length() as usize;
+        let mut glyphs = pango::GlyphString::new();
+        pango::shape_full(
+            &text[offset..offset + length],
+            Some(text),
+            item.analysis(),
+            &mut glyphs,
+        );
+        for glyph in glyphs.glyph_info() {
+            total_pango += i64::from(glyph.geometry().width());
+        }
+    }
+    (total_pango as f64 / scale).max(0.0)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn shape_run_proportional(
     context: &pango::Context,
@@ -852,8 +887,8 @@ fn shape_run_proportional(
         style.bold,
         style.italic,
     )));
-    // Match macOS `.ligature: 0` so glyph advances agree with `WidthOracle.Proportional`.
-    attributes.insert(pango::AttrFontFeatures::new("liga=0,clig=0,dlig=0"));
+    // Disable ligatures and kerning so run shaping matches `measure_proportional_advance_px` and `WidthOracle.Proportional`.
+    attributes.insert(pango::AttrFontFeatures::new(PROPORTIONAL_FONT_FEATURES));
     let items = pango::itemize(
         context,
         &text[start..end],
