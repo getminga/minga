@@ -330,12 +330,17 @@ defmodule MingaAgent.Session.Continuation do
   end
 
   def change_prefix(%__MODULE__{} = continuation, %Prefix{} = candidate) do
-    with %Prefix{} = captured <-
-           PrefixStore.resolve(continuation.prefixes, continuation.prefixes.selected),
-         true <- Prefix.requalifies?(captured, candidate) do
-      {:ok, :unchanged, continuation}
-    else
-      _changed_or_missing -> prefix_transition_required(continuation, candidate)
+    case PrefixStore.resolve(continuation.prefixes, continuation.prefixes.selected) do
+      %Prefix{} = captured ->
+        if Prefix.requalifies?(captured, candidate) or
+             Prefix.matches_without_legacy_remote_workers?(captured, candidate) do
+          {:ok, :unchanged, continuation}
+        else
+          prefix_transition_required(continuation, candidate)
+        end
+
+      _missing ->
+        prefix_transition_required(continuation, candidate)
     end
   end
 
