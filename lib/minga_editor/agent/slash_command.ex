@@ -76,6 +76,12 @@ defmodule MingaEditor.Agent.SlashCommand do
       description: "Browse and switch between sessions"
     },
     %Command{
+      name: "rename",
+      group: "Conversation",
+      description: "Rename the current session",
+      usage: "/rename <title>, or /rename alone to open the prompt"
+    },
+    %Command{
       name: "continue",
       group: "Conversation",
       description: "Continue an interrupted reply"
@@ -844,6 +850,7 @@ defmodule MingaEditor.Agent.SlashCommand do
   defp dispatch(state, "skill:off:plan", _args, _config_dir), do: do_exec(state)
   defp dispatch(state, "resume", _args, config_dir), do: {:ok, do_resume(state, config_dir)}
   defp dispatch(state, "sessions", _args, _config_dir), do: {:ok, do_sessions(state)}
+  defp dispatch(state, "rename", args, _config_dir), do: {:ok, do_rename(state, args)}
 
   defp dispatch(state, "tasks", _args, _config_dir),
     do: {:ok, MingaEditor.UI.Picker.AgentChecklistSource.open(state)}
@@ -885,6 +892,23 @@ defmodule MingaEditor.Agent.SlashCommand do
   @spec do_clear(state()) :: state()
   defp do_clear(state) do
     AgentCommands.new_agent_session(state)
+  end
+
+  @spec do_rename(state(), String.t()) :: state()
+  defp do_rename(state, args) do
+    case String.trim(args) do
+      "" ->
+        MingaEditor.UI.Prompt.AgentSessionRename.open(state)
+
+      title ->
+        case MingaEditor.Agent.SessionOrganization.origin(state) do
+          nil ->
+            NoticeWorkflow.publish(state, "Open a saved local agent to rename it.")
+
+          origin ->
+            MingaEditor.Agent.SessionOrganization.start(state, origin, {:rename, title})
+        end
+    end
   end
 
   @spec do_stop(state()) :: state()

@@ -1826,4 +1826,65 @@ fn child() {
         bg_frappe, bg_latte,
         "switching themes must refresh inline code background attributes on queue labels"
     );
+
+    // Recovered idle queue with send_now enabled renders explicit Send and Discard actions.
+    publish_frame(
+        &mut model,
+        &mut chrome,
+        24,
+        &frappe.roles,
+        vec![Command::GuiAgentQueue(GuiAgentQueue {
+            visible: 1,
+            focused: 1,
+            workspace_id: 7,
+            record_id: b"reopened".to_vec(),
+            title: b"Queued".to_vec(),
+            summary: b"1 queued".to_vec(),
+            selected_id: 42,
+            hints: vec![
+                AgentQueueHint {
+                    action: WireQueueAction::SendNow,
+                    key: b"s".to_vec(),
+                    label: b"send".to_vec(),
+                },
+                AgentQueueHint {
+                    action: WireQueueAction::Remove,
+                    key: b"dd".to_vec(),
+                    label: b"remove".to_vec(),
+                },
+            ],
+            pending: vec![queue_row(QueueRowSpec {
+                id: 42,
+                revision: 7,
+                label: "1",
+                preview: "Recovered prompt after restart",
+                attachment_count: 1,
+                more_lines: 0,
+                send_now: 1,
+                attachments: &["notes.md"],
+            })],
+            removed: Vec::new(),
+            empty: EmptyList::default(),
+            removed_note: Vec::new(),
+        })],
+    );
+    present_all(&model, &chrome);
+    let send_btn = find_descendant::<gtk::Button>(&q_widget, |b| {
+        has_css_class(b, "minga-agent-queue-send-pill")
+    })
+    .expect("recovered idle queue must render Send pill button");
+    send_btn.emit_clicked();
+    assert_eq!(
+        take_non_fit_actions(&sent),
+        vec![Outbound::GuiAction(GuiAction::AgentQueueAction(
+            AgentQueueAction::SendNow {
+                workspace_id: 7,
+                record_id: b"reopened".to_vec(),
+                row: QueueRow {
+                    id: 42,
+                    revision: 7,
+                },
+            }
+        ))]
+    );
 }

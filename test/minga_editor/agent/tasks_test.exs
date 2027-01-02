@@ -710,6 +710,56 @@ defmodule MingaEditor.Agent.TasksTest do
       assert Entry.outcome(resumed) == :done
     end
 
+    test "editor_snapshot installs Session-authoritative completed_turns and keeps unknown totals unknown",
+         %{pid: pid} do
+      resumed =
+        %{Entry.new(pid, 0, 0) | task_id: "saved-1"}
+        |> Entry.observe(
+          {:editor_snapshot, "saved-1",
+           %{
+             status: :idle,
+             checklist: MingaAgent.Checklist.new(),
+             pending_approval: nil,
+             pending_question: nil,
+             completed_turns: 3
+           }},
+          1
+        )
+
+      assert resumed.turns == 3
+      refute resumed.completed_turns_unknown?
+      assert Entry.state(resumed) == :done
+      assert Entry.outcome(resumed) == :done
+
+      legacy =
+        %{Entry.new(pid, 0, 0) | task_id: "legacy-1"}
+        |> Entry.observe(
+          {:editor_snapshot, "legacy-1",
+           %{
+             status: :idle,
+             checklist: MingaAgent.Checklist.new(),
+             pending_approval: nil,
+             pending_question: nil,
+             completed_turns: nil
+           }},
+          2
+        )
+
+      assert legacy.turns == 0
+      assert legacy.completed_turns_unknown?
+      assert Entry.state(legacy) == nil
+      assert Entry.outcome(legacy) == :unknown
+
+      after_turn =
+        legacy
+        |> Entry.observe({:status_changed, :thinking}, 3)
+        |> Entry.observe({:status_changed, :idle}, 4)
+
+      assert after_turn.turns == 0
+      assert after_turn.completed_turns_unknown?
+      assert Entry.outcome(after_turn) == :unknown
+    end
+
     test "check_failed? persists across Entry.restart/3 and clears on conversation switch or new turn",
          %{
            pid: pid,

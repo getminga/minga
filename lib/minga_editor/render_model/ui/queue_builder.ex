@@ -11,6 +11,7 @@ defmodule MingaEditor.RenderModel.UI.QueueBuilder do
   @visual_title "Queued"
   @close_hint {"q", "close", :close}
   @send_now_hint {"s", "send now", :send_now}
+  @send_idle_hint {"s", "send", :send_now}
 
   @spec build(Context.t(), boolean()) :: Queue.t()
   def build(%Context{workspace: %{agent_ui: %{queue: queue}}} = ctx, true) do
@@ -54,7 +55,7 @@ defmodule MingaEditor.RenderModel.UI.QueueBuilder do
          working
        ) do
     pending_pairs =
-      Enum.with_index(contents.pending, &row_with_images(&1, &2 + 1, send_now?(&1, working)))
+      Enum.with_index(contents.pending, &row_with_images(&1, &2 + 1, send_now?(&1)))
 
     removed_pairs = Enum.with_index(contents.removed, &row_with_images(&1, &2 + 1, false))
     pending = Enum.map(pending_pairs, &elem(&1, 0))
@@ -153,7 +154,7 @@ defmodule MingaEditor.RenderModel.UI.QueueBuilder do
 
   defp row_hints(true, queue, working) do
     selected = QueueSurface.selected(queue)
-    send_now = if send_now?(selected, working), do: [@send_now_hint], else: []
+    send_now = if send_now?(selected), do: [send_hint(working)], else: []
 
     case {selected, QueueSurface.restorable(queue)} do
       {nil, nil} ->
@@ -177,11 +178,15 @@ defmodule MingaEditor.RenderModel.UI.QueueBuilder do
     end
   end
 
-  # Send now is offered for every pending queued message while Minga is working; pressing it
-  # interrupts the active turn and dispatches the message immediately.
-  @spec send_now?(QueuedInputSummary.t() | nil, boolean()) :: boolean()
-  defp send_now?(%QueuedInputSummary{}, true), do: true
-  defp send_now?(_row, _working), do: false
+  @spec send_hint(boolean()) :: Queue.hint()
+  defp send_hint(true), do: @send_now_hint
+  defp send_hint(false), do: @send_idle_hint
+
+  # Pending queued messages can always be sent explicitly: while Minga works it interrupts and sends now;
+  # while idle or stopped (for example after restart recovery) it dispatches without aborting anything.
+  @spec send_now?(QueuedInputSummary.t() | nil) :: boolean()
+  defp send_now?(%QueuedInputSummary{}), do: true
+  defp send_now?(_row), do: false
 
   # Line breaks and indentation stay, so code reads as it was typed; a tab is four spaces, other control
   # characters are spaces, and each line loses the trailing spaces that draw nothing.

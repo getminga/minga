@@ -44,9 +44,14 @@ defmodule MingaEditor.Agent.QueueWorkflow do
           | :queue_send_now
           | :queue_close
 
-  @type t :: %__MODULE__{origin: origin(), authority: authority(), operation: operation()}
+  @type t :: %__MODULE__{
+          origin: origin(),
+          authority: authority(),
+          operation: operation(),
+          interrupt?: boolean()
+        }
   @enforce_keys [:origin, :authority, :operation]
-  defstruct @enforce_keys
+  defstruct [:origin, :authority, :operation, interrupt?: true]
 
   @doc "Identifies the exact saved conversation and attached connection."
   @spec current_origin(State.t()) :: origin() | nil
@@ -508,8 +513,21 @@ defmodule MingaEditor.Agent.QueueWorkflow do
     end
   end
 
-  defp apply_result(state, %{operation: {:send_queued_input_now, _}}, :completed, :placed),
-    do: NoticeWorkflow.publish(state, "Stopped the current turn and sent the queued message.")
+  defp apply_result(
+         state,
+         %{operation: {:send_queued_input_now, _}, interrupt?: true},
+         :completed,
+         :placed
+       ),
+       do: NoticeWorkflow.publish(state, "Stopped the current turn and sent the queued message.")
+
+  defp apply_result(
+         state,
+         %{operation: {:send_queued_input_now, _}, interrupt?: false},
+         :completed,
+         :placed
+       ),
+       do: NoticeWorkflow.publish(state, "Sent the queued message.")
 
   defp apply_result(state, %{operation: {:place_queued_input, _, _}}, :completed, :placed),
     do: NoticeWorkflow.publish(state, "Put the message back in the queue.")
@@ -553,7 +571,12 @@ defmodule MingaEditor.Agent.QueueWorkflow do
     with :ok <- admit(state, origin),
          {:ok, authority} <- authority(state, session),
          {resource, policy} = scheduling(operation, origin),
-         effect = %__MODULE__{origin: origin, authority: authority, operation: operation},
+         effect = %__MODULE__{
+           origin: origin,
+           authority: authority,
+           operation: operation,
+           interrupt?: interrupting_turn?(state, operation)
+         },
          request = Request.new(effect, resource, policy, timeout_ms: 35_000),
          request =
            if(node(session) == node(),
@@ -566,6 +589,17 @@ defmodule MingaEditor.Agent.QueueWorkflow do
   catch
     :exit, _reason -> {:error, :scheduler_unavailable}
   end
+
+  @spec interrupting_turn?(State.t(), operation()) :: boolean()
+  defp interrupting_turn?(
+         %State{shell_runtime: %{state: %MingaEditor.Shell.Traditional.State{} = shell}},
+         {:send_queued_input_now, _}
+       ) do
+    agent = MingaEditor.Shell.Traditional.State.agent(shell)
+    agent.stop_target != nil or MingaAgent.RuntimeState.busy?(agent.runtime)
+  end
+
+  defp interrupting_turn?(_state, _operation), do: true
 
   @spec admit(State.t(), origin()) :: :ok | {:error, :stale_target | :scheduler_unavailable}
   defp admit(%State{effect_scheduler: nil}, _origin), do: {:error, :scheduler_unavailable}

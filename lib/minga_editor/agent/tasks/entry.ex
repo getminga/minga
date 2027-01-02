@@ -100,6 +100,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
           stop_target: stop_target() | nil,
           continue_target: stop_target() | nil,
           turns: non_neg_integer(),
+          completed_turns_unknown?: boolean(),
           worked?: boolean(),
           outputs: [output()],
           output_commands: %{term() => String.t()},
@@ -144,6 +145,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
     stop_target: nil,
     continue_target: nil,
     turns: 0,
+    completed_turns_unknown?: false,
     worked?: false,
     outputs: [],
     output_commands: %{},
@@ -352,11 +354,20 @@ defmodule MingaEditor.Agent.Tasks.Entry do
     failure = Map.get(snapshot, :error)
     jobs = if Map.has_key?(snapshot, :jobs), do: Map.get(snapshot, :jobs) || [], else: entry.jobs
 
+    {turns, turns_unknown?} =
+      case Map.fetch(snapshot, :completed_turns) do
+        {:ok, count} when is_integer(count) and count >= 0 -> {count, false}
+        {:ok, nil} -> {entry.turns, true}
+        _absent -> {entry.turns, entry.completed_turns_unknown?}
+      end
+
     %{
       entry
       | question: question,
         activity: Activity.set_todos(entry.activity, todos),
         jobs: jobs,
+        turns: turns,
+        completed_turns_unknown?: turns_unknown?,
         failure: failure,
         output_refs: if(failure == entry.failure, do: entry.output_refs, else: nil),
         stop_target: Map.get(snapshot, :stop_target),
@@ -617,11 +628,13 @@ defmodule MingaEditor.Agent.Tasks.Entry do
 
   @spec change_status(t(), term()) :: t()
   defp change_status(%__MODULE__{status: old} = entry, :idle) when old in @working do
+    next_turns = if entry.completed_turns_unknown?, do: entry.turns, else: entry.turns + 1
+
     %{
       entry
       | status: :idle,
         continue_target: nil,
-        turns: entry.turns + 1,
+        turns: next_turns,
         activity: Activity.finish_turn(entry.activity),
         waiting: nil,
         output_commands: %{},
@@ -775,6 +788,9 @@ defmodule MingaEditor.Agent.Tasks.Entry do
 
       :done ->
         :done
+
+      nil ->
+        if entry.completed_turns_unknown?, do: :unknown, else: nil
 
       other ->
         other

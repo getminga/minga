@@ -101,6 +101,7 @@ defmodule MingaAgent.SessionStore do
           optional(:title) => String.t(),
           optional(:custom_title) => String.t() | nil,
           optional(:archived?) => boolean(),
+          optional(:completed_turns) => non_neg_integer() | nil,
           optional(:provider_name) => String.t(),
           optional(:provider_id) => String.t() | nil,
           optional(:provider_thinking_level) => String.t() | nil,
@@ -129,6 +130,7 @@ defmodule MingaAgent.SessionStore do
            required(:title) => String.t(),
            optional(:custom_title) => String.t() | nil,
            required(:archived?) => boolean(),
+           optional(:completed_turns) => non_neg_integer() | nil,
            required(:model_name) => String.t(),
            required(:provider_name) => String.t(),
            optional(:provider_id) => String.t() | nil,
@@ -3121,6 +3123,7 @@ defmodule MingaAgent.SessionStore do
     }
     |> put_timestamp("created_at", Map.get(data, :created_at))
     |> carry_custom_title(%{"custom_title" => Map.get(data, :custom_title)})
+    |> put_completed_turns(Map.get(data, :completed_turns))
     |> put_memory_snapshot(Map.fetch(data, :memory))
     |> put_checklist(Map.get(data, :checklist))
     |> put_checklist_archive(Map.get(data, :checklist_archive))
@@ -3136,6 +3139,16 @@ defmodule MingaAgent.SessionStore do
   @spec put_memory_snapshot(map(), {:ok, String.t() | nil} | :error) :: map()
   defp put_memory_snapshot(data, {:ok, memory}), do: Map.put(data, "memory", memory)
   defp put_memory_snapshot(data, :error), do: data
+
+  @spec put_completed_turns(map(), non_neg_integer() | nil) :: map()
+  defp put_completed_turns(data, count) when is_integer(count) and count >= 0,
+    do: Map.put(data, "completed_turns", count)
+
+  defp put_completed_turns(data, _unknown), do: data
+
+  @spec deserialize_completed_turns(term()) :: non_neg_integer() | nil
+  defp deserialize_completed_turns(count) when is_integer(count) and count >= 0, do: count
+  defp deserialize_completed_turns(_unknown), do: nil
 
   @spec put_provider_id(map(), String.t() | nil) :: map()
   defp put_provider_id(data, provider_id) when is_binary(provider_id) and provider_id != "",
@@ -3582,6 +3595,7 @@ defmodule MingaAgent.SessionStore do
       title: string_or_default(custom_title || data["title"], title_from_messages(messages)),
       custom_title: custom_title,
       archived?: data["archived"] == true,
+      completed_turns: deserialize_completed_turns(data["completed_turns"]),
       model_name: string_or_default(data["model_name"], "unknown"),
       provider_name: string_or_default(data["provider_name"], "unknown"),
       provider_id: optional_non_empty_string(data["provider_id"]),
@@ -4168,7 +4182,7 @@ defmodule MingaAgent.SessionStore do
         last_message_at: last_message_at,
         title:
           stored_custom_title(data) ||
-            if(preview != "(empty)", do: preview, else: nil) ||
+            default_title_from_stored_messages(messages) ||
             bounded_string(data["title"], 256) ||
             preview,
         custom_title: stored_custom_title(data),
@@ -4231,11 +4245,22 @@ defmodule MingaAgent.SessionStore do
   defp saved_outcome(data, turns) do
     cond do
       interrupted_saved_jobs?(data["jobs"]) -> :interrupted
+      interrupted_saved_tool_calls?(data["messages"]) -> :interrupted
       blocked_saved_checklist?(data["checklist"]) -> :blocked
       turns > 0 -> :unknown
       true -> nil
     end
   end
+
+  @spec interrupted_saved_tool_calls?(term()) :: boolean()
+  defp interrupted_saved_tool_calls?(messages) when is_list(messages) do
+    Enum.any?(messages, fn
+      %{"type" => "tool_call", "status" => "running"} -> true
+      _other -> false
+    end)
+  end
+
+  defp interrupted_saved_tool_calls?(_other), do: false
 
   @spec interrupted_saved_jobs?(term()) :: boolean()
   defp interrupted_saved_jobs?(%{"records" => records}) when is_list(records) do
@@ -4261,15 +4286,29 @@ defmodule MingaAgent.SessionStore do
 
   defp blocked_saved_checklist?(_other), do: false
 
+  @spec default_title_from_stored_messages([map()]) :: String.t() | nil
+  defp default_title_from_stored_messages(messages) do
+    messages
+    |> Enum.flat_map(fn
+      %{"type" => "user", "text" => text} when is_binary(text) -> [text]
+      _ -> []
+    end)
+    |> MingaAgent.SessionMetadata.default_title_from_prompts()
+  end
+
   @spec title_from_messages([MingaAgent.Message.t()]) :: String.t()
   defp title_from_messages(messages) do
     messages
-    |> Enum.find_value(fn
-      {:user, text} when is_binary(text) -> text
-      {:user, text, _attachments} when is_binary(text) -> text
-      _ -> nil
+    |> Enum.flat_map(fn
+      {:user, text} when is_binary(text) -> [text]
+      {:user, text, _attachments} when is_binary(text) -> [text]
+      _ -> []
     end)
-    |> readable_title()
+    |> MingaAgent.SessionMetadata.default_title_from_prompts()
+    |> case do
+      nil -> "(empty)"
+      title -> title
+    end
   end
 
   @spec first_user_preview([map()]) :: String.t()

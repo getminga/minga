@@ -3356,6 +3356,87 @@ defmodule MingaAgent.SessionStoreTest do
     continuation
   end
 
+  test "completed_turns round-trips on save/load and stays nil when absent on legacy records", %{
+    tmp_dir: dir
+  } do
+    id = "completed-turns-roundtrip"
+
+    assert :ok =
+             SessionStore.save(
+               %{
+                 id: id,
+                 timestamp: "2026-01-01T00:00:00Z",
+                 model_name: "test-model",
+                 messages: [{:user, "hello"}, {:assistant, "hi"}],
+                 usage: TurnUsage.new(),
+                 continuation: Continuation.new(),
+                 completed_turns: 4
+               },
+               dir
+             )
+
+    assert {:ok, %{completed_turns: 4}} = SessionStore.load(id, dir)
+
+    legacy_id = "completed-turns-legacy"
+
+    assert :ok =
+             SessionStore.save(
+               %{
+                 id: legacy_id,
+                 timestamp: "2026-01-01T00:00:00Z",
+                 model_name: "test-model",
+                 messages: [{:user, "hello"}, {:assistant, "hi"}],
+                 usage: TurnUsage.new(),
+                 continuation: Continuation.new()
+               },
+               dir
+             )
+
+    assert {:ok, %{completed_turns: nil}} = SessionStore.load(legacy_id, dir)
+  end
+
+  test "saved_outcome reports :interrupted when a non-checkpointed tool call was saved as running",
+       %{tmp_dir: dir} do
+    id = "running-tool-saved-outcome"
+    tc = MingaAgent.ToolCall.new("tc-running-1", "shell", %{"command" => "sleep 10"})
+
+    assert :ok =
+             SessionStore.save(
+               %{
+                 id: id,
+                 timestamp: "2026-01-01T00:00:00Z",
+                 model_name: "test-model",
+                 messages: [{:user, "Run command"}, {:tool_call, tc}],
+                 usage: TurnUsage.new(),
+                 continuation: Continuation.new()
+               },
+               dir
+             )
+
+    assert [%{id: ^id, saved_outcome: :interrupted}] =
+             SessionStore.list(dir)
+             |> Enum.filter(&(&1.id == id))
+  end
+
+  test "SessionMetadata.default_title skips greetings and strips boilerplate without hiding real topics" do
+    assert MingaAgent.SessionMetadata.default_title("hey") == nil
+    assert MingaAgent.SessionMetadata.default_title("Hi there!") == nil
+
+    assert MingaAgent.SessionMetadata.default_title_from_prompts([
+             "hey",
+             "Check the logs. I still cannot attach screenshots."
+           ]) == "I still cannot attach screenshots"
+
+    short =
+      MingaAgent.SessionMetadata.default_title(
+        "Fix retry backoff in the session manager and add regression tests for restart"
+      )
+
+    assert is_binary(short)
+    assert String.length(short) <= 48
+    refute String.ends_with?(short, "and")
+  end
+
   @spec private_mode?(non_neg_integer(), non_neg_integer()) :: boolean()
   defp private_mode?(mode, mask) do
     Bitwise.band(mode, mask) == 0

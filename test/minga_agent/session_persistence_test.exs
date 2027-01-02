@@ -295,7 +295,7 @@ defmodule MingaAgent.SessionPersistenceTest do
       assert {:ok, 0, nil} = request_draft(session, original.id, :read)
       assert {:ok, 1} = request_draft(session, original.id, {:save, 0, draft})
 
-      assert %{title: ^prompt, first_prompt: ^prompt, message_count: 7, turn_count: 2} =
+      assert %{title: "Original task", first_prompt: ^prompt, message_count: 7, turn_count: 2} =
                Session.metadata(session)
 
       assert {:thinking, "Measured reasoning", true, 3_400} in Session.messages(session)
@@ -328,7 +328,9 @@ defmodule MingaAgent.SessionPersistenceTest do
 
       path = Path.join(SessionStore.sessions_dir(dir), "#{original.id}.json")
 
-      assert %{"conversation" => %{"title" => ^prompt, "custom_title" => "Release review"}} =
+      assert %{
+               "conversation" => %{"title" => "Original task", "custom_title" => "Release review"}
+             } =
                path |> File.read!() |> JSON.decode!()
 
       saved_messages = messages ++ [{:assistant, "Reply saved later"}]
@@ -964,8 +966,15 @@ defmodule MingaAgent.SessionPersistenceTest do
       assert Session.session_id(session) == "target-session"
       assert Session.status(session) == :idle
 
-      assert [{:user, "restored prompt"}, {:tool_call, %{status: :running}}] =
-               Session.messages(session)
+      assert [
+               {:user, "restored prompt"},
+               {:tool_call,
+                %{
+                  status: :error,
+                  is_error: true,
+                  result: "Outcome indeterminate after interruption; the tool was not rerun."
+                }}
+             ] = Session.messages(session)
     end
   end
 
@@ -6687,6 +6696,49 @@ defmodule MingaAgent.SessionPersistenceTest do
       _point ->
         :ok
     end
+  end
+
+  test "loading a session reconciles non-checkpointed running tool calls and preserves completed_turns",
+       %{tmp_dir: dir} do
+    id = "reconcile-non-checkpointed-running"
+    tc = MingaAgent.ToolCall.new("tc-stale-run", "shell", %{"command" => "mix test"})
+
+    assert :ok =
+             SessionStore.save(
+               %{
+                 id: id,
+                 timestamp: "2026-01-01T00:00:00Z",
+                 model_name: "test-model",
+                 messages: [{:user, "Run checks"}, {:tool_call, tc}],
+                 usage: MingaAgent.TurnUsage.new(),
+                 continuation: Continuation.new(),
+                 completed_turns: 2
+               },
+               dir
+             )
+
+    session =
+      start_persistence_session(
+        provider: Minga.Test.SessionMockProvider,
+        provider_opts: [],
+        session_store_dir: dir,
+        persist?: true
+      )
+
+    assert :ok = Session.load_session(session, id)
+
+    assert [{:user, "Run checks"}, {:tool_call, reconciled}] = Session.messages(session)
+    assert reconciled.status == :error
+    assert reconciled.is_error == true
+    assert reconciled.result =~ "Outcome indeterminate after interruption"
+
+    assert %{completed_turns: 2} = Session.editor_snapshot(session)
+
+    # Second load reads the reconciled status from disk without leaving :running behind.
+    assert {:ok, reloaded} = SessionStore.load(id, dir)
+    assert [{:user, "Run checks"}, {:tool_call, persisted}] = reloaded.messages
+    assert persisted.status == :error
+    assert reloaded.completed_turns == 2
   end
 
   defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)

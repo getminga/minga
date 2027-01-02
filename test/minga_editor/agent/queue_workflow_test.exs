@@ -138,6 +138,34 @@ defmodule MingaEditor.Agent.QueueWorkflowTest do
              "Stopped the current turn and sent the queued message."
   end
 
+  test "completed send_queued_input_now while idle publishes non-interrupt notice" do
+    session = self()
+    id = "conv-idle-notice"
+    origin = {id, session, id}
+
+    surface =
+      %QueueSurface{}
+      |> QueueSurface.bind(origin)
+      |> QueueSurface.refresh(origin, %{pending: [row(1)], removed: []})
+      |> QueueSurface.open(:composer)
+
+    state = editor_state(id, session, surface)
+
+    effect = %QueueWorkflow{
+      origin: origin,
+      authority: :local,
+      operation: {:send_queued_input_now, {1, 1}},
+      interrupt?: false
+    }
+
+    request = Request.new(effect, {:queue_change, origin}, Policy.fifo(0))
+    outcome = Outcome.completed(request, :placed)
+
+    {next, _outcome} = QueueWorkflow.apply(state, outcome)
+
+    assert next.shell_runtime.state.notice.message == "Sent the queued message."
+  end
+
   test "Send Now presents an unconfirmed dispatch without telling the user to retry" do
     session = self()
     id = "conv-unconfirmed-send"

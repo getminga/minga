@@ -1063,6 +1063,61 @@ defmodule MingaAgent.SessionQueueTest do
       assert att.reference == nil
       assert att.available? == false
     end
+
+    test "recovered pending queued items stay idle on reopen and can be explicitly sent or discarded without reappearing",
+         %{tmp_dir: dir, shared_session_artifacts: runtime} do
+      {session, id} = restore_queue(dir, runtime, ["keep-one", "send-two", "discard-three"])
+      Session.subscribe(session)
+
+      assert Session.status(session) == :idle
+
+      assert Session.get_queued_messages(session) ==
+               {[], ["keep-one", "send-two", "discard-three"]}
+
+      refute_receive {:agent_event, ^session, {:status_changed, :thinking}}, 50
+
+      # Discard item 3 durably and verify a discarded entry cannot be sent.
+      assert {:ok, 0} = Session.change_queued_input(session, id, {3, 1}, :remove)
+      assert {:error, :already_consumed} = Session.send_queued_input_now(session, id, {3, 1})
+
+      # Editing item 1 bumps its revision, so sending the old revision fails cleanly.
+      assert :ok =
+               Session.change_queued_input(session, id, {1, 1}, {:replace_text, "keep-edited"})
+
+      assert {:error, :stale_queue_revision} = Session.send_queued_input_now(session, id, {1, 1})
+
+      # Explicit send of item 2 from idle dispatches without aborting or appending Stopped.
+      assert :ok = Session.send_queued_input_now(session, id, {2, 1})
+      refute_received :provider_abort_called
+      assert_receive {:agent_event, ^session, {:status_changed, :thinking}}
+      assert_receive {:agent_event, ^session, {:text_delta, "send-two"}}
+
+      # Stop the active turn cleanly so the remaining sibling stays queued across reopen.
+      %{stop_target: stop_target} = Session.editor_snapshot(session)
+      assert :ok = Session.stop_turn(session, stop_target)
+      assert_receive {:agent_event, ^session, {:status_changed, :stopped}}
+
+      # Only the single user message for send-two was dispatched (no bogus pre-send Stopped).
+      assert [
+               {:user, "send-two"},
+               {:assistant, "send-two"},
+               {:system, "Stopped", :info}
+             ] = Session.messages(session)
+
+      # Consumed and discarded items never reappear on a second reopen.
+      reopened =
+        start_test_session(
+          provider: SessionSlowMockProvider,
+          model_name: "test-model",
+          persist?: true,
+          session_store_dir: dir,
+          artifact_runtime: runtime,
+          start_job_owner?: false
+        )
+
+      assert :ok = Session.load_session(reopened, id)
+      assert Session.get_queued_messages(reopened) == {[], ["keep-edited"]}
+    end
   end
 
   @spec restore_queue(Path.t(), MingaAgent.ArtifactStores.Runtime.t(), [String.t()]) ::
