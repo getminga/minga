@@ -3400,6 +3400,62 @@ defmodule MingaAgent.SessionStoreTest do
     Bitwise.band(mode, mask) == 0
   end
 
+  describe "usage provenance persistence" do
+    @tag :tmp_dir
+    test "round-trips explicit tokens_provenance and cost_provenance and defaults legacy records",
+         %{tmp_dir: dir} do
+      usage =
+        TurnUsage.new(120, 40, 20, 0, 0.0,
+          tokens_provenance: :estimated,
+          cost_provenance: :unknown
+        )
+
+      data = %{sample_data("prov-roundtrip") | usage: usage}
+      assert :ok = SessionStore.save(data, dir)
+      assert {:ok, loaded} = SessionStore.load("prov-roundtrip", dir)
+      assert loaded.usage.tokens_provenance == :estimated
+      assert loaded.usage.cost_provenance == :unknown
+
+      record = read_saved_record(dir, "prov-roundtrip")
+      assert record["usage"]["tokens_provenance"] == "estimated"
+      assert record["usage"]["cost_provenance"] == "unknown"
+
+      # Legacy record without provenance keys defaults nonzero tokens to :reported and zero cost to :unknown
+      legacy_reported =
+        record
+        |> Map.put("id", "prov-legacy-tokens")
+        |> Map.put("usage", %{
+          "input" => 10,
+          "output" => 5,
+          "cache_read" => 0,
+          "cache_write" => 0,
+          "cost" => 0.0
+        })
+
+      sessions_dir = SessionStore.sessions_dir(dir)
+      File.write!(Path.join(sessions_dir, "prov-legacy-tokens.json"), JSON.encode!(legacy_reported))
+      assert {:ok, loaded_legacy} = SessionStore.load("prov-legacy-tokens", dir)
+      assert loaded_legacy.usage.tokens_provenance == :reported
+      assert loaded_legacy.usage.cost_provenance == :unknown
+
+      legacy_empty =
+        record
+        |> Map.put("id", "prov-legacy-empty")
+        |> Map.put("usage", %{
+          "input" => 0,
+          "output" => 0,
+          "cache_read" => 0,
+          "cache_write" => 0,
+          "cost" => 0.0
+        })
+
+      File.write!(Path.join(sessions_dir, "prov-legacy-empty.json"), JSON.encode!(legacy_empty))
+      assert {:ok, loaded_empty} = SessionStore.load("prov-legacy-empty", dir)
+      assert loaded_empty.usage.tokens_provenance == :unknown
+      assert loaded_empty.usage.cost_provenance == :unknown
+    end
+  end
+
   defp model_selection,
     do: MingaAgent.Test.ModelSelectionFixture.selection(model_provider: "test")
 

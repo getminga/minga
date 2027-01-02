@@ -71,4 +71,78 @@ defmodule MingaAgent.TurnUsageTest do
                "input=1000 output=50 cache_read=750 cache_write=100 cache_hit_rate=75.0% cost=$0.01"
     end
   end
+
+  describe "provenance and formatting" do
+    test "empty?/1 matches only zeroed unknown usage" do
+      assert TurnUsage.empty?(TurnUsage.new())
+
+      refute TurnUsage.empty?(
+               TurnUsage.new(0, 0, 0, 0, 0.0,
+                 tokens_provenance: :reported,
+                 cost_provenance: :reported
+               )
+             )
+    end
+
+    test "add/2 combines provenance honestly across reported, estimated, and unknown" do
+      reported =
+        TurnUsage.new(100, 50, 0, 0, 0.02,
+          tokens_provenance: :reported,
+          cost_provenance: :reported
+        )
+
+      estimated =
+        TurnUsage.new(200, 25, 0, 0, 0.01,
+          tokens_provenance: :estimated,
+          cost_provenance: :estimated
+        )
+
+      unknown =
+        TurnUsage.new(10, 5, 0, 0, 0.0,
+          tokens_provenance: :reported,
+          cost_provenance: :unknown
+        )
+
+      rep_est = TurnUsage.add(reported, estimated)
+      assert rep_est.tokens_provenance == :estimated
+      assert rep_est.cost_provenance == :estimated
+
+      rep_unk = TurnUsage.add(reported, unknown)
+      assert rep_unk.tokens_provenance == :reported
+      assert rep_unk.cost_provenance == :unknown
+
+      assert TurnUsage.add(TurnUsage.new(), reported) == reported
+      assert TurnUsage.add(reported, TurnUsage.new()) == reported
+    end
+
+    test "format_tokens/2 respects provenance" do
+      assert TurnUsage.format_tokens(0, :unknown) == "Unavailable"
+      assert TurnUsage.format_tokens(1_250, :estimated) == "~1,250"
+      assert TurnUsage.format_tokens(1_250, :reported) == "1,250"
+    end
+
+    test "format_cost/1 preserves positive microdollar costs and never turns unknown into $0.00" do
+      assert TurnUsage.format_cost(TurnUsage.new()) == "Unknown"
+
+      assert TurnUsage.format_cost(
+               TurnUsage.new(1, 1, 0, 0, 0.0, cost_provenance: :reported)
+             ) == "$0.00"
+
+      assert TurnUsage.format_cost(
+               TurnUsage.new(1, 1, 0, 0, 0.000022, cost_provenance: :estimated)
+             ) == "~$0.000022"
+
+      assert TurnUsage.format_cost(
+               TurnUsage.new(1, 1, 0, 0, 0.0000004, cost_provenance: :reported)
+             ) == "<$0.000001"
+
+      assert TurnUsage.format_cost(
+               TurnUsage.new(1, 1, 0, 0, 0.0042, cost_provenance: :reported)
+             ) == "$0.0042"
+
+      assert TurnUsage.format_cost(
+               TurnUsage.new(1, 1, 0, 0, 1.25, cost_provenance: :reported)
+             ) == "$1.25"
+    end
+  end
 end

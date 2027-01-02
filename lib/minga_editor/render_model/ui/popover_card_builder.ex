@@ -567,14 +567,15 @@ defmodule MingaEditor.RenderModel.UI.PopoverCardBuilder do
   @spec context_progress_blocks(map()) :: [Block.t()]
   defp context_progress_blocks(%{context_window: window, pressure_percent: pct} = context)
        when is_integer(window) and window > 0 and is_integer(pct) do
-    basis_points = min(div(context.total_estimated_tokens * 10_000, window), 10_000)
+    effective_tokens = max(context.tokens, context.total_estimated_tokens)
+    basis_points = min(div(effective_tokens * 10_000, window), 10_000)
 
     [
       %Block{
         kind: :progress,
         label: "Context window",
         value: basis_points,
-        text: "#{delimit(context.total_estimated_tokens)} / #{delimit(window)} (#{pct}%)"
+        text: "#{delimit(effective_tokens)} / #{delimit(window)} (#{pct}%)"
       }
     ]
   end

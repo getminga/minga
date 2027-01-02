@@ -4842,6 +4842,41 @@ struct AgentToolOutcomeViewTests {
 
         try inspected.find(ViewType.Button.self).tap()
         #expect(dispatched == [.executeCommand(name: "agent_session_details")])
+
+        var openedViaCallback = false
+        let callbackCard = AgentModelHoverCard(
+            state: state,
+            sendAction: { dispatched.append($0) },
+            onOpenSessionDetails: { openedViaCallback = true }
+        )
+        .environment(\.themeColors, ThemeColors())
+        try callbackCard.inspect().find(ViewType.Button.self).tap()
+        #expect(openedViaCallback)
+
+        let unbound = AgentChatState(status: .idle, model: "anthropic:claude-sonnet-5")
+        unbound.setModelRouting(.init(
+            routeLabel: "Anthropic Direct",
+            credentialProfile: "API key",
+            capabilitiesLabel: "Tools",
+            contextPressurePercent: 80,
+            contextPressureHigh: true,
+            sessionDetailsHint: ""
+        ))
+        let unboundCardStrings = try AgentModelHoverCard(state: unbound, sendAction: { _ in })
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+            .findAll(ViewType.Text.self)
+            .compactMap { try? $0.string() }
+        #expect(unboundCardStrings.contains("usage"))
+        #expect(!unboundCardStrings.contains(""))
+
+        let unboundControls = try AgentChatControls(state: unbound, sendAction: { _ in })
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+        let unboundCue = try unboundControls.find(ViewType.Button.self) {
+            (try? $0.accessibilityLabel().string()) == "Context pressure 80 percent"
+        }
+        #expect((try? unboundCue.accessibilityHint().string()) == "Opens Session Details")
     }
 
     @Test("Ambient context pressure cue appears beside model pill only at >= 75% and opens Session Details")

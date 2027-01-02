@@ -164,16 +164,26 @@ defmodule MingaAgent.TurnUsage do
   @spec format_usd(float()) :: String.t()
   defp format_usd(cost) when is_number(cost) do
     abs_cost = abs(cost)
-    sign = if cost < 0, do: "-", else: ""
 
-    formatted =
-      cond do
-        abs_cost == 0.0 -> "0.00"
-        abs_cost < 0.01 -> :erlang.float_to_binary(abs_cost * 1.0, decimals: 4)
-        true -> :erlang.float_to_binary(abs_cost * 1.0, decimals: 2)
-      end
+    cond do
+      abs_cost == 0.0 ->
+        "$0.00"
 
-    "#{sign}$#{formatted}"
+      cost > 0.0 and cost < 0.000001 ->
+        "<$0.000001"
+
+      true ->
+        sign = if cost < 0, do: "-", else: ""
+
+        formatted =
+          cond do
+            abs_cost < 0.0001 -> :erlang.float_to_binary(abs_cost * 1.0, decimals: 6)
+            abs_cost < 0.01 -> :erlang.float_to_binary(abs_cost * 1.0, decimals: 4)
+            true -> :erlang.float_to_binary(abs_cost * 1.0, decimals: 2)
+          end
+
+        "#{sign}$#{formatted}"
+    end
   end
 
   @spec delimit(non_neg_integer()) :: String.t()

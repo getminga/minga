@@ -91,4 +91,42 @@ defmodule MingaAgent.CostCalculatorTest do
     usage = %TurnUsage{input: 1, output: 1, cache_read: 1, cache_write: 1}
     assert CostCalculator.calculate_cost(usage, "shared-model", "anthropic", @catalog) == 0.000022
   end
+
+  test "ensure_cost/4 preserves reported zero cost and tags estimated vs unknown provenance" do
+    reported_zero =
+      TurnUsage.new(1_000, 500, 0, 0, 0.0,
+        tokens_provenance: :reported,
+        cost_provenance: :reported
+      )
+
+    assert CostCalculator.ensure_cost(reported_zero, "shared-model", "anthropic", @catalog) ==
+             reported_zero
+
+    unknown_tokens =
+      TurnUsage.new(0, 0, 0, 0, 0.0,
+        tokens_provenance: :unknown,
+        cost_provenance: :unknown
+      )
+
+    assert CostCalculator.ensure_cost(unknown_tokens, "shared-model", "anthropic", @catalog).cost_provenance ==
+             :unknown
+
+    priced =
+      TurnUsage.new(1_000_000, 500_000, 1_000_000, 1_000_000, 0.0,
+        tokens_provenance: :reported,
+        cost_provenance: :unknown
+      )
+
+    ensured = CostCalculator.ensure_cost(priced, "shared-model", "anthropic", @catalog)
+    assert ensured.cost == 14.55
+    assert ensured.cost_provenance == :estimated
+
+    missing = CostCalculator.ensure_cost(priced, "unpriced", "anthropic", @catalog)
+    assert missing.cost == 0.0
+    assert missing.cost_provenance == :unknown
+
+    partial = CostCalculator.ensure_cost(priced, "partial", "anthropic", @catalog)
+    assert partial.cost == 0.0
+    assert partial.cost_provenance == :unknown
+  end
 end

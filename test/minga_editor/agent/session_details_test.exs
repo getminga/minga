@@ -185,7 +185,82 @@ defmodule MingaEditor.Agent.SessionDetailsTest do
         GuiActionHandler.dispatch(opened, {:surface_action, 130, offer, "close", 0})
 
       assert closed_via_gui.workspace.agent_ui.panel.session_details == nil
+
+      # Non-observatory shell (SidebarWorkflow.observatory(state) == nil) also dismisses cleanly
+      no_observatory = %{
+        opened
+        | shell_runtime: %{opened.shell_runtime | state: %{}}
+      }
+
+      assert MingaEditor.Shell.Traditional.SidebarWorkflow.observatory(no_observatory) == nil
+
+      closed_no_obs =
+        GuiActionHandler.dispatch(no_observatory, {:surface_action, 130, offer, "close", 0})
+
+      assert closed_no_obs.workspace.agent_ui.panel.session_details == nil
     end
+  end
+
+  test "context progress bar uses effective tokens when reported tokens exceed estimated total" do
+    summary = %{
+      session_id: "sess-progress",
+      title: "Reported exceeds estimated",
+      created_at: nil,
+      elapsed_ms: 1_000,
+      turn_count: 1,
+      tool_call_count: 0,
+      tool_error_count: 0,
+      usage:
+        TurnUsage.new(50_000, 10_000, 0, 0, 0.000022,
+          tokens_provenance: :reported,
+          cost_provenance: :estimated
+        ),
+      context: %{
+        tokens: 80_000,
+        reported_tokens: 78_000,
+        estimated_tokens: 2_000,
+        reported?: true,
+        messages: 6,
+        estimated_messages: 1,
+        context_window: 100_000,
+        reserve_tokens: 10_000,
+        auto_compaction?: true,
+        compacts_above: 90_000,
+        instructions_tokens: 1_000,
+        tool_schemas_tokens: 1_000,
+        history_tokens: 40_000,
+        draft_tokens: 500,
+        total_estimated_tokens: 42_500,
+        headroom_tokens: 47_500,
+        pressure_percent: 80,
+        pressure_high?: true
+      },
+      model_routing: %{
+        model_name: "Sonnet",
+        provider_name: "Anthropic",
+        thinking_level: nil,
+        route_label: "Anthropic Messages",
+        credential_profile: "anthropic · API key (env)",
+        capabilities_label: "Tools · Vision/Images"
+      }
+    }
+
+    state =
+      ScopedInputHelpers.base_state(backend: :gui)
+      |> Workflow.install_agent_ui(
+        %UIState{panel: %UIState.Panel{visible: true}}
+        |> UIState.open_session_details(summary)
+      )
+
+    cards = PopoverCardBuilder.build(Context.from_editor_state(state))
+    float = Enum.find(cards, &(&1.surface_id == :float_popup))
+    progress = Enum.find(float.blocks, &(&1.kind == :progress))
+
+    assert progress.value == 8_000
+    assert progress.text == "80,000 / 100,000 (80%)"
+
+    text_dump = Enum.map_join(float.blocks, "\n", &"#{&1.label} #{&1.text}")
+    assert text_dump =~ "~$0.000022"
   end
 
   test "Input.SessionDetails swallows typing and paste while preserving underlying state" do

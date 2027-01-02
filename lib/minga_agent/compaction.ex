@@ -274,7 +274,7 @@ defmodule MingaAgent.Compaction do
   @spec budget_breakdown([Message.t()], keyword()) :: BudgetBreakdown.t()
   def budget_breakdown(messages, opts \\ []) when is_list(messages) and is_list(opts) do
     instructions = opts |> Keyword.get(:instructions, []) |> List.wrap()
-    tool_schemas = Keyword.get(opts, :tool_schemas, [])
+    tool_schemas = opts |> Keyword.get(:tool_schemas, []) |> List.wrap()
     draft = Keyword.get(opts, :draft, %{})
     reserve = Keyword.get(opts, :reserve_tokens, 0)
     window = Keyword.get(opts, :context_window)
@@ -289,7 +289,7 @@ defmodule MingaAgent.Compaction do
         chars_tokens(schema_chars(schema)) + acc
       end)
 
-    # Conversation history excludes leading :system messages because instructions are counted separately.
+    # Conversation history excludes :system messages because instructions are counted separately.
     history_messages = Enum.reject(messages, &(&1.role == :system))
     history_tokens = sum_tokens(history_messages)
 

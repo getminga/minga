@@ -237,11 +237,20 @@ public struct AgentChatControls: View {
             showModelPopover = false
         }
         .popover(isPresented: $showModelPopover, arrowEdge: .top) {
-            AgentModelHoverCard(state: state, sendAction: sendAction)
-                .environment(\.themeColors, theme)
-                .onExitCommand {
-                    showModelPopover = false
+            AgentModelHoverCard(
+                state: state,
+                sendAction: sendAction,
+                onOpenSessionDetails: sendAction.map { handler in
+                    {
+                        showModelPopover = false
+                        handler(.executeCommand(name: "agent_session_details"))
+                    }
                 }
+            )
+            .environment(\.themeColors, theme)
+            .onExitCommand {
+                showModelPopover = false
+            }
         }
         .background {
             AgentModelPillKeyboardHost(
@@ -274,6 +283,7 @@ public struct AgentChatControls: View {
 
     private func contextPressureCue(percent: UInt8, hint: String) -> some View {
         let tint = theme.roleColor(.warning)
+        let hintSuffix = hint.isEmpty ? "" : " (\(hint))"
         return Button {
             showModelPopover = false
             sendAction?(.executeCommand(name: "agent_session_details"))
@@ -296,9 +306,9 @@ public struct AgentChatControls: View {
         .buttonStyle(.plain)
         .onHover { isPressureHovered = $0 }
         .modifier(AgentHeaderControlPointingHandModifier(isEnabled: true))
-        .help("Context \(percent)% full. Inspect Session Details (\(hint))")
+        .help("Context \(percent)% full. Inspect Session Details\(hintSuffix)")
         .accessibilityLabel("Context pressure \(percent) percent")
-        .accessibilityHint("Opens Session Details (\(hint))")
+        .accessibilityHint("Opens Session Details\(hintSuffix)")
         .anatomyPart("conversation.contextPressure", text: "\(percent)%", font: .small)
     }
 
@@ -602,7 +612,13 @@ struct AgentPendingModelChangeNote: View {
 struct AgentModelHoverCard: View {
     let state: AgentChatState
     var sendAction: ViewActionHandler<AgentChatControls.Action>? = nil
+    var onOpenSessionDetails: (@MainActor () -> Void)? = nil
     @Environment(\.themeColors) private var theme
+
+    private var usageKeyHint: String {
+        guard let routing = state.modelRouting else { return "SPC m u" }
+        return routing.sessionDetailsHint
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -630,16 +646,22 @@ struct AgentModelHoverCard: View {
             HStack(spacing: Spacing.lg) {
                 keyHint("SPC m m", action: "model")
                 keyHint("SPC m t", action: "thinking")
-                if let sendAction {
+                if let onOpenSessionDetails {
+                    Button(action: onOpenSessionDetails) {
+                        usageActionLabel
+                    }
+                    .buttonStyle(.plain)
+                    .modifier(AgentHeaderControlPointingHandModifier(isEnabled: true))
+                } else if let sendAction {
                     Button {
                         sendAction(.executeCommand(name: "agent_session_details"))
                     } label: {
-                        keyHint(state.modelRouting?.sessionDetailsHint ?? "SPC m u", action: "usage")
+                        usageActionLabel
                     }
                     .buttonStyle(.plain)
                     .modifier(AgentHeaderControlPointingHandModifier(isEnabled: true))
                 } else {
-                    keyHint(state.modelRouting?.sessionDetailsHint ?? "SPC m u", action: "usage")
+                    usageActionLabel
                 }
                 Spacer(minLength: 0)
             }
@@ -655,6 +677,17 @@ struct AgentModelHoverCard: View {
             RoundedRectangle(cornerRadius: ConversationMetrics.cardRadius)
                 .strokeBorder(theme.popupBorder, lineWidth: Spacing.pixel)
         )
+    }
+
+    @ViewBuilder
+    private var usageActionLabel: some View {
+        if usageKeyHint.isEmpty {
+            Text("usage")
+                .font(Typography.font(.small, weight: .regular))
+                .foregroundStyle(theme.agentTextFg.opacity(0.65))
+        } else {
+            keyHint(usageKeyHint, action: "usage")
+        }
     }
 
     private func detailRow(label: String, value: String) -> some View {

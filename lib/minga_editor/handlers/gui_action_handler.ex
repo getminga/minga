@@ -2025,7 +2025,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
         dismiss_float_popup(state, ObservatoryState.inspection(observatory))
 
       nil ->
-        dismiss_window_popup(state)
+        dismiss_float_popup(state, nil)
     end
   end
 
