@@ -162,6 +162,13 @@ impl CapsuleKind {
     }
 }
 
+/// Horizontal padding constants for capsules laid out proportionally.
+const PROPORTIONAL_CAPSULE_ICON_PAD_LEFT: f64 = 4.0;
+const PROPORTIONAL_CAPSULE_ICON_GAP: f64 = 2.0;
+const PROPORTIONAL_CAPSULE_TRAILING_PAD: f64 = 6.0;
+/// Matches `paint::CAPSULE_HEIGHT_RATIO` without coupling `text` to `paint`.
+const CAPSULE_HEIGHT_RATIO: f64 = 0.875;
+
 /// An inline object's capsule over its columns.
 #[derive(Clone, Debug)]
 pub struct Capsule {
@@ -171,6 +178,9 @@ pub struct Capsule {
     pub end_col: u16,
     pub x: f64,
     pub width: f64,
+    /// Leading edge and width of the capsule's icon/thumbnail/remove-button slot, in row-local pixels.
+    pub icon_x: f64,
+    pub icon_width: f64,
     /// The span background the BEAM tinted the object's cells with, or `None` for the resting tint.
     pub tint: Option<Rgb>,
     /// The span foreground for the caption label, or `None` for the theme foreground.
@@ -192,6 +202,98 @@ pub struct ShapedRow {
     pub decorations: Vec<Decoration>,
     /// The row's text width in columns.
     pub width_cols: u32,
+    /// The row's shaped width in logical pixels. Only populated for proportional rows.
+    pub width_px: f64,
+    /// Sorted, deduplicated `(display_col, x_px)` grapheme boundaries for proportional rows, ending at `(width_cols, width_px)`. Empty for monospaced rows.
+    pub col_stops: Vec<(u32, f64)>,
+}
+
+impl ShapedRow {
+    /// Whether this row was shaped proportionally (with variable glyph advances) rather than on a fixed cell grid.
+    pub fn is_proportional(&self) -> bool {
+        !self.col_stops.is_empty()
+    }
+
+    /// Logical x offset of display column `col` from the row's left edge.
+    /// For monospaced rows this is `col * cell_w`.
+    /// For proportional rows this reads the shaped cluster boundary, snapping any column inside a wide character or capsule to its leading edge.
+    pub fn x_at_col(&self, col: u32, cell_w: f64) -> f64 {
+        if self.col_stops.is_empty() {
+            return f64::from(col) * cell_w;
+        }
+        match self.col_stops.binary_search_by_key(&col, |&(c, _)| c) {
+            Ok(idx) => self.col_stops[idx].1,
+            Err(0) => 0.0,
+            Err(idx) => {
+                if idx >= self.col_stops.len() {
+                    let (last_col, last_x) = self.col_stops[self.col_stops.len() - 1];
+                    last_x + f64::from(col.saturating_sub(last_col)) * cell_w
+                } else {
+                    self.col_stops[idx - 1].1
+                }
+            }
+        }
+    }
+
+    /// Horizontal `(x, width)` of the character or capsule covering display column `col`, for block and underline carets.
+    pub fn caret_span_at_col(&self, col: u32, cell_w: f64) -> (f64, f64) {
+        if self.col_stops.is_empty() {
+            return (f64::from(col) * cell_w, cell_w);
+        }
+        let idx = match self.col_stops.binary_search_by_key(&col, |&(c, _)| c) {
+            Ok(i) => i,
+            Err(0) => 0,
+            Err(i) => i - 1,
+        };
+        let (start_col, start_x) = self.col_stops[idx];
+        if let Some(&(_, next_x)) = self.col_stops.get(idx + 1) {
+            let w = next_x - start_x;
+            if w > 0.0 {
+                return (start_x, w);
+            }
+        }
+        let x = if col >= start_col {
+            start_x + f64::from(col - start_col) * cell_w
+        } else {
+            0.0
+        };
+        (x, cell_w)
+    }
+
+    /// Maps a row-local logical x coordinate to the nearest display-column grapheme boundary (or capsule edge).
+    pub fn snap_col_at_x(&self, local_x: f64, cell_w: f64) -> u32 {
+        if self.col_stops.is_empty() {
+            return if cell_w > 0.0 {
+                (local_x / cell_w).round().max(0.0) as u32
+            } else {
+                0
+            };
+        }
+        if local_x <= 0.0 {
+            return 0;
+        }
+        for pair in self.col_stops.windows(2) {
+            let (c0, x0) = pair[0];
+            let (c1, x1) = pair[1];
+            if c1 <= c0 {
+                continue;
+            }
+            if local_x < x1 {
+                let mid = (x0 + x1) * 0.5;
+                return if local_x < mid { c0 } else { c1 };
+            }
+        }
+        self.col_stops.last().map_or(self.width_cols, |&(c, _)| c)
+    }
+
+    /// Right edge of the row's content in logical pixels.
+    pub fn end_x(&self, cell_w: f64) -> f64 {
+        if self.col_stops.is_empty() {
+            f64::from(self.width_cols) * cell_w
+        } else {
+            self.width_px
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -370,13 +472,16 @@ pub fn shape_row(
                 caption_runs = temp.runs;
             }
         }
+        let cap_x = f64::from(start) * cw;
         shaped.capsules.push(Capsule {
             kind,
             object_id: object.object_id,
             start_col: object.start_col,
             end_col: object.end_col,
-            x: f64::from(start) * cw,
+            x: cap_x,
             width: f64::from(end - start) * cw,
+            icon_x: cap_x + cw,
+            icon_width: 2.0 * cw,
             tint,
             fg,
             caption_runs,
@@ -432,6 +537,318 @@ pub fn shape_row(
         index = end;
     }
     shaped
+}
+
+/// Shapes `row` either on the fixed cell grid or with natural proportional glyph advances.
+pub fn shape_row_with_mode(
+    context: &pango::Context,
+    font: &FontSpec,
+    metrics: &CellMetrics,
+    row: &Row<'_>,
+    proportional: bool,
+) -> ShapedRow {
+    if proportional {
+        shape_row_proportional(context, font, metrics, row)
+    } else {
+        shape_row(context, font, metrics, row)
+    }
+}
+
+/// Shapes `row` with the font's natural proportional advances (ligatures disabled so wrapping matches `WidthOracle.Proportional`).
+pub fn shape_row_proportional(
+    context: &pango::Context,
+    font: &FontSpec,
+    metrics: &CellMetrics,
+    row: &Row<'_>,
+) -> ShapedRow {
+    let text = row.text.as_ref();
+    let columns = RowColumns::new(text);
+    let clusters = columns.clusters();
+    let cw = metrics.cell_w;
+    let scale = f64::from(pango::SCALE);
+    let mut shaped = ShapedRow {
+        width_cols: columns.width(),
+        ..ShapedRow::default()
+    };
+
+    let capsule_ranges: Vec<(u32, u32)> = row
+        .inline_objects
+        .iter()
+        .filter(|o| is_capsule_inline_object(o.kind) && o.start_col < o.end_col)
+        .map(|o| (u32::from(o.start_col), u32::from(o.end_col)))
+        .collect();
+
+    let mut style_of: Vec<Option<RunStyle>> = vec![Some(RunStyle::PLAIN); clusters.len()];
+    for span in &row.spans {
+        let (start, end) = (u32::from(span.start_col), u32::from(span.end_col));
+        let style = RunStyle::of(span);
+        for slot in &mut style_of[cluster_range(clusters, start, end)] {
+            *slot = Some(style);
+        }
+    }
+    for &(start, end) in &capsule_ranges {
+        for slot in &mut style_of[cluster_range(clusters, start, end)] {
+            *slot = None;
+        }
+    }
+
+    let mut col_stops: Vec<(u32, f64)> = Vec::with_capacity(clusters.len() + 1);
+    let mut pen_pango = 0.0_f64;
+
+    let mut index = 0;
+    while index < clusters.len() {
+        let Some(style) = style_of[index] else {
+            let col = clusters[index].col;
+            if let Some(object) = row.inline_objects.iter().find(|o| {
+                is_capsule_inline_object(o.kind)
+                    && o.start_col < o.end_col
+                    && u32::from(o.start_col) <= col
+                    && col < u32::from(o.end_col)
+            }) && let Some(kind) = CapsuleKind::from_wire(object.kind)
+            {
+                let (start, end) = (u32::from(object.start_col), u32::from(object.end_col));
+                let cap_x = pen_pango / scale;
+                let icon_slot_w = (metrics.cell_h * CAPSULE_HEIGHT_RATIO).round().max(12.0);
+                let icon_x = cap_x + PROPORTIONAL_CAPSULE_ICON_PAD_LEFT;
+                let caption_start_x = icon_x + icon_slot_w + PROPORTIONAL_CAPSULE_ICON_GAP;
+
+                let covering_span = row
+                    .spans
+                    .iter()
+                    .find(|s| s.start_col <= object.start_col && s.end_col >= object.end_col);
+                let tint = covering_span.and_then(|s| s.bg);
+                let fg = covering_span.and_then(|s| s.fg);
+                let mut caption_runs = Vec::new();
+                let mut caption_width = 0.0_f64;
+                if let Some((cap_start, cap_end)) =
+                    caption_cols(&object.label, start, kind != CapsuleKind::File)
+                {
+                    let cap_range = cluster_range(clusters, cap_start, cap_end);
+                    if !cap_range.is_empty() {
+                        let start_byte = clusters[cap_range.start].byte as usize;
+                        let last = &clusters[cap_range.end - 1];
+                        let end_byte = (last.byte + last.len) as usize;
+                        let mut cap_pen = caption_start_x * scale;
+                        let mut dummy_stops = Vec::new();
+                        let mut temp = ShapedRow::default();
+                        shape_run_proportional(
+                            context,
+                            font,
+                            text,
+                            &columns,
+                            start_byte,
+                            end_byte,
+                            RunStyle::PLAIN,
+                            &mut cap_pen,
+                            &mut dummy_stops,
+                            &mut temp,
+                        );
+                        caption_width = (cap_pen / scale - caption_start_x).max(0.0);
+                        caption_runs = temp.runs;
+                    }
+                }
+                let cap_width = (PROPORTIONAL_CAPSULE_ICON_PAD_LEFT
+                    + icon_slot_w
+                    + PROPORTIONAL_CAPSULE_ICON_GAP
+                    + caption_width
+                    + PROPORTIONAL_CAPSULE_TRAILING_PAD)
+                    .max(cw * 2.0);
+                col_stops.push((start, cap_x));
+                col_stops.push((end, cap_x + cap_width));
+                pen_pango += cap_width * scale;
+                shaped.capsules.push(Capsule {
+                    kind,
+                    object_id: object.object_id,
+                    start_col: object.start_col,
+                    end_col: object.end_col,
+                    x: cap_x,
+                    width: cap_width,
+                    icon_x,
+                    icon_width: icon_slot_w,
+                    tint,
+                    fg,
+                    caption_runs,
+                    label: crate::assets::caption_for_label(&object.label),
+                    accessibility_label: object.accessibility_label.clone(),
+                });
+                while index < clusters.len() && clusters[index].col < end {
+                    index += 1;
+                }
+            } else {
+                index += 1;
+            }
+            continue;
+        };
+        let mut end = index + 1;
+        while end < clusters.len() && style_of[end] == Some(style) {
+            end += 1;
+        }
+        let start_byte = clusters[index].byte as usize;
+        let end_byte = (clusters[end - 1].byte + clusters[end - 1].len) as usize;
+        let run_start_x = pen_pango / scale;
+        shape_run_proportional(
+            context,
+            font,
+            text,
+            &columns,
+            start_byte,
+            end_byte,
+            style,
+            &mut pen_pango,
+            &mut col_stops,
+            &mut shaped,
+        );
+        let run_end_x = pen_pango / scale;
+        let width = (run_end_x - run_start_x).max(0.0);
+        for (bit, kind) in [
+            (attrs::UNDERLINE, DecorationKind::Underline),
+            (attrs::CURL_UNDERLINE, DecorationKind::Curl),
+            (attrs::STRIKETHROUGH, DecorationKind::Strike),
+        ] {
+            if style.attrs & bit != 0 && width > 0.0 {
+                shaped.decorations.push(Decoration {
+                    kind,
+                    x: run_start_x,
+                    width,
+                    ink: style.ink,
+                });
+            }
+        }
+        index = end;
+    }
+
+    let width_px = (pen_pango / scale).max(0.0);
+    col_stops.push((columns.width(), width_px));
+    col_stops.sort_by_key(|&(col, _)| col);
+    col_stops.dedup_by_key(|entry| entry.0);
+    let mut max_x = 0.0_f64;
+    for (_, x) in &mut col_stops {
+        if *x < max_x {
+            *x = max_x;
+        } else {
+            max_x = *x;
+        }
+    }
+    shaped.width_px = width_px;
+    shaped.col_stops = col_stops;
+
+    for span in &row.spans {
+        let Some(bg) = span.bg else { continue };
+        let (start, end) = (u32::from(span.start_col), u32::from(span.end_col));
+        let ranges = if capsule_ranges.is_empty() {
+            vec![(start, end)]
+        } else {
+            subtract_ranges(start, end, &capsule_ranges)
+        };
+        for (bg_start, bg_end) in ranges {
+            if bg_end > bg_start {
+                let left = shaped.x_at_col(bg_start, cw);
+                let right = shaped.x_at_col(bg_end, cw);
+                if right > left {
+                    shaped.backgrounds.push((left, right - left, bg));
+                }
+            }
+        }
+    }
+    shaped
+}
+
+#[allow(clippy::too_many_arguments)]
+fn shape_run_proportional(
+    context: &pango::Context,
+    font: &FontSpec,
+    text: &str,
+    columns: &RowColumns,
+    start: usize,
+    end: usize,
+    style: RunStyle,
+    pen_pango: &mut f64,
+    col_stops: &mut Vec<(u32, f64)>,
+    shaped: &mut ShapedRow,
+) {
+    if start >= end {
+        return;
+    }
+    let scale = f64::from(pango::SCALE);
+    let attributes = pango::AttrList::new();
+    attributes.insert(pango::AttrFontDesc::new(&font.description_for(
+        style.font_id,
+        style.bold,
+        style.italic,
+    )));
+    // Match macOS `.ligature: 0` so glyph advances agree with `WidthOracle.Proportional`.
+    attributes.insert(pango::AttrFontFeatures::new("liga=0,clig=0,dlig=0"));
+    let items = pango::itemize(
+        context,
+        &text[start..end],
+        0,
+        (end - start) as i32,
+        &attributes,
+        None,
+    );
+    for item in items {
+        let offset = start + item.offset() as usize;
+        let length = item.length() as usize;
+        let analysis = item.analysis();
+        let mut glyphs = pango::GlyphString::new();
+        pango::shape_full(
+            &text[offset..offset + length],
+            Some(text),
+            analysis,
+            &mut glyphs,
+        );
+        let clusters: Vec<i32> = glyphs.log_clusters().to_vec();
+        let mut starts = clusters.clone();
+        starts.sort_unstable();
+        starts.dedup();
+        let infos = glyphs.glyph_info_mut();
+        let mut i = 0;
+        while i < infos.len() {
+            let mut j = i + 1;
+            while j < infos.len() && clusters[j] == clusters[i] {
+                j += 1;
+            }
+            let cluster_start = offset + clusters[i] as usize;
+            let next = starts
+                .get(starts.partition_point(|s| *s <= clusters[i]))
+                .map_or(offset + length, |s| offset + *s as usize);
+            let first_col = columns.col_at_byte(cluster_start as u32);
+            let end_col = columns.col_at_byte(next as u32).max(first_col);
+            let cells = end_col - first_col;
+            let zero_width = columns
+                .cluster_at_byte(cluster_start as u32)
+                .is_some_and(|c| c.width == 0 && c.byte as usize == cluster_start && cells == 0);
+            let cluster_x = *pen_pango;
+            if !zero_width {
+                col_stops.push((first_col, cluster_x / scale));
+            }
+            let mut pen = 0i32;
+            for glyph in &mut infos[i..j] {
+                let geometry = glyph.geometry();
+                let (width, x_offset) = (geometry.width(), geometry.x_offset());
+                if zero_width {
+                    glyph.set_glyph(GLYPH_EMPTY);
+                    let geometry = glyph.geometry_mut();
+                    geometry.set_x_offset(cluster_x.round() as i32);
+                    geometry.set_width(0);
+                } else {
+                    let geometry = glyph.geometry_mut();
+                    geometry.set_x_offset((cluster_x + f64::from(pen + x_offset)).round() as i32);
+                    geometry.set_width(0);
+                    pen += width;
+                }
+            }
+            if !zero_width {
+                *pen_pango += f64::from(pen);
+            }
+            i = j;
+        }
+        shaped.runs.push(GlyphRun {
+            font: analysis.font(),
+            glyphs,
+            ink: style.ink,
+        });
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -622,5 +1039,62 @@ mod tests {
         };
         assert_eq!(RunStyle::of(&unstyled).ink, Ink::Text);
         assert_eq!(RunStyle::of(&styled).ink, Ink::Rgb(Rgb(0xFF, 0x7A, 0xB2)));
+    }
+
+    #[test]
+    fn proportional_col_stops_round_trip_narrow_wide_cjk_and_caps() {
+        // Synthetic proportional stops: "i"(4), "i"(4), "W"(14), "W"(14), "漢"(18, 2 cols), "😀"(18, 2 cols)
+        let row = ShapedRow {
+            width_cols: 8,
+            width_px: 72.0,
+            col_stops: vec![
+                (0, 0.0),
+                (1, 4.0),
+                (2, 8.0),
+                (3, 22.0),
+                (4, 36.0),
+                (6, 54.0),
+                (8, 72.0),
+            ],
+            ..ShapedRow::default()
+        };
+        assert!(row.is_proportional());
+        assert_eq!(row.x_at_col(0, 10.0), 0.0);
+        assert_eq!(row.x_at_col(1, 10.0), 4.0);
+        assert_eq!(row.x_at_col(2, 10.0), 8.0);
+        assert_eq!(row.x_at_col(3, 10.0), 22.0);
+        assert_eq!(row.x_at_col(4, 10.0), 36.0);
+        // Column inside a 2-col wide glyph snaps to its leading edge.
+        assert_eq!(row.x_at_col(5, 10.0), 36.0);
+        assert_eq!(row.x_at_col(6, 10.0), 54.0);
+        assert_eq!(row.x_at_col(8, 10.0), 72.0);
+        assert_eq!(row.x_at_col(9, 10.0), 82.0);
+
+        // Block caret spans follow exact character widths.
+        assert_eq!(row.caret_span_at_col(0, 10.0), (0.0, 4.0));
+        assert_eq!(row.caret_span_at_col(2, 10.0), (8.0, 14.0));
+        assert_eq!(row.caret_span_at_col(4, 10.0), (36.0, 18.0));
+        assert_eq!(row.caret_span_at_col(5, 10.0), (36.0, 18.0));
+        assert_eq!(row.caret_span_at_col(8, 10.0), (72.0, 10.0));
+
+        // Hit-testing snaps to nearest boundary without splitting wide glyphs.
+        assert_eq!(row.snap_col_at_x(-3.0, 10.0), 0);
+        assert_eq!(row.snap_col_at_x(1.9, 10.0), 0);
+        assert_eq!(row.snap_col_at_x(2.1, 10.0), 1);
+        assert_eq!(row.snap_col_at_x(14.9, 10.0), 2);
+        assert_eq!(row.snap_col_at_x(15.1, 10.0), 3);
+        assert_eq!(row.snap_col_at_x(44.9, 10.0), 4);
+        assert_eq!(row.snap_col_at_x(45.1, 10.0), 6);
+        assert_eq!(row.snap_col_at_x(90.0, 10.0), 8);
+
+        // Monospaced row (empty col_stops) stays on the fixed cell grid.
+        let mono = ShapedRow {
+            width_cols: 4,
+            ..ShapedRow::default()
+        };
+        assert!(!mono.is_proportional());
+        assert_eq!(mono.x_at_col(2, 8.0), 16.0);
+        assert_eq!(mono.caret_span_at_col(2, 8.0), (16.0, 8.0));
+        assert_eq!(mono.end_x(8.0), 32.0);
     }
 }

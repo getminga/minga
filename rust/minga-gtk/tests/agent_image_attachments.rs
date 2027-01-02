@@ -1964,18 +1964,32 @@ fn child() {
         settle(&window);
 
         let composer_view = chat.composer().editor_view();
-        let cell_w = composer_view
-            .cell_metrics()
-            .expect("composer cell metrics")
-            .cell_w;
+        let metrics = composer_view.cell_metrics().expect("composer cell metrics");
         let left_x = composer_view
             .snapped_cell_at(0.0, 8.0)
             .1
             .expect("column 0 caret")
             .0;
+        let ctx = composer_view.pango_context();
+        let font = minga_gtk::editor::FontSpec {
+            family: minga_gtk::surface::agent_composer::resolve_interface_font_family(&ctx),
+            size_px: f64::from(minga_gtk::style::metrics::TypeStep::Title.px()),
+            ..minga_gtk::editor::FontSpec::default()
+        };
+        let cjk_row = minga_gtk::editor::source::Row {
+            row_id: 1,
+            content_hash: 1,
+            row_type: 0,
+            text: std::borrow::Cow::Borrowed("界x"),
+            spans: Vec::new(),
+            inline_objects: Vec::new(),
+        };
+        let shaped_cjk =
+            minga_gtk::editor::text::shape_row_proportional(&ctx, &font, &metrics, &cjk_row);
+        let wide_end_x = left_x + shaped_cjk.x_at_col(2, metrics.cell_w);
 
-        // Left half of 2-column '界' (x = left_x + 0.6 * cell_w): preview paints at column 0 and release attaches at UTF-16 offset 0.
-        let left_half_x = left_x + 0.6 * cell_w;
+        // Left half of 2-column '界': preview paints at column 0 and release attaches at UTF-16 offset 0.
+        let left_half_x = left_x + (wide_end_x - left_x) * 0.3;
         outbound.borrow_mut().clear();
         let left_preview =
             chat.preview_drop_paths(&[Path::new("/home/user/cjk.png")], Some((left_half_x, 8.0)));
@@ -1998,8 +2012,8 @@ fn child() {
             })) if pos.window_id == PROMPT_WINDOW_ID && pos.utf16_offset == 0
         ));
 
-        // Right half of 2-column '界' (x = left_x + 1.4 * cell_w): preview paints at column 2 and release attaches at UTF-16 offset 1 (after '界').
-        let right_half_x = left_x + 1.4 * cell_w;
+        // Right half of 2-column '界': preview paints at column 2 and release attaches at UTF-16 offset 1 (after '界').
+        let right_half_x = left_x + (wide_end_x - left_x) * 0.7;
         outbound.borrow_mut().clear();
         let right_preview = chat.preview_drop_paths(
             &[Path::new("/home/user/cjk.png")],
@@ -2010,9 +2024,8 @@ fn child() {
             .drop_caret_rect()
             .expect("right-half wide char preview draws caret");
         assert!(
-            (right_caret_x - (left_x + 2.0 * cell_w)).abs() < 0.01,
-            "right half of wide char must snap caret to col 2 ({}), got {right_caret_x}",
-            left_x + 2.0 * cell_w
+            (right_caret_x - wide_end_x).abs() < 0.01,
+            "right half of wide char must snap caret to col 2 ({wide_end_x}), got {right_caret_x}"
         );
         assert!(chat.commit_drop_paths(
             &[Path::new("/home/user/cjk.png")],

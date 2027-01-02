@@ -417,8 +417,8 @@ fn child() {
     assert!(composer.widget().is_visible());
     assert!(!completion.is_open());
 
-    // Transition 0 -> 42 at unchanged GridSize reports AgentPromptFit immediately.
-    let fit_cols_42 = {
+    // Transition 0 -> 42 at unchanged GridSize reports AgentPromptFit with proportional metrics immediately.
+    let (fit_cols_42, fit_metrics_42) = {
         let messages = sent.borrow();
         assert_eq!(messages.len(), 1);
         match &messages[0] {
@@ -427,15 +427,31 @@ fn child() {
                 generation,
                 columns,
                 max_rows,
-                proportional: None,
+                proportional: Some(metrics),
             }) => {
                 assert_eq!(*window_id, PROMPT_WINDOW_ID);
                 assert_eq!(*generation, 42);
                 assert!(*columns > 0);
                 assert_eq!(*max_rows, u16::from(MAX_VISIBLE_ROWS));
-                *columns
+                let expected_width_dpt =
+                    ((f64::from(composer.editor_view().width()) - 2.0).max(1.0) * 10.0).floor()
+                        as u16;
+                assert_eq!(metrics.width_dpt, expected_width_dpt);
+                assert!(metrics.fallback_narrow_dpt > 0);
+                assert!(metrics.fallback_wide_dpt >= metrics.fallback_narrow_dpt);
+                assert!(metrics.ascii_advances.iter().all(|&a| a > 0));
+                assert!(
+                    metrics.ascii_advances[(b'i' - 0x20) as usize]
+                        < metrics.ascii_advances[(b'W' - 0x20) as usize],
+                    "composer metrics must be proportional (i < W), got {:?}",
+                    (
+                        metrics.ascii_advances[(b'i' - 0x20) as usize],
+                        metrics.ascii_advances[(b'W' - 0x20) as usize]
+                    )
+                );
+                (*columns, (**metrics).clone())
             }
-            other => panic!("expected AgentPromptFit for 0 -> 42, got {other:?}"),
+            other => panic!("expected proportional AgentPromptFit for 0 -> 42, got {other:?}"),
         }
     };
     sent.borrow_mut().clear();
@@ -453,24 +469,97 @@ fn child() {
                 generation,
                 columns,
                 max_rows,
-                proportional: None,
+                proportional: Some(metrics),
             }) => {
                 assert_eq!(*window_id, PROMPT_WINDOW_ID);
                 assert_eq!(*generation, 43);
                 assert_eq!(*columns, fit_cols_42);
                 assert_eq!(*max_rows, u16::from(MAX_VISIBLE_ROWS));
+                assert_eq!(**metrics, fit_metrics_42);
             }
-            other => panic!("expected AgentPromptFit for 42 -> 43, got {other:?}"),
+            other => panic!("expected proportional AgentPromptFit for 42 -> 43, got {other:?}"),
         }
     }
     sent.borrow_mut().clear();
 
-    // Restore generation 42 and confirm duplicate frame with same (generation, cols, max_rows) is suppressed.
+    // Restore generation 42 and confirm duplicate frame with same (generation, cols, max_rows, metrics) is suppressed.
     composer.present_chat(&empty_chat, None, Some(frappe.roles.clone()), false);
     assert_eq!(sent.borrow().len(), 1);
     sent.borrow_mut().clear();
     composer.present_chat(&empty_chat, None, Some(frappe.roles.clone()), false);
     assert!(sent.borrow().is_empty());
+
+    // Calling set_font with the editor's monospaced family must keep the composer proportional.
+    composer.set_font(minga_gtk::editor::FontSpec {
+        family: "monospace".into(),
+        size_px: 13.0,
+        line_spacing: 1.0,
+        registered: Vec::new(),
+    });
+    assert!(composer.editor_view().is_proportional());
+    {
+        let ctx = composer.editor_view().pango_context();
+        let family = minga_gtk::surface::agent_composer::resolve_interface_font_family(&ctx);
+        let spec = minga_gtk::editor::FontSpec {
+            family,
+            size_px: f64::from(style::metrics::TypeStep::Title.px()),
+            ..minga_gtk::editor::FontSpec::default()
+        };
+        let measured = minga_gtk::surface::agent_composer::measure_proportional_metrics(
+            &ctx,
+            &spec,
+            f64::from(composer.editor_view().width()),
+        )
+        .expect("measured proportional metrics");
+        assert!(
+            measured.ascii_advances[(b'i' - 0x20) as usize]
+                < measured.ascii_advances[(b'W' - 0x20) as usize]
+        );
+    }
+    sent.borrow_mut().clear();
+
+    // Small width change must re-report AgentPromptFit with updated width_dpt even when columns may match.
+    let orig_width = window.width();
+    window.set_default_size(orig_width - 6, 460);
+    column.set_size_request(orig_width - 6, -1);
+    settle(&window);
+    {
+        let messages = sent.borrow();
+        let last_fit = messages.iter().rev().find_map(|m| match m {
+            Outbound::GuiAction(GuiAction::AgentPromptFit {
+                proportional: Some(metrics),
+                ..
+            }) => Some(metrics.width_dpt),
+            _ => None,
+        });
+        assert!(
+            last_fit.is_some_and(|w| w < fit_metrics_42.width_dpt),
+            "shrinking composer width must re-report smaller width_dpt (was {}), got {last_fit:?}",
+            fit_metrics_42.width_dpt
+        );
+    }
+    column.set_size_request(-1, -1);
+    window.set_default_size(420, 460);
+    settle(&window);
+    sent.borrow_mut().clear();
+
+    // Changing the desktop interface font (`gtk-font-name`) updates the composer metrics and reports fit again.
+    let orig_font_name = settings.gtk_font_name();
+    settings.set_gtk_font_name(Some("Serif 12"));
+    settle(&window);
+    assert!(
+        sent.borrow().iter().any(|m| matches!(
+            m,
+            Outbound::GuiAction(GuiAction::AgentPromptFit {
+                proportional: Some(_),
+                ..
+            })
+        )),
+        "changing gtk-font-name must re-report AgentPromptFit"
+    );
+    settings.set_gtk_font_name(orig_font_name.as_deref());
+    settle(&window);
+    sent.borrow_mut().clear();
 
     let capsule: gtk::Box = find_descendant(&composer.widget(), |b: &gtk::Box| {
         b.has_css_class("minga-composer-capsule")
@@ -485,6 +574,10 @@ fn child() {
     .expect("placeholder exists");
     assert!(placeholder_lbl.is_visible());
     assert_eq!(placeholder_lbl.text(), "Ask Minga");
+    assert!(
+        !placeholder_lbl.has_css_class("monospace"),
+        "Ask Minga placeholder must use the proportional interface font, not monospace"
+    );
 
     let primary_btn: gtk::Button = find_descendant(&composer.widget(), |b: &gtk::Button| {
         b.has_css_class("minga-composer-primary")
@@ -1112,6 +1205,295 @@ fn child() {
             &format!("composer-file-completion-{}.png", theme.id),
             &file_png,
         );
+    }
+
+    // 7b. Proportional shaping round-trip across narrow, wide, SCREAMING_CASE, accented, CJK, emoji, underlines, and capsules.
+    {
+        use minga_gtk::editor::columns::RowColumns;
+        use minga_gtk::editor::source::{
+            InlineObject as SourceInlineObject, Row, SpanStyle, attrs,
+        };
+        use minga_gtk::editor::text::{CellMetrics, FontSpec, shape_row_proportional};
+        use minga_gtk::surface::agent_composer::resolve_interface_font_family;
+
+        let ctx = composer.editor_view().pango_context();
+        let font = FontSpec {
+            family: resolve_interface_font_family(&ctx),
+            size_px: f64::from(style::metrics::TypeStep::Title.px()),
+            ..FontSpec::default()
+        };
+        let metrics = CellMetrics::measure(&ctx, &font);
+
+        let shape_plain = |text: &str| {
+            let row = Row {
+                row_id: 1,
+                content_hash: 1,
+                row_type: 0,
+                text: std::borrow::Cow::Borrowed(text),
+                spans: Vec::new(),
+                inline_objects: Vec::new(),
+            };
+            shape_row_proportional(&ctx, &font, &metrics, &row)
+        };
+
+        let narrow = shape_plain("iiii");
+        let wide = shape_plain("WWWW");
+        assert!(
+            narrow.width_px < wide.width_px,
+            "iiii ({}) must be narrower than WWWW ({})",
+            narrow.width_px,
+            wide.width_px
+        );
+
+        for sample in [
+            "iiii",
+            "WWWW",
+            "SCREAMING_CASE",
+            "caf\u{00e9} na\u{00ef}ve e\u{0301}",
+            "\u{6f22}\u{5b57}\u{30c6}\u{30b9}\u{30c8}",
+            "\u{1f600}\u{1f469}\u{200d}\u{1f4bb}\u{1f44d}",
+        ] {
+            let cols = RowColumns::new(sample);
+            let shaped = shape_plain(sample);
+            assert!(
+                shaped.is_proportional(),
+                "sample {sample:?} must be proportional"
+            );
+            assert_eq!(shaped.width_cols, cols.width());
+            assert!(
+                shaped.width_px > 0.0,
+                "sample {sample:?} must have positive width"
+            );
+
+            // Round-trip every grapheme boundary col -> x -> col.
+            for &(c, _) in &shaped.col_stops {
+                let x = shaped.x_at_col(c, metrics.cell_w);
+                assert_eq!(
+                    shaped.snap_col_at_x(x, metrics.cell_w),
+                    c,
+                    "col -> x -> col round-trip failed for {sample:?} at col {c} (x={x})"
+                );
+            }
+            // Wide glyphs must never split mid-glyph.
+            for cluster in cols.clusters() {
+                if cluster.width == 2 {
+                    let x0 = shaped.x_at_col(cluster.col, metrics.cell_w);
+                    let x1 = shaped.x_at_col(cluster.col + 2, metrics.cell_w);
+                    assert_eq!(shaped.x_at_col(cluster.col + 1, metrics.cell_w), x0);
+                    let left_hit = shaped.snap_col_at_x((x0 + x1) * 0.5 - 0.1, metrics.cell_w);
+                    let right_hit = shaped.snap_col_at_x((x0 + x1) * 0.5 + 0.1, metrics.cell_w);
+                    assert_eq!(left_hit, cluster.col);
+                    assert_eq!(right_hit, cluster.col + 2);
+                }
+            }
+        }
+
+        // Underlines (/slash and @file) align exactly with shaped run bounds.
+        let slash_row = Row {
+            row_id: 2,
+            content_hash: 2,
+            row_type: 0,
+            text: std::borrow::Cow::Borrowed("iiii /slash and @file end"),
+            spans: vec![
+                SpanStyle {
+                    start_col: 5,
+                    end_col: 11,
+                    fg: Some(frappe.roles.get(ColorRole::Focus)),
+                    bg: None,
+                    attrs: attrs::UNDERLINE,
+                    font_weight: 0,
+                    font_id: 0,
+                },
+                SpanStyle {
+                    start_col: 16,
+                    end_col: 21,
+                    fg: Some(frappe.roles.get(ColorRole::Focus)),
+                    bg: None,
+                    attrs: attrs::UNDERLINE,
+                    font_weight: 0,
+                    font_id: 0,
+                },
+            ],
+            inline_objects: Vec::new(),
+        };
+        let shaped_slash = shape_row_proportional(&ctx, &font, &metrics, &slash_row);
+        assert_eq!(shaped_slash.decorations.len(), 2);
+        let d0 = shaped_slash.decorations[0];
+        let d1 = shaped_slash.decorations[1];
+        assert!(
+            (d0.x - shaped_slash.x_at_col(5, metrics.cell_w)).abs() < 0.01
+                && ((d0.x + d0.width) - shaped_slash.x_at_col(11, metrics.cell_w)).abs() < 0.01,
+            "/slash underline must match shaped column bounds"
+        );
+        assert!(
+            (d1.x - shaped_slash.x_at_col(16, metrics.cell_w)).abs() < 0.01
+                && ((d1.x + d1.width) - shaped_slash.x_at_col(21, metrics.cell_w)).abs() < 0.01,
+            "@file underline must match shaped column bounds"
+        );
+
+        // Proportional capsule sits at exact shaped column bounds and following text begins at its right edge.
+        let cap_text = "hi \u{F02E9} [Image 1] ok";
+        let cap_row = Row {
+            row_id: 3,
+            content_hash: 3,
+            row_type: 0,
+            text: std::borrow::Cow::Borrowed(cap_text),
+            spans: Vec::new(),
+            inline_objects: vec![SourceInlineObject {
+                start_col: 3,
+                end_col: 14,
+                kind: INLINE_OBJECT_IMAGE,
+                object_id: 9,
+                label: "\u{F02E9} [Image 1]".to_string(),
+                accessibility_label: "Image 1".to_string(),
+            }],
+        };
+        let shaped_cap = shape_row_proportional(&ctx, &font, &metrics, &cap_row);
+        assert_eq!(shaped_cap.capsules.len(), 1);
+        let cap = &shaped_cap.capsules[0];
+        assert!(
+            (cap.x - shaped_cap.x_at_col(3, metrics.cell_w)).abs() < 0.01,
+            "capsule start x must match col 3"
+        );
+        assert!(
+            ((cap.x + cap.width) - shaped_cap.x_at_col(14, metrics.cell_w)).abs() < 0.01,
+            "capsule end x must match col 14"
+        );
+        assert!(
+            shaped_cap.width_px > cap.x + cap.width,
+            "trailing text after capsule must advance past capsule right edge"
+        );
+
+        // Click hit-testing inside the live proportional EditorView matches shaped coordinates.
+        let mut hit_chat = base_chat();
+        hit_chat.prompt.prompt = b"iiiiWWWW".to_vec();
+        hit_chat.prompt.cursor_line = 0;
+        hit_chat.prompt.cursor_col = 4;
+        hit_chat.prompt.visible_rows = 1;
+        composer.present_chat(&hit_chat, None, Some(frappe.roles.clone()), false);
+        settle(&window);
+        let hit_shaped = shape_plain("iiiiWWWW");
+        let x_after_iiii = hit_shaped.x_at_col(4, metrics.cell_w);
+        let clicked_mid = composer
+            .editor_view()
+            .cell_at(x_after_iiii + 0.1, metrics.pitch * 0.5);
+        assert_eq!(clicked_mid.row, 0);
+        assert_eq!(
+            clicked_mid.col, 4,
+            "clicking at proportional boundary after 'iiii' must hit col 4, not a fixed cell grid col"
+        );
+    }
+
+    // 7c. Render proportional specimen (including real underlined /slash and @file spans, selection, and wide/narrow block cursor) across all three bundled themes for side-by-side visual inspection.
+    {
+        use minga_gtk::editor::source::{Row, SpanStyle, attrs};
+        struct SpecimenSource {
+            rows: Vec<(String, Vec<SpanStyle>)>,
+            caret: Option<minga_gtk::editor::source::Caret>,
+            selection: Option<minga_gtk::editor::source::Selection>,
+        }
+        impl minga_gtk::editor::EditorSource for SpecimenSource {
+            fn row_count(&self) -> usize {
+                self.rows.len()
+            }
+            fn row(&self, index: usize) -> Option<Row<'_>> {
+                let (text, spans) = self.rows.get(index)?;
+                Some(Row {
+                    row_id: (index + 1) as u64,
+                    content_hash: (index + 1) as u32,
+                    row_type: 0,
+                    text: std::borrow::Cow::Borrowed(text),
+                    spans: spans.clone(),
+                    inline_objects: Vec::new(),
+                })
+            }
+            fn row_identity(&self, index: usize) -> Option<(u64, u32)> {
+                (index < self.rows.len()).then_some(((index + 1) as u64, (index + 1) as u32))
+            }
+            fn top_row(&self) -> usize {
+                0
+            }
+            fn caret(&self) -> Option<minga_gtk::editor::source::Caret> {
+                self.caret
+            }
+            fn selection(&self) -> Option<minga_gtk::editor::source::Selection> {
+                self.selection
+            }
+            fn content_epoch(&self) -> u32 {
+                99
+            }
+        }
+        let mut specimen_chat = base_chat();
+        specimen_chat.prompt = ChatPrompt {
+            prompt: "iiiiWWWW SCREAMING_CASE caf\u{00e9} e\u{0301} \u{6f22}\u{5b57} \u{1f600}\nUse /compact on @agent_composer.rs for prose.\nNormal cursor & selection check line."
+                .as_bytes()
+                .to_vec(),
+            line_count: 3,
+            cursor_line: 1,
+            cursor_col: 4,
+            vim_mode: 0, // NORMAL
+            visible_rows: 3,
+        };
+        completion.present_completion(None, None);
+        for theme in [astrodark, frappe, latte] {
+            let focus = theme.roles.get(ColorRole::Focus);
+            let source =
+                Rc::new(SpecimenSource {
+                    rows: vec![
+                    (
+                        "iiiiWWWW SCREAMING_CASE caf\u{00e9} e\u{0301} \u{6f22}\u{5b57} \u{1f600}"
+                            .to_string(),
+                        Vec::new(),
+                    ),
+                    (
+                        "Use /compact on @agent_composer.rs for prose.".to_string(),
+                        vec![
+                            SpanStyle {
+                                start_col: 4,
+                                end_col: 12,
+                                fg: Some(focus),
+                                bg: None,
+                                attrs: attrs::UNDERLINE,
+                                font_weight: 0,
+                                font_id: 0,
+                            },
+                            SpanStyle {
+                                start_col: 16,
+                                end_col: 34,
+                                fg: Some(focus),
+                                bg: None,
+                                attrs: attrs::UNDERLINE,
+                                font_weight: 0,
+                                font_id: 0,
+                            },
+                        ],
+                    ),
+                    ("Normal cursor & selection check line.".to_string(), Vec::new()),
+                ],
+                    caret: Some(minga_gtk::editor::source::Caret {
+                        row: 1,
+                        col: 4,
+                        shape: minga_wire::hand::set_cursor_shape::CursorShape::Block,
+                    }),
+                    selection: Some(minga_gtk::editor::source::Selection {
+                        kind: minga_gtk::editor::source::SelectionKind::Char,
+                        start_row: 2,
+                        start_col: 7,
+                        end_row: 2,
+                        end_col: 25,
+                    }),
+                });
+            sheet.set_roles(&theme.roles);
+            composer.present_chat(&specimen_chat, None, Some(theme.roles.clone()), false);
+            composer.editor_view().set_source(source);
+            let specimen_png = render_png(&window, column.upcast_ref(), 420, 460);
+            maybe_save(
+                capture_dir.as_deref(),
+                &format!("composer-proportional-specimen-{}.png", theme.id),
+                &specimen_png,
+            );
+        }
+        sheet.set_roles(&frappe.roles);
     }
 
     window.destroy();
