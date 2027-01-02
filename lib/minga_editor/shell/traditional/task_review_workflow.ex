@@ -3637,11 +3637,9 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
           exit_code: nil
         }
 
-      running = latest_matching_job(entry.jobs, &JobRecord.running?/1) ->
-        verification_from_record(running, :running)
-
-      latest = latest_matching_job(entry.jobs, &terminal_verdict_job?/1) ->
+      latest = latest_matching_job(entry.jobs, &verdict_job?/1) ->
         case latest.status do
+          :running -> verification_from_record(latest, :running)
           {:terminal, :completed, 0} -> verification_from_record(latest, :passed)
           {:terminal, :cancelled, _} -> verification_from_record(latest, :unknown)
           {:interrupted, _} -> verification_from_record(latest, :unknown)
@@ -3652,11 +3650,12 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     end
   end
 
-  @spec terminal_verdict_job?(JobRecord.t()) :: boolean()
-  defp terminal_verdict_job?(%JobRecord{status: {:terminal, :completed, 0}}), do: true
-  defp terminal_verdict_job?(%JobRecord{status: {:terminal, :cancelled, _}}), do: true
-  defp terminal_verdict_job?(%JobRecord{status: {:interrupted, _}}), do: true
-  defp terminal_verdict_job?(%JobRecord{}), do: false
+  @spec verdict_job?(JobRecord.t()) :: boolean()
+  defp verdict_job?(%JobRecord{status: :running}), do: true
+  defp verdict_job?(%JobRecord{status: {:terminal, :completed, 0}}), do: true
+  defp verdict_job?(%JobRecord{status: {:terminal, :cancelled, _}}), do: true
+  defp verdict_job?(%JobRecord{status: {:interrupted, _}}), do: true
+  defp verdict_job?(%JobRecord{}), do: false
 
   @spec latest_matching_job([JobRecord.t()], (JobRecord.t() -> boolean())) :: JobRecord.t() | nil
   defp latest_matching_job(jobs, predicate) do

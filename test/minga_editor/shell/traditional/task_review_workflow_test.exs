@@ -2880,6 +2880,20 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     now = DateTime.utc_now()
     cwd = SessionState.project_root(state.workspace) || "."
 
+    dev_server = %MingaAgent.Session.JobLedger.Record{
+      id: "job-0",
+      epoch: 1,
+      command: "mix phx.server",
+      cwd: cwd,
+      background?: true,
+      timeout_secs: :infinity,
+      started_at: now,
+      finished_at: nil,
+      status: :running,
+      output_ref: nil,
+      preview: "server running"
+    }
+
     passed = %MingaAgent.Session.JobLedger.Record{
       id: "job-1",
       epoch: 1,
@@ -2912,7 +2926,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
       MingaEditor.Agent.Tasks.Entry.new(session, 1, 10)
       |> MingaEditor.Agent.Tasks.Entry.bind_conversation(@task)
       |> MingaEditor.Agent.Tasks.Entry.name("Stop rerun")
-      |> Map.put(:jobs, [passed, cancelled])
+      |> Map.put(:jobs, [dev_server, passed, cancelled])
 
     tasks = %{state.agent_connection.tasks | entries: %{session => entry}}
     state = %{state | agent_connection: %{state.agent_connection | tasks: tasks}}
@@ -2920,6 +2934,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     {opened, review_buf, _review_win, _source} = open_review(state)
     review_text = Buffer.content(review_buf)
     assert review_text =~ "Verification stopped"
+    refute review_text =~ "Checks running"
     refute review_text =~ "Checks passed"
 
     after_open = press(opened, semantic_target(opened, :task_review_verification))
