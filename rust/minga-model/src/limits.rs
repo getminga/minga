@@ -402,7 +402,8 @@ fn chat_section_staged_bytes(section: &AgentChatSection) -> usize {
         | AgentChatSection::PromptPresentation(_)
         | AgentChatSection::PaneLabel(_)
         | AgentChatSection::PaneTarget(_)
-        | AgentChatSection::TranscriptFocus(_) => 0,
+        | AgentChatSection::TranscriptFocus(_)
+        | AgentChatSection::Stopping(_) => 0,
     }
 }
 

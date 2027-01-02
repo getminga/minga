@@ -491,6 +491,45 @@ fn child() {
     })
     .expect("primary button exists");
     assert!(!primary_btn.is_sensitive());
+    let primary_icon =
+        find_descendant::<gtk::DrawingArea>(primary_btn.upcast_ref(), |i| i.is_visible())
+            .expect("Send icon must be visible when disabled");
+    let expected_frappe_muted = frappe.roles.get(ColorRole::TextMuted);
+    let primary_rgba = primary_icon.color();
+    assert!(
+        (primary_rgba.alpha() - 1.0).abs() < 0.02
+            && ((primary_rgba.red() * 255.0).round() as i16 - i16::from(expected_frappe_muted.0))
+                .abs()
+                <= 2
+            && ((primary_rgba.green() * 255.0).round() as i16 - i16::from(expected_frappe_muted.1))
+                .abs()
+                <= 2
+            && ((primary_rgba.blue() * 255.0).round() as i16 - i16::from(expected_frappe_muted.2))
+                .abs()
+                <= 2,
+        "disabled Send icon must use opaque textMuted {expected_frappe_muted:?}, got {primary_rgba:?}"
+    );
+    primary_icon.set_state_flags(gtk::StateFlags::BACKDROP, false);
+    primary_btn.set_state_flags(gtk::StateFlags::BACKDROP, false);
+    let primary_backdrop_rgba = primary_icon.color();
+    assert!(
+        (primary_backdrop_rgba.alpha() - 1.0).abs() < 0.02
+            && ((primary_backdrop_rgba.red() * 255.0).round() as i16
+                - i16::from(expected_frappe_muted.0))
+            .abs()
+                <= 2
+            && ((primary_backdrop_rgba.green() * 255.0).round() as i16
+                - i16::from(expected_frappe_muted.1))
+            .abs()
+                <= 2
+            && ((primary_backdrop_rgba.blue() * 255.0).round() as i16
+                - i16::from(expected_frappe_muted.2))
+            .abs()
+                <= 2,
+        "backdrop disabled Send icon must keep opaque textMuted {expected_frappe_muted:?}, got {primary_backdrop_rgba:?}"
+    );
+    primary_icon.unset_state_flags(gtk::StateFlags::BACKDROP);
+    primary_btn.unset_state_flags(gtk::StateFlags::BACKDROP);
 
     let stop_btn: gtk::Button = find_descendant(&composer.widget(), |b: &gtk::Button| {
         b.has_css_class("minga-composer-stop")
@@ -696,6 +735,94 @@ fn child() {
         ]
     );
     sent.borrow_mut().clear();
+
+    // Stopping state disables Stop, shows "Stopping...", and ignores duplicate clicks.
+    let mut stopping_chat = active_chat.clone();
+    stopping_chat.stopping = true;
+    composer.present_chat(&stopping_chat, None, Some(frappe.roles.clone()), false);
+    settle(&window);
+    assert!(stop_btn.is_visible());
+    assert!(!stop_btn.is_sensitive());
+    assert!(stop_btn.has_css_class("minga-composer-stopping"));
+    assert_eq!(stop_btn.tooltip_text().as_deref(), Some("Stopping..."));
+    let stop_label = find_descendant::<gtk::Label>(stop_btn.upcast_ref(), |l| {
+        l.is_visible() && l.text() == "Stopping..."
+    })
+    .expect("Stopping... label must be visible when stopping is true");
+    let stop_icon = find_descendant::<gtk::DrawingArea>(stop_btn.upcast_ref(), |i| i.is_visible())
+        .expect("Stop icon must be visible when stopping is true");
+    let expected_muted = frappe.roles.get(ColorRole::TextMuted);
+    for (widget_name, rgba) in [
+        ("Stopping... label", stop_label.color()),
+        ("Stopping... icon", stop_icon.color()),
+    ] {
+        assert!(
+            (rgba.alpha() - 1.0).abs() < 0.02,
+            "{widget_name} must keep opaque muted color without disabled alpha dimming, got alpha={}",
+            rgba.alpha()
+        );
+        assert!(
+            ((rgba.red() * 255.0).round() as i16 - i16::from(expected_muted.0)).abs() <= 2
+                && ((rgba.green() * 255.0).round() as i16 - i16::from(expected_muted.1)).abs() <= 2
+                && ((rgba.blue() * 255.0).round() as i16 - i16::from(expected_muted.2)).abs() <= 2,
+            "{widget_name} color {rgba:?} must match textMuted {expected_muted:?}"
+        );
+    }
+    // Inactive-window (:backdrop) styling must keep disabled Stopping... text and icon opaque muted, never red.
+    stop_label.set_state_flags(gtk::StateFlags::BACKDROP, false);
+    stop_icon.set_state_flags(gtk::StateFlags::BACKDROP, false);
+    stop_btn.set_state_flags(gtk::StateFlags::BACKDROP, false);
+    for (widget_name, backdrop_rgba) in [
+        ("backdrop Stopping... label", stop_label.color()),
+        ("backdrop Stopping... icon", stop_icon.color()),
+    ] {
+        assert!(
+            (backdrop_rgba.alpha() - 1.0).abs() < 0.02
+                && ((backdrop_rgba.red() * 255.0).round() as i16 - i16::from(expected_muted.0))
+                    .abs()
+                    <= 2
+                && ((backdrop_rgba.green() * 255.0).round() as i16 - i16::from(expected_muted.1))
+                    .abs()
+                    <= 2
+                && ((backdrop_rgba.blue() * 255.0).round() as i16 - i16::from(expected_muted.2))
+                    .abs()
+                    <= 2,
+            "{widget_name} must remain opaque textMuted {expected_muted:?}, got {backdrop_rgba:?}"
+        );
+    }
+    stop_label.unset_state_flags(gtk::StateFlags::BACKDROP);
+    stop_icon.unset_state_flags(gtk::StateFlags::BACKDROP);
+    stop_btn.unset_state_flags(gtk::StateFlags::BACKDROP);
+    stop_btn.emit_clicked();
+    assert!(
+        sent.borrow().is_empty(),
+        "duplicate Stop click while stopping must not emit AgentStopTurn"
+    );
+
+    // Captures for visual verification of Stopping... across all 3 bundled themes.
+    for (name, theme) in [
+        ("frappe", frappe),
+        ("latte", latte),
+        ("astrodark", astrodark),
+    ] {
+        sheet.set_roles(&theme.roles);
+        composer.present_chat(&stopping_chat, None, Some(theme.roles.clone()), false);
+        let stopping_png = render_png(&window, column.upcast_ref(), 520, 260);
+        maybe_save(
+            capture_dir.as_deref(),
+            &format!("composer-stopping-{name}.png"),
+            &stopping_png,
+        );
+    }
+    sheet.set_roles(&frappe.roles);
+    composer.present_chat(&active_chat, None, Some(frappe.roles.clone()), false);
+    assert!(stop_btn.is_sensitive());
+    assert!(!stop_btn.has_css_class("minga-composer-stopping"));
+    assert!(
+        find_descendant::<gtk::Label>(stop_btn.upcast_ref(), |l| l.text() == "Stopping...")
+            .is_some_and(|l| !l.is_visible()),
+        "Stopping... label must hide when stopping settles"
+    );
 
     // Test follow-up (no open question), idle submit, continue turn, and overflow menu items
     let mut follow_up_chat = active_chat.clone();

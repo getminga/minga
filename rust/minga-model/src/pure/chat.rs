@@ -81,6 +81,8 @@ pub struct Chat {
     pub working_folder: Option<GuiAgentChatWorkingFolder>,
     /// Section 0x1D: optional inline recovery action attached to a `gui_agent_transcript` error row (`0x05`, `level = 1`). Absent: `None`.
     pub send_error_recovery: Option<GuiAgentChatSendErrorRecovery>,
+    /// Section 0x1E: whether an in-flight stop request for the displayed active turn is awaiting settlement. Absent: `false`.
+    pub stopping: bool,
 }
 
 impl Default for Chat {
@@ -125,6 +127,7 @@ impl Default for Chat {
             scroll_gen: 0,
             working_folder: None,
             send_error_recovery: None,
+            stopping: false,
         }
     }
 }
@@ -207,6 +210,9 @@ fn read_section(chat: &mut Chat, section: &AgentChatSection) {
         }
         AgentChatSection::SendErrorRecovery(recovery) => {
             chat.send_error_recovery = Some(recovery.clone());
+        }
+        AgentChatSection::Stopping(stopping) => {
+            chat.stopping = stopping.pending != 0;
         }
     }
 }

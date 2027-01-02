@@ -60,6 +60,8 @@ pub struct MingaAgentChat {
     pub scroll_cmd: u8,
     /// Monotonic generation of the one-shot transcript scroll command; 0 for none (section 0x1B).
     pub scroll_gen: u32,
+    /// Whether an in-flight stop request for the displayed turn is awaiting settlement (section 0x1E).
+    pub stopping: bool,
 }
 
 impl Default for MingaAgentChat {
@@ -94,6 +96,7 @@ impl Default for MingaAgentChat {
             rail_toggle_gen: 0,
             scroll_cmd: 0,
             scroll_gen: 0,
+            stopping: false,
         }
     }
 }
@@ -374,6 +377,7 @@ pub unsafe extern "C" fn minga_conversation_snapshot_chat(
                 rail_toggle_gen: chat.rail_toggle_gen,
                 scroll_cmd: chat.scroll_cmd,
                 scroll_gen: chat.scroll_gen,
+                stopping: chat.stopping,
             })
         })
     }

@@ -1109,7 +1109,7 @@ impl AgentQueueView {
             .build();
         if row.send_now != 0 {
             if selected {
-                actions.append(&self.build_send_pill_button(queue, row, "Send"));
+                actions.append(&self.build_send_pill_button(queue, row, "Send now"));
             } else {
                 actions.append(&self.build_circle_action_button(
                     queue,

@@ -2110,7 +2110,7 @@ exits = [
   { key = "esc esc SPC m t", click = "mode pill › Agent › Thinking level (macOS: also the menu bar)", to = "minga.thinking_picker" },
   { key = "esc esc SPC m k", click = "mode pill › Agent › Minga's checklist (macOS: also the menu bar)", to = "minga.checklist" },
   { key = "esc esc SPC m h", click = "mode pill › Agent › Retained messages (macOS: also the menu bar)", to = "minga.retained_history" },
-  { key = "⌘. or SPC a s", click = "Stop", to = "minga.conversation.stopped" },
+  { key = "⌘. or SPC a s", click = "Stop", to = "minga.conversation.stopping" },
   { key = "⌃C", click = "Stop", to = "minga.conversation.stopped" },
   { key = "esc SPC a v (after Continue)", click = "close split", to = "edit.working", note = "Continue leaves the composer in Normal mode, so one Escape returns focus to the transcript." },
   { key = "esc esc SPC a r", click = "2 files changed · review", to = "minga.review.buffer" },
@@ -3087,6 +3087,24 @@ exits = [
   { key = "esc", click = "", to = "edit.plain", keyboard_only = "minibuffer prompt" },
 ]
 notes = "Names the exact task by its readable title and counts both files; the fixture includes a saved human edit that survives rejection."
+
+[[scenario]]
+id = "minga.conversation.stopping"
+journey = "minga"
+title = "Conversation while Stop is in flight"
+surfaces = ["split:conversation", "composer", "modeline"]
+states = ["working"]
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "Batch1_minga_conversation_stopped.dc.html", tui = "Batch1_minga_conversation_stopped.dc.html" }
+exits = [
+  { key = "↩ (Normal) or ⌘↩", click = "Send", to = "minga.conversation.stopping" },
+  { key = "esc esc SPC m q", click = "Queue", to = "minga.queue" },
+  { key = "esc esc SPC a r", click = "Review", to = "minga.review.buffer" },
+  { key = "esc esc SPC a v", click = "close split", to = "edit.working" },
+  { key = "q (Normal mode, outside the composer)", click = "", to = "edit.working" },
+]
+notes = "While an in-flight stop request is awaiting the session's reply, the stop control renders a disabled Stopping... pill in un-faded muted ink so repeat clicks/keys do not send duplicate stop requests and Send/Queue stays interactive. Both macOS and GTK4 decode section 0x1E from the committed frame and clear Stopping... when the turn settles."
 
 [[scenario]]
 id = "minga.conversation.stopped"
