@@ -244,6 +244,7 @@ defmodule MingaAgent.Session do
           custom_title: String.t() | nil,
           archived?: boolean(),
           completed_turns: non_neg_integer() | nil,
+          interrupted_on_restore?: boolean(),
           artifact_runtime: ArtifactRuntime.t() | nil,
           workdir: String.t() | nil,
           # `place` is where this session's provider works.
@@ -2896,6 +2897,7 @@ defmodule MingaAgent.Session do
       custom_title: SessionStore.initial_title(opts[:conversation_title]),
       archived?: false,
       completed_turns: 0,
+      interrupted_on_restore?: false,
       artifact_runtime: Keyword.get(opts, :artifact_runtime),
       workdir: Keyword.get(opts, :workdir),
       place: nil,
@@ -8508,6 +8510,7 @@ defmodule MingaAgent.Session do
         custom_title: nil,
         archived?: false,
         completed_turns: 0,
+        interrupted_on_restore?: false,
         provider_turn_fence: nil,
         recorded_folder: :here,
         working_folder: state.place,
@@ -10137,10 +10140,15 @@ defmodule MingaAgent.Session do
 
     case Continuation.complete(state.continuation, outcome, transcript_id) do
       {:ok, continuation} ->
+        next_completed_turns =
+          if outcome.yielded?,
+            do: candidate.completed_turns,
+            else: increment_completed_turns(candidate.completed_turns)
+
         {%{
            candidate
            | continuation: continuation,
-             completed_turns: increment_completed_turns(candidate.completed_turns)
+             completed_turns: next_completed_turns
          }
          |> revoke_execution_authority()
          |> freeze_checklist(transcript_id), :accepted}
@@ -12453,12 +12461,17 @@ defmodule MingaAgent.Session do
           String.t() | nil
         ) :: {:reply, :ok | {:error, term()}, state()}
   defp dispatch_sent_now_turn(stopped, popped_state, started_execution, content, authored_text) do
-    prepared_source = apply_queued_model(popped_state)
+    # Prepare the provider prefix with the original unpopped queue so a prefix refresh save
+    # cannot persist the dequeue before the request itself is admitted.
+    prepared_source = apply_queued_model(stopped)
     {user_message, send_content} = build_user_message(content)
 
     with :ok <- images_accepted(prepared_source, resolved_image_count(send_content)),
          {:ok, prepared} <- prepare_provider_request(prepared_source),
-         candidate = append_msg(prepared, user_message),
+         candidate =
+           prepared
+           |> Map.put(:turn_execution, popped_state.turn_execution)
+           |> append_msg(user_message),
          {:ok, request, admitted} <-
            admit_fresh_prompt(prepared, candidate, {send_content, authored_text}) do
       origin = build_turn_origin(request, send_content, authored_text, admitted)
@@ -17037,7 +17050,7 @@ defmodule MingaAgent.Session do
        ) do
     admit_provider_request(
       previous,
-      %{candidate | overflow_recovery: nil},
+      %{candidate | overflow_recovery: nil, interrupted_on_restore?: false},
       input,
       draft_revision,
       request_id
@@ -20888,6 +20901,7 @@ defmodule MingaAgent.Session do
           title: default_title_from_messages(messages),
           custom_title: state.custom_title,
           completed_turns: state.completed_turns,
+          interrupted?: state.interrupted_on_restore?,
           model_name: state.provider.model_name,
           provider_name: state.provider.provider_name,
           provider_id: saved_provider_id(state),
@@ -21329,6 +21343,7 @@ defmodule MingaAgent.Session do
               custom_title: nil,
               archived?: false,
               completed_turns: 0,
+              interrupted_on_restore?: false,
               created_at: now,
               transcript: state.transcript |> Transcript.reset([]) |> Transcript.touch(now),
               continuation: Continuation.reset(state.continuation),
@@ -21634,6 +21649,7 @@ defmodule MingaAgent.Session do
         custom_title: Map.get(data, :custom_title),
         archived?: Map.get(data, :archived?, false),
         completed_turns: Map.get(data, :completed_turns),
+        interrupted_on_restore?: Map.get(data, :interrupted?, false),
         transcript: transcript,
         continuation: data.continuation,
         checklist: Map.get(data, :checklist, Checklist.new()),
@@ -22229,6 +22245,7 @@ defmodule MingaAgent.Session do
         custom_title: staged.custom_title,
         archived?: staged.archived?,
         completed_turns: staged.completed_turns,
+        interrupted_on_restore?: staged.interrupted_on_restore?,
         transcript: staged.transcript,
         continuation: staged.continuation,
         compaction_skip_revision: nil,
@@ -22620,7 +22637,7 @@ defmodule MingaAgent.Session do
             message
         end)
 
-      {%{state | transcript: transcript}, true}
+      {%{state | transcript: transcript, interrupted_on_restore?: true}, true}
     else
       {state, false}
     end

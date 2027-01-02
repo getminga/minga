@@ -2120,9 +2120,11 @@ defmodule MingaAgent.SessionPersistenceTest do
           assert Session.status(session) == :idle
       end
 
-      assert {:ok, %{file_changes: [%FileChange{}], entry_facts: facts}} =
+      assert {:ok,
+              %{file_changes: [%FileChange{}], entry_facts: facts, completed_turns: completed}} =
                SessionStore.load(record_id, dir)
 
+      assert completed == 0
       assert %{^tool_id => %{reply_summary: nil}} = facts
       assert Enum.all?(facts, fn {_id, fact} -> is_nil(fact.reply_summary) end)
     end
@@ -6717,6 +6719,9 @@ defmodule MingaAgent.SessionPersistenceTest do
                dir
              )
 
+    assert [%{id: ^id, saved_outcome: :interrupted}] =
+             Enum.filter(SessionStore.list(dir), &(&1.id == id))
+
     session =
       start_persistence_session(
         provider: Minga.Test.SessionMockProvider,
@@ -6734,11 +6739,15 @@ defmodule MingaAgent.SessionPersistenceTest do
 
     assert %{completed_turns: 2} = Session.editor_snapshot(session)
 
-    # Second load reads the reconciled status from disk without leaving :running behind.
+    # Reopening keeps the interrupted saved outcome on disk and in SessionsSidebar listings.
     assert {:ok, reloaded} = SessionStore.load(id, dir)
     assert [{:user, "Run checks"}, {:tool_call, persisted}] = reloaded.messages
     assert persisted.status == :error
     assert reloaded.completed_turns == 2
+    assert reloaded.interrupted? == true
+
+    assert [%{id: ^id, saved_outcome: :interrupted}] =
+             Enum.filter(SessionStore.list(dir), &(&1.id == id))
   end
 
   test "save_to_disk skips greeting user prompts so load, list, and metadata agree on the task title",

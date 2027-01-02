@@ -102,6 +102,7 @@ defmodule MingaAgent.SessionStore do
           optional(:custom_title) => String.t() | nil,
           optional(:archived?) => boolean(),
           optional(:completed_turns) => non_neg_integer() | nil,
+          optional(:interrupted?) => boolean(),
           optional(:provider_name) => String.t(),
           optional(:provider_id) => String.t() | nil,
           optional(:provider_thinking_level) => String.t() | nil,
@@ -131,6 +132,7 @@ defmodule MingaAgent.SessionStore do
            optional(:custom_title) => String.t() | nil,
            required(:archived?) => boolean(),
            optional(:completed_turns) => non_neg_integer() | nil,
+           optional(:interrupted?) => boolean(),
            required(:model_name) => String.t(),
            required(:provider_name) => String.t(),
            optional(:provider_id) => String.t() | nil,
@@ -3124,6 +3126,7 @@ defmodule MingaAgent.SessionStore do
     |> put_timestamp("created_at", Map.get(data, :created_at))
     |> carry_custom_title(%{"custom_title" => Map.get(data, :custom_title)})
     |> put_completed_turns(Map.get(data, :completed_turns))
+    |> put_interrupted(Map.get(data, :interrupted?, false))
     |> put_memory_snapshot(Map.fetch(data, :memory))
     |> put_checklist(Map.get(data, :checklist))
     |> put_checklist_archive(Map.get(data, :checklist_archive))
@@ -3149,6 +3152,10 @@ defmodule MingaAgent.SessionStore do
   @spec deserialize_completed_turns(term()) :: non_neg_integer() | nil
   defp deserialize_completed_turns(count) when is_integer(count) and count >= 0, do: count
   defp deserialize_completed_turns(_unknown), do: nil
+
+  @spec put_interrupted(map(), boolean()) :: map()
+  defp put_interrupted(data, true), do: Map.put(data, "interrupted", true)
+  defp put_interrupted(data, _false), do: data
 
   @spec put_provider_id(map(), String.t() | nil) :: map()
   defp put_provider_id(data, provider_id) when is_binary(provider_id) and provider_id != "",
@@ -3596,6 +3603,7 @@ defmodule MingaAgent.SessionStore do
       custom_title: custom_title,
       archived?: data["archived"] == true,
       completed_turns: deserialize_completed_turns(data["completed_turns"]),
+      interrupted?: data["interrupted"] == true,
       model_name: string_or_default(data["model_name"], "unknown"),
       provider_name: string_or_default(data["provider_name"], "unknown"),
       provider_id: optional_non_empty_string(data["provider_id"]),
@@ -4244,6 +4252,7 @@ defmodule MingaAgent.SessionStore do
   @spec saved_outcome(map(), non_neg_integer()) :: saved_outcome() | nil
   defp saved_outcome(data, turns) do
     cond do
+      data["interrupted"] == true -> :interrupted
       interrupted_saved_jobs?(data["jobs"]) -> :interrupted
       interrupted_saved_tool_calls?(data["messages"]) -> :interrupted
       blocked_saved_checklist?(data["checklist"]) -> :blocked

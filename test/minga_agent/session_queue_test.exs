@@ -1261,6 +1261,82 @@ defmodule MingaAgent.SessionQueueTest do
       assert {:error, :request_active} = Session.send_queued_input_now(session, id, {1, 1})
       assert Session.get_queued_messages(session) == {[], ["blocked-item"]}
     end
+
+    test "idle recovered queue send keeps queued item on disk if admission fails after a prefix save",
+         %{tmp_dir: dir, shared_session_artifacts: runtime} do
+      model = "test-model"
+      rename_calls = :atomics.new(1, [])
+
+      fault_injector = fn
+        :before_session_snapshot_rename ->
+          # Let the prefix refresh save succeed (call 1), then fail the request admission save (call 2).
+          if :atomics.add_get(rename_calls, 1, 1) >= 2 do
+            {:error, :disk_full}
+          else
+            :ok
+          end
+
+        _hook ->
+          :ok
+      end
+
+      session =
+        start_test_session(
+          provider: Minga.Test.SessionContinuationProvider,
+          provider_opts: [test_pid: self(), system_prompt: "prefix v1"],
+          model_name: model,
+          persist?: true,
+          session_store_dir: dir,
+          artifact_runtime: runtime,
+          session_store_fault_injector: fault_injector,
+          start_job_owner?: false
+        )
+
+      id = Session.session_id(session)
+      {:ok, active} = TurnExecution.begin_turn(TurnExecution.new())
+      {:queued, queued} = TurnExecution.admit_prompt(active, :follow_up, "preserve-me")
+
+      assert :ok =
+               SessionStore.save(
+                 %{
+                   id: id,
+                   timestamp: "2026-01-01T00:00:00Z",
+                   model_name: model,
+                   messages: [],
+                   usage: TurnUsage.new(),
+                   continuation: Continuation.new(),
+                   pending_inputs: TurnExecution.pending_inputs(queued)
+                 },
+                 dir,
+                 artifact_runtime: runtime
+               )
+
+      assert :ok = Session.load_session(session, id)
+
+      # Reset counter after setup so call 1 is the prefix refresh save during prepare_provider_request
+      # and call 2 is the request admission save in admit_fresh_prompt.
+      :atomics.put(rename_calls, 1, 0)
+
+      assert {:error, {:conversation_persistence_failed, :disk_full}} =
+               Session.send_queued_input_now(session, id, {1, 1})
+
+      assert :atomics.get(rename_calls, 1) >= 2
+      assert Session.get_queued_messages(session) == {[], ["preserve-me"]}
+
+      # Reopening from disk still recovers the queued item intact.
+      reopened =
+        start_test_session(
+          provider: SessionSlowMockProvider,
+          model_name: model,
+          persist?: true,
+          session_store_dir: dir,
+          artifact_runtime: runtime,
+          start_job_owner?: false
+        )
+
+      assert :ok = Session.load_session(reopened, id)
+      assert Session.get_queued_messages(reopened) == {[], ["preserve-me"]}
+    end
   end
 
   @spec restore_queue(Path.t(), MingaAgent.ArtifactStores.Runtime.t(), [String.t()]) ::
