@@ -5,33 +5,136 @@
 #[path = "support/xserver.rs"]
 mod xserver;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::Command as ProcessCommand;
 use std::rc::Rc;
+use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
+use gtk::gdk::subclass::prelude::ContentProviderImpl;
+use gtk::glib::subclass::prelude::*;
 use gtk::prelude::*;
-use gtk::{gdk, glib};
+use gtk::{gdk, gio, glib, graphene};
 use gtk4 as gtk;
 use minga_gtk::shell::chrome::Chrome;
 use minga_gtk::shell::intents::IntentSink;
-use minga_gtk::style::{Stylesheet, bundled_themes};
+use minga_gtk::style::{RoleColors, Stylesheet, bundled_themes};
+use minga_gtk::surface::agent::drop::DropVerdict;
 use minga_gtk::surface::home::{
-    HomeSurface, MAX_COMPOSER_BYTES, PLACE_FOLDER, PROVIDER_INSTALLING,
+    HOME_DROP_ID_MASK, HomeSurface, MAX_COMPOSER_BYTES, PLACE_FOLDER, PROVIDER_INSTALLING,
 };
 use minga_gtk::surface::{Presented, Surface};
+use minga_model::design_tokens::ColorRole;
 use minga_model::{Frame, FrameEnd, Model, Status};
-use minga_reference::build::theme;
+use minga_reference::build::{theme, theme_slots};
 use minga_reference::frame::{Frame as ReferenceFrame, FrameEnd as ReferenceEnd};
 use minga_wire::Command;
+use minga_wire::hand::gui_drop_result::{DropOutcome, GuiDropResult};
 use minga_wire::hand::gui_empty_state::{
-    EmptyStateHome, EmptyStateItem, EmptyStateSection, GuiEmptyState, ItemKind, SectionId,
+    EmptyStateHome, EmptyStateItem, EmptyStateSection, GuiEmptyState, HomeComposerImage, ItemKind,
+    SectionId,
 };
+use minga_wire::hand::gui_theme::{GuiTheme, ThemeSlot};
 use minga_wire::outbound::{
-    GuiAction, Outbound, SINGLETON_OFFER, SURFACE_EMPTY_STATE, encode_outbound,
+    DropTarget, GuiAction, MAX_DROP_IMAGE_BYTES, Outbound, SINGLETON_OFFER, SURFACE_EMPTY_STATE,
+    encode_outbound,
 };
 
 const CHILD: &str = "MINGA_HOME_TEST_CHILD";
+const CAPTURE_ENV: &str = "MINGA_CAPTURE_DIR";
+
+#[derive(Default)]
+struct GateState {
+    released: Cell<bool>,
+    waker: RefCell<Option<Waker>>,
+}
+
+impl GateState {
+    fn release(&self) {
+        self.released.set(true);
+        if let Some(w) = self.waker.borrow_mut().take() {
+            w.wake();
+        }
+    }
+}
+
+struct WaitForGate(Rc<GateState>);
+
+impl Future for WaitForGate {
+    type Output = ();
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        if self.0.released.get() {
+            Poll::Ready(())
+        } else {
+            *self.0.waker.borrow_mut() = Some(cx.waker().clone());
+            Poll::Pending
+        }
+    }
+}
+
+mod delayed_png_provider {
+    use super::*;
+
+    #[derive(Default)]
+    pub struct DelayedPngProvider {
+        pub(super) gate: RefCell<Option<Rc<GateState>>>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for DelayedPngProvider {
+        const NAME: &'static str = "MingaTestDelayedPngProvider";
+        type Type = super::DelayedPngProvider;
+        type ParentType = gdk::ContentProvider;
+    }
+
+    impl ObjectImpl for DelayedPngProvider {}
+
+    impl ContentProviderImpl for DelayedPngProvider {
+        fn formats(&self) -> gdk::ContentFormats {
+            gdk::ContentFormatsBuilder::new()
+                .add_mime_type("image/png")
+                .build()
+        }
+
+        fn write_mime_type_future(
+            &self,
+            _mime_type: &str,
+            stream: &gio::OutputStream,
+            io_priority: glib::Priority,
+        ) -> Pin<Box<dyn Future<Output = Result<(), glib::Error>> + 'static>> {
+            let gate = self
+                .gate
+                .borrow()
+                .clone()
+                .expect("DelayedPngProvider gate initialized");
+            let stream = stream.clone();
+            Box::pin(async move {
+                WaitForGate(gate).await;
+                let bytes = glib::Bytes::from_static(b"\x89PNG\r\n\x1a\nheld-png");
+                stream.write_bytes_future(&bytes, io_priority).await?;
+                stream.close_future(io_priority).await?;
+                Ok(())
+            })
+        }
+    }
+}
+
+glib::wrapper! {
+    pub struct DelayedPngProvider(ObjectSubclass<delayed_png_provider::DelayedPngProvider>)
+        @extends gdk::ContentProvider;
+}
+
+impl DelayedPngProvider {
+    fn new(gate: Rc<GateState>) -> Self {
+        let obj: Self = glib::Object::new();
+        *obj.imp().gate.borrow_mut() = Some(gate);
+        obj
+    }
+}
 
 fn main() {
     if std::env::var_os(CHILD).is_some() {
@@ -50,6 +153,9 @@ fn main() {
         .env("GTK_THEME", "Adwaita")
         .env("GTK_A11Y", "none")
         .env_remove("WAYLAND_DISPLAY");
+    if let Some(dir) = std::env::var_os(CAPTURE_ENV) {
+        cmd.env(CAPTURE_ENV, dir);
+    }
     let output = cmd.output().expect("the child runs");
     print!("{}", String::from_utf8_lossy(&output.stdout));
     assert!(
@@ -101,12 +207,44 @@ fn find_descendant_matching<T: IsA<gtk::Widget>>(
 }
 
 fn stage_home(model: &mut Model, chrome: &Chrome, seq: u32, home: EmptyStateHome) -> Chrome {
+    stage_home_with_theme(model, chrome, seq, home, theme(1))
+}
+
+fn gui_theme_from_roles(roles: &RoleColors) -> Command {
+    let by_slot: HashMap<u8, (u8, u8, u8)> = ColorRole::ALL
+        .iter()
+        .map(|&role| {
+            let rgb = roles.get(role);
+            (role.slot(), (rgb.0, rgb.1, rgb.2))
+        })
+        .collect();
+    let slots: Vec<ThemeSlot> = theme_slots(1)
+        .into_iter()
+        .map(|mut slot| {
+            if let Some(&(r, g, b)) = by_slot.get(&slot.slot_id) {
+                slot.r = r;
+                slot.g = g;
+                slot.b = b;
+            }
+            slot
+        })
+        .collect();
+    Command::GuiTheme(GuiTheme { slots })
+}
+
+fn stage_home_with_theme(
+    model: &mut Model,
+    chrome: &Chrome,
+    seq: u32,
+    home: EmptyStateHome,
+    theme_cmd: Command,
+) -> Chrome {
     let rf = ReferenceFrame::committed(
         1,
         seq,
         seq.saturating_sub(1),
         vec![
-            theme(1),
+            theme_cmd,
             Command::GuiEmptyState(GuiEmptyState::Visible(home)),
         ],
     );
@@ -123,6 +261,47 @@ fn stage_home(model: &mut Model, chrome: &Chrome, seq: u32, home: EmptyStateHome
     );
     assert!(matches!(status, Some(Status::Applied(_))), "{status:?}");
     staged.expect("frame applied").chrome
+}
+
+fn settle_and_render_png(window: &gtk::Window, content: &gtk::Widget, w: i32, h: i32) -> Vec<u8> {
+    let context = glib::MainContext::default();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !window.is_mapped() {
+        assert!(Instant::now() < deadline, "timed out waiting for map");
+        context.iteration(true);
+    }
+    let clock = window.frame_clock().expect("mapped window has frame clock");
+    let paints = Rc::new(Cell::new(0u32));
+    let counter = Rc::clone(&paints);
+    let handler = clock.connect_after_paint(move |_| counter.set(counter.get() + 1));
+    clock.request_phase(gdk::FrameClockPhase::PAINT);
+    while paints.get() < 2 {
+        assert!(Instant::now() < deadline, "timed out waiting for paint");
+        context.iteration(true);
+        clock.request_phase(gdk::FrameClockPhase::PAINT);
+    }
+    clock.disconnect(handler);
+    while context.iteration(false) {}
+
+    let renderer = window
+        .native()
+        .and_then(|n| n.renderer())
+        .expect("window has renderer");
+    let snapshot = gtk::Snapshot::new();
+    gtk::WidgetPaintable::new(Some(content)).snapshot(&snapshot, f64::from(w), f64::from(h));
+    let node = snapshot.to_node().expect("snapshot has node");
+    let bounds = graphene::Rect::new(0.0, 0.0, w as f32, h as f32);
+    renderer
+        .render_texture(node, Some(&bounds))
+        .save_to_png_bytes()
+        .to_vec()
+}
+
+fn maybe_save_png(capture_dir: Option<&Path>, filename: &str, bytes: &[u8]) {
+    if let Some(dir) = capture_dir {
+        std::fs::create_dir_all(dir).expect("create capture dir");
+        std::fs::write(dir.join(filename), bytes).expect("write capture png");
+    }
 }
 
 fn pump_until(label: &str, pred: impl Fn() -> bool) {
@@ -197,12 +376,14 @@ fn child() {
 
     let themes = bundled_themes().expect("bundled themes load");
     let display = gdk::Display::default().expect("default display");
-    let _sheet = Stylesheet::install(&display, &themes[0].roles);
+    let sheet = Stylesheet::install(&display, &themes[0].roles);
 
     let sent_actions: Rc<RefCell<Vec<GuiAction>>> = Rc::new(RefCell::new(Vec::new()));
+    let sent_logs: Rc<RefCell<Vec<(u8, String)>>> = Rc::new(RefCell::new(Vec::new()));
     let click_packets = Rc::new(RefCell::new(None::<Vec<Vec<u8>>>));
     let sink = {
         let sent_actions = Rc::clone(&sent_actions);
+        let sent_logs = Rc::clone(&sent_logs);
         let click_packets = Rc::clone(&click_packets);
         IntentSink::new(move |msg| {
             if let Some(packets) = click_packets.borrow_mut().as_mut() {
@@ -210,8 +391,15 @@ fn child() {
                 encode_outbound(msg, &mut bytes).expect("encode GTK sink message");
                 packets.push(bytes);
             }
-            if let Outbound::GuiAction(action) = msg {
-                sent_actions.borrow_mut().push(action.clone());
+            match msg {
+                Outbound::GuiAction(action) => sent_actions.borrow_mut().push(action.clone()),
+                Outbound::LogMessage(log) => {
+                    sent_logs.borrow_mut().push((
+                        log.level,
+                        String::from_utf8_lossy(&log.message).into_owned(),
+                    ));
+                }
+                _ => {}
             }
             true
         })
@@ -945,4 +1133,632 @@ fn child() {
         b"\x07\x8a\xc0\0\0\0\0\0\0\0\x01\x0dactivate_item\
           \0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x12action-project_add",
     );
+
+    // 8. Home composer image chips, removal action, drop dispatch, and refusal feedback (#6761).
+    sent_actions.borrow_mut().clear();
+    sent_logs.borrow_mut().clear();
+    let mut img_home = home_payload(b"");
+    img_home.composer_image_offer = 42;
+    img_home.composer_images = vec![
+        HomeComposerImage {
+            id: 101,
+            name: b"shot.png".to_vec(),
+        },
+        HomeComposerImage {
+            id: 102,
+            name: b"diagram.webp".to_vec(),
+        },
+    ];
+    let chrome = stage_home(&mut model, &chrome, 10, img_home);
+    surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+
+    let mut chips = Vec::new();
+    collect_descendants_matching::<gtk::Box>(
+        &root,
+        &|b| b.has_css_class("minga-home-attachment-chip"),
+        &mut chips,
+    );
+    assert_eq!(chips.len(), 2, "expected 2 Home attachment chips");
+    let chip_names: Vec<String> = chips
+        .iter()
+        .map(|chip| {
+            find_descendant_matching::<gtk::Label>(chip.upcast_ref(), &|l| {
+                l.has_css_class("minga-home-attachment-name")
+            })
+            .expect("chip name label")
+            .label()
+            .to_string()
+        })
+        .collect();
+    assert_eq!(chip_names, vec!["shot.png", "diagram.webp"]);
+
+    let send_btn =
+        find_descendant_matching::<gtk::Button>(&root, &|b| b.has_css_class("minga-home-send"))
+            .expect("Home composer Send button");
+    assert!(
+        send_btn.is_sensitive(),
+        "Send must be enabled when images are attached even with an empty text draft"
+    );
+
+    // Clicking a chip's remove button emits composer_remove_image with the exact image id.
+    let remove_diagram =
+        find_descendant_matching::<gtk::Button>(&chips[1].clone().upcast(), &|b| {
+            b.has_css_class("minga-home-attachment-remove")
+        })
+        .expect("diagram.webp remove button");
+    assert_eq!(
+        remove_diagram.tooltip_text().as_deref(),
+        Some("Remove diagram.webp")
+    );
+    remove_diagram.emit_clicked();
+    pump_until("composer_remove_image action", || {
+        !sent_actions.borrow().is_empty()
+    });
+    assert_eq!(
+        sent_actions.borrow().as_slice(),
+        &[GuiAction::SurfaceAction {
+            surface_id: SURFACE_EMPTY_STATE,
+            offer: SINGLETON_OFFER,
+            action_id: b"composer_remove_image".to_vec(),
+            row_id: 102,
+        }]
+    );
+
+    // Drag preview highlights and DropFiles / DropImageData bind to composer_image_offer.
+    sent_actions.borrow_mut().clear();
+    let preview = surface
+        .preview_drop_paths(&[Path::new("/tmp/a.png")])
+        .expect("visible Home with nonzero offer shows preview");
+    assert_eq!(preview.verdict, DropVerdict::Attach);
+    assert_eq!(preview.caption, "Drop to attach a.png");
+    assert!(surface.drop_overlay().outline_widget().is_visible());
+    assert!(
+        !surface
+            .drop_overlay()
+            .outline_widget()
+            .has_css_class("minga-drop-outline-error")
+    );
+
+    assert!(surface.commit_drop_paths(&[Path::new("/tmp/a.png")]));
+    assert!(surface.commit_drop_raw_image(
+        "image/png",
+        "clip.png",
+        "Firefox",
+        b"\x89PNG\r\n\x1a\nhello",
+    ));
+    assert_eq!(sent_actions.borrow().len(), 2);
+    match &sent_actions.borrow()[0] {
+        GuiAction::DropFiles {
+            drop_id,
+            target,
+            paths,
+        } => {
+            assert_ne!(*drop_id & HOME_DROP_ID_MASK, 0);
+            assert_eq!(*target, DropTarget::Home(42));
+            assert_eq!(paths, &[b"/tmp/a.png".to_vec()]);
+        }
+        other => panic!("expected DropFiles, got {other:?}"),
+    }
+    match &sent_actions.borrow()[1] {
+        GuiAction::DropImageData {
+            drop_id,
+            target,
+            media_type,
+            suggested_name,
+            source_label,
+            data,
+        } => {
+            assert_ne!(*drop_id & HOME_DROP_ID_MASK, 0);
+            assert_eq!(*target, DropTarget::Home(42));
+            assert_eq!(media_type, b"image/png");
+            assert_eq!(suggested_name, b"clip.png");
+            assert_eq!(source_label, b"Firefox");
+            assert_eq!(data, b"\x89PNG\r\n\x1a\nhello");
+        }
+        other => panic!("expected DropImageData, got {other:?}"),
+    }
+
+    // Refused and oversized drops display refusal feedback, flash, log to *Messages*, and preserve typed text.
+    sent_actions.borrow_mut().clear();
+    sent_logs.borrow_mut().clear();
+    let mut typed_home = home_payload(b"Keep my typed prompt!");
+    typed_home.composer_image_offer = 77;
+    let chrome = stage_home(&mut model, &chrome, 11, typed_home);
+    surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    assert_eq!(
+        buf.text(&buf.start_iter(), &buf.end_iter(), false).as_str(),
+        "Keep my typed prompt!"
+    );
+
+    let refused_preview = surface
+        .preview_drop_paths(&[Path::new("/tmp/notes.txt")])
+        .expect("refused preview visible");
+    assert_eq!(refused_preview.verdict, DropVerdict::Refused);
+    assert_eq!(refused_preview.caption, "Can't attach notes.txt");
+    assert!(
+        surface
+            .drop_overlay()
+            .outline_widget()
+            .has_css_class("minga-drop-outline-error")
+    );
+
+    assert!(!surface.commit_drop_paths(&[Path::new("/tmp/notes.txt")]));
+    assert!(sent_actions.borrow().is_empty());
+    assert!(surface.drop_overlay().is_flashing());
+    assert!(
+        surface
+            .drop_refusal_message()
+            .is_some_and(|m| m.contains("notes.txt"))
+    );
+    assert!(
+        sent_logs
+            .borrow()
+            .iter()
+            .any(|(lvl, msg)| *lvl == 1 && msg.contains("notes.txt"))
+    );
+    assert_eq!(
+        buf.text(&buf.start_iter(), &buf.end_iter(), false).as_str(),
+        "Keep my typed prompt!"
+    );
+
+    sent_logs.borrow_mut().clear();
+    let oversized = vec![0x42u8; MAX_DROP_IMAGE_BYTES + 1];
+    assert!(!surface.commit_drop_raw_image("image/png", "huge.png", "", &oversized));
+    assert!(sent_actions.borrow().is_empty());
+    assert!(surface.drop_overlay().is_flashing());
+    assert!(
+        surface
+            .drop_refusal_message()
+            .is_some_and(|m| m.contains("huge.png") && m.contains("5 MB"))
+    );
+    assert!(
+        sent_logs
+            .borrow()
+            .iter()
+            .any(|(lvl, msg)| *lvl == 1 && msg.contains("huge.png") && msg.contains("5 MB"))
+    );
+    assert_eq!(
+        buf.text(&buf.start_iter(), &buf.end_iter(), false).as_str(),
+        "Keep my typed prompt!"
+    );
+
+    // BEAM DropResult Refused updates refusal feedback without touching the prompt text.
+    surface.handle_drop_result(&GuiDropResult {
+        drop_id: HOME_DROP_ID_MASK | 1,
+        outcome: DropOutcome::Refused,
+        announcement: b"Home can attach up to 4 images.".to_vec(),
+    });
+    assert_eq!(
+        surface.drop_refusal_message().as_deref(),
+        Some("Home can attach up to 4 images.")
+    );
+    assert_eq!(
+        buf.text(&buf.start_iter(), &buf.end_iter(), false).as_str(),
+        "Keep my typed prompt!"
+    );
+
+    // Native X11 DragSource drag + release over Home composer after preview flags an unsupported file.
+    {
+        surface.clear_drop_feedback();
+        sent_actions.borrow_mut().clear();
+        sent_logs.borrow_mut().clear();
+
+        let temp_dir = std::env::temp_dir().join(format!("minga-home-dnd-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&temp_dir);
+        let notes_path = temp_dir.join("notes.txt");
+        std::fs::write(&notes_path, b"not an image").expect("write unsupported fixture");
+
+        let source_handle = gtk::Label::new(Some("drag"));
+        source_handle.set_size_request(60, 60);
+        let source_win = gtk::Window::builder()
+            .decorated(false)
+            .default_width(60)
+            .default_height(60)
+            .child(&source_handle)
+            .build();
+        source_win.present();
+
+        let pump = |ms: u64| {
+            let done = Rc::new(Cell::new(false));
+            let flag = Rc::clone(&done);
+            glib::timeout_add_local_once(Duration::from_millis(ms), move || {
+                flag.set(true);
+            });
+            while !done.get() {
+                glib::MainContext::default().iteration(true);
+            }
+        };
+        let xdotool = |args: &[&str]| {
+            let output = ProcessCommand::new("xdotool")
+                .args(args)
+                .output()
+                .expect("xdotool must be installed for Home DND tests");
+            assert!(
+                output.status.success(),
+                "xdotool {args:?} failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+
+        let _ = settle_and_render_png(&window, &root, 1160, 820);
+        pump(120);
+        let dest_xid = window
+            .surface()
+            .and_downcast::<gdk_x11::X11Surface>()
+            .expect("dest X11 surface in Xvfb")
+            .xid()
+            .to_string();
+        let src_xid = source_win
+            .surface()
+            .and_downcast::<gdk_x11::X11Surface>()
+            .expect("source X11 surface in Xvfb")
+            .xid()
+            .to_string();
+        xdotool(&["windowmove", &src_xid, "0", "0"]);
+        xdotool(&["windowraise", &dest_xid]);
+        xdotool(&["windowraise", &src_xid]);
+        xdotool(&["windowfocus", "--sync", &src_xid]);
+        pump(80);
+
+        let file_list = gdk::FileList::from_array(&[gio::File::for_path(&notes_path)]);
+        let uri_bytes = glib::Bytes::from_owned(format!("file://{}\r\n", notes_path.display()));
+        let content = gdk::ContentProvider::new_union(&[
+            gdk::ContentProvider::for_value(&file_list.to_value()),
+            gdk::ContentProvider::for_bytes("text/uri-list", &uri_bytes),
+        ]);
+        let active_gdk_drag: Rc<RefCell<Option<gdk::Drag>>> = Rc::new(RefCell::new(None));
+        let click_drag_ctrl = gtk::GestureClick::new();
+        let active_gdk_drag_cb = Rc::clone(&active_gdk_drag);
+        let src_win_weak = source_win.downgrade();
+        click_drag_ctrl.connect_pressed(move |gesture, _, _, _| {
+            let Some(win) = src_win_weak.upgrade() else {
+                return;
+            };
+            let Some(gdk_surface) = win.surface() else {
+                return;
+            };
+            let Some(device) = gesture.current_event().and_then(|e| e.device()) else {
+                return;
+            };
+            let drag = gdk::Drag::begin(
+                &gdk_surface,
+                &device,
+                &content,
+                gdk::DragAction::COPY,
+                0.0,
+                0.0,
+            );
+            *active_gdk_drag_cb.borrow_mut() = drag;
+        });
+        source_handle.add_controller(click_drag_ctrl);
+
+        let composer_bounds = composer_view
+            .compute_bounds(&window)
+            .expect("compute composer bounds inside window");
+        let cx_num = (composer_bounds.x() + composer_bounds.width() / 2.0).round() as i32;
+        let cy_num = (composer_bounds.y() + composer_bounds.height() / 2.0).round() as i32;
+        let cx = cx_num.to_string();
+        let cy = cy_num.to_string();
+        let cx2 = (cx_num + 2).to_string();
+        let cy2 = (cy_num + 2).to_string();
+
+        xdotool(&["mousemove", "--window", &src_xid, "30", "30"]);
+        pump(40);
+        xdotool(&["mousedown", "1"]);
+        pump(80);
+        assert!(
+            active_gdk_drag.borrow().is_some(),
+            "expected gdk::Drag::begin to succeed on Xvfb"
+        );
+        xdotool(&["mousemove", &cx, &cy]);
+        pump(80);
+        xdotool(&["mousemove", &cx2, &cy2]);
+        pump(160);
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && !surface.drop_overlay().outline_widget().is_visible() {
+            pump(25);
+        }
+        assert!(
+            surface.drop_overlay().outline_widget().is_visible(),
+            "expected drop preview outline to appear on drag hover over Home composer"
+        );
+        assert!(
+            surface
+                .drop_overlay()
+                .outline_widget()
+                .has_css_class("minga-drop-outline-error"),
+            "expected refused preview style while hovering unsupported file"
+        );
+
+        xdotool(&["mouseup", "1"]);
+        let release_deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < release_deadline && surface.drop_refusal_message().is_none() {
+            pump(25);
+        }
+
+        let promise_actions = sent_actions.borrow();
+        let [
+            GuiAction::SurfaceActionPayload {
+                surface_id: SURFACE_EMPTY_STATE,
+                offer: SINGLETON_OFFER,
+                action_id: promise_id,
+                row_id: reserved_drop_id,
+                aux_id: 77,
+                payload: promise_payload,
+            },
+            GuiAction::SurfaceActionPayload {
+                surface_id: SURFACE_EMPTY_STATE,
+                offer: SINGLETON_OFFER,
+                action_id: cancel_id,
+                row_id: canceled_drop_id,
+                aux_id: 77,
+                payload: cancel_payload,
+            },
+        ] = promise_actions.as_slice()
+        else {
+            panic!("expected promise + cancel actions for refused drop, got: {promise_actions:?}");
+        };
+        assert_eq!(promise_id, b"composer_image_promise");
+        assert_eq!(cancel_id, b"composer_image_cancel");
+        assert!(promise_payload.is_empty());
+        assert!(cancel_payload.is_empty());
+        assert_eq!(reserved_drop_id, canceled_drop_id);
+        assert_ne!(*reserved_drop_id & u64::from(HOME_DROP_ID_MASK), 0);
+        drop(promise_actions);
+
+        assert!(
+            surface
+                .drop_refusal_message()
+                .is_some_and(|m| m.contains("notes.txt")),
+            "expected refusal banner after native drop release, got: {:?}",
+            surface.drop_refusal_message()
+        );
+        assert!(
+            sent_logs
+                .borrow()
+                .iter()
+                .any(|(lvl, msg)| *lvl == 1 && msg.contains("notes.txt")),
+            "expected *Messages* warning after native drop release, got: {:?}",
+            sent_logs.borrow()
+        );
+        assert_eq!(
+            buf.text(&buf.start_iter(), &buf.end_iter(), false).as_str(),
+            "Keep my typed prompt!"
+        );
+
+        source_win.close();
+        surface.clear_drop_feedback();
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    // Native X11 held async image drop: `composer_image_promise` fires on drop release while bytes are held, then `DropImageData` resolves with the same `drop_id`.
+    {
+        surface.clear_drop_feedback();
+        sent_actions.borrow_mut().clear();
+        sent_logs.borrow_mut().clear();
+
+        let mut held_home = home_payload(b"Hold send for my screenshot!");
+        held_home.composer_image_offer = 88;
+        let held_chrome = stage_home(&mut model, &chrome, 12, held_home);
+        surface.present(Presented {
+            committed: model.committed(),
+            chrome: &held_chrome,
+        });
+
+        let gate = Rc::new(GateState::default());
+        let delayed = DelayedPngProvider::new(Rc::clone(&gate));
+        let content: gdk::ContentProvider = delayed.upcast();
+
+        let source_handle = gtk::Label::new(Some("drag-png"));
+        source_handle.set_size_request(60, 60);
+        let source_win = gtk::Window::builder()
+            .decorated(false)
+            .default_width(60)
+            .default_height(60)
+            .child(&source_handle)
+            .build();
+        source_win.present();
+
+        let pump = |ms: u64| {
+            let done = Rc::new(Cell::new(false));
+            let flag = Rc::clone(&done);
+            glib::timeout_add_local_once(Duration::from_millis(ms), move || {
+                flag.set(true);
+            });
+            while !done.get() {
+                glib::MainContext::default().iteration(true);
+            }
+        };
+        let xdotool = |args: &[&str]| {
+            let output = ProcessCommand::new("xdotool")
+                .args(args)
+                .output()
+                .expect("xdotool must be installed for Home DND tests");
+            assert!(
+                output.status.success(),
+                "xdotool {args:?} failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+
+        let _ = settle_and_render_png(&window, &root, 1160, 820);
+        pump(100);
+        let dest_xid = window
+            .surface()
+            .and_downcast::<gdk_x11::X11Surface>()
+            .expect("dest X11 surface in Xvfb")
+            .xid()
+            .to_string();
+        let src_xid = source_win
+            .surface()
+            .and_downcast::<gdk_x11::X11Surface>()
+            .expect("source X11 surface in Xvfb")
+            .xid()
+            .to_string();
+        xdotool(&["windowmove", &src_xid, "0", "0"]);
+        xdotool(&["windowraise", &dest_xid]);
+        xdotool(&["windowraise", &src_xid]);
+        xdotool(&["windowfocus", "--sync", &src_xid]);
+        pump(80);
+
+        let active_gdk_drag: Rc<RefCell<Option<gdk::Drag>>> = Rc::new(RefCell::new(None));
+        let click_drag_ctrl = gtk::GestureClick::new();
+        let active_gdk_drag_cb = Rc::clone(&active_gdk_drag);
+        let src_win_weak = source_win.downgrade();
+        click_drag_ctrl.connect_pressed(move |gesture, _, _, _| {
+            let Some(win) = src_win_weak.upgrade() else {
+                return;
+            };
+            let Some(gdk_surface) = win.surface() else {
+                return;
+            };
+            let Some(device) = gesture.current_event().and_then(|e| e.device()) else {
+                return;
+            };
+            let drag = gdk::Drag::begin(
+                &gdk_surface,
+                &device,
+                &content,
+                gdk::DragAction::COPY,
+                0.0,
+                0.0,
+            );
+            *active_gdk_drag_cb.borrow_mut() = drag;
+        });
+        source_handle.add_controller(click_drag_ctrl);
+
+        let composer_bounds = composer_view
+            .compute_bounds(&window)
+            .expect("compute composer bounds inside window");
+        let cx_num = (composer_bounds.x() + composer_bounds.width() / 2.0).round() as i32;
+        let cy_num = (composer_bounds.y() + composer_bounds.height() / 2.0).round() as i32;
+        let cx = cx_num.to_string();
+        let cy = cy_num.to_string();
+        let cx2 = (cx_num + 2).to_string();
+        let cy2 = (cy_num + 2).to_string();
+
+        xdotool(&["mousemove", "--window", &src_xid, "30", "30"]);
+        pump(40);
+        xdotool(&["mousedown", "1"]);
+        pump(80);
+        assert!(active_gdk_drag.borrow().is_some());
+        xdotool(&["mousemove", &cx, &cy]);
+        pump(80);
+        xdotool(&["mousemove", &cx2, &cy2]);
+        pump(120);
+
+        xdotool(&["mouseup", "1"]);
+        let promise_deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < promise_deadline && sent_actions.borrow().is_empty() {
+            pump(25);
+        }
+
+        // While PNG bytes are held, the promise is emitted immediately and no DropImageData exists yet.
+        let held_drop_id = {
+            let actions = sent_actions.borrow();
+            assert_eq!(
+                actions.len(),
+                1,
+                "expected only composer_image_promise while bytes are held, got: {actions:?}"
+            );
+            let GuiAction::SurfaceActionPayload {
+                surface_id: SURFACE_EMPTY_STATE,
+                offer: SINGLETON_OFFER,
+                action_id,
+                row_id,
+                aux_id: 88,
+                payload,
+            } = &actions[0]
+            else {
+                panic!("expected composer_image_promise, got: {actions:?}");
+            };
+            assert_eq!(action_id, b"composer_image_promise");
+            assert!(payload.is_empty());
+            assert_ne!(*row_id & u64::from(HOME_DROP_ID_MASK), 0);
+            *row_id as u32
+        };
+
+        // Release the held bytes and verify DropImageData arrives with the exact same drop_id.
+        gate.release();
+        let resolve_deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < resolve_deadline && sent_actions.borrow().len() < 2 {
+            pump(25);
+        }
+        let actions = sent_actions.borrow();
+        assert_eq!(
+            actions.len(),
+            2,
+            "expected promise + DropImageData: {actions:?}"
+        );
+        match &actions[1] {
+            GuiAction::DropImageData {
+                drop_id,
+                target: DropTarget::Home(88),
+                media_type,
+                data,
+                ..
+            } => {
+                assert_eq!(*drop_id, held_drop_id);
+                assert_eq!(media_type, b"image/png");
+                assert_eq!(data, b"\x89PNG\r\n\x1a\nheld-png");
+            }
+            other => panic!("expected DropImageData with drop_id {held_drop_id}, got: {other:?}"),
+        }
+
+        source_win.close();
+        surface.clear_drop_feedback();
+    }
+
+    // 9. Theme renders across astrodark, catppuccin_frappe, and catppuccin_latte (saved when MINGA_CAPTURE_DIR is set).
+    let capture_dir = std::env::var_os(CAPTURE_ENV).map(PathBuf::from);
+    if capture_dir.is_some() {
+        let mut visual_home = home_payload(b"Explain these screenshots.");
+        visual_home.composer_image_offer = 99;
+        visual_home.composer_images = vec![
+            HomeComposerImage {
+                id: 201,
+                name: b"shot.png".to_vec(),
+            },
+            HomeComposerImage {
+                id: 202,
+                name: b"architecture-diagram.webp".to_vec(),
+            },
+        ];
+        let mut cur_chrome = chrome;
+        for (seq, bundled) in (12u32..).zip(themes.iter()) {
+            sheet.set_roles(&bundled.roles);
+            cur_chrome = stage_home_with_theme(
+                &mut model,
+                &cur_chrome,
+                seq,
+                visual_home.clone(),
+                gui_theme_from_roles(&bundled.roles),
+            );
+            surface.present(Presented {
+                committed: model.committed(),
+                chrome: &cur_chrome,
+            });
+            surface.clear_drop_feedback();
+            surface.handle_drop_result(&GuiDropResult {
+                drop_id: HOME_DROP_ID_MASK | 99,
+                outcome: DropOutcome::Refused,
+                announcement: b"Home can attach up to 4 images.".to_vec(),
+            });
+            let _ = surface.preview_drop_paths(&[Path::new("/tmp/preview.png")]);
+            let png = settle_and_render_png(&window, &root, 1160, 820);
+            maybe_save_png(
+                capture_dir.as_deref(),
+                &format!("home-attachments-{}.png", bundled.id),
+                &png,
+            );
+            surface.clear_drop_feedback();
+        }
+    }
 }

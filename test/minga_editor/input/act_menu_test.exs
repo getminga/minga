@@ -1214,9 +1214,9 @@ defmodule MingaEditor.Input.ActMenuTest do
     assert linux_file_hints["Rename"] == "R"
     assert linux_file_hints["Copy path"] == "y"
     assert linux_file_hints["Move to Trash"] == "d"
-    refute Map.has_key?(linux_file_hints, "Reveal in File Manager")
+    assert Map.has_key?(linux_file_hints, "Reveal in File Manager")
+    assert Map.has_key?(linux_file_hints, "Open in Terminal")
     refute Map.has_key?(linux_file_hints, "Reveal in Finder")
-    refute Map.has_key?(linux_file_hints, "Open in Terminal")
 
     tui_file_menu =
       tui_state

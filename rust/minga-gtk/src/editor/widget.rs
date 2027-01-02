@@ -184,6 +184,12 @@ pub(super) struct State {
     file_icon: Option<gtk::IconPaintable>,
     /// The inline object capsule currently under the pointer.
     hovered_capsule: Option<HoveredCapsule>,
+    /// Whether `set_link_cursor` (`Effect::LinkCursor`) wants the pointing-hand cursor.
+    link_cursor: bool,
+    /// Last pointer position observed inside this widget (`connect_motion`), for re-evaluating hover on modifier changes.
+    last_pointer: Option<(f64, f64)>,
+    /// Last `(cell, hover_modifiers)` emitted as `PointerEvent::Motion`, to avoid flooding duplicate hover intents.
+    last_motion_sent: Option<(PointerCell, gdk::ModifierType)>,
     /// Active left-button press on an image capsule (click vs drag-to-move).
     capsule_press: Option<CapsulePress>,
     /// Fade-in animation state for newly attached inline image capsules (160 ms).
@@ -233,6 +239,9 @@ impl Default for State {
             paste_icon: None,
             file_icon: None,
             hovered_capsule: None,
+            link_cursor: false,
+            last_pointer: None,
+            last_motion_sent: None,
             capsule_press: None,
             inline_fade: InlineObjectFade::new(),
             fade_tick: None,
@@ -517,6 +526,43 @@ impl EditorView {
         }
     }
 
+    /// Updates whether the BEAM's `set_link_cursor` wants the pointing-hand cursor on this view.
+    pub fn set_link_cursor(&self, active: bool) {
+        let changed = {
+            let mut state = self.state_mut();
+            if state.link_cursor == active {
+                false
+            } else {
+                state.link_cursor = active;
+                true
+            }
+        };
+        if changed {
+            self.sync_pointer_cursor();
+        }
+    }
+
+    /// Returns whether `Effect::LinkCursor` is active on this view.
+    pub fn link_cursor(&self) -> bool {
+        self.state().link_cursor
+    }
+
+    fn sync_pointer_cursor(&self) {
+        let wants_hand = {
+            let state = self.state();
+            state.link_cursor
+                || state.hovered_capsule.is_some_and(|h| {
+                    h.kind == CapsuleKind::Image || (h.kind == CapsuleKind::File && h.on_remove)
+                })
+        };
+        if wants_hand {
+            let cursor = gdk::Cursor::from_name("pointer", None);
+            self.set_cursor(cursor.as_ref());
+        } else {
+            self.set_cursor(None);
+        }
+    }
+
     /// Moves the presented rows by `offset` logical pixels from the BEAM's committed top, as a local scroll does before the BEAM catches up. It changes only where rows are drawn: the source, and so what the BEAM said is visible, is untouched.
     pub fn set_local_offset(&self, offset: f64) {
         let mut state = self.state_mut();
@@ -628,10 +674,7 @@ impl EditorView {
             }
         };
         if changed {
-            let wants_hand = hover.is_some_and(|h| {
-                h.kind == CapsuleKind::Image || (h.kind == CapsuleKind::File && h.on_remove)
-            });
-            self.set_cursor_from_name(wants_hand.then_some("pointer"));
+            self.sync_pointer_cursor();
             self.emit_inline_object(&InlineObjectEvent::HoverChanged(hover));
             self.queue_draw();
         }
@@ -716,7 +759,7 @@ impl EditorView {
             (had_hover, had_press || had_caret || had_hover)
         };
         if cleared_hover {
-            self.set_cursor_from_name(None);
+            self.sync_pointer_cursor();
             self.emit_inline_object(&InlineObjectEvent::HoverChanged(None));
         }
         if needs_draw {
@@ -1101,11 +1144,18 @@ impl EditorView {
     fn install_input(&self) {
         let keys = gtk::EventControllerKey::new();
         let weak = self.downgrade();
-        keys.connect_key_pressed(move |_, _, _, _| {
+        keys.connect_key_pressed(move |_, keyval, _, state| {
             if let Some(view) = weak.upgrade() {
                 view.restart_blink();
+                view.handle_modifier_key_event(keyval, state, true);
             }
             glib::Propagation::Proceed
+        });
+        let weak = self.downgrade();
+        keys.connect_key_released(move |_, keyval, _, state| {
+            if let Some(view) = weak.upgrade() {
+                view.handle_modifier_key_event(keyval, state, false);
+            }
         });
         self.add_controller(keys);
 
@@ -1219,15 +1269,17 @@ impl EditorView {
 
         let motion = gtk::EventControllerMotion::new();
         let weak = self.downgrade();
-        motion.connect_motion(move |_, x, y| {
+        motion.connect_motion(move |controller, x, y| {
             if let Some(view) = weak.upgrade() {
                 view.update_capsule_hover(Some((x, y)));
+                view.handle_pointer_motion(x, y, controller.current_event_state());
             }
         });
         let weak = self.downgrade();
         motion.connect_leave(move |_| {
             if let Some(view) = weak.upgrade() {
                 view.update_capsule_hover(None);
+                view.handle_pointer_leave();
             }
         });
         self.add_controller(motion);
@@ -1407,13 +1459,83 @@ impl EditorView {
             }
         };
         if changed {
-            let wants_hand = next.is_some_and(|h| {
-                h.kind == CapsuleKind::Image || (h.kind == CapsuleKind::File && h.on_remove)
-            });
-            self.set_cursor_from_name(wants_hand.then_some("pointer"));
+            self.sync_pointer_cursor();
             self.emit_inline_object(&InlineObjectEvent::HoverChanged(next));
             self.queue_draw();
         }
+    }
+
+    fn hover_modifiers(state: gdk::ModifierType) -> gdk::ModifierType {
+        state
+            & (gdk::ModifierType::SHIFT_MASK
+                | gdk::ModifierType::CONTROL_MASK
+                | gdk::ModifierType::ALT_MASK
+                | gdk::ModifierType::SUPER_MASK)
+    }
+
+    fn modifier_key_mask(keyval: gdk::Key) -> gdk::ModifierType {
+        match keyval {
+            gdk::Key::Control_L | gdk::Key::Control_R => gdk::ModifierType::CONTROL_MASK,
+            gdk::Key::Super_L | gdk::Key::Super_R | gdk::Key::Meta_L | gdk::Key::Meta_R => {
+                gdk::ModifierType::SUPER_MASK
+            }
+            gdk::Key::Shift_L | gdk::Key::Shift_R => gdk::ModifierType::SHIFT_MASK,
+            gdk::Key::Alt_L | gdk::Key::Alt_R => gdk::ModifierType::ALT_MASK,
+            _ => gdk::ModifierType::empty(),
+        }
+    }
+
+    fn handle_pointer_motion(&self, x: f64, y: f64, modifiers: gdk::ModifierType) {
+        self.state_mut().last_pointer = Some((x, y));
+        let on_chrome = self.state().hovered_capsule.is_some() || self.chip_at(x, y).is_some();
+        if on_chrome {
+            if self.state_mut().last_motion_sent.take().is_some() {
+                self.emit_pointer(&PointerEvent::Leave);
+            }
+            return;
+        }
+        let cell = self.cell_at(x, y);
+        let mods = Self::hover_modifiers(modifiers);
+        {
+            let mut state = self.state_mut();
+            if state.last_motion_sent == Some((cell, mods)) {
+                return;
+            }
+            state.last_motion_sent = Some((cell, mods));
+        }
+        self.emit_pointer(&PointerEvent::Motion {
+            cell,
+            modifiers: mods,
+        });
+    }
+
+    fn handle_pointer_leave(&self) {
+        let should_emit = {
+            let mut state = self.state_mut();
+            state.last_pointer = None;
+            state.last_motion_sent.take().is_some()
+        };
+        if should_emit {
+            self.emit_pointer(&PointerEvent::Leave);
+        }
+    }
+
+    /// Re-evaluates pointer hover at the last pointer position when a modifier key is pressed or released.
+    pub fn handle_modifier_key_event(
+        &self,
+        keyval: gdk::Key,
+        state: gdk::ModifierType,
+        pressed: bool,
+    ) {
+        let mask = Self::modifier_key_mask(keyval);
+        if mask.is_empty() {
+            return;
+        }
+        let Some((x, y)) = self.state().last_pointer else {
+            return;
+        };
+        let effective = if pressed { state | mask } else { state & !mask };
+        self.handle_pointer_motion(x, y, effective);
     }
 
     fn emit_inline_object(&self, event: &InlineObjectEvent) {
@@ -2325,7 +2447,7 @@ impl EditorView {
         drop(guard);
 
         if hover_cleared {
-            self.set_cursor_from_name(None);
+            self.sync_pointer_cursor();
             self.emit_inline_object(&InlineObjectEvent::HoverChanged(None));
         }
         if let Some(callback) = self.imp().drawn_callback.borrow().as_ref() {

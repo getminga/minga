@@ -27,6 +27,7 @@ pub mod button {
 pub mod event {
     pub const PRESS: u8 = 0;
     pub const RELEASE: u8 = 1;
+    pub const MOTION: u8 = 2;
     pub const DRAG: u8 = 3;
 }
 
@@ -242,6 +243,55 @@ pub fn translate(
                 }
             }
         }
+        PointerEvent::Motion { cell, modifiers } => {
+            let mods_u8 = modifier_bits(*modifiers);
+            let (screen_row, screen_col) = screen_cell(source, origin, *cell);
+            if cell.area == PointerArea::Text
+                && let Some(id) = presentation
+                && let Some(hit) = source.hit(cell.row, cell.col)
+            {
+                let anchor_row = u16::try_from(screen_row.max(0)).unwrap_or(u16::MAX);
+                let anchor_col = u16::try_from(screen_col.max(0)).unwrap_or(u16::MAX);
+                vec![PointerIntent::Text(EditorTextEvent {
+                    window_id: source.window_id(),
+                    presentation_id: id,
+                    row_index: hit.store_index,
+                    row_id: hit.row_id,
+                    utf16_offset: hit.utf16_offset,
+                    button: button::NONE,
+                    modifiers: mods_u8,
+                    event_type: event::MOTION,
+                    click_count: 1,
+                    scroll_x: 0,
+                    scroll_y: 0,
+                    anchor_row,
+                    anchor_col,
+                    terminal_caret_row: NO_TERMINAL_CARET,
+                })]
+            } else {
+                let effective_mods = if presentation.is_some() {
+                    mods_u8 & !(super::keys::mods::CTRL | super::keys::mods::SUPER)
+                } else {
+                    mods_u8
+                };
+                vec![PointerIntent::Mouse(MouseEvent {
+                    row: screen_row,
+                    col: screen_col,
+                    button: button::NONE,
+                    modifiers: effective_mods,
+                    event_type: event::MOTION,
+                    click_count: 1,
+                })]
+            }
+        }
+        PointerEvent::Leave => vec![PointerIntent::Mouse(MouseEvent {
+            row: -1,
+            col: -1,
+            button: button::NONE,
+            modifiers: 0,
+            event_type: event::MOTION,
+            click_count: 1,
+        })],
         PointerEvent::Drag {
             cell,
             modifiers,
@@ -629,6 +679,71 @@ mod tests {
                 &mut ScrollRemainder::default()
             )
             .is_empty()
+        );
+    }
+
+    #[test]
+    fn motion_on_text_sends_editor_text_hover_and_leave_clears_link_hover() {
+        let source = testing::source(
+            &text_window(3, 1, StoreMode::Windowed, &["def foo"]),
+            Some(11),
+        );
+
+        // Motion on a displayed row emits an EditorTextEvent with MOTION (2) and modifiers.
+        let on_text = translate(
+            &PointerEvent::Motion {
+                cell: cell(0, 4, PointerArea::Text),
+                modifiers: gdk::ModifierType::CONTROL_MASK,
+            },
+            &source,
+            PaneOrigin { row: 1, col: 2 },
+            &mut ScrollRemainder::default(),
+        );
+        let [PointerIntent::Text(text)] = on_text.as_slice() else {
+            panic!("{on_text:?}");
+        };
+        assert_eq!(text.window_id, 3);
+        assert_eq!(text.presentation_id, 11);
+        assert_eq!(text.event_type, event::MOTION);
+        assert_eq!(text.button, button::NONE);
+        assert_eq!(text.modifiers, crate::shell::keys::mods::CTRL);
+        assert_eq!(text.utf16_offset, 4);
+        assert_eq!(text.anchor_row, 1);
+        assert_eq!(text.anchor_col, 6);
+
+        // Motion below the last row does not snap onto the last line with CTRL held.
+        let past_end = translate(
+            &PointerEvent::Motion {
+                cell: cell(5, 4, PointerArea::Text),
+                modifiers: gdk::ModifierType::CONTROL_MASK,
+            },
+            &source,
+            PaneOrigin::default(),
+            &mut ScrollRemainder::default(),
+        );
+        let [PointerIntent::Mouse(mouse)] = past_end.as_slice() else {
+            panic!("{past_end:?}");
+        };
+        assert_eq!(mouse.event_type, event::MOTION);
+        assert_eq!(mouse.modifiers, 0);
+
+        // Pointer leave sends (-1, -1) motion to clear cmd_hover_link.
+        let left = translate(
+            &PointerEvent::Leave,
+            &source,
+            PaneOrigin::default(),
+            &mut ScrollRemainder::default(),
+        );
+        assert_eq!(
+            left,
+            vec![PointerIntent::Mouse(MouseEvent {
+                row: -1,
+                col: -1,
+                button: button::NONE,
+                modifiers: 0,
+                event_type: event::MOTION,
+                click_count: 1,
+            })]
         );
     }
 }

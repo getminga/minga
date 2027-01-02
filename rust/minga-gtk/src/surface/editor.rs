@@ -79,6 +79,7 @@ struct State {
     font: FontSpec,
     theme: Option<EditorTheme>,
     cursor_animation: Option<bool>,
+    link_cursor: bool,
     grid: Option<GridSize>,
     split_separators: Option<Rc<GuiSplitSeparators>>,
     last_pane_row_fits: HashMap<u16, ReportedPaneRowFit>,
@@ -139,6 +140,7 @@ impl EditorSurface {
                 font: FontSpec::default(),
                 theme: None,
                 cursor_animation: None,
+                link_cursor: false,
                 grid: None,
                 split_separators: None,
                 last_pane_row_fits: HashMap::new(),
@@ -260,6 +262,40 @@ impl EditorSurface {
         state.theme = Some(theme);
     }
 
+    /// Updates the editor panes' pointer cursor for `Effect::LinkCursor`.
+    pub fn set_link_cursor(&self, active: bool) {
+        let mut state = self.state.borrow_mut();
+        state.link_cursor = active;
+        for pane in state.panes.values() {
+            pane.view.set_link_cursor(active);
+        }
+    }
+
+    /// Returns whether `Effect::LinkCursor` is active on this surface.
+    pub fn link_cursor(&self) -> bool {
+        self.state.borrow().link_cursor
+    }
+
+    /// Re-evaluates pointer hover on mapped editor panes when a modifier key changes.
+    pub fn handle_modifier_key_event(
+        &self,
+        keyval: gdk::Key,
+        state: gdk::ModifierType,
+        pressed: bool,
+    ) {
+        let views: Vec<EditorView> = self
+            .state
+            .borrow()
+            .panes
+            .values()
+            .filter(|pane| pane.view.is_visible() && pane.view.is_mapped())
+            .map(|pane| pane.view.clone())
+            .collect();
+        for view in views {
+            view.handle_modifier_key_event(keyval, state, pressed);
+        }
+    }
+
     /// The active window's source: where the input method commits and whose selection is the primary selection.
     pub fn active_source(&self) -> Option<Rc<ModelSource>> {
         let state = self.state.borrow();
@@ -377,6 +413,7 @@ impl EditorSurface {
         if let Some(enabled) = state.cursor_animation {
             view.set_caret_animation(enabled);
         }
+        view.set_link_cursor(state.link_cursor);
         let weak = Rc::downgrade(self);
         view.connect_pointer(move |event| {
             if let Some(surface) = weak.upgrade() {

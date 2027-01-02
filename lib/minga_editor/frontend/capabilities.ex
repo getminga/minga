@@ -278,8 +278,9 @@ defmodule MingaEditor.Frontend.Capabilities do
   @spec supports_file_location_actions?(t()) :: boolean()
   def supports_file_location_actions?(%__MODULE__{
         frontend_type: :native_gui,
-        platform: :macos
-      }),
+        platform: platform
+      })
+      when platform in [:macos, :gtk4],
       do: true
 
   def supports_file_location_actions?(%__MODULE__{}), do: false

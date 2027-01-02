@@ -261,9 +261,14 @@ impl ConversationDropOverlay {
 
     /// Allocates the next nonzero `drop_id` and records whether the preview considered it acceptable.
     pub fn next_drop_id(&self, acceptable: bool) -> u32 {
+        self.next_drop_id_with_mask(0, acceptable)
+    }
+
+    /// Allocates the next nonzero `drop_id` OR'd with `mask` (disjoint drop namespaces) and records acceptability.
+    pub fn next_drop_id_with_mask(&self, mask: u32, acceptable: bool) -> u32 {
         let mut state = self.state.borrow_mut();
-        state.next_drop_id = state.next_drop_id.wrapping_add(1).max(1);
-        let id = state.next_drop_id;
+        state.next_drop_id = (state.next_drop_id.wrapping_add(1) & 0x3FFF_FFFF).max(1);
+        let id = mask | state.next_drop_id;
         if acceptable {
             state.acceptable_drops.insert(id);
         }
