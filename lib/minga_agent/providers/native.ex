@@ -35,7 +35,9 @@ defmodule MingaAgent.Providers.Native do
 
   use GenServer
 
+  alias Minga.Events
   alias Minga.Git
+  alias Minga.Project.Consent
   alias Minga.Project.ProtectedPaths
   alias MingaAgent.ArtifactStore
   alias MingaAgent.Compaction
@@ -179,7 +181,12 @@ defmodule MingaAgent.Providers.Native do
           mcp_registry: MCPRegistry.t() | nil,
           read_only?: boolean(),
           tool_allowlist: :all | [String.t()] | {:except, [String.t()]},
-          inference_routes: GenServer.server()
+          inference_routes: GenServer.server(),
+          options_server: GenServer.server(),
+          hook_registry: GenServer.server(),
+          consent_store: String.t() | nil,
+          explicit_config?: boolean(),
+          explicit_mcp_servers?: boolean()
         }
 
   # ── Provider callbacks ──────────────────────────────────────────────────────
@@ -397,27 +404,18 @@ defmodule MingaAgent.Providers.Native do
 
     base_tools = filter_base_tools_for_read_only(base_tools, read_only?)
 
-    active_skills =
-      if WorkingFolder.project_config_allowed?(working_folder),
-        do: load_active_skills(project_root, Keyword.get(opts, :active_skill_names, [])),
-        else: []
-
-    # An MCP server is another program, and it starts in the session's folder, so none starts without one.
-    # Scratch folders keep project config and MCP loading off until the chat moves into a project.
-    configured_mcp_configs =
-      if WorkingFolder.project_config_allowed?(working_folder),
-        do: configured_mcp_servers(opts, config, subscriber, read_only?),
-        else: []
-
-    config = %{config | mcp_servers: configured_mcp_configs}
-
-    mcp_configs =
-      folder_mcp_configs(
+    {config, active_skills, configured_mcp_configs, mcp_configs} =
+      resolve_initial_project_context(
+        opts,
         working_folder,
-        MCPServerRegistry.resolve_configs(configured_mcp_configs,
-          registry_configs: filter_registry_mcp_servers(registry_mcp_servers, opts, read_only?)
-        )
+        project_root,
+        config,
+        registry_mcp_servers,
+        subscriber,
+        read_only?
       )
+
+    consent_store = Keyword.get(opts, :consent_store)
 
     mcp_client_opts = mcp_client_opts(opts)
     mcp_enabled_override = Keyword.get(opts, :mcp_enabled?, nil)
@@ -486,14 +484,71 @@ defmodule MingaAgent.Providers.Native do
         Keyword.get(opts, :stream_idle_timeout_ms, config.stream_idle_timeout_ms),
       read_only?: read_only?,
       tool_allowlist: tool_allowlist,
-      tool_metadata: tool_metadata
+      tool_metadata: tool_metadata,
+      options_server: options_server,
+      hook_registry: hook_registry,
+      consent_store: consent_store,
+      explicit_config?: not is_nil(Keyword.get(opts, :config)),
+      explicit_mcp_servers?: Keyword.has_key?(opts, :mcp_servers)
     }
 
-    Minga.Events.subscribe(:agent_mcp_servers_changed)
-    Minga.Events.subscribe(:agent_tools_changed)
+    Events.subscribe(:agent_mcp_servers_changed)
+    Events.subscribe(:agent_tools_changed)
+    Events.subscribe(:project_trust_changed)
     Log.info(:agent, "[Agent.Native] started with model=#{model} root=#{project_root}")
 
     {:ok, state}
+  end
+
+  @spec resolve_initial_project_context(
+          keyword(),
+          WorkingFolder.t(),
+          String.t(),
+          AgentConfig.t(),
+          [MCPServerConfig.t()],
+          pid(),
+          boolean()
+        ) :: {AgentConfig.t(), [term()], [MCPServerConfig.t()], [MCPServerConfig.t()]}
+  defp resolve_initial_project_context(
+         opts,
+         working_folder,
+         project_root,
+         config,
+         registry_mcp_servers,
+         subscriber,
+         read_only?
+       ) do
+    consent_opts = consent_opts_for(Keyword.get(opts, :consent_store))
+
+    if WorkingFolder.project_config_allowed?(working_folder) do
+      active_skills =
+        load_active_skills(project_root, Keyword.get(opts, :active_skill_names, []), consent_opts)
+
+      project_trusted? = Consent.trusted?(project_root, consent_opts)
+
+      configured_mcp_configs =
+        opts
+        |> configured_mcp_servers(config, subscriber, read_only?)
+        |> filter_untrusted_project_mcp(project_trusted?, project_root, consent_opts)
+
+      updated_config = %{config | mcp_servers: configured_mcp_configs}
+
+      mcp_configs =
+        folder_mcp_configs(
+          working_folder,
+          MCPServerRegistry.resolve_configs(configured_mcp_configs,
+            registry_configs:
+              registry_mcp_servers
+              |> filter_registry_mcp_servers(opts, read_only?)
+              |> filter_untrusted_project_mcp(project_trusted?, project_root, consent_opts)
+          )
+        )
+
+      {updated_config, active_skills, configured_mcp_configs, mcp_configs}
+    else
+      updated_config = %{config | mcp_servers: []}
+      {updated_config, [], [], []}
+    end
   end
 
   @spec launch_selection_changed?(WorkingFolder.launch_selection() | nil) :: boolean()
@@ -651,6 +706,77 @@ defmodule MingaAgent.Providers.Native do
     end
   end
 
+  @spec handle_project_trust_changed(state(), map()) :: state()
+  defp handle_project_trust_changed(state, _payload) do
+    trusted? =
+      WorkingFolder.project_config_allowed?(state.working_folder) and
+        Consent.trusted?(state.project_root, consent_opts_for(state.consent_store))
+
+    active_skills =
+      if trusted?,
+        do: state.active_skills,
+        else: Enum.reject(state.active_skills, &(&1.source == :project))
+
+    {config, configured_mcp_configs} = refreshed_trust_config(state, trusted?)
+
+    updated = %{
+      state
+      | active_skills: active_skills,
+        config: config,
+        configured_mcp_configs: configured_mcp_configs,
+        prefix_fit: nil,
+        prefix_candidate: :unknown
+    }
+
+    refresh_mcp_contributions(updated, %{source: {:project, state.project_root}})
+  end
+
+  @spec refreshed_trust_config(state(), boolean()) :: {AgentConfig.t(), [MCPServerConfig.t()]}
+  defp refreshed_trust_config(%{read_only?: true} = state, _trusted?),
+    do: {state.config, []}
+
+  defp refreshed_trust_config(state, trusted?) do
+    config =
+      if state.explicit_config? do
+        state.config
+      else
+        try do
+          resolved = AgentConfig.resolve(state.options_server, state.hook_registry)
+
+          {merged, _registry_mcp} =
+            merge_extension_components(resolved, false, state.hook_registry)
+
+          merged
+        catch
+          :exit, _ -> state.config
+        end
+      end
+
+    consent_opts = consent_opts_for(state.consent_store)
+
+    configured_mcp =
+      if state.explicit_mcp_servers? do
+        filter_untrusted_project_mcp(
+          state.configured_mcp_configs,
+          trusted?,
+          state.project_root,
+          consent_opts
+        )
+      else
+        mcp_opts =
+          case state.mcp_enabled_override do
+            nil -> []
+            override -> [mcp_enabled?: override]
+          end
+
+        mcp_opts
+        |> configured_mcp_servers(config, state.subscriber, false)
+        |> filter_untrusted_project_mcp(trusted?, state.project_root, consent_opts)
+      end
+
+    {%{config | mcp_servers: configured_mcp}, configured_mcp}
+  end
+
   @spec maybe_notify_mcp_source_removed(map(), [MCPServerConfig.t()], map()) :: :ok
   defp maybe_notify_mcp_source_removed(state, configs, %{source: source}) do
     had_source? = Enum.any?(state.mcp_configs, &(&1.source == source))
@@ -694,13 +820,52 @@ defmodule MingaAgent.Providers.Native do
     if state.read_only? do
       []
     else
-      case state.mcp_enabled_override do
-        false -> []
-        true -> MCPServerRegistry.configs()
-        nil -> if Minga.Extensions.MCP.enabled?(), do: MCPServerRegistry.configs(), else: []
-      end
+      configs =
+        case state.mcp_enabled_override do
+          false -> []
+          true -> MCPServerRegistry.configs()
+          nil -> if Minga.Extensions.MCP.enabled?(), do: MCPServerRegistry.configs(), else: []
+        end
+
+      consent_opts = consent_opts_for(state.consent_store)
+      trusted? = Consent.trusted?(state.project_root, consent_opts)
+      filter_untrusted_project_mcp(configs, trusted?, state.project_root, consent_opts)
     end
   end
+
+  @spec filter_untrusted_project_mcp(
+          [MCPServerConfig.t()],
+          boolean(),
+          String.t(),
+          [Consent.option()]
+        ) :: [MCPServerConfig.t()]
+  defp filter_untrusted_project_mcp(configs, trusted?, project_root, consent_opts) do
+    canon_project = canonical_or_expanded(project_root)
+
+    Enum.filter(configs, fn
+      %{source: {:project, source_root}} when is_binary(source_root) ->
+        if canonical_or_expanded(source_root) == canon_project do
+          trusted?
+        else
+          Consent.trusted?(source_root, consent_opts)
+        end
+
+      _non_project ->
+        true
+    end)
+  end
+
+  @spec canonical_or_expanded(String.t()) :: String.t()
+  defp canonical_or_expanded(path) do
+    case Minga.Project.Root.canonical_path(path) do
+      {:ok, canonical} -> canonical
+      {:error, _reason} -> Path.expand(path)
+    end
+  end
+
+  @spec consent_opts_for(String.t() | nil) :: [Consent.option()]
+  defp consent_opts_for(nil), do: []
+  defp consent_opts_for(store_path) when is_binary(store_path), do: [store_path: store_path]
 
   @spec configured_mcp_servers_from_state(map()) :: [MCPServerConfig.t()]
   defp configured_mcp_servers_from_state(state), do: state.configured_mcp_configs
@@ -1075,7 +1240,7 @@ defmodule MingaAgent.Providers.Native do
   end
 
   def handle_call(:list_skills, _from, state) do
-    all = Skills.discover(state.project_root)
+    all = Skills.discover(state.project_root, consent_opts_for(state.consent_store))
     active_names = Enum.map(state.active_skills, & &1.name)
     {:reply, {:ok, all, active_names}, state}
   end
@@ -1408,6 +1573,10 @@ defmodule MingaAgent.Providers.Native do
     {:noreply, refresh_mcp_contributions(state, payload)}
   end
 
+  def handle_info({:minga_event, :project_trust_changed, payload}, state) do
+    {:noreply, handle_project_trust_changed(state, payload)}
+  end
+
   def handle_info({:minga_event, :agent_tools_changed, _payload}, state) do
     case refresh_tool_registry_contributions(state) do
       {:ok, current} -> {:noreply, current}
@@ -1614,16 +1783,13 @@ defmodule MingaAgent.Providers.Native do
     end)
   end
 
-  @spec format_mcp_source(
-          MCPServerConfig.t()
-          | Minga.Extension.ContributionCleanup.contribution_source()
-        ) ::
-          String.t()
+  @spec format_mcp_source(MCPServerConfig.t() | MCPServerConfig.source()) :: String.t()
   defp format_mcp_source(%MCPServerConfig{source: source}), do: format_mcp_source(source)
   defp format_mcp_source(:config), do: "config"
   defp format_mcp_source(:builtin), do: "builtin"
   defp format_mcp_source({:bundle, name}), do: "bundle:#{name}"
   defp format_mcp_source({:extension, name}), do: "extension:#{name}"
+  defp format_mcp_source({:project, root}), do: "project:#{root}"
 
   @spec mcp_server_status(map(), String.t()) :: :not_started | :running | :errored
   defp mcp_server_status(state, server_name) do
@@ -1827,20 +1993,61 @@ defmodule MingaAgent.Providers.Native do
         {{:error, "Unknown MCP server #{server_name}"}, state}
 
       config ->
-        case MCPRegistry.ensure_server(
-               state.mcp_registry || MCPRegistry.new(),
-               config,
-               state.subscriber,
-               state.mcp_client_opts
-             ) do
-          {:ok, registry, client} ->
-            errors = Map.delete(state.mcp_errors, config.name)
-            {{:ok, client}, %{state | mcp_registry: registry, mcp_errors: errors}}
-
+        with :ok <- verify_project_mcp_trust(state, config),
+             {:ok, registry, client} <-
+               MCPRegistry.ensure_server(
+                 state.mcp_registry || MCPRegistry.new(),
+                 config,
+                 state.subscriber,
+                 state.mcp_client_opts
+               ) do
+          errors = Map.delete(state.mcp_errors, config.name)
+          {{:ok, client}, %{state | mcp_registry: registry, mcp_errors: errors}}
+        else
           {:error, reason} ->
             {{:error, reason}, put_in(state, [:mcp_errors, config.name], reason)}
         end
     end
+  end
+
+  @spec verify_project_mcp_trust(map(), MCPServerConfig.t()) :: :ok | {:error, String.t()}
+  defp verify_project_mcp_trust(
+         state,
+         %MCPServerConfig{
+           source: {:project, source_root},
+           name: name,
+           command: command,
+           executable_digest: approved_digest
+         }
+       )
+       when is_binary(source_root) do
+    cond do
+      not Consent.trusted?(source_root, consent_opts_for(state.consent_store)) ->
+        {:error,
+         "MCP server #{name} withheld because project trust is no longer valid. Review with :trust and approve the changes."}
+
+      not executable_matches_digest?(command, approved_digest, source_root) ->
+        {:error,
+         "MCP server #{name} withheld because its executable changed since approval. Review with :trust and approve the changes."}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp verify_project_mcp_trust(_state, _non_project), do: :ok
+
+  @spec executable_matches_digest?(String.t(), binary() | nil, String.t()) :: boolean()
+  defp executable_matches_digest?(command, nil, _source_root),
+    do: not String.contains?(command, "/")
+
+  defp executable_matches_digest?(command, approved_digest, source_root)
+       when is_binary(approved_digest) do
+    Minga.Project.Sources.executable_digest(
+      command,
+      Minga.Project.Trust.current_user_id(),
+      root: source_root
+    ) == {:ok, approved_digest}
   end
 
   @spec remove_mcp_server_tools(map(), String.t()) :: map()
@@ -4479,18 +4686,18 @@ defmodule MingaAgent.Providers.Native do
   defp question_schemas(schemas, true), do: schemas
   defp question_schemas(schemas, false), do: Enum.reject(schemas, &(&1.name == "ask_user"))
 
-  @spec load_active_skills(String.t(), [String.t()]) :: [Skills.skill()]
-  defp load_active_skills(_project_root, []), do: []
+  @spec load_active_skills(String.t(), [String.t()], [Consent.option()]) :: [Skills.skill()]
+  defp load_active_skills(_project_root, [], _consent_opts), do: []
 
-  defp load_active_skills(project_root, names) do
+  defp load_active_skills(project_root, names, consent_opts) do
     names
     |> Enum.uniq()
-    |> Enum.flat_map(&load_active_skill(project_root, &1))
+    |> Enum.flat_map(&load_active_skill(project_root, &1, consent_opts))
   end
 
-  @spec load_active_skill(String.t(), String.t()) :: [Skills.skill()]
-  defp load_active_skill(project_root, name) do
-    case Skills.find(name, project_root) do
+  @spec load_active_skill(String.t(), String.t(), [Consent.option()]) :: [Skills.skill()]
+  defp load_active_skill(project_root, name, consent_opts) do
+    case Skills.find(name, project_root, consent_opts) do
       {:ok, skill} -> [skill]
       :not_found -> []
     end
@@ -4507,7 +4714,8 @@ defmodule MingaAgent.Providers.Native do
         ) ::
           {:ok, [Skills.skill()], term()} | {:error, term()}
   defp preview_skills(state, {:selected, operation, names}) do
-    active = load_active_skills(state.project_root, names)
+    active =
+      load_active_skills(state.project_root, names, consent_opts_for(state.consent_store))
 
     case operation do
       op when op in [:current, :refresh_working_folder] -> {:ok, active, :ok}
@@ -4518,7 +4726,12 @@ defmodule MingaAgent.Providers.Native do
 
   defp preview_skills(state, op) when op in [:current, :refresh_working_folder],
     do:
-      {:ok, load_active_skills(state.project_root, Enum.map(state.active_skills, & &1.name)), :ok}
+      {:ok,
+       load_active_skills(
+         state.project_root,
+         Enum.map(state.active_skills, & &1.name),
+         consent_opts_for(state.consent_store)
+       ), :ok}
 
   defp preview_skills(state, {:model, %ModelSelection{}, _changed?}),
     do: preview_skills(state, :current)
@@ -4527,7 +4740,7 @@ defmodule MingaAgent.Providers.Native do
     if Enum.any?(state.active_skills, &(&1.name == name)) do
       {:error, "Skill '#{name}' is already active"}
     else
-      case Skills.find(name, state.project_root) do
+      case Skills.find(name, state.project_root, consent_opts_for(state.consent_store)) do
         {:ok, skill} -> {:ok, Enum.concat(state.active_skills, [skill]), {:ok, skill}}
         :not_found -> {:error, "Skill '#{name}' not found"}
       end
@@ -4699,7 +4912,7 @@ defmodule MingaAgent.Providers.Native do
   @spec system_prompt_parts(state(), [Skills.skill()], ModelSelection.t(), boolean()) ::
           SystemPrompt.t()
   defp system_prompt_parts(
-         %{project_root: project_root, working_folder: working_folder},
+         %{project_root: project_root, working_folder: working_folder} = state,
          active_skills,
          selection,
          help_available? \\ false
@@ -4707,7 +4920,8 @@ defmodule MingaAgent.Providers.Native do
     SystemPrompt.new(
       [resolve_base_prompt(project_root, working_folder), provider_tool_guidance(selection)],
       [
-        instructions: folder_instructions(project_root, working_folder),
+        instructions:
+          folder_instructions(project_root, working_folder, consent_opts_for(state.consent_store)),
         skills: Skills.format_for_prompt(active_skills),
         append_prompt: read_config_string(:agent_append_system_prompt)
       ],
@@ -4930,10 +5144,10 @@ defmodule MingaAgent.Providers.Native do
   end
 
   # Project instructions come from the session's folder. A session without one reads none.
-  @spec folder_instructions(String.t(), WorkingFolder.t()) :: term()
-  defp folder_instructions(project_root, working_folder) do
+  @spec folder_instructions(String.t(), WorkingFolder.t(), [Consent.option()]) :: term()
+  defp folder_instructions(project_root, working_folder, consent_opts) do
     if WorkingFolder.project_config_allowed?(working_folder),
-      do: Instructions.assemble(project_root)
+      do: Instructions.assemble(project_root, nil, consent_opts)
   end
 
   # The model reads the same sentence the person and the tools give, so it asks for a folder instead of trying tools.

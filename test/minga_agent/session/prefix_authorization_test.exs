@@ -1107,6 +1107,8 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
       "Destination project instructions for 6116.\n"
     )
 
+    trust_project!(context, canon_dest)
+
     File.write!(Path.join(canon_dest, "lib/dest.ex"), "destination file content\n")
     Minga.Git.Stub.set_root(canon_dest, canon_dest)
     on_exit(fn -> Minga.Git.Stub.clear(canon_dest) end)
@@ -1355,14 +1357,21 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert File.exists?(Path.join(canon_dest, "AGENTS.md"))
     refute File.exists?(scratch_dir)
 
-    # Follow-up uses the moved AGENTS.md without :portable_context_transition_required.
-    assert :ok = Session.send_prompt(session, "follow up with moved AGENTS.md")
+    # Moving scratch AGENTS.md does not auto-trust the destination.
+    assert :ok = Session.send_prompt(session, "follow up before trusting destination")
     assert_receive {:transport_request, 2, req2_messages, _options}
     await_live_turn(session)
 
     req2_system = Enum.map_join(hd(req2_messages).content, "", &(&1.text || ""))
-    assert req2_system =~ "Moved scratch instructions for 6116."
+    refute req2_system =~ "Moved scratch instructions for 6116."
     assert req2_system =~ "- Project root: #{canon_dest}"
+
+    # Trusting the destination after a turn ran without AGENTS.md requires an explicit transition.
+    trust_project!(context, canon_dest)
+
+    assert {:error,
+            {:portable_context_transition_required, %{actions: [:cancel_retain, :new_session]}}} =
+             Session.send_prompt(session, "follow up with moved AGENTS.md")
   end
 
   test "moving a nested relative system prompt updates the prefix and continues", context do
@@ -1484,16 +1493,23 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     # Moving .minga/ now classifies canon_dest as a project on disk.
     assert {:project, ^canon_dest} = MingaAgent.WorkingFolder.at(canon_dest)
 
-    # Follow-up in the live session succeeds without :portable_context_transition_required.
-    assert :ok = Session.send_prompt(session, "follow up after plain-folder move")
+    # Moving .minga/AGENTS.md does not auto-trust the destination.
+    assert :ok = Session.send_prompt(session, "follow up before trusting plain-folder move")
     assert_receive {:transport_request, 2, req2_messages, _options}
     await_idle(session)
 
     req2_system = Enum.map_join(hd(req2_messages).content, "", &(&1.text || ""))
-    assert req2_system =~ "Moved .minga instructions."
+    refute req2_system =~ "Moved .minga instructions."
     assert req2_system =~ "- Project root: #{canon_dest}"
 
-    # Reopening in the destination (now classified as :project by .minga) stays writable and continues.
+    # Trusting the destination after a turn ran without .minga/AGENTS.md requires an explicit transition.
+    trust_project!(context, canon_dest)
+
+    assert {:error,
+            {:portable_context_transition_required, %{actions: [:cancel_retain, :new_session]}}} =
+             Session.send_prompt(session, "follow up after plain-folder move")
+
+    # Reopening in the destination (now classified as :project by .minga) stays writable.
     assert :ok = stop_supervised!({:session, context.suffix})
 
     reopened =
@@ -1508,14 +1524,9 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert :ok = Session.load_session(reopened, session_id)
     refute read_only_line?(reopened)
 
-    assert :ok = Session.send_prompt(reopened, "follow up after reopen")
-    assert_receive {:transport_request, 1, req3_messages, _options}
-    await_idle(reopened)
-
-    req3_system = Enum.map_join(hd(req3_messages).content, "", &(&1.text || ""))
-    assert req3_system =~ "Moved .minga instructions."
-    assert req3_system =~ "- Project root: #{canon_dest}"
-    assert ReqLLM.Context.user("follow up after plain-folder move") in req3_messages
+    assert {:error,
+            {:portable_context_transition_required, %{actions: [:cancel_retain, :new_session]}}} =
+             Session.send_prompt(reopened, "follow up after reopen")
   end
 
   test "moving a Scratch git repository into an existing plain folder refreshes Git tools, continues live, and stays compatible on reopen",
@@ -1594,9 +1605,14 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert ReqLLM.Context.user("follow up after moving .git repo") in req3_messages
   end
 
-  test "a failed prefix refresh persistence after scratch AGENTS.md moves rolls back the unpersisted prefix transition",
+  test "a failed prefix refresh persistence after scratch prompt moves rolls back the unpersisted prefix transition",
        context do
     alias MingaEditor.Agent.ProjectMove
+
+    relative_path = "prompts/custom.md"
+    previous_prompt = Options.get(:agent_system_prompt)
+    on_exit(fn -> Options.set(:agent_system_prompt, previous_prompt) end)
+    assert {:ok, _} = Options.set(:agent_system_prompt, relative_path)
 
     dest = Path.join(context.dir, "dest-refresh-rollback")
     File.mkdir_p!(Path.join(dest, ".git"))
@@ -1605,7 +1621,9 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     session_id = "refresh-rollback-#{context.suffix}"
     {:scratch, scratch_dir} = scratch = MingaAgent.WorkingFolder.scratch(session_id)
     on_exit(fn -> File.rm_rf!(scratch_dir) end)
-    File.write!(Path.join(scratch_dir, "AGENTS.md"), "Late scratch instructions.\n")
+    source_prompt = Path.join(scratch_dir, relative_path)
+    File.mkdir_p!(Path.dirname(source_prompt))
+    File.write!(source_prompt, "Late scratch prompt instructions.\n")
 
     saves = :atomics.new(1, [])
     armed = :atomics.new(1, [])
@@ -1641,7 +1659,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
              ProjectMove.execute_move_io(session, scratch, {:existing, canon_dest}, true)
 
     assert Session.working_folder(session) == {:project, canon_dest}
-    assert File.exists?(Path.join(canon_dest, "AGENTS.md"))
+    assert File.exists?(Path.join(canon_dest, relative_path))
 
     assert {:ok, saved} =
              SessionStore.load(session_id, context.store_dir, artifact_runtime: context.runtime)
@@ -1658,6 +1676,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     File.mkdir_p!(Path.join(dest, ".git"))
     File.write!(Path.join(dest, "AGENTS.md"), "Destination Apple instructions.\n")
     {:ok, canon_dest} = Minga.Project.Root.canonical_path(dest)
+    trust_project!(context, canon_dest)
 
     counter = held_destination_counter("Destination Apple instructions.")
 
@@ -1789,8 +1808,14 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     await_idle(session)
 
     req2_system = Enum.map_join(hd(req2_messages).content, "", &(&1.text || ""))
-    assert req2_system =~ "Slow Apple instructions."
+    refute req2_system =~ "Slow Apple instructions."
     assert req2_system =~ "- Project root: #{canon_dest}"
+
+    trust_project!(context, canon_dest)
+
+    assert {:error,
+            {:portable_context_transition_required, %{actions: [:cancel_retain, :new_session]}}} =
+             Session.send_prompt(session, "follow up after trusting timeout destination")
   end
 
   defp held_destination_counter(destination_marker) do
@@ -1892,8 +1917,14 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     await_idle(session)
 
     req2_system = Enum.map_join(hd(req2_messages).content, "", &(&1.text || ""))
-    assert req2_system =~ "Uncertain destination instructions."
+    refute req2_system =~ "Uncertain destination instructions."
     assert req2_system =~ "- Project root: #{canon_dest}"
+
+    trust_project!(context, canon_dest)
+
+    assert {:error,
+            {:portable_context_transition_required, %{actions: [:cancel_retain, :new_session]}}} =
+             Session.send_prompt(session, "follow up after trusting uncertain destination")
   end
 
   test "rolls back move when snapshot_commit_uncertain finds source record still on disk",

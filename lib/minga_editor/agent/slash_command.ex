@@ -1154,9 +1154,19 @@ defmodule MingaEditor.Agent.SlashCommand do
   defp load_project_trust_entries(_, nil), do: []
 
   defp load_project_trust_entries(session, root) do
-    case project_rules(session, :load, [root]) do
+    opts = project_rules_opts(session)
+
+    case project_rules(session, :load, [root, opts]) do
       {:ok, rules} -> Enum.map(rules, &{:project, root, &1})
       {:error, _reason} -> []
+    end
+  end
+
+  @spec project_rules_opts(pid()) :: keyword()
+  defp project_rules_opts(session) do
+    case Session.consent_store(session) do
+      store when is_binary(store) -> [store_path: store]
+      nil -> []
     end
   end
 
@@ -1184,7 +1194,9 @@ defmodule MingaEditor.Agent.SlashCommand do
 
       {:project, root, rule} ->
         # minga:allow-blocking — Editor, user-run /trust revoke; one-shot write through the rules file's owner
-        case project_rules(session, :remove, [root, rule]) do
+        opts = project_rules_opts(session)
+
+        case project_rules(session, :remove, [root, rule, opts]) do
           {:ok, _left} ->
             {:message, "Removed from this project: #{MingaAgent.ShellRules.Rule.describe(rule)}"}
 
@@ -1686,7 +1698,7 @@ defmodule MingaEditor.Agent.SlashCommand do
     # Rebuild the system prompt from the same logic the provider uses.
     # This gives a faithful view of what the model sees.
     root = detect_project_root()
-    instructions = Instructions.assemble(root)
+    instructions = Instructions.assemble(root, nil, consent_opts(state))
 
     custom_base = read_config_string(:agent_system_prompt)
     append = read_config_string(:agent_append_system_prompt)
@@ -1804,7 +1816,7 @@ defmodule MingaEditor.Agent.SlashCommand do
 
       nil ->
         root = skills_project_root(state)
-        summary = Skills.summary(root)
+        summary = Skills.summary(root, consent_opts(state))
         emit_system_message(state, summary)
     end
   end
@@ -2301,8 +2313,16 @@ defmodule MingaEditor.Agent.SlashCommand do
 
   defp do_instructions(state) do
     root = detect_project_root()
-    summary = Instructions.summary(root)
+    summary = Instructions.summary(root, nil, consent_opts(state))
     emit_system_message(state, summary)
+  end
+
+  @spec consent_opts(state()) :: [store_path: String.t()]
+  defp consent_opts(state) do
+    case state.interaction.consent_store || Config.consent_store() do
+      store when is_binary(store) -> [store_path: store]
+      nil -> []
+    end
   end
 
   @spec detect_project_root() :: String.t() | nil

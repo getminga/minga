@@ -242,7 +242,7 @@ defmodule Minga.Test.Storyboard.Session do
           native_turn_editor_opts()
 
         opts[:native_models?] ->
-          native_models_editor_opts(Keyword.get(opts, :unavailable_model?, false))
+          native_models_editor_opts(Keyword.get(opts, :unavailable_model?, false), nil)
 
         true ->
           conversation_editor_opts(conversation, root)
@@ -891,7 +891,7 @@ defmodule Minga.Test.Storyboard.Session do
   defp conversation_editor_opts(nil, _root), do: {[], []}
 
   defp conversation_editor_opts(conversation, root) do
-    prepare_conversation_skills(root, conversation[:skills])
+    consent_store = prepare_conversation_skills(root, conversation[:skills])
 
     cond do
       conversation[:peek?] ->
@@ -931,7 +931,7 @@ defmodule Minga.Test.Storyboard.Session do
         end)
 
       conversation[:native_models?] ->
-        native_models_editor_opts()
+        native_models_editor_opts(false, consent_store)
 
       true ->
         {manager, store, children} = isolated_session_manager([])
@@ -945,8 +945,9 @@ defmodule Minga.Test.Storyboard.Session do
     end
   end
 
-  @spec prepare_conversation_skills(Path.t(), [{String.t(), String.t()}] | nil) :: :ok
-  defp prepare_conversation_skills(_root, nil), do: :ok
+  @spec prepare_conversation_skills(Path.t(), [{String.t(), String.t()}] | nil) ::
+          String.t() | nil
+  defp prepare_conversation_skills(_root, nil), do: nil
 
   defp prepare_conversation_skills(root, skills) when is_list(skills) do
     for {name, description} <- skills do
@@ -963,7 +964,12 @@ defmodule Minga.Test.Storyboard.Session do
       """)
     end
 
-    :ok
+    store = Path.join(TempDir.create!(), "trusted-projects.json")
+
+    {:ok, _canon, _digest} =
+      Minga.Project.Consent.trust!(root, store_path: store, broadcast?: false)
+
+    store
   end
 
   @spec native_conversation_fixture(Path.t(), module()) :: {keyword(), [term()]}
@@ -973,8 +979,8 @@ defmodule Minga.Test.Storyboard.Session do
     {[agent_task_clock: provider.task_clock()] ++ opts, children}
   end
 
-  @spec native_models_editor_opts(boolean()) :: {keyword(), [term()]}
-  defp native_models_editor_opts(unavailable_model? \\ false) do
+  @spec native_models_editor_opts(boolean(), String.t() | nil) :: {keyword(), [term()]}
+  defp native_models_editor_opts(unavailable_model?, consent_store) do
     suffix = System.unique_integer([:positive])
     registry_id = make_ref()
     registry = :"storyboard_model_routes_#{suffix}"
@@ -985,8 +991,8 @@ defmodule Minga.Test.Storyboard.Session do
 
     if unavailable_model?, do: register_unavailable_model(registry)
 
-    {opts, children} =
-      native_fixture(
+    provider_opts =
+      [
         model_resolver_opts: [
           backend_spec: MingaAgent.ProviderPacks.Native.spec(),
           inference_routes: registry,
@@ -1009,7 +1015,9 @@ defmodule Minga.Test.Storyboard.Session do
         skip_api_key_env: true,
         max_retries: 0,
         llm_client: &hold_task_response/3
-      )
+      ] ++ if(consent_store, do: [consent_store: consent_store], else: [])
+
+    {opts, children} = native_fixture(provider_opts)
 
     {opts, [registry_id | children]}
   end

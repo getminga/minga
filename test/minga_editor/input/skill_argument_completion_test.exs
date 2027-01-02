@@ -51,7 +51,12 @@ defmodule MingaEditor.Input.SkillArgumentCompletionTest do
   test "typing /skill: loads repo skills asynchronously and narrows on /skill:minga-t", %{
     tmp_dir: dir
   } do
-    repo_root = File.cwd!()
+    repo_root = Path.join(dir, "repo")
+    skill_src = Path.join([File.cwd!(), ".agents", "skills", "minga-ticket-runner", "SKILL.md"])
+    skill_dst = Path.join([repo_root, ".agents", "skills", "minga-ticket-runner", "SKILL.md"])
+    File.mkdir_p!(Path.dirname(skill_dst))
+    File.cp!(skill_src, skill_dst)
+
     session = start_native_session(dir, repo_root)
     {state, scheduler} = composer(session)
 
@@ -353,6 +358,20 @@ defmodule MingaEditor.Input.SkillArgumentCompletionTest do
   end
 
   defp start_native_session(db_dir, project_root) do
+    consent_store = Path.join(db_dir, "trusted-projects.json")
+
+    case Minga.Project.Consent.check(project_root, store_path: consent_store) do
+      {:untrusted, _reason, _inspection} ->
+        {:ok, _canon, _digest} =
+          Minga.Project.Consent.trust!(project_root,
+            store_path: consent_store,
+            broadcast?: false
+          )
+
+      _other ->
+        :ok
+    end
+
     event_log =
       start_supervised!(
         Supervisor.child_spec(
@@ -373,6 +392,7 @@ defmodule MingaEditor.Input.SkillArgumentCompletionTest do
       model: ModelSelectionFixture.model_intent(),
       provider_opts: [
         project_root: project_root,
+        consent_store: consent_store,
         mcp_enabled?: false,
         credential_opts: credential_opts,
         model_resolver_opts:

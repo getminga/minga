@@ -554,6 +554,50 @@ extension PreviewRegistry {
         .environment(\.themeColors, theme)
     }
 
+    static func projectTrustDrawerPreview(themeSlots: [(UInt8, UInt8, UInt8, UInt8)] = catppuccinFrappeSlots()) -> some View {
+        let theme = ThemeColors()
+        theme.applySlots(themeSlots)
+        let state = StructuredListState(surface: .snapshotDrawer)
+        let controls: [Wire.StructuredListControl] = [
+            .init(kind: .toolbar, key: "t", label: "Trust project", actionID: "trust_project", accessibilityLabel: "Trust project", tone: .accent),
+            .init(kind: .toolbar, key: "q", label: "close", actionID: "close", accessibilityLabel: "Close Project Trust"),
+        ]
+        let rows: [Wire.StructuredListRow] = [
+            .init(id: 1, glyph: .none, tone: .muted, flags: [.sectionHeader], title: "Project Config"),
+            .init(id: 2, glyph: .waiting, tone: .warning, flags: [.edgeMark, .actionable], title: ".minga.exs", subtitle: "Elixir project config (1 extension)", meta: "pending trust"),
+            .init(id: 3, glyph: .none, tone: .muted, flags: [.sectionHeader], title: "MCP Servers"),
+            .init(id: 4, glyph: .waiting, tone: .warning, flags: [.edgeMark, .actionable], title: "github", subtitle: "npx @modelcontextprotocol/server-github (cwd: acme-api, env: GITHUB_TOKEN)", meta: "pending trust"),
+            .init(id: 5, glyph: .none, tone: .muted, flags: [.sectionHeader], title: "Plugins"),
+            .init(id: 6, glyph: .waiting, tone: .warning, flags: [.edgeMark, .actionable], title: "acme_tools", subtitle: ".minga/plugins/acme_tools", meta: "pending trust"),
+            .init(id: 7, glyph: .none, tone: .muted, flags: [.sectionHeader], title: "Agent Instructions"),
+            .init(id: 8, glyph: .waiting, tone: .warning, flags: [.edgeMark, .actionable], title: "AGENTS.md", subtitle: "Agent instructions (1842 bytes)", meta: "pending trust"),
+            .init(id: 9, glyph: .none, tone: .muted, flags: [.sectionHeader], title: "Agent Skills"),
+            .init(id: 10, glyph: .waiting, tone: .warning, flags: [.edgeMark, .actionable], title: ".agents/skills/deploy", subtitle: "Agent skill", meta: "pending trust"),
+        ]
+        let banner = Wire.StructuredListBanner(
+            id: 1,
+            tone: .warning,
+            message: "Nothing project-local runs or loads until you trust this project.",
+            actionID: "trust_project",
+            actionLabel: "Trust project"
+        )
+        state.update(Wire.StructuredList(
+            surface: .snapshotDrawer, offer: 1, focused: true, flags: [.selectionOnlyWhenFocused],
+            status: .waiting, statusLabel: "", heightPercent: 0,
+            selectedID: 2, currentID: 0,
+            title: "Project Trust", subtitle: "~/code/acme-api · Untrusted (5 items)",
+            hints: [],
+            controls: controls, banner: banner, empty: nil, rows: rows
+        ))
+        return VStack(spacing: 0) {
+            Spacer()
+            StructuredListView(state: state, sendAction: { _ in }, availableHeight: 840)
+        }
+        .frame(width: 960, height: 420)
+        .background(theme.roleColor(.surface))
+        .environment(\.themeColors, theme)
+    }
+
     // MARK: - SettingsView
 
     static func settingsPreview() -> some View {

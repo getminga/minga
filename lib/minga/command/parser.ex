@@ -157,6 +157,9 @@ defmodule Minga.Command.Parser do
           | {:remote_hosts, []}
           | {:remote_messages, []}
           | {:remote_messages, [String.t()]}
+          | {:project_trust, []}
+          | {:project_trust_force, []}
+          | {:project_untrust, []}
           | {:unknown, String.t()}
 
   @typedoc "Flags for :%s substitution."
@@ -330,6 +333,9 @@ defmodule Minga.Command.Parser do
   defp do_parse("mcp-doctor"), do: {:mcp_doctor, []}
   defp do_parse("remote-hosts"), do: {:remote_hosts, []}
   defp do_parse("remote-messages"), do: {:remote_messages, []}
+  defp do_parse("trust"), do: {:project_trust, []}
+  defp do_parse("trust!"), do: {:project_trust_force, []}
+  defp do_parse("untrust"), do: {:project_untrust, []}
 
   defp do_parse("remote-messages " <> host) do
     case String.trim(host) do

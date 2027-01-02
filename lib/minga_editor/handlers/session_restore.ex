@@ -19,7 +19,9 @@ defmodule MingaEditor.Handlers.SessionRestore do
   alias MingaEditor.Handlers.BufferRegistry
   alias MingaEditor.Handlers.SessionHandler
   alias MingaEditor.RenderModel.UI.EmptyStateBuilder
+  alias MingaEditor.Session.State, as: SessionWorkspace
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
+  alias MingaEditor.Shell.Traditional.ProjectTrustWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Buffers
   alias MingaEditor.State.Conversation
@@ -102,6 +104,7 @@ defmodule MingaEditor.Handlers.SessionRestore do
     |> EditorState.mark_home_waiting(resume.waiting_projects)
     |> announce(restored, recovered_count)
     |> maybe_announce_conversation_durability_warning(Map.get(resume, :conversations, %{}))
+    |> maybe_check_restored_project_trust(snapshot)
   end
 
   @doc """
@@ -153,7 +156,72 @@ defmodule MingaEditor.Handlers.SessionRestore do
   @spec apply_session_snapshot(state(), Session.snapshot()) :: state()
   def apply_session_snapshot(state, %Snapshot{} = session) do
     {state, restored} = restore_snapshot(state, session, %{})
-    announce(state, restored, 0)
+
+    state
+    |> announce(restored, 0)
+    |> maybe_check_restored_project_trust(session)
+  end
+
+  @spec maybe_check_restored_project_trust(state(), Snapshot.t() | nil) :: state()
+  defp maybe_check_restored_project_trust(state, snapshot) do
+    root =
+      case snapshot do
+        %Snapshot{project_root: r} when is_binary(r) and r != "" -> r
+        _other -> SessionWorkspace.project_root(state.workspace)
+      end
+
+    if is_binary(root) and root != "" do
+      {state, reload_scheduled?} = maybe_reload_restored_project(state, root)
+      ProjectTrustWorkflow.on_session_restored(state, root, reload_scheduled?: reload_scheduled?)
+    else
+      state
+    end
+  end
+
+  @spec maybe_reload_restored_project(state(), String.t()) :: {state(), boolean()}
+  defp maybe_reload_restored_project(state, root) do
+    loader_root = safe_loader_project_root()
+    expanded = Path.expand(root)
+    canonical = canonical_or_expanded(expanded)
+
+    if state.session.session_started? and state.effect_scheduler != nil and
+         MingaEditor.ConfigReloadEffect.global_config_owner?(state) and
+         Process.whereis(Minga.Config.Loader) != nil and
+         canonical_or_expanded(loader_root) != canonical and
+         reload_needed_for_restore?(loader_root, canonical) do
+      {Commands.BufferManagement.reload_config(state, Minga.Config, [expanded],
+         publish_notice?: false
+       ), true}
+    else
+      {state, false}
+    end
+  end
+
+  @spec canonical_or_expanded(String.t() | nil) :: String.t() | nil
+  defp canonical_or_expanded(nil), do: nil
+
+  defp canonical_or_expanded(path) when is_binary(path) do
+    case Minga.Project.Root.canonical_path(path) do
+      {:ok, canonical} -> canonical
+      {:error, _reason} -> Path.expand(path)
+    end
+  end
+
+  @spec reload_needed_for_restore?(String.t() | nil, String.t()) :: boolean()
+  defp reload_needed_for_restore?(loader_root, expanded) do
+    is_binary(loader_root) or match?({:ok, :trusted, _}, Minga.Project.Consent.check(expanded))
+  end
+
+  @spec safe_loader_project_root() :: String.t() | nil
+  defp safe_loader_project_root do
+    case Minga.Config.project_config() do
+      {:loaded, root, _files, _left_out} -> root
+      {:untrusted, root, _reason} -> root
+      {:refused, root, _reason} -> root
+      :none -> nil
+    end
+  catch
+    :exit, _ -> nil
   end
 
   @doc "Puts already-read swap text into its buffers from the Editor process, and says how many files got their unsaved text back."

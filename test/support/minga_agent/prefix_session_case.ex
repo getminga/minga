@@ -99,9 +99,12 @@ defmodule MingaAgent.Test.PrefixSessionCase do
 
     File.mkdir_p!(Path.join(dir, "project"))
 
+    consent_store = Path.join(dir, "trusted-projects.json")
+
     %{
       dir: dir,
       project: Path.join(dir, "project"),
+      consent_store: consent_store,
       runtime: runtime,
       registry: registry,
       journal: journal,
@@ -220,8 +223,28 @@ defmodule MingaAgent.Test.PrefixSessionCase do
     assert :ok = ToolRegistry.register(context.registry, spec)
   end
 
+  @spec trust_project!(map(), String.t() | nil) :: :ok
+  def trust_project!(context, root \\ nil) do
+    target = root || context.project
+
+    case Minga.Project.Consent.check(target, store_path: context.consent_store) do
+      {:untrusted, _reason, _inspection} ->
+        {:ok, _canon, _digest} =
+          Minga.Project.Consent.trust!(target,
+            store_path: context.consent_store,
+            broadcast?: false
+          )
+
+        :ok
+
+      _other ->
+        :ok
+    end
+  end
+
   @spec start_session(map(), keyword()) :: pid()
   def start_session(context, opts \\ []) do
+    if Keyword.get(opts, :trust?, true), do: trust_project!(context)
     session_opts = native_session_options(context, opts)
     session = start_supervised!({Session, session_opts}, id: {:session, context.suffix})
 
@@ -263,6 +286,7 @@ defmodule MingaAgent.Test.PrefixSessionCase do
       persist?: true,
       start_job_owner?: context[:start_job_owner?] != false,
       session_store_dir: context.store_dir,
+      consent_store: context.consent_store,
       artifact_runtime: context.runtime,
       event_log_server: context.journal,
       recover_interrupted_work?: false,
@@ -279,6 +303,7 @@ defmodule MingaAgent.Test.PrefixSessionCase do
             destructive_tools: Options.get(context.options_name, :agent_destructive_tools)
           },
           credential_opts: context.credential_opts,
+          consent_store: context.consent_store,
           tool_registry: context.registry,
           project_root: context.project,
           llm_client: client,

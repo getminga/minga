@@ -9,7 +9,20 @@ defmodule MingaAgent.MCP.ServerConfig do
   alias MingaAgent.Redaction
 
   @enforce_keys [:name, :command]
-  defstruct [:name, :command, :cwd, args: [], env: %{}, enabled: true, source: :config]
+  defstruct [
+    :name,
+    :command,
+    :cwd,
+    :executable_digest,
+    args: [],
+    env: %{},
+    enabled: true,
+    source: :config
+  ]
+
+  @typedoc "Source that declared an MCP server."
+  @type source ::
+          Minga.Extension.ContributionCleanup.contribution_source() | {:project, String.t()}
 
   @typedoc "One MCP stdio server declaration."
   @type t :: %__MODULE__{
@@ -18,8 +31,9 @@ defmodule MingaAgent.MCP.ServerConfig do
           args: [String.t()],
           env: %{String.t() => String.t()},
           cwd: String.t() | nil,
+          executable_digest: binary() | nil,
           enabled: boolean(),
-          source: Minga.Extension.ContributionCleanup.contribution_source()
+          source: source()
         }
 
   @doc "Passes only connection details to MCP. Enablement and contribution ownership stay with the agent."
@@ -51,7 +65,8 @@ defmodule MingaAgent.MCP.ServerConfig do
          {:ok, env} <- fetch_env(config),
          {:ok, cwd} <- fetch_cwd(config),
          {:ok, enabled} <- fetch_enabled(config),
-         {:ok, source} <- fetch_source(config) do
+         {:ok, source} <- fetch_source(config),
+         {:ok, executable_digest} <- fetch_executable_digest(config) do
       {:ok,
        %__MODULE__{
          name: name,
@@ -59,6 +74,7 @@ defmodule MingaAgent.MCP.ServerConfig do
          args: args,
          env: env,
          cwd: cwd,
+         executable_digest: executable_digest,
          enabled: enabled,
          source: source
        }}
@@ -69,14 +85,20 @@ defmodule MingaAgent.MCP.ServerConfig do
     do: {:error, "MCP server config must be a map or nil, got: #{safe_inspect(other)}"}
 
   @doc """
-  Fixes the program and the working directory of a server that a project declares.
+  Fixes the program, working directory, and source of a server that a project declares.
 
-  Both come from whoever examined the project (`Minga.Project.Sources.process/5`), and they replace whatever the declaration said: a project's own data never chooses the directory its server starts in.
+  Both executable and working directory come from whoever examined the project (`Minga.Project.Sources.process/5`), and they replace whatever the declaration said: a project's own data never chooses the directory its server starts in. Tagging `source: {:project, cwd}` lets providers revoke project servers immediately when trust is revoked.
   """
   @spec started_from(t(), String.t(), String.t()) :: t()
   def started_from(%__MODULE__{} = config, executable, cwd)
       when is_binary(executable) and is_binary(cwd),
-      do: %{config | command: executable, cwd: cwd}
+      do: %{config | command: executable, cwd: cwd, source: {:project, cwd}}
+
+  @doc "Records the SHA-256 digest of the approved executable file for launch-time verification."
+  @spec with_executable_digest(t(), binary() | nil) :: t()
+  def with_executable_digest(%__MODULE__{} = config, digest)
+      when is_binary(digest) or is_nil(digest),
+      do: %{config | executable_digest: digest}
 
   @doc """
   Gives a server the directory it starts in when its declaration names none.
@@ -210,16 +232,25 @@ defmodule MingaAgent.MCP.ServerConfig do
     end
   end
 
-  @spec fetch_source(map()) ::
-          {:ok, Minga.Extension.ContributionCleanup.contribution_source()} | {:error, String.t()}
+  @spec fetch_source(map()) :: {:ok, source()} | {:error, String.t()}
   defp fetch_source(config) do
     case fetch(config, :source) do
       nil -> {:ok, :config}
       :builtin -> {:ok, :builtin}
       :config -> {:ok, :config}
+      {:project, root} when is_binary(root) -> {:ok, {:project, root}}
       {:bundle, name} when is_atom(name) -> {:ok, {:bundle, name}}
       {:extension, name} when is_atom(name) -> {:ok, {:extension, name}}
       other -> {:error, "MCP server source is invalid: #{safe_inspect(other)}"}
+    end
+  end
+
+  @spec fetch_executable_digest(map()) :: {:ok, binary() | nil} | {:error, String.t()}
+  defp fetch_executable_digest(config) do
+    case fetch(config, :executable_digest) do
+      nil -> {:ok, nil}
+      digest when is_binary(digest) -> {:ok, digest}
+      other -> {:error, "MCP server executable_digest is invalid: #{safe_inspect(other)}"}
     end
   end
 

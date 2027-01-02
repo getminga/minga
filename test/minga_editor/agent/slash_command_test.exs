@@ -743,6 +743,8 @@ defmodule MingaEditor.Agent.SlashCommandTest do
 
       %EditorState{
         frontend: %MingaEditor.State.Frontend{port_manager: nil},
+        interaction:
+          MingaEditor.State.Interaction.new(consent_store: Keyword.get(opts, :consent_store)),
         workspace: %MingaEditor.Session.State{editing: VimState.new(), agent_ui: UIState.new()}
       }
       |> ScopedInputHelpers.mount_conversation(session, Keyword.get(opts, :id, "fixture-agent"))
@@ -1085,9 +1087,14 @@ defmodule MingaEditor.Agent.SlashCommandTest do
       Instructions.
       """)
 
-      session = start_session(dir)
+      store = Path.join(dir, "trusted-projects.json")
+
+      {:ok, _canon, _digest} =
+        Minga.Project.Consent.trust!(dir, store_path: store, broadcast?: false)
+
+      session = start_session(dir, consent_store: store)
       id = "skills-root-#{System.unique_integer([:positive])}"
-      state = mock_state(session: session, id: id)
+      state = mock_state(session: session, id: id, consent_store: store)
 
       state =
         MingaEditor.State.Conversations.update(
@@ -1137,10 +1144,15 @@ defmodule MingaEditor.Agent.SlashCommandTest do
       Remote instructions.
       """)
 
+      store = Path.join(dir, "trusted-projects.json")
+
+      {:ok, _canon, _digest} =
+        Minga.Project.Consent.trust!(remote_dir, store_path: store, broadcast?: false)
+
       session =
         start_session(remote_dir,
           provider: MingaAgent.Providers.Native,
-          provider_opts: [project_root: remote_dir],
+          provider_opts: [project_root: remote_dir, consent_store: store],
           working_folder: {:folder, remote_dir}
         )
 
@@ -1251,12 +1263,22 @@ defmodule MingaEditor.Agent.SlashCommandTest do
       File.chmod!(Path.dirname(rules_path), 0o700)
       File.write!(rules_path, MingaAgent.ProjectRules.encode([rule]))
       File.chmod!(rules_path, 0o600)
-      assert {:ok, [^rule]} = MingaAgent.ProjectRules.load(scratch_dir)
+      store = Path.join(dir, "trusted-projects.json")
+
+      {:ok, _canon, _digest} =
+        Minga.Project.Consent.trust!(scratch_dir, store_path: store, broadcast?: false)
+
+      assert {:ok, [^rule]} = MingaAgent.ProjectRules.load(scratch_dir, store_path: store)
 
       scratch_session =
         start_session(dir,
+          consent_store: store,
           provider: Minga.Test.ScriptedProvider,
-          provider_opts: [owner: self(), working_folder: {:scratch, scratch_dir}]
+          provider_opts: [
+            owner: self(),
+            working_folder: {:scratch, scratch_dir},
+            consent_store: store
+          ]
         )
 
       assert Session.working_folder(scratch_session) == {:scratch, scratch_dir}
@@ -1293,10 +1315,20 @@ defmodule MingaEditor.Agent.SlashCommandTest do
       File.write!(rules_path, MingaAgent.ProjectRules.encode([rule]))
       File.chmod!(rules_path, 0o600)
 
+      store = Path.join(dir, "trusted-projects.json")
+
+      {:ok, _canon, _digest} =
+        Minga.Project.Consent.trust!(project_dir, store_path: store, broadcast?: false)
+
       project_session =
         start_session(dir,
+          consent_store: store,
           provider: Minga.Test.ScriptedProvider,
-          provider_opts: [owner: self(), working_folder: {:project, project_dir}]
+          provider_opts: [
+            owner: self(),
+            working_folder: {:project, project_dir},
+            consent_store: store
+          ]
         )
 
       assert Session.working_folder(project_session) == {:project, project_dir}

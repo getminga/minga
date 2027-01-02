@@ -7,6 +7,7 @@ defmodule MingaAgent.Session.AsyncAdmissionTest do
 
   use ExUnit.Case, async: true
 
+  alias Minga.Project.Consent
   alias Minga.Test.Call
   alias MingaAgent.Credentials
   alias MingaAgent.Session
@@ -19,8 +20,10 @@ defmodule MingaAgent.Session.AsyncAdmissionTest do
 
   setup %{tmp_dir: dir} do
     root = Path.join(dir, "project")
+    store = Path.join(dir, "trusted-projects.json")
     File.mkdir_p!(Path.join(root, ".git"))
     File.write!(Path.join(root, "AGENTS.md"), "A first rule.\n")
+    {:ok, _canon, _digest} = Consent.trust!(root, store_path: store, broadcast?: false)
 
     counter = cold_counter(self(), @uncounted_rule)
 
@@ -32,7 +35,7 @@ defmodule MingaAgent.Session.AsyncAdmissionTest do
     end
 
     session = start_admission_session(dir, root, counter, silent_model)
-    %{session: session, root: root}
+    %{session: session, root: root, store: store}
   end
 
   defp cold_counter(owner, rule) do
@@ -55,6 +58,7 @@ defmodule MingaAgent.Session.AsyncAdmissionTest do
   end
 
   defp start_admission_session(dir, root, counter, llm_client, oauth_name \\ "oauth.json") do
+    store = Path.join(dir, "trusted-projects.json")
     env = Map.new(Credentials.known_providers(), &{Credentials.env_var_for(&1), nil})
 
     credential_opts = [
@@ -67,9 +71,11 @@ defmodule MingaAgent.Session.AsyncAdmissionTest do
       start_supervised!(
         {Session,
          provider: MingaAgent.Providers.Native,
+         consent_store: store,
          provider_opts: [
            credential_opts: credential_opts,
            project_root: root,
+           consent_store: store,
            apple_counter: counter,
            llm_client: llm_client,
            model_resolver_opts:
@@ -93,10 +99,15 @@ defmodule MingaAgent.Session.AsyncAdmissionTest do
 
   # A changed instructions file is a prefix the provider has not counted yet.
   defp cold(root) do
+    store = Path.join(Path.dirname(root), "trusted-projects.json")
+
     File.write!(
       Path.join(root, "AGENTS.md"),
       "#{@uncounted_rule}, #{System.unique_integer()}.\n"
     )
+
+    {:ok, _canon, _digest} = Consent.trust!(root, store_path: store, broadcast?: false)
+    :ok
   end
 
   defp composer_send(session, send, content),
@@ -288,8 +299,10 @@ defmodule MingaAgent.Session.AsyncAdmissionTest do
 
   test "branch_at and switch_branch are rejected while a send is admitting", %{tmp_dir: dir} do
     root = Path.join(dir, "admit-branch-project")
+    store = Path.join(dir, "trusted-projects.json")
     File.mkdir_p!(Path.join(root, ".git"))
     File.write!(Path.join(root, "AGENTS.md"), "Initial rule.\n")
+    {:ok, _canon, _digest} = Consent.trust!(root, store_path: store, broadcast?: false)
 
     answering_model = fn model, _messages, _opts ->
       PrefixSessionCase.stream_response(model, [ReqLLM.StreamChunk.text("ok")])

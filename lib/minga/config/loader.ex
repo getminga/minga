@@ -44,6 +44,7 @@ defmodule Minga.Config.Loader do
   alias Minga.Config.Writer
   alias Minga.Extension.ArtifactAdmission
   alias Minga.Extension.BackgroundInstall
+  alias Minga.Extension.CodeLease
   alias Minga.Extension.ContributionCleanup
   alias Minga.Extension.InstallPlan
   alias Minga.Extension.Manifest
@@ -52,6 +53,7 @@ defmodule Minga.Config.Loader do
   alias Minga.Extension.Supervisor, as: ExtSupervisor
   alias Minga.Keymap
   alias Minga.Popup.Registry, as: PopupRegistry
+  alias Minga.Project.Consent
   alias Minga.Project.Sources
   alias Minga.Project.Trust
   alias Minga.Log
@@ -90,6 +92,7 @@ defmodule Minga.Config.Loader do
            path_opts: [config_path_opt()],
            gateway_registry: GenServer.server() | nil,
            project_root: String.t() | nil,
+           consent_store: String.t() | nil,
            load_extensions?: boolean() | nil,
            extension_start: :immediate | :deferred | :editorless
          }
@@ -97,11 +100,12 @@ defmodule Minga.Config.Loader do
   @typedoc """
   What happened to project-local configuration in the latest load.
 
-  `:none` means no project was given. `{:loaded, root, files}` names the trusted root and the project-local files and folders that were found and read there, possibly none. `{:refused, reason}` means the root was not accepted as a project, so nothing was read from it.
+  `:none` means no project was given. `{:loaded, root, files, left_out}` names the trusted root and the project-local files and folders that were found and read there, possibly none. `{:untrusted, root, reason}` means the user has not consented to what the project supplies yet (or it changed since consent). `{:refused, root, reason}` means the root was not accepted as a project, so nothing was read from it.
   """
   @type project_config ::
           :none
           | {:loaded, root :: String.t(), files :: [String.t()], left_out :: [left_out()]}
+          | {:untrusted, root :: String.t(), Consent.untrusted_reason()}
           | {:refused, root :: String.t(), project_refusal()}
 
   @typedoc "A project-local file or folder that was found and not read, with the reason."
@@ -140,6 +144,17 @@ defmodule Minga.Config.Loader do
            commands: Publication.command_bindings()
          }
 
+  @typep snapshot_content :: binary() | :absent
+  @typep config_snapshot :: {String.t(), snapshot_content()}
+  @typep withdrawal_overrides :: %{
+           config: config_snapshot(),
+           gui_settings: config_snapshot(),
+           after_config: config_snapshot(),
+           declaration_fingerprints: declaration_fingerprints(),
+           modules_fingerprint: binary(),
+           blocking_restarts: [atom()]
+         }
+
   @typep load_report :: %{
            config_path: String.t(),
            load_error: String.t() | nil,
@@ -150,6 +165,9 @@ defmodule Minga.Config.Loader do
            modules_errors: [String.t()],
            modules_fingerprint: binary(),
            extension_declarations_fingerprints: declaration_fingerprints(),
+           admitted_config_bytes: snapshot_content(),
+           admitted_gui_settings_bytes: snapshot_content(),
+           admitted_after_bytes: snapshot_content(),
            project_config_path: String.t() | nil,
            project_config_error: String.t() | nil,
            project_config: project_config(),
@@ -173,7 +191,11 @@ defmodule Minga.Config.Loader do
           report: load_report(),
           startup_pending?: boolean(),
           publication_host: Publication.t() | nil,
-          startup_project: %{root: String.t() | nil, declarations: binary()}
+          startup_project: %{
+            root: String.t() | nil,
+            declarations: binary(),
+            admitted?: boolean()
+          }
         }
 
   # ── Client API ──────────────────────────────────────────────────────────────
@@ -216,6 +238,7 @@ defmodule Minga.Config.Loader do
       path_opts: Keyword.take(opts, [:config_home, :cli_startup_flags, :xdg_config_home, :home]),
       gateway_registry: Keyword.get(opts, :gateway_registry, default_gateway_registry(name)),
       project_root: Keyword.get(opts, :project_root),
+      consent_store: Keyword.get(opts, :consent_store),
       load_extensions?: Keyword.get(opts, :load_extensions),
       extension_start:
         if(Keyword.get(opts, :defer_extension_start, false), do: :deferred, else: :immediate)
@@ -228,7 +251,7 @@ defmodule Minga.Config.Loader do
         table = :ets.new(:config_command_generations, [:protected, read_concurrency: true])
         Process.put(@generation_table_key, table)
         :ets.insert(table, {:commands, make_ref(), {:reloading, self()}})
-        project = trusted_project(inputs.project_root)
+        project = trusted_project(inputs.project_root, inputs)
 
         safe_mode? = Minga.SafeMode.active?()
 
@@ -260,7 +283,8 @@ defmodule Minga.Config.Loader do
           publication_host: nil,
           startup_project: %{
             root: project_identity(project, inputs.project_root),
-            declarations: declarations_fingerprint(project_declarations(project))
+            declarations: declarations_fingerprint(project_declarations(project)),
+            admitted?: match?({:ok, _}, project)
           }
         }
       end,
@@ -806,7 +830,11 @@ defmodule Minga.Config.Loader do
     with nil <- user_module_restart_required(report),
          nil <- global_declaration_restart_required(report, proposed_config_source),
          {:ok, _project} <-
-           admit_project(trusted_project(inputs.project_root), inputs.project_root, startup) do
+           admit_project(
+             trusted_project(inputs.project_root, inputs),
+             inputs.project_root,
+             startup
+           ) do
       case ExtSupervisor.pending_artifact_restarts(Minga.Extension.Registry) do
         [] ->
           nil
@@ -841,6 +869,14 @@ defmodule Minga.Config.Loader do
   def project_config, do: project_config(__MODULE__)
   def project_config(server), do: Agent.get(server, & &1.report.project_config)
 
+  @doc "Returns the consent store path override configured on the loader, if any."
+  @spec consent_store(GenServer.server()) :: String.t() | nil
+  def consent_store(server \\ __MODULE__) do
+    Agent.get(server, & &1.inputs.consent_store)
+  catch
+    :exit, _loader_not_running -> nil
+  end
+
   @doc """
   The directory a process started because of config runs in, or `nil` when no project's config is in effect.
 
@@ -868,6 +904,17 @@ defmodule Minga.Config.Loader do
     [loaded_line(folder, root, files), left_out_line(folder, root, left_out)]
     |> Enum.reject(&is_nil/1)
     |> Enum.join(" ")
+  end
+
+  def project_config_message({:untrusted, root, :never_trusted}) do
+    folder = Minga.UserPaths.collapse_home(root)
+    "Project config in #{folder} is not trusted yet. Run :trust to inspect and load it."
+  end
+
+  def project_config_message({:untrusted, root, :changed}) do
+    folder = Minga.UserPaths.collapse_home(root)
+
+    "Project config in #{folder} changed since you trusted it. Run :trust to inspect and reload it."
   end
 
   def project_config_message({:refused, root, reason}) do
@@ -923,17 +970,99 @@ defmodule Minga.Config.Loader do
 
     with {:ok, verified_config} <-
            read_verified_config(inputs, expected_config_digest),
-         nil <- user_module_restart_required(report),
-         nil <- global_declaration_restart_required(report, verified_bytes(verified_config)),
-         {:ok, project} <- admit_project(trusted_project(root), root, startup) do
+         :ok <- check_reload_restart_guards(report, verified_config),
+         {:ok, project} <- admit_project(trusted_project(root, inputs), root, startup) do
       # The new root becomes the loader's project only now that the reload is admitted.
       admitted = %{state | inputs: %{inputs | project_root: root}}
       reload_current_extension_generation(server, admitted, project, verified_config)
     else
-      {:error, message} -> reject_reload(server, message)
-      message when is_binary(message) -> reject_reload(server, message)
+      {:restart_required, message} ->
+        maybe_withdraw_project_despite_restart(server, state, root, message)
+
+      {:error, message} ->
+        reject_reload(server, message)
+
+      message when is_binary(message) ->
+        reject_reload(server, message)
     end
   end
+
+  @spec check_reload_restart_guards(load_report(), {String.t(), binary()} | nil) ::
+          :ok | {:restart_required, String.t()}
+  defp check_reload_restart_guards(report, verified_config) do
+    case user_module_restart_required(report) ||
+           global_declaration_restart_required(report, verified_bytes(verified_config)) do
+      nil -> :ok
+      message -> {:restart_required, message}
+    end
+  end
+
+  @spec maybe_withdraw_project_despite_restart(
+          GenServer.server(),
+          state(),
+          String.t() | nil,
+          String.t()
+        ) :: reload_outcome()
+  defp maybe_withdraw_project_despite_restart(
+         server,
+         %{report: report, inputs: inputs} = state,
+         root,
+         message
+       ) do
+    project = trusted_project(root, inputs)
+
+    if withdrawing_loaded_project?(report, project) do
+      overrides = build_withdrawal_overrides(report, [])
+      admitted = %{state | inputs: %{inputs | project_root: root}}
+
+      reload_current_extension_generation(server, admitted, project, nil, overrides)
+      |> merge_pending_restart_outcome(message)
+    else
+      reject_reload(server, message)
+    end
+  end
+
+  @spec build_withdrawal_overrides(load_report(), [atom()]) :: withdrawal_overrides()
+  defp build_withdrawal_overrides(report, blocking_restarts) do
+    %{
+      config: {report.config_path, report.admitted_config_bytes},
+      gui_settings: {report.gui_settings_path, report.admitted_gui_settings_bytes},
+      after_config:
+        {Path.join(Path.dirname(report.config_path), "after.exs"), report.admitted_after_bytes},
+      declaration_fingerprints: report.extension_declarations_fingerprints,
+      modules_fingerprint: report.modules_fingerprint,
+      blocking_restarts: blocking_restarts
+    }
+  end
+
+  @spec merge_pending_restart_outcome(reload_outcome(), String.t()) :: reload_outcome()
+  defp merge_pending_restart_outcome({:evaluated, :ok, eval_failure, project_line}, message),
+    do: {:evaluated, {:error, message}, eval_failure, project_line}
+
+  defp merge_pending_restart_outcome(
+         {:evaluated, {:error, reload_error}, eval_failure, project_line},
+         message
+       ),
+       do:
+         {:evaluated, {:error, merge_error_messages([message, reload_error])}, eval_failure,
+          project_line}
+
+  defp merge_pending_restart_outcome(other, _message), do: other
+
+  @spec withdrawing_loaded_project?(load_report(), trusted_project()) :: boolean()
+  defp withdrawing_loaded_project?(
+         %{project_config: {:loaded, loaded_root, _files, _left_out}},
+         {:untrusted, loaded_root, _reason}
+       ),
+       do: true
+
+  defp withdrawing_loaded_project?(
+         %{project_config: {:loaded, loaded_root, _files, _left_out}},
+         {:ok, %Sources{root: loaded_root, config: :absent, plugins: :absent}}
+       ),
+       do: true
+
+  defp withdrawing_loaded_project?(_report, _project), do: false
 
   @spec verified_bytes({String.t(), binary()} | nil) :: binary() | nil
   defp verified_bytes({_path, bytes}) when is_binary(bytes), do: bytes
@@ -949,12 +1078,30 @@ defmodule Minga.Config.Loader do
   # Otherwise its config is left out, and only its config. Nothing of it is compiled.
   @spec admit_project(trusted_project(), String.t() | nil, %{
           root: String.t() | nil,
-          declarations: binary()
+          declarations: binary(),
+          admitted?: boolean()
         }) :: {:ok, trusted_project()} | String.t()
-  defp admit_project(project, root, %{root: startup_root, declarations: admitted}) do
+  # Revoking trust (or content changing since approval) must always withdraw project settings,
+  # hooks, and extension registrations on reload rather than trapping the project active behind
+  # the startup declaration fingerprint fence.
+  defp admit_project({:untrusted, _canonical, _reason} = project, _root, _startup),
+    do: {:ok, project}
+
+  defp admit_project(
+         {:ok, %Sources{config: :absent, plugins: :absent}} = project,
+         _root,
+         _startup
+       ),
+       do: {:ok, project}
+
+  defp admit_project(project, root, %{root: startup_root, declarations: admitted, admitted?: true}) do
     if project_identity(project, root) == startup_root,
       do: admit_startup_project(project, admitted),
       else: admit_other_project(project)
+  end
+
+  defp admit_project(project, _root, %{admitted?: false}) do
+    admit_other_project(project)
   end
 
   @spec admit_startup_project(trusted_project(), binary()) ::
@@ -979,6 +1126,7 @@ defmodule Minga.Config.Loader do
   # The editor's name for the open project can differ from the name Minga was started with (a link, `/tmp`).
   @spec project_identity(trusted_project(), String.t() | nil) :: String.t() | nil
   defp project_identity({:ok, %Sources{root: canonical}}, _root), do: canonical
+  defp project_identity({:untrusted, canonical, _reason}, _root), do: canonical
   defp project_identity(_refused_or_none, root), do: root
 
   # A config file that does not parse declares nothing: evaluating it reports the error and registers nothing.
@@ -999,18 +1147,81 @@ defmodule Minga.Config.Loader do
           GenServer.server(),
           state(),
           trusted_project(),
-          {String.t(), binary()} | nil
+          {String.t(), binary()} | nil,
+          withdrawal_overrides() | nil
         ) ::
           reload_outcome()
-  defp reload_current_extension_generation(server, state, project, verified_config) do
-    case ExtSupervisor.pending_artifact_restarts(Minga.Extension.Registry) do
-      [] ->
-        reload_with_verified_config(server, state, project, verified_config)
+  defp reload_current_extension_generation(
+         server,
+         state,
+         project,
+         verified_config,
+         withdrawal_overrides \\ nil
+       ) do
+    changed = ExtSupervisor.pending_artifact_restarts(Minga.Extension.Registry)
+    blocking = Enum.reject(changed, &withdrawn_project_extension?(&1, project))
 
-      changed ->
-        names = Enum.map_join(changed, ", ", &Atom.to_string/1)
-        reject_reload(server, "Extension restart required before config reload: #{names}")
+    case blocking do
+      [] ->
+        reload_with_verified_config(
+          server,
+          state,
+          project,
+          verified_config,
+          withdrawal_overrides
+        )
+
+      names ->
+        handle_blocking_restarts(server, state, project, names, withdrawal_overrides)
     end
+  end
+
+  @spec handle_blocking_restarts(
+          GenServer.server(),
+          state(),
+          trusted_project(),
+          [atom()],
+          withdrawal_overrides() | nil
+        ) :: reload_outcome()
+  defp handle_blocking_restarts(server, state, project, names, withdrawal_overrides) do
+    formatted = Enum.map_join(names, ", ", &Atom.to_string/1)
+    message = "Extension restart required before config reload: #{formatted}"
+
+    if withdrawing_loaded_project?(state.report, project) do
+      overrides = put_blocking_restarts(withdrawal_overrides, state.report, names)
+
+      reload_with_verified_config(server, state, project, nil, overrides)
+      |> merge_pending_restart_outcome(message)
+    else
+      reject_reload(server, message)
+    end
+  end
+
+  @spec put_blocking_restarts(withdrawal_overrides() | nil, load_report(), [atom()]) ::
+          withdrawal_overrides()
+  defp put_blocking_restarts(nil, report, names), do: build_withdrawal_overrides(report, names)
+
+  defp put_blocking_restarts(existing, _report, names),
+    do: %{existing | blocking_restarts: Enum.uniq(existing.blocking_restarts ++ names)}
+
+  @spec withdrawn_project_extension?(atom(), trusted_project()) :: boolean()
+  defp withdrawn_project_extension?(name, {:untrusted, canonical, _reason}),
+    do: project_extension?(name, canonical)
+
+  defp withdrawn_project_extension?(
+         name,
+         {:ok, %Sources{root: canonical, config: :absent, plugins: :absent}}
+       ),
+       do: project_extension?(name, canonical)
+
+  defp withdrawn_project_extension?(_name, _project), do: false
+
+  @spec project_extension?(atom(), String.t()) :: boolean()
+  defp project_extension?(name, canonical) do
+    match?(
+      {:ok, %{command_visibility: {:project, ^canonical}}},
+      ExtRegistry.get(Minga.Extension.Registry, name)
+    )
   end
 
   @spec user_module_restart_required(load_report()) :: String.t() | nil
@@ -1233,17 +1444,27 @@ defmodule Minga.Config.Loader do
           GenServer.server(),
           state(),
           trusted_project(),
-          {String.t(), binary()} | nil
+          {String.t(), binary()} | nil,
+          withdrawal_overrides() | nil
         ) :: reload_outcome()
-  defp reload_with_verified_config(server, state, project, verified_config) do
+  defp reload_with_verified_config(
+         server,
+         state,
+         project,
+         verified_config,
+         withdrawal_overrides
+       ) do
     %{inputs: inputs, report: report, publication_host: host} = state
     {generation, :reloading} = command_generation(server)
     publish_generation(server, generation, {:rebuilding, self()})
 
-    # Stop the running extensions first, except busy ones, which keep running and keep their code in use.
+    # Stop the running extensions first, except busy ones and global extensions with pending restarts during
+    # project withdrawal, which keep running and keep their admitted code and contributions in use.
     # If one fails to stop, do not tear down registries or start a new load, because the old extension tree is still
     # partially live and a reset would orphan it. Start again the extensions that did stop, so none is left stopped.
-    case stop_extensions_for_reload(inputs.cleanup_callbacks) do
+    keep_running = effective_pending_starts([], withdrawal_overrides)
+
+    case stop_extensions_for_reload(inputs.cleanup_callbacks, keep_running) do
       {:ok, busy} ->
         previous_bindings = get_in(report, [:semantic_ui, :commands]) || %{}
 
@@ -1270,7 +1491,8 @@ defmodule Minga.Config.Loader do
               project,
               report,
               busy,
-              verified_config
+              verified_config,
+              withdrawal_overrides
             )
           after
             maybe_publish_option_changes(inputs.options_server, options_baseline)
@@ -1361,7 +1583,8 @@ defmodule Minga.Config.Loader do
           trusted_project(),
           load_report() | nil,
           [busy_extension()],
-          {String.t(), binary()} | nil
+          {String.t(), binary()} | nil,
+          withdrawal_overrides() | nil
         ) ::
           load_report()
   defp load_all(
@@ -1371,7 +1594,8 @@ defmodule Minga.Config.Loader do
          project,
          previous_report \\ nil,
          busy \\ [],
-         verified_config \\ nil
+         verified_config \\ nil,
+         withdrawal_overrides \\ nil
        )
        when is_boolean(safe_mode?) do
     %{keymap_server: keymap_server, options_server: options_server} = inputs
@@ -1407,7 +1631,7 @@ defmodule Minga.Config.Loader do
 
         # 1. Compile user modules only at OS-process startup. Reload reuses residents.
         {loaded_modules, modules_errors} = resolve_user_modules(config_dir, user_module_mode)
-        modules_fingerprint = user_modules_fingerprint(config_dir)
+        modules_fingerprint = effective_modules_fingerprint(config_dir, withdrawal_overrides)
         StartupTimer.mark(:config_user_modules)
 
         # 2. Load user themes (before config eval so `set :theme, :my_custom` works)
@@ -1417,6 +1641,9 @@ defmodule Minga.Config.Loader do
         # 3. Eval global config
         custom_config? = config_source == :cli
 
+        {effective_config, admitted_config_bytes} =
+          resolve_global_config_source(config_path, verified_config, withdrawal_overrides)
+
         config_eval_failure =
           with_config_source(:config, fn ->
             eval_global_config_with_gateways(
@@ -1424,7 +1651,7 @@ defmodule Minga.Config.Loader do
               config_path,
               custom_config?,
               previous_failure,
-              verified_config
+              effective_config
             )
           end)
 
@@ -1446,17 +1673,17 @@ defmodule Minga.Config.Loader do
         # 5. Eval generated GUI settings overlay
         gui_settings_path = Path.join(config_dir, "gui_settings.exs")
 
-        gui_settings_error =
+        {gui_settings_error, admitted_gui_settings_bytes} =
           with_config_source(:gui_settings, fn ->
-            LoadFailure.message(eval_if_exists(gui_settings_path))
+            eval_overlay(gui_settings_path, withdrawal_overrides, :gui_settings)
           end)
 
         # 6. Eval after.exs
         after_path = Path.join(config_dir, "after.exs")
 
-        after_error =
+        {after_error, admitted_after_bytes} =
           with_config_source(:after, fn ->
-            LoadFailure.message(eval_if_exists(after_path))
+            eval_overlay(after_path, withdrawal_overrides, :after_config)
           end)
 
         # 7. Apply log level from config
@@ -1472,11 +1699,13 @@ defmodule Minga.Config.Loader do
         # declared it differently, or failed before reaching it, the extension start must not see a missing or changed
         # declaration: a missing one would terminate its tree mid-stream.
         restore_busy_declarations(busy)
+        {revoked_busy, restorable_busy} = split_revoked_project_busy(busy, project)
         pending_installs = pending_installs_now(inputs)
+        skipped_starts = effective_pending_starts(pending_installs, withdrawal_overrides)
 
         start_all_error =
           unless user_module_mode == :compile and inputs.extension_start == :deferred do
-            maybe_start_all_extensions(inputs, busy, pending_installs)
+            maybe_start_all_extensions(inputs, restorable_busy, skipped_starts, revoked_busy)
           end
 
         StartupTimer.mark(:config_extensions_started)
@@ -1519,7 +1748,14 @@ defmodule Minga.Config.Loader do
           modules_errors: modules_errors,
           modules_fingerprint: modules_fingerprint,
           extension_declarations_fingerprints:
-            extension_declarations_fingerprints(config_path, gui_settings_path),
+            effective_declaration_fingerprints(
+              config_path,
+              gui_settings_path,
+              withdrawal_overrides
+            ),
+          admitted_config_bytes: admitted_config_bytes,
+          admitted_gui_settings_bytes: admitted_gui_settings_bytes,
+          admitted_after_bytes: admitted_after_bytes,
           project_config_path: project_part_path(project_file),
           project_config_error: project_config_error,
           project_config:
@@ -1565,6 +1801,9 @@ defmodule Minga.Config.Loader do
       modules_fingerprint: user_modules_fingerprint(config_dir),
       extension_declarations_fingerprints:
         extension_declarations_fingerprints(config_path, gui_settings_path),
+      admitted_config_bytes: snapshot_file_bytes(config_path),
+      admitted_gui_settings_bytes: snapshot_file_bytes(gui_settings_path),
+      admitted_after_bytes: snapshot_file_bytes(Path.join(config_dir, "after.exs")),
       project_config_path: nil,
       project_config_error: nil,
       project_config: :none,
@@ -1696,13 +1935,17 @@ defmodule Minga.Config.Loader do
 
   # The project root as the trust rule sees it: accepted with its canonical path and the account that must own
   # what is read from it, refused, or absent.
-  @typep trusted_project :: {:ok, Sources.t()} | {:error, project_refusal()} | :none
+  @typep trusted_project ::
+           {:ok, Sources.t()}
+           | {:untrusted, String.t(), Consent.untrusted_reason()}
+           | {:error, project_refusal()}
+           | :none
 
   # An extension a reload left running because something was using its code, with the leases that showed it and the
   # registry entry it runs with.
   @typep busy_extension :: %{
            extension: atom(),
-           leases: [Minga.Extension.CodeLease.summary()],
+           leases: [Minga.Extension.CodeLease.summary()] | :retained,
            entry: ExtRegistry.entry()
          }
 
@@ -1713,9 +1956,20 @@ defmodule Minga.Config.Loader do
            | {:refused, String.t(), Trust.code_refusal()}
 
   # `Minga.Project.Sources` examines the root and everything in it once. The load uses what it returns.
-  @spec trusted_project(String.t() | nil) :: trusted_project()
-  defp trusted_project(nil), do: :none
-  defp trusted_project(root) when is_binary(root), do: Sources.admit(root)
+  @spec trusted_project(String.t() | nil, inputs()) :: trusted_project()
+  defp trusted_project(nil, _inputs), do: :none
+
+  defp trusted_project(root, inputs) when is_binary(root) do
+    case Consent.check(root, consent_opts(inputs)) do
+      {:ok, _status, %{sources: sources}} -> {:ok, sources}
+      {:untrusted, reason, %{sources: %{root: canonical}}} -> {:untrusted, canonical, reason}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @spec consent_opts(inputs()) :: [Consent.option()]
+  defp consent_opts(%{consent_store: nil}), do: []
+  defp consent_opts(%{consent_store: store}), do: [store_path: store]
 
   @spec admitted_command_project(trusted_project()) :: String.t() | nil
   defp admitted_command_project({:ok, %Sources{root: root, config: {:ok, _}}}), do: root
@@ -1723,6 +1977,10 @@ defmodule Minga.Config.Loader do
 
   @spec project_config(String.t() | nil, trusted_project(), [project_part()]) :: project_config()
   defp project_config(_root, :none, _parts), do: :none
+
+  defp project_config(_root, {:untrusted, canonical, reason}, _parts),
+    do: {:untrusted, canonical, reason}
+
   defp project_config(root, {:error, reason}, _parts), do: {:refused, root, reason}
 
   defp project_config(_root, {:ok, %Sources{root: canonical}}, parts) do
@@ -1839,8 +2097,9 @@ defmodule Minga.Config.Loader do
 
   # Starts the declared extensions, then gives each busy one, which kept running through the reload, back the
   # contributions the reload reset, and says why it was not reloaded.
-  @spec maybe_start_all_extensions(inputs(), [busy_extension()], [atom()]) :: String.t() | nil
-  defp maybe_start_all_extensions(inputs, busy, pending_installs) do
+  @spec maybe_start_all_extensions(inputs(), [busy_extension()], [atom()], [busy_extension()]) ::
+          String.t() | nil
+  defp maybe_start_all_extensions(inputs, busy, pending_installs, revoked_busy \\ []) do
     start_error =
       if extensions_load?(inputs) do
         start_all_extensions(inputs, pending_installs)
@@ -1849,8 +2108,89 @@ defmodule Minga.Config.Loader do
     merge_error_messages([
       start_error,
       restore_busy_extensions(busy, inputs.cleanup_callbacks),
-      busy_extensions_message(busy)
+      busy_extensions_message(busy),
+      withdraw_revoked_busy_extensions(revoked_busy, inputs.cleanup_callbacks)
     ])
+  end
+
+  @spec split_revoked_project_busy([busy_extension()], trusted_project()) ::
+          {[busy_extension()], [busy_extension()]}
+  defp split_revoked_project_busy(busy, {:untrusted, canonical, _reason}),
+    do: split_project_busy(busy, canonical)
+
+  defp split_revoked_project_busy(
+         busy,
+         {:ok, %Sources{root: canonical, config: :absent, plugins: :absent}}
+       ),
+       do: split_project_busy(busy, canonical)
+
+  defp split_revoked_project_busy(busy, _trusted_or_other), do: {[], busy}
+
+  @spec split_project_busy([busy_extension()], String.t()) ::
+          {[busy_extension()], [busy_extension()]}
+  defp split_project_busy(busy, canonical) do
+    Enum.split_with(busy, fn %{entry: %{command_visibility: visibility}} ->
+      visibility == {:project, canonical}
+    end)
+  end
+
+  @spec withdraw_revoked_busy_extensions(
+          [busy_extension()],
+          %{atom() => ContributionCleanup.cleanup_fun()} | nil
+        ) :: String.t() | nil
+  defp withdraw_revoked_busy_extensions([], _cleanup_callbacks), do: nil
+
+  defp withdraw_revoked_busy_extensions(revoked_busy, cleanup_callbacks) do
+    opts = cleanup_opts(cleanup_callbacks)
+
+    cleanup_failures =
+      Enum.flat_map(revoked_busy, &withdraw_one_revoked_busy_extension(&1, opts))
+
+    names = Enum.map_join(revoked_busy, ", ", &Atom.to_string(&1.extension))
+
+    base =
+      "Withdrew commands and contributions for untrusted project extensions (#{names}); " <>
+        "running code stays resident until in-flight work finishes."
+
+    case cleanup_failures do
+      [] -> base
+      failures -> base <> " Cleanup warnings: " <> Enum.join(failures, "; ")
+    end
+  end
+
+  @spec withdraw_one_revoked_busy_extension(busy_extension(), keyword()) :: [String.t()]
+  defp withdraw_one_revoked_busy_extension(%{extension: name}, opts) do
+    source = {:extension, name}
+    quiesce_error = quiesce_revoked_source(source, name)
+
+    panel_error =
+      case ContributionCleanup.finalize_source(
+             source,
+             :panel_publication,
+             Keyword.put(opts, :context, CodeLease.retired_publication(source))
+           ) do
+        :ok -> []
+        {:error, reason} -> ["#{inspect(name)} panel_retire_error=#{inspect(reason)}"]
+      end
+
+    unregister_error =
+      case ContributionCleanup.unregister_source(source, opts) do
+        :ok -> []
+        {:error, failures} -> ["#{inspect(name)} cleanup_error=#{inspect(failures)}"]
+      end
+
+    quiesce_error ++ panel_error ++ unregister_error
+  end
+
+  @spec quiesce_revoked_source(ContributionCleanup.contribution_source(), atom()) :: [String.t()]
+  defp quiesce_revoked_source(source, name) do
+    case CodeLease.quiesce_source(source) do
+      {:ok, _token} -> []
+      {:error, {:source_not_active, ^source}} -> []
+      {:error, {:source_inactive, ^source}} -> []
+      {:error, :not_started} -> []
+      {:error, reason} -> ["#{inspect(name)} quiesce_error=#{inspect(reason)}"]
+    end
   end
 
   @spec extensions_load?(inputs()) :: boolean()
@@ -1909,28 +2249,53 @@ defmodule Minga.Config.Loader do
     )
   end
 
-  # Busy extensions are left running, and failures to stop any other extension reject the reload.
-  @spec stop_extensions_for_reload(%{atom() => ContributionCleanup.cleanup_fun()} | nil) ::
+  # Busy extensions and retained pending-restart global extensions are left running, and failures to stop any
+  # other extension reject the reload.
+  @spec stop_extensions_for_reload(
+          %{atom() => ContributionCleanup.cleanup_fun()} | nil,
+          [atom()]
+        ) ::
           {:ok, [busy_extension()]} | {:error, String.t()}
-  defp stop_extensions_for_reload(cleanup_callbacks) do
+  defp stop_extensions_for_reload(cleanup_callbacks, keep_running) do
+    opts =
+      cleanup_callbacks
+      |> cleanup_opts()
+      |> Keyword.put(:keep_running, keep_running)
+
     case ExtSupervisor.stop_all_unless_busy(
            Minga.Extension.Supervisor,
            Minga.Extension.Registry,
-           cleanup_opts(cleanup_callbacks)
+           opts
          ) do
       :ok ->
         {:ok, []}
 
       {:error, failures} ->
-        {busy, failed} = Enum.split_with(failures, &match?(%{reason: {:extension_busy, _}}, &1))
+        {retained, failed} = Enum.split_with(failures, &retained_extension_failure?/1)
 
-        # The declaration each busy extension runs with is taken now, before the reload resets the registry.
-        busy =
-          for %{extension: name, reason: {:extension_busy, leases}} <- busy,
-              {:ok, entry} <- [ExtRegistry.get(Minga.Extension.Registry, name)],
-              do: %{extension: name, leases: leases, entry: entry}
+        # The declaration each retained extension runs with is taken now, before the reload resets the registry.
+        busy = collect_retained_extensions(retained)
 
         stop_failure_result(busy, failed)
+    end
+  end
+
+  @spec retained_extension_failure?(ExtSupervisor.stop_failure()) :: boolean()
+  defp retained_extension_failure?(%{reason: {:extension_busy, _leases}}), do: true
+  defp retained_extension_failure?(%{reason: {:extension_retained, _name}}), do: true
+  defp retained_extension_failure?(_failure), do: false
+
+  @spec collect_retained_extensions([ExtSupervisor.stop_failure()]) :: [busy_extension()]
+  defp collect_retained_extensions(failures) do
+    for %{extension: name, reason: reason} <- failures,
+        {:ok, entry} <- [ExtRegistry.get(Minga.Extension.Registry, name)] do
+      leases =
+        case reason do
+          {:extension_busy, list} -> list
+          {:extension_retained, _name} -> :retained
+        end
+
+      %{extension: name, leases: leases, entry: entry}
     end
   end
 
@@ -1966,17 +2331,23 @@ defmodule Minga.Config.Loader do
 
   # Says which extensions were not reloaded, why in plain words, and how to finish reloading them.
   @spec busy_extensions_message([busy_extension()]) :: String.t() | nil
-  defp busy_extensions_message([]), do: nil
-
   defp busy_extensions_message(busy) do
+    case Enum.reject(busy, &(&1.leases == :retained)) do
+      [] -> nil
+      actual_busy -> format_busy_extensions_message(actual_busy)
+    end
+  end
+
+  @spec format_busy_extensions_message([busy_extension()]) :: String.t()
+  defp format_busy_extensions_message(actual_busy) do
     reasons =
-      Enum.map_join(busy, " ", fn %{extension: name, leases: leases} ->
+      Enum.map_join(actual_busy, " ", fn %{extension: name, leases: leases} ->
         "Extension #{inspect(name)} was not reloaded because it is in use (#{lease_activity(leases)}), " <>
           "so it keeps its previous settings."
       end)
 
     "#{reasons} The rest of the config was reloaded. " <>
-      "To reload #{busy_pronoun(busy)}, wait for that to finish or stop it, then reload config again."
+      "To reload #{busy_pronoun(actual_busy)}, wait for that to finish or stop it, then reload config again."
   end
 
   @spec busy_pronoun([busy_extension()]) :: String.t()
@@ -2352,6 +2723,8 @@ defmodule Minga.Config.Loader do
   # a server is started from the program `Sources.process/5` returns, in the project root, and a hook runs there.
   @spec declared_by_project(GenServer.server(), {term(), term()}, Sources.t()) :: [String.t()]
   defp declared_by_project(options, {servers_before, hooks_before}, sources) do
+    approved_mcp = Sources.approved_config_mcp_identities(sources)
+
     {servers, refused} =
       options
       |> Options.get(:agent_mcp_servers)
@@ -2359,7 +2732,7 @@ defmodule Minga.Config.Loader do
       |> Enum.map_reduce([], fn server, refused ->
         if server in List.wrap(servers_before),
           do: {server, refused},
-          else: project_server_entry(server, sources, refused)
+          else: project_server_entry(server, sources, approved_mcp, refused)
       end)
 
     hooks =
@@ -2389,15 +2762,32 @@ defmodule Minga.Config.Loader do
     end
   end
 
-  @spec project_server_entry(term(), Sources.t(), [String.t()]) :: {map() | nil, [String.t()]}
-  defp project_server_entry(server, sources, refused) do
+  @spec project_server_entry(term(), Sources.t(), MapSet.t(tuple()), [String.t()]) ::
+          {map() | nil, [String.t()]}
+  defp project_server_entry(server, sources, approved_mcp, refused) do
     with {:ok, %MingaAgent.MCP.ServerConfig{} = config} <-
            MingaAgent.MCP.ServerConfig.normalize(server),
-         {:ok, started} <- project_server(config, sources) do
+         {:ok, started} <- project_server(config, sources),
+         :ok <- verify_approved_config_mcp(started, approved_mcp) do
       {Map.from_struct(started), refused}
     else
       {:error, reason} when is_binary(reason) -> {nil, [reason | refused]}
       _not_a_server -> {nil, ["MCP server entry not loaded: #{inspect(server)}" | refused]}
+    end
+  end
+
+  @spec verify_approved_config_mcp(MingaAgent.MCP.ServerConfig.t(), MapSet.t(tuple())) ::
+          :ok | {:error, String.t()}
+  defp verify_approved_config_mcp(%MingaAgent.MCP.ServerConfig{} = server, approved_mcp) do
+    identity =
+      {server.name, server.command, server.args, Enum.sort(server.env), server.cwd,
+       server.executable_digest}
+
+    if MapSet.member?(approved_mcp, identity) do
+      :ok
+    else
+      {:error,
+       "MCP server #{server.name} not loaded: declaration could not be matched to approved project trust inspection."}
     end
   end
 
@@ -2414,10 +2804,14 @@ defmodule Minga.Config.Loader do
   @spec project_server(MingaAgent.MCP.ServerConfig.t(), Sources.t()) ::
           {:ok, MingaAgent.MCP.ServerConfig.t()} | {:error, String.t()}
   defp project_server(%MingaAgent.MCP.ServerConfig{} = server, %Sources{} = sources) do
-    case Sources.process(sources, server.command, server.args, server.env) do
-      {:ok, process} ->
-        {:ok, MingaAgent.MCP.ServerConfig.started_from(server, process.executable, process.cwd)}
-
+    with {:ok, process} <- Sources.process(sources, server.command, server.args, server.env),
+         {:ok, digest} <-
+           Sources.executable_digest(process.executable, sources.user_id, root: process.cwd) do
+      {:ok,
+       server
+       |> MingaAgent.MCP.ServerConfig.started_from(process.executable, process.cwd)
+       |> MingaAgent.MCP.ServerConfig.with_executable_digest(digest)}
+    else
       {:error, reason} ->
         {:error, "MCP server #{server.name} not loaded: #{Trust.explain(reason)}"}
     end
@@ -2512,7 +2906,7 @@ defmodule Minga.Config.Loader do
           String.t(),
           boolean(),
           LoadFailure.t() | nil,
-          {String.t(), binary()} | nil
+          config_snapshot() | nil
         ) ::
           LoadFailure.t() | nil
   defp eval_global_config_with_gateways(
@@ -2538,8 +2932,10 @@ defmodule Minga.Config.Loader do
           String.t(),
           boolean(),
           LoadFailure.t() | nil,
-          {String.t(), binary()} | nil
+          config_snapshot() | nil
         ) :: LoadFailure.t() | nil
+  defp eval_global_config(path, _custom?, _previous_failure, {path, :absent}), do: nil
+
   defp eval_global_config(path, _custom?, _previous_failure, {path, bytes})
        when is_binary(bytes) do
     instrumented = instrument_managed_block(bytes)
@@ -2678,12 +3074,75 @@ defmodule Minga.Config.Loader do
     end
   end
 
-  @spec eval_if_exists(String.t()) :: LoadFailure.t() | nil
-  defp eval_if_exists(path) do
-    if File.exists?(path) do
-      eval_config_file(path)
-    else
-      nil
+  @spec resolve_global_config_source(
+          String.t(),
+          {String.t(), binary()} | nil,
+          withdrawal_overrides() | nil
+        ) :: {config_snapshot() | nil, snapshot_content()}
+  defp resolve_global_config_source(_config_path, _verified, %{config: cfg_snapshot}),
+    do: {cfg_snapshot, elem(cfg_snapshot, 1)}
+
+  defp resolve_global_config_source(config_path, {config_path, bytes}, nil)
+       when is_binary(bytes),
+       do: {{config_path, bytes}, bytes}
+
+  defp resolve_global_config_source(config_path, _verified, nil) do
+    case snapshot_file_bytes(config_path) do
+      bytes when is_binary(bytes) -> {{config_path, bytes}, bytes}
+      :absent -> {nil, :absent}
+    end
+  end
+
+  @spec eval_overlay(String.t(), withdrawal_overrides() | nil, :gui_settings | :after_config) ::
+          {String.t() | nil, snapshot_content()}
+  defp eval_overlay(path, %{} = overrides, key) do
+    case Map.fetch!(overrides, key) do
+      {^path, :absent} ->
+        {nil, :absent}
+
+      {^path, bytes} when is_binary(bytes) ->
+        {LoadFailure.message(eval_config_bytes_or_file(path, bytes)), bytes}
+    end
+  end
+
+  defp eval_overlay(path, nil, _key) do
+    case snapshot_file_bytes(path) do
+      bytes when is_binary(bytes) ->
+        {LoadFailure.message(eval_config_bytes_or_file(path, bytes)), bytes}
+
+      :absent ->
+        {nil, :absent}
+    end
+  end
+
+  @spec effective_declaration_fingerprints(
+          String.t(),
+          String.t(),
+          withdrawal_overrides() | nil
+        ) :: declaration_fingerprints()
+  defp effective_declaration_fingerprints(_config_path, _gui_path, %{
+         declaration_fingerprints: fps
+       }),
+       do: fps
+
+  defp effective_declaration_fingerprints(config_path, gui_path, nil),
+    do: extension_declarations_fingerprints(config_path, gui_path)
+
+  @spec effective_modules_fingerprint(String.t(), withdrawal_overrides() | nil) :: binary()
+  defp effective_modules_fingerprint(_config_dir, %{modules_fingerprint: fp}), do: fp
+  defp effective_modules_fingerprint(config_dir, nil), do: user_modules_fingerprint(config_dir)
+
+  @spec effective_pending_starts([atom()], withdrawal_overrides() | nil) :: [atom()]
+  defp effective_pending_starts(pending_installs, %{blocking_restarts: blocking}),
+    do: Enum.uniq(pending_installs ++ blocking)
+
+  defp effective_pending_starts(pending_installs, nil), do: pending_installs
+
+  @spec snapshot_file_bytes(String.t()) :: snapshot_content()
+  defp snapshot_file_bytes(path) do
+    case File.read(path) do
+      {:ok, bytes} -> bytes
+      {:error, _reason} -> :absent
     end
   end
 

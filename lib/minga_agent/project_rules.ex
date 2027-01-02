@@ -12,6 +12,7 @@ defmodule MingaAgent.ProjectRules do
   """
 
   alias MingaAgent.ShellRules.Rule
+  alias Minga.Project.Consent
   alias Minga.Project.Trust
 
   @folder ".minga"
@@ -23,27 +24,33 @@ defmodule MingaAgent.ProjectRules do
   """
 
   @typedoc "Why the project's rules cannot be used."
-  @type refusal :: Trust.code_refusal() | {:invalid, String.t()} | {:write_failed, term()}
+  @type refusal ::
+          Trust.code_refusal() | :untrusted | {:invalid, String.t()} | {:write_failed, term()}
 
-  @typedoc "Options a test uses: `:user_id` and the other `Minga.Project.Trust` options."
-  @type option :: Trust.option()
+  @typedoc "Options a test uses: `:user_id`, `:trusted?`, `:store_path`, `:consent_store`, and `Minga.Project.Trust` options."
+  @type option ::
+          Trust.option()
+          | {:trusted?, boolean()}
+          | {:store_path, String.t()}
+          | {:consent_store, String.t()}
 
   @doc "The rules file's path inside `root`."
   @spec path(String.t()) :: String.t()
   def path(root) when is_binary(root), do: Path.join([root, @folder, @file_name])
 
   @doc """
-  True when rules may be saved for `root`: its configuration passes `Minga.Project.Trust`. A card offers **Always for this project** only then, because a rule saved in a project whose configuration is refused would never load.
+  True when rules may be saved for `root`: its configuration passes `Minga.Project.Trust` and explicit project consent (or `:empty`). A card offers **Always for this project** only then, because a rule saved in an untrusted project would never load.
   """
   @spec savable?(String.t() | nil, [option()]) :: boolean()
   def savable?(root, opts \\ [])
   def savable?(nil, _opts), do: false
 
-  def savable?(root, opts) when is_binary(root),
-    do: match?({:ok, _canonical}, Trust.config_root(root, opts))
+  def savable?(root, opts) when is_binary(root) do
+    match?({:ok, _canonical}, Trust.config_root(root, opts)) and project_trusted?(root, opts)
+  end
 
   @doc """
-  The project's saved rules. A project whose configuration is not trusted, or that has no rules file, has none. A refused or unreadable file is an error so the caller can say why its rules were not loaded.
+  The project's saved rules. A project that is untrusted, whose configuration is refused, or that has no rules file, has none. A refused or unreadable file is an error so the caller can say why its rules were not loaded.
   """
   @spec load(String.t() | nil, [option()]) :: {:ok, [Rule.t()]} | {:error, refusal()}
   def load(root, opts \\ [])
@@ -52,9 +59,13 @@ defmodule MingaAgent.ProjectRules do
   def load(root, opts) when is_binary(root) do
     opts = Keyword.put_new_lazy(opts, :user_id, &Trust.current_user_id/0)
 
-    case Trust.config_root(root, opts) do
-      {:ok, canonical} -> read_rules(canonical, opts)
-      {:error, _refused} -> {:ok, []}
+    if project_trusted?(root, opts) do
+      case Trust.config_root(root, opts) do
+        {:ok, canonical} -> read_rules(canonical, opts)
+        {:error, _refused} -> {:ok, []}
+      end
+    else
+      {:ok, []}
     end
   end
 
@@ -116,11 +127,73 @@ defmodule MingaAgent.ProjectRules do
     opts = Keyword.put_new_lazy(opts, :user_id, &Trust.current_user_id/0)
 
     with {:ok, canonical} <- Trust.config_root(root, opts),
+         :ok <- check_project_trusted(canonical, opts),
+         was_empty? <- consent_empty?(canonical, opts),
          {:ok, saved} <- read_rules(canonical, opts),
-         :ok <- ensure_folder(canonical, opts) do
-      rules = change.(saved)
-      write(canonical, rules)
+         :ok <- ensure_folder(canonical, opts),
+         {:ok, written} <- write(canonical, change.(saved)),
+         :ok <- sync_consent_after_write(canonical, written, was_empty?, opts) do
+      {:ok, written}
     end
+  end
+
+  @spec check_project_trusted(String.t(), [option()]) :: :ok | {:error, :untrusted}
+  defp check_project_trusted(root, opts) do
+    if project_trusted?(root, opts), do: :ok, else: {:error, :untrusted}
+  end
+
+  @spec project_trusted?(String.t(), [option()]) :: boolean()
+  defp project_trusted?(root, opts) do
+    case Keyword.fetch(opts, :trusted?) do
+      {:ok, trusted?} when is_boolean(trusted?) -> trusted?
+      :error -> match?({:ok, _status, _inspection}, Consent.check(root, consent_opts(opts)))
+    end
+  end
+
+  @spec consent_empty?(String.t(), [option()]) :: boolean()
+  defp consent_empty?(canonical, opts) do
+    if Keyword.has_key?(opts, :trusted?) do
+      false
+    else
+      match?({:ok, :empty, _}, Consent.check(canonical, consent_opts(opts)))
+    end
+  end
+
+  @spec sync_consent_after_write(String.t(), [Rule.t()], boolean(), [option()]) ::
+          :ok | {:error, {:write_failed, term()}}
+  defp sync_consent_after_write(canonical, rules, was_empty?, opts) do
+    if Keyword.has_key?(opts, :trusted?) do
+      :ok
+    else
+      persist_consent_after_write(canonical, rules, was_empty?, consent_opts(opts))
+    end
+  end
+
+  @spec persist_consent_after_write(String.t(), [Rule.t()], boolean(), [Consent.option()]) ::
+          :ok | {:error, {:write_failed, term()}}
+  defp persist_consent_after_write(canonical, rules, true, c_opts) when rules != [] do
+    case Consent.trust!(canonical, Keyword.put(c_opts, :broadcast?, false)) do
+      {:ok, _canon, _digest} -> :ok
+      {:error, reason} -> {:error, {:write_failed, reason}}
+    end
+  end
+
+  defp persist_consent_after_write(canonical, _rules, _was_empty?, c_opts) do
+    case Consent.refresh_if_trusted(canonical, c_opts) do
+      :ok -> :ok
+      {:error, reason} -> {:error, {:write_failed, reason}}
+    end
+  end
+
+  @spec consent_opts([option()]) :: [Consent.option()]
+  defp consent_opts(opts) do
+    opts =
+      case Keyword.fetch(opts, :consent_store) do
+        {:ok, path} when is_binary(path) -> Keyword.put_new(opts, :store_path, path)
+        _other -> opts
+      end
+
+    Keyword.drop(opts, [:trusted?, :consent_store])
   end
 
   @spec read_rules(String.t(), [option()]) :: {:ok, [Rule.t()]} | {:error, refusal()}

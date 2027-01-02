@@ -171,13 +171,16 @@ defmodule MingaAgent.Session.ShellTrustRulesTest do
       await_done(session, "shell")
 
       assert {:ok, [%Rule{prefix: ["echo"], access: %Access{network: true}}]} =
-               ProjectRules.load(context.project)
+               ProjectRules.load(context.project, store_path: context.consent_store)
 
       assert File.read!(ProjectRules.path(context.project)) =~ ~s(prefix = ["echo"])
     end
 
     test "a rule saved for the project covers a command in a new session", context do
-      {:ok, _} = ProjectRules.add(context.project, [Rule.new(["echo"], %Access{network: true})])
+      {:ok, _} =
+        ProjectRules.add(context.project, [Rule.new(["echo"], %Access{network: true})],
+          store_path: context.consent_store
+        )
 
       session =
         start_session(context, tool_calls: [shell("echo one", "prefix-call", network())])
@@ -193,7 +196,11 @@ defmodule MingaAgent.Session.ShellTrustRulesTest do
 
   describe "settings that win over rules" do
     setup context do
-      {:ok, _} = ProjectRules.add(context.project, [Rule.new(["echo"], %Access{network: true})])
+      {:ok, _} =
+        ProjectRules.add(context.project, [Rule.new(["echo"], %Access{network: true})],
+          store_path: context.consent_store
+        )
+
       :ok
     end
 
@@ -597,7 +604,10 @@ defmodule MingaAgent.Session.ShellTrustRulesTest do
           tool_calls: [shell("echo one", "call-1", network())]
         )
 
-      {:ok, _} = ProjectRules.add(scratch_dir, [Rule.new(["echo"], %Access{network: true})])
+      {:ok, _} =
+        ProjectRules.add(scratch_dir, [Rule.new(["echo"], %Access{network: true})],
+          store_path: context.consent_store
+        )
 
       assert :ok = Session.send_prompt(session, "fetch")
       approval = await_card(session)
@@ -712,7 +722,10 @@ defmodule MingaAgent.Session.ShellTrustRulesTest do
       await_idle(first)
       stop_supervised!({:session, context.suffix})
 
-      {:ok, _} = ProjectRules.add(scratch_dir, [Rule.new(["echo"], %Access{network: true})])
+      {:ok, _} =
+        ProjectRules.add(scratch_dir, [Rule.new(["echo"], %Access{network: true})],
+          store_path: context.consent_store
+        )
 
       reopened =
         start_session(context,
@@ -737,7 +750,10 @@ defmodule MingaAgent.Session.ShellTrustRulesTest do
 
     test "moving from scratch to a real project restores project trust rules and project-level grants under policy",
          context do
-      {:ok, _} = ProjectRules.add(context.project, [Rule.new(["echo"], %Access{network: true})])
+      {:ok, _} =
+        ProjectRules.add(context.project, [Rule.new(["echo"], %Access{network: true})],
+          store_path: context.consent_store
+        )
 
       session_id = "scratch-move-#{System.unique_integer([:positive])}"
       {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
@@ -778,7 +794,7 @@ defmodule MingaAgent.Session.ShellTrustRulesTest do
 
       await_done(session, "shell")
 
-      assert {:ok, saved} = ProjectRules.load(context.project)
+      assert {:ok, saved} = ProjectRules.load(context.project, store_path: context.consent_store)
       assert Rule.new(["wc"], %Access{network: true}) in saved
 
       # Existing :all policy still asks even for a project-trusted command.
@@ -810,7 +826,7 @@ defmodule MingaAgent.Session.ShellTrustRulesTest do
       await_done(session, "shell")
 
       assert {:ok, [%Rule{prefix: ["echo"], access: %Access{network: true}}]} =
-               ProjectRules.load(plain_dir)
+               ProjectRules.load(plain_dir, store_path: context.consent_store)
     end
 
     test "local subagent spawned from scratch inherits scratch scope, ignores scratch rules, and cannot grant project trust",
@@ -880,7 +896,10 @@ defmodule MingaAgent.Session.ShellTrustRulesTest do
           ]
         )
 
-      {:ok, _} = ProjectRules.add(scratch_dir, [Rule.new(["echo"], %Access{network: true})])
+      {:ok, _} =
+        ProjectRules.add(scratch_dir, [Rule.new(["echo"], %Access{network: true})],
+          store_path: context.consent_store
+        )
 
       assert {:ok, [%{id: child_id}]} =
                Session.spawn_children(parent, "scratch subagent context", [
@@ -912,7 +931,7 @@ defmodule MingaAgent.Session.ShellTrustRulesTest do
 
       # Scratch permissions file still has only the pre-existing rule (nothing written by the child).
       assert {:ok, [%Rule{prefix: ["echo"], access: %Access{network: true}}]} =
-               ProjectRules.load(scratch_dir)
+               ProjectRules.load(scratch_dir, store_path: context.consent_store)
     end
   end
 end

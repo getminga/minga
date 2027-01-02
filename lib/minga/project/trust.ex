@@ -235,6 +235,26 @@ defmodule Minga.Project.Trust do
     end
   end
 
+  @doc """
+  Computes the SHA-256 digest of a file-backed executable using bounded streaming reads.
+
+  Matches `executable/4` policy on the opened file descriptor without imposing the 16 MiB config size limit: when `:root` is provided, paths resolving inside `:root` must pass ownership and write-mode checks while external executables (such as system-installed tools like `/usr/bin/true`) only need to be readable regular files. When `:root` is omitted, ownership checks always apply.
+  """
+  @spec hash_executable_file(String.t(), user_id() | nil, keyword()) ::
+          {:ok, binary(), String.t()}
+          | {:error, config_refusal() | {:unreadable, String.t(), term()}}
+  def hash_executable_file(path, user_id, opts \\ []) when is_binary(path) and is_list(opts) do
+    with {:ok, canonical} <- canonical_file(path),
+         :ok <- regular_file(canonical),
+         {:ok, device} <- open(canonical) do
+      try do
+        hash_open_file(device, canonical, user_id, opts)
+      after
+        File.close(device)
+      end
+    end
+  end
+
   @spec read_open_file(File.io_device(), String.t(), user_id() | nil, [option()]) ::
           {:ok, binary(), String.t()}
           | {:error, config_refusal() | {:unreadable, String.t(), term()}}
@@ -246,6 +266,41 @@ defmodule Minga.Project.Trust do
          :ok <- within_size(found, canonical),
          {:ok, content} <- read_all(device, canonical) do
       {:ok, content, canonical}
+    end
+  end
+
+  @hash_chunk_bytes 65_536
+
+  @spec hash_open_file(File.io_device(), String.t(), user_id() | nil, keyword()) ::
+          {:ok, binary(), String.t()}
+          | {:error, config_refusal() | {:unreadable, String.t(), term()}}
+  defp hash_open_file(device, canonical, user_id, opts) do
+    found = stat_open_file(device)
+    {root, trust_opts} = Keyword.pop(opts, :root)
+    stat_opts = Keyword.put(trust_opts, :stat, fn _path -> found end)
+
+    ownership_check =
+      case root do
+        r when is_binary(r) ->
+          if inside?(r, canonical), do: owned(canonical, user_id, stat_opts), else: :ok
+
+        nil ->
+          owned(canonical, user_id, stat_opts)
+      end
+
+    with :ok <- ownership_check,
+         {:ok, digest} <- stream_sha256(device, canonical, :crypto.hash_init(:sha256)) do
+      {:ok, digest, canonical}
+    end
+  end
+
+  @spec stream_sha256(File.io_device(), String.t(), term()) ::
+          {:ok, binary()} | {:error, {:unreadable, String.t(), term()}}
+  defp stream_sha256(device, canonical, hash_state) do
+    case :file.read(device, @hash_chunk_bytes) do
+      {:ok, chunk} -> stream_sha256(device, canonical, :crypto.hash_update(hash_state, chunk))
+      :eof -> {:ok, :crypto.hash_final(hash_state)}
+      {:error, reason} -> {:error, {:unreadable, canonical, reason}}
     end
   end
 

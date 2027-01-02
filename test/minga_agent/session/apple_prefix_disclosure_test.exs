@@ -1,6 +1,7 @@
 defmodule MingaAgent.Session.ApplePrefixDisclosureTest do
   use ExUnit.Case, async: true
 
+  alias Minga.Project.Consent
   alias Minga.Test.Call
   alias MingaAgent.Credentials
   alias MingaAgent.Session
@@ -11,12 +12,15 @@ defmodule MingaAgent.Session.ApplePrefixDisclosureTest do
 
   setup %{tmp_dir: dir} do
     root = Path.join(dir, "project")
+    store = Path.join(dir, "trusted-projects.json")
     File.mkdir_p!(Path.join(root, ".git"))
 
     File.write!(
       Path.join(root, "AGENTS.md"),
       String.duplicate("Always follow this rule.\n", 3_000)
     )
+
+    {:ok, _canon, _digest} = Consent.trust!(root, store_path: store, broadcast?: false)
 
     env = Map.new(Credentials.known_providers(), &{Credentials.env_var_for(&1), nil})
     credential_opts = [config_dir: dir, oauth_path: Path.join(dir, "oauth.json"), env: env]
@@ -46,9 +50,11 @@ defmodule MingaAgent.Session.ApplePrefixDisclosureTest do
 
     opts = [
       provider: MingaAgent.Providers.Native,
+      consent_store: store,
       provider_opts: [
         credential_opts: credential_opts,
         project_root: root,
+        consent_store: store,
         apple_counter: counter,
         model_resolver_opts:
           ModelSelectionFixture.resolver_opts()
@@ -63,7 +69,7 @@ defmodule MingaAgent.Session.ApplePrefixDisclosureTest do
 
     session = start_supervised!({Session, opts}, id: make_ref())
 
-    %{session: session, root: root}
+    %{session: session, root: root, store: store}
   end
 
   test "selecting Apple with oversized project instructions says they are not sent", %{
@@ -79,7 +85,8 @@ defmodule MingaAgent.Session.ApplePrefixDisclosureTest do
 
   test "a stuck count on a changed prefix refuses the prompt before the caller's call timeout", %{
     session: session,
-    root: root
+    root: root,
+    store: store
   } do
     assert :ok = Session.set_model(session, "apple:system", Call.timeout())
 
@@ -88,6 +95,7 @@ defmodule MingaAgent.Session.ApplePrefixDisclosureTest do
     # Exhaust the count budget only after selection has finished its own asynchronous count.
     Call.replace_state(session, &%{&1 | prefix_count_wait: 0})
     File.write!(Path.join(root, "AGENTS.md"), "#{@stuck_rule}.\n")
+    {:ok, _canon, _digest} = Consent.trust!(root, store_path: store, broadcast?: false)
 
     trace = :trace.session_create(__MODULE__, self(), [])
 

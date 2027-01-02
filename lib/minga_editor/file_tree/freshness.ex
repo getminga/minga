@@ -22,6 +22,7 @@ defmodule MingaEditor.FileTree.Freshness do
   alias MingaEditor.FileTree.WatcherSync
   alias MingaEditor.FileTree.WatcherSync.Result, as: WatcherResult
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
+  alias MingaEditor.Shell.Traditional.ProjectTrustWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.FileTree, as: FileTreeState
 
@@ -591,25 +592,72 @@ defmodule MingaEditor.FileTree.Freshness do
   @spec update_project_root(state(), String.t(), keyword()) :: state()
   def update_project_root(state, root, opts \\ []) when is_binary(root) do
     expanded_root = Path.expand(root)
+    file_tree = file_tree_state(state)
+    previous_root = previous_project_root(file_tree)
     state = MingaEditor.Handlers.SessionHandler.ensure_review_index(state, expanded_root)
     file_tree = file_tree_state(state)
 
+    state =
+      case FileTreeState.tree(file_tree) do
+        %FileTree{root: ^expanded_root} ->
+          state = set_file_tree(state, FileTreeState.set_project_root(file_tree, expanded_root))
+          refilter_active_tree(state, opts)
+
+        %FileTree{} = old_tree ->
+          new_tree = FileTree.new(expanded_root, width: old_tree.width)
+          file_tree = FileTreeState.begin_root_scan(file_tree, new_tree, :project)
+
+          state
+          |> set_file_tree(file_tree)
+          |> sync_git_watch(new_tree.root)
+          |> schedule_refresh(new_tree, opts)
+
+        nil ->
+          set_file_tree(state, FileTreeState.set_project_root(file_tree, expanded_root))
+      end
+
+    maybe_activate_project_trust(state, previous_root, expanded_root, opts)
+  end
+
+  @spec previous_project_root(FileTreeState.t()) :: String.t() | nil
+  defp previous_project_root(file_tree) do
     case FileTreeState.tree(file_tree) do
-      %FileTree{root: ^expanded_root} ->
-        state = set_file_tree(state, FileTreeState.set_project_root(file_tree, expanded_root))
-        refilter_active_tree(state, opts)
+      %FileTree{root: root} -> root
+      nil -> file_tree.project_root
+    end
+  end
 
-      %FileTree{} = old_tree ->
-        new_tree = FileTree.new(expanded_root, width: old_tree.width)
-        file_tree = FileTreeState.begin_root_scan(file_tree, new_tree, :project)
+  @spec maybe_activate_project_trust(state(), String.t() | nil, String.t(), keyword()) :: state()
+  defp maybe_activate_project_trust(state, same_root, same_root, _opts), do: state
 
-        state
-        |> set_file_tree(file_tree)
-        |> sync_git_watch(new_tree.root)
-        |> schedule_refresh(new_tree, opts)
+  defp maybe_activate_project_trust(state, _previous_root, expanded_root, opts) do
+    reload? =
+      Keyword.get(
+        opts,
+        :reload_config?,
+        state.session.session_started? and not Keyword.has_key?(opts, :scanner)
+      )
 
-      nil ->
-        set_file_tree(state, FileTreeState.set_project_root(file_tree, expanded_root))
+    prompt? = Keyword.get(opts, :prompt_trust?, not Keyword.has_key?(opts, :scanner))
+
+    {state, reload_scheduled?} =
+      if reload? and state.effect_scheduler != nil and
+           MingaEditor.ConfigReloadEffect.global_config_owner?(state) and
+           Process.whereis(Minga.Config.Loader) != nil do
+        {MingaEditor.Commands.BufferManagement.reload_config(state, Minga.Config, [expanded_root]),
+         true}
+      else
+        {state, false}
+      end
+
+    if prompt? do
+      ProjectTrustWorkflow.on_project_activated(
+        state,
+        expanded_root,
+        Keyword.put(opts, :reload_scheduled?, reload_scheduled?)
+      )
+    else
+      state
     end
   end
 

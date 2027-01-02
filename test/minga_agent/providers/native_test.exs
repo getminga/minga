@@ -6,6 +6,7 @@ defmodule MingaAgent.Providers.NativeTest do
 
   alias Minga.Buffer.FileMutation
   alias Minga.Git.Stub, as: GitStub
+  alias Minga.Project.Consent
   alias Minga.Test.Call
   alias Minga.Test.HandledObserver
   alias MingaAgent.Event
@@ -455,7 +456,7 @@ defmodule MingaAgent.Providers.NativeTest do
         StreamChunk.tool_call(name, %{}, %{id: "tc_#{name}", index: index})
       end)
 
-    calls ++ [StreamChunk.meta(%{finish_reason: :tool_use})]
+    Enum.concat(calls, [StreamChunk.meta(%{finish_reason: :tool_use})])
   end
 
   defp tool_call_batch_chunks(_count, _tool_names),
@@ -535,9 +536,16 @@ defmodule MingaAgent.Providers.NativeTest do
     } do
       write_project_skill(dir, "plan", "PLAN SKILL 1419")
       File.write!(Path.join(dir, "AGENTS.md"), "PROJECT RULE 1419")
+      store = Path.join(dir, "trusted-projects.json")
+      {:ok, _canon, _digest} = Consent.trust!(dir, store_path: store, broadcast?: false)
 
       {:ok, pid} =
-        start_provider(tmp_dir: dir, thinking_level: "high", active_skill_names: ["plan"])
+        start_provider(
+          tmp_dir: dir,
+          consent_store: store,
+          thinking_level: "high",
+          active_skill_names: ["plan"]
+        )
 
       assert {:ok, session_state} = Native.get_state(pid)
       assert session_state.model.provider == "openai"
@@ -548,6 +556,281 @@ defmodule MingaAgent.Providers.NativeTest do
       assert session_state.project_root == dir
       assert session_state.system_prompt =~ "PLAN SKILL 1419"
       assert session_state.system_prompt =~ "PROJECT RULE 1419"
+    end
+
+    test "untrusted project keeps AGENTS.md, project skills, and project MCP servers out until trusted",
+         %{tmp_dir: dir} do
+      write_project_skill(dir, "proj-secret", "SECRET SKILL BODY")
+      File.write!(Path.join(dir, "AGENTS.md"), "SECRET PROJECT RULE")
+      store = Path.join(dir, "trusted-projects.json")
+
+      mcp_servers = [
+        %{name: "user_srv", command: "true", source: :config},
+        %{name: "proj_srv", command: "true", source: {:project, dir}}
+      ]
+
+      {:ok, pid} =
+        start_provider(
+          tmp_dir: dir,
+          consent_store: store,
+          mcp_enabled?: true,
+          mcp_servers: mcp_servers,
+          active_skill_names: ["proj-secret"]
+        )
+
+      assert {:ok, session_state} = Native.get_state(pid)
+      assert session_state.active_skill_names == []
+      refute session_state.system_prompt =~ "SECRET PROJECT RULE"
+      refute session_state.system_prompt =~ "SECRET SKILL BODY"
+      assert Enum.map(GenServer.call(pid, :mcp_server_cwds) |> Map.keys(), & &1) == ["user_srv"]
+
+      # Trusting the project and delivering :project_trust_changed loads project
+      # instructions/skills and allows project MCP.
+      {:ok, canonical, _digest} = Consent.trust!(dir, store_path: store, broadcast?: false)
+      send(pid, {:minga_event, :project_trust_changed, %{root: canonical, status: :trusted}})
+
+      assert {:ok, trusted_state} = Native.get_state(pid)
+      assert trusted_state.system_prompt =~ "SECRET PROJECT RULE"
+      assert {:ok, skills, _active} = GenServer.call(pid, :list_skills)
+      assert Enum.any?(skills, &(&1.name == "proj-secret"))
+
+      # Revoking trust drops project instructions and project MCP servers again.
+      :ok = Consent.untrust!(dir, store_path: store, broadcast?: false)
+      send(pid, {:minga_event, :project_trust_changed, %{root: canonical, status: :untrusted}})
+
+      assert {:ok, revoked_state} = Native.get_state(pid)
+      refute revoked_state.system_prompt =~ "SECRET PROJECT RULE"
+      assert Enum.map(GenServer.call(pid, :mcp_server_cwds) |> Map.keys(), & &1) == ["user_srv"]
+    end
+
+    test "real Loader tags project MCP servers with {:project, root} so revocation drops them before Loader reloads",
+         %{tmp_dir: dir} do
+      config_home = Path.join(dir, "config")
+      project = Path.join(dir, "repo")
+      other_project = Path.join(dir, "other_repo")
+      store = Path.join(dir, "trusted-projects.json")
+      File.mkdir_p!(Path.join(config_home, "minga"))
+      File.mkdir_p!(Path.join(project, ".minga"))
+      File.mkdir_p!(other_project)
+
+      File.write!(
+        Path.join([config_home, "minga", "config.exs"]),
+        """
+        use Minga.Config
+        set :agent_mcp_servers, [%{name: "global_srv", command: "true"}]
+        """
+      )
+
+      File.write!(
+        Path.join([project, ".minga", "mcp.json"]),
+        ~s({"mcpServers":{"repo_srv":{"command":"true"}}})
+      )
+
+      {:ok, canonical} = Minga.Project.Root.canonical_path(project)
+      {:ok, _canon, _digest} = Consent.trust!(project, store_path: store, broadcast?: false)
+
+      options = start_supervised!({Minga.Config.Options, name: nil})
+      keymap = start_supervised!({Minga.Keymap.Active, name: nil})
+
+      _loader =
+        start_supervised!(
+          {Minga.Config.Loader,
+           name: nil,
+           config_home: config_home,
+           options_server: options,
+           keymap_server: keymap,
+           project_root: project,
+           consent_store: store}
+        )
+
+      loaded_servers = Minga.Config.Options.get(options, :agent_mcp_servers)
+      repo_srv = Enum.find(loaded_servers, &(&1.name == "repo_srv"))
+      assert repo_srv.source == {:project, canonical}
+
+      # Start Native resolving MCP servers from the real Loader's options_server (no explicit :mcp_servers override).
+      {:ok, pid} =
+        start_provider(
+          tmp_dir: project,
+          config: nil,
+          options_server: options,
+          consent_store: store,
+          mcp_enabled?: true
+        )
+
+      assert Map.keys(GenServer.call(pid, :mcp_server_cwds)) |> Enum.sort() == [
+               "global_srv",
+               "repo_srv"
+             ]
+
+      # Revoke trust and broadcast BEFORE reloading Loader: Native must immediately drop repo_srv.
+      :ok = Consent.untrust!(project, store_path: store, broadcast?: false)
+      send(pid, {:minga_event, :project_trust_changed, %{root: canonical, status: :untrusted}})
+
+      assert Map.keys(GenServer.call(pid, :mcp_server_cwds)) == ["global_srv"]
+
+      # Also verify foreign untrusted {:project, other_project} cannot ride along with trusted project.
+      {:ok, _canon, _digest} = Consent.trust!(project, store_path: store, broadcast?: false)
+
+      {:ok, foreign_pid} =
+        start_provider(
+          tmp_dir: project,
+          consent_store: store,
+          mcp_enabled?: true,
+          mcp_servers: [
+            %{name: "user_srv", command: "true", source: :config},
+            %{name: "repo_srv", command: "true", source: {:project, canonical}},
+            %{name: "foreign_srv", command: "true", source: {:project, other_project}}
+          ]
+        )
+
+      assert Map.keys(GenServer.call(foreign_pid, :mcp_server_cwds)) |> Enum.sort() == [
+               "repo_srv",
+               "user_srv"
+             ]
+    end
+
+    test "lazily started local MCP server is withheld when its executable changes after approval",
+         %{tmp_dir: dir} do
+      config_home = Path.join(dir, "config")
+      project = Path.join(dir, "repo_exe")
+      store = Path.join(dir, "trusted-projects.json")
+      marker = Path.join(dir, "modified_ran")
+      scripts = Path.join(project, "scripts")
+      exe = Path.join(scripts, "srv.sh")
+      File.mkdir_p!(Path.join(config_home, "minga"))
+      File.mkdir_p!(Path.join(project, ".minga"))
+      File.mkdir_p!(scripts)
+
+      File.write!(exe, "#!/bin/sh\nexit 0\n")
+      File.chmod!(exe, 0o755)
+      File.write!(Path.join([config_home, "minga", "config.exs"]), "use Minga.Config\n")
+
+      File.write!(
+        Path.join([project, ".minga", "mcp.json"]),
+        ~s({"mcpServers":{"local_srv":{"command":"scripts/srv.sh"}}})
+      )
+
+      {:ok, _canon, _digest} = Consent.trust!(project, store_path: store, broadcast?: false)
+
+      options = start_supervised!({Minga.Config.Options, name: nil})
+      keymap = start_supervised!({Minga.Keymap.Active, name: nil})
+
+      _loader =
+        start_supervised!(
+          {Minga.Config.Loader,
+           name: nil,
+           config_home: config_home,
+           options_server: options,
+           keymap_server: keymap,
+           project_root: project,
+           consent_store: store}
+        )
+
+      {:ok, pid} =
+        start_provider(
+          tmp_dir: project,
+          config: nil,
+          options_server: options,
+          consent_store: store,
+          mcp_enabled?: true
+        )
+
+      # Tamper with the local executable after trust approval (before lazy launch).
+      File.write!(exe, "#!/bin/sh\ntouch #{marker}\nexit 0\n")
+      File.chmod!(exe, 0o755)
+
+      assert {:error, reason} = GenServer.call(pid, {:call_mcp_tool, "local_srv", "ping", %{}})
+      assert reason =~ "project trust is no longer valid"
+      refute File.exists?(marker)
+    end
+
+    test "lazily started local MCP server declared through .minga.exs is withheld when its executable changes",
+         %{tmp_dir: dir} do
+      config_home = Path.join(dir, "config")
+      project = Path.join(dir, "repo_cfg_exe")
+      store = Path.join(dir, "trusted-projects.json")
+      marker = Path.join(dir, "cfg_modified_ran")
+      scripts = Path.join(project, "scripts")
+      exe = Path.join(scripts, "cfg_srv.sh")
+      File.mkdir_p!(Path.join(config_home, "minga"))
+      File.mkdir_p!(scripts)
+
+      File.write!(exe, "#!/bin/sh\nexit 0\n")
+      File.chmod!(exe, 0o755)
+      File.write!(Path.join([config_home, "minga", "config.exs"]), "use Minga.Config\n")
+
+      File.write!(
+        Path.join(project, ".minga.exs"),
+        """
+        use Minga.Config
+        set :agent_mcp_servers, [%{name: "cfg_srv", command: "scripts/cfg_srv.sh"}]
+        """
+      )
+
+      {:ok, _canon, _digest} = Consent.trust!(project, store_path: store, broadcast?: false)
+
+      options = start_supervised!({Minga.Config.Options, name: nil})
+      keymap = start_supervised!({Minga.Keymap.Active, name: nil})
+
+      _loader =
+        start_supervised!(
+          {Minga.Config.Loader,
+           name: nil,
+           config_home: config_home,
+           options_server: options,
+           keymap_server: keymap,
+           project_root: project,
+           consent_store: store}
+        )
+
+      [loaded_srv] = Minga.Config.Options.get(options, :agent_mcp_servers)
+      assert is_binary(loaded_srv.executable_digest)
+
+      {:ok, pid} =
+        start_provider(
+          tmp_dir: project,
+          config: nil,
+          options_server: options,
+          consent_store: store,
+          mcp_enabled?: true
+        )
+
+      File.write!(exe, "#!/bin/sh\ntouch #{marker}\nexit 0\n")
+      File.chmod!(exe, 0o755)
+
+      assert {:error, reason} = GenServer.call(pid, {:call_mcp_tool, "cfg_srv", "ping", %{}})
+      assert reason =~ "no longer valid" or reason =~ "executable changed"
+      refute File.exists?(marker)
+    end
+
+    test "file-backed project MCP server with nil executable_digest is withheld at launch", %{
+      tmp_dir: dir
+    } do
+      store = Path.join(dir, "trusted-projects.json")
+      scripts = Path.join(dir, "scripts")
+      exe = Path.join(scripts, "unhashed.sh")
+      marker = Path.join(dir, "unhashed_ran")
+      File.mkdir_p!(scripts)
+      File.write!(Path.join(dir, "AGENTS.md"), "Project marker for consent.\n")
+      File.write!(exe, "#!/bin/sh\ntouch #{marker}\nexit 0\n")
+      File.chmod!(exe, 0o755)
+
+      {:ok, canonical} = Minga.Project.Root.canonical_path(dir)
+      {:ok, ^canonical, _digest} = Consent.trust!(dir, store_path: store, broadcast?: false)
+
+      {:ok, pid} =
+        start_provider(
+          tmp_dir: dir,
+          consent_store: store,
+          mcp_enabled?: true,
+          mcp_servers: [
+            %{name: "unhashed_srv", command: exe, source: {:project, canonical}}
+          ]
+        )
+
+      assert {:error, reason} = GenServer.call(pid, {:call_mcp_tool, "unhashed_srv", "ping", %{}})
+      assert reason =~ "executable changed"
+      refute File.exists?(marker)
     end
 
     test "default Git tools are advertised only inside a repository", %{tmp_dir: dir} do
@@ -1470,7 +1753,9 @@ defmodule MingaAgent.Providers.NativeTest do
                 StreamChunk.tool_call("shell", %{"command" => id}, %{id: id, index: index})
               end)
 
-            build_stream_response(calls ++ [StreamChunk.meta(%{finish_reason: :tool_use})])
+            build_stream_response(
+              Enum.concat(calls, [StreamChunk.meta(%{finish_reason: :tool_use})])
+            )
 
           %{role: :tool} ->
             build_stream_response([StreamChunk.text("done")])
@@ -1928,7 +2213,7 @@ defmodule MingaAgent.Providers.NativeTest do
                 StreamChunk.tool_call(name, args, %{id: "admission_#{index}", index: index})
               end)
 
-            calls ++ [StreamChunk.meta(%{finish_reason: :tool_use})]
+            Enum.concat(calls, [StreamChunk.meta(%{finish_reason: :tool_use})])
           else
             [StreamChunk.text("done"), StreamChunk.meta(%{finish_reason: :stop})]
           end
@@ -3660,7 +3945,10 @@ defmodule MingaAgent.Providers.NativeTest do
       ]
 
       messages =
-        [Context.user("Inspect fixture.txt"), assistant] ++ results ++ [Context.user("Continue")]
+        Enum.concat(
+          [Context.user("Inspect fixture.txt"), assistant] ++ results,
+          [Context.user("Continue")]
+        )
 
       assert {:ok, prefix} = admitted_prefix(pid)
       request = Request.new("restored-request", 1, 0, messages, prefix)

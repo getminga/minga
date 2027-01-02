@@ -1487,9 +1487,13 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
   } do
     owner = self()
     root = Path.join(dir, "project")
+    store = Path.join(dir, "trusted-projects.json")
     File.mkdir_p!(Path.join(root, ".git"))
     uncounted_rule = "Slow rule for Home prefix count"
     File.write!(Path.join(root, "AGENTS.md"), "Initial rule.\n")
+
+    {:ok, _canon, _digest} =
+      Minga.Project.Consent.trust!(root, store_path: store, broadcast?: false)
 
     counter = fn texts, candidates, _tools, _reserve ->
       held? = Enum.any?(texts, &(&1 =~ uncounted_rule))
@@ -1538,9 +1542,11 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
       start_supervised!(
         {Session,
          provider: MingaAgent.Providers.Native,
+         consent_store: store,
          provider_opts: [
            credential_opts: credential_opts,
            project_root: root,
+           consent_store: store,
            apple_counter: counter,
            llm_client: llm_client,
            model_resolver_opts:
@@ -1558,6 +1564,9 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
     assert :ok = Session.set_model(session, "apple:system", Minga.Test.Call.timeout())
     Minga.Test.Call.replace_state(session, &%{&1 | prefix_count_wait: 10})
     File.write!(Path.join(root, "AGENTS.md"), "#{uncounted_rule} #{System.unique_integer()}.\n")
+
+    {:ok, _canon, _digest} =
+      Minga.Project.Consent.trust!(root, store_path: store, broadcast?: false)
 
     id = unique_id("home-held-prefix")
     conv = Conversation.attach(Conversation.new(id, UIState.new()), session)
@@ -1600,9 +1609,13 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
        %{state: base, tmp_dir: dir} do
     owner = self()
     root = Path.join(dir, "project")
+    store = Path.join(dir, "trusted-projects.json")
     File.mkdir_p!(Path.join(root, ".git"))
     uncounted_rule = "Slow rule for admission crash"
     File.write!(Path.join(root, "AGENTS.md"), "Initial rule.\n")
+
+    {:ok, _canon, _digest} =
+      Minga.Project.Consent.trust!(root, store_path: store, broadcast?: false)
 
     counter = fn texts, candidates, _tools, _reserve ->
       held? = Enum.any?(texts, &(&1 =~ uncounted_rule))
@@ -1637,9 +1650,11 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
       start_supervised!(
         {Session,
          provider: MingaAgent.Providers.Native,
+         consent_store: store,
          provider_opts: [
            credential_opts: credential_opts,
            project_root: root,
+           consent_store: store,
            apple_counter: counter,
            model_resolver_opts:
              MingaAgent.Test.ModelSelectionFixture.resolver_opts()
@@ -1669,6 +1684,9 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
     assert :ok = Session.set_model(session_a, "apple:system", Minga.Test.Call.timeout())
     Minga.Test.Call.replace_state(session_a, &%{&1 | prefix_count_wait: 10})
     File.write!(Path.join(root, "AGENTS.md"), "#{uncounted_rule} #{System.unique_integer()}.\n")
+
+    {:ok, _canon, _digest} =
+      Minga.Project.Consent.trust!(root, store_path: store, broadcast?: false)
 
     id_a = unique_id("home-held-crash-a")
     id_b = unique_id("home-held-crash-b")
@@ -1776,9 +1794,13 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
        %{state: base, tmp_dir: dir} do
     owner = self()
     root = Path.join(dir, "project")
+    store = Path.join(dir, "trusted-projects.json")
     File.mkdir_p!(Path.join(root, ".git"))
     uncounted_rule = "Slow rule for return during admission"
     File.write!(Path.join(root, "AGENTS.md"), "Initial rule.\n")
+
+    {:ok, _canon, _digest} =
+      Minga.Project.Consent.trust!(root, store_path: store, broadcast?: false)
 
     counter = fn texts, candidates, _tools, _reserve ->
       held? = Enum.any?(texts, &(&1 =~ uncounted_rule))
@@ -1813,9 +1835,11 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
       start_supervised!(
         {Session,
          provider: MingaAgent.Providers.Native,
+         consent_store: store,
          provider_opts: [
            credential_opts: credential_opts,
            project_root: root,
+           consent_store: store,
            apple_counter: counter,
            model_resolver_opts:
              MingaAgent.Test.ModelSelectionFixture.resolver_opts()
@@ -1845,6 +1869,9 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
     assert :ok = Session.set_model(session_a, "apple:system", Minga.Test.Call.timeout())
     Minga.Test.Call.replace_state(session_a, &%{&1 | prefix_count_wait: 10})
     File.write!(Path.join(root, "AGENTS.md"), "#{uncounted_rule} #{System.unique_integer()}.\n")
+
+    {:ok, _canon, _digest} =
+      Minga.Project.Consent.trust!(root, store_path: store, broadcast?: false)
 
     id_a = unique_id("home-return-admission-a")
     id_b = unique_id("home-return-admission-b")
@@ -2063,9 +2090,13 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
        %{state: state, tmp_dir: dir} do
     owner = self()
     root = Path.join(dir, "project")
+    store = Path.join(dir, "trusted-projects.json")
     File.mkdir_p!(Path.join(root, ".git"))
     uncounted_rule = "Slow rule for cancelled admission"
     File.write!(Path.join(root, "AGENTS.md"), "Initial rule.\n")
+
+    {:ok, _canon, _digest} =
+      Minga.Project.Consent.trust!(root, store_path: store, broadcast?: false)
 
     counter = fn texts, candidates, _tools, _reserve ->
       held? = Enum.any?(texts, &(&1 =~ uncounted_rule))
@@ -2093,9 +2124,11 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
       start_supervised!(
         {Session,
          provider: MingaAgent.Providers.Native,
+         consent_store: store,
          provider_opts: [
            credential_opts: credential_opts,
            project_root: root,
+           consent_store: store,
            apple_counter: counter,
            model_resolver_opts:
              MingaAgent.Test.ModelSelectionFixture.resolver_opts()
@@ -2112,6 +2145,9 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
     assert :ok = Session.set_model(session, "apple:system", Minga.Test.Call.timeout())
     Minga.Test.Call.replace_state(session, &%{&1 | prefix_count_wait: 10})
     File.write!(Path.join(root, "AGENTS.md"), "#{uncounted_rule} #{System.unique_integer()}.\n")
+
+    {:ok, _canon, _digest} =
+      Minga.Project.Consent.trust!(root, store_path: store, broadcast?: false)
 
     id = unique_id("home-cancelled-admission")
     conv = Conversation.attach(Conversation.new(id, UIState.new()), session)

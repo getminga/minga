@@ -2724,8 +2724,12 @@ defmodule MingaEditor.Agent.ProjectMove do
          _superseded,
          opts
        ) do
-    with :ok <- maybe_refresh_session_prefix(session, committed_folder, moved_any?, opts) do
-      {:ok, canonical, created?, move_files?}
+    case maybe_refresh_session_prefix(session, committed_folder, moved_any?, opts) do
+      :ok ->
+        {:ok, canonical, created?, move_files?}
+
+      {:error, _reason} = error ->
+        error
     end
   end
 

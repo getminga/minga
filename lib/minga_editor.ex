@@ -1689,7 +1689,9 @@ defmodule MingaEditor do
       if new_state.session.session_started? do
         new_state
       else
-        MingaEditor.Commands.Onboarding.maybe_open_first_run(new_state)
+        new_state
+        |> MingaEditor.Commands.Onboarding.maybe_open_first_run()
+        |> MingaEditor.Shell.Traditional.ProjectTrustWorkflow.maybe_prompt_startup()
       end
 
     {:noreply, new_state |> Renderer.frontend_ready(origin) |> Startup.ensure_session_started()}

@@ -1,10 +1,12 @@
 defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
   @moduledoc "Projects drawers and sidebars into the shared `Minga.RenderModel.UI.StructuredList` semantic model."
 
+  alias Minga.Project.Trust
   alias Minga.RenderModel.UI.{EmptyList, OutputDrawer, StructuredList}
   alias Minga.RenderModel.UI.EmptyList.Action
-  alias Minga.RenderModel.UI.StructuredList.{Control, Hint, Row, Sample}
+  alias Minga.RenderModel.UI.StructuredList.{Banner, Control, Hint, Row, Sample}
   alias Minga.SystemObserver.TreeNode
+  alias Minga.UserPaths
   alias MingaEditor.Agent.EditTimeline
   alias MingaEditor.Agent.SessionChanges
   alias MingaEditor.Extension.Sidebar
@@ -17,6 +19,7 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
   alias MingaEditor.Shell.Traditional.HostsDrawer
   alias MingaEditor.Shell.Traditional.McpSetupDrawer
   alias MingaEditor.Shell.Traditional.Observatory, as: ObservatoryState
+  alias MingaEditor.Shell.Traditional.ProjectTrustDrawer
   alias MingaEditor.Shell.Traditional.QuickfixDrawer
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.Shell.Traditional.ToolsDrawer
@@ -634,6 +637,183 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
       selected: 0
     }
   end
+
+  @doc "Builds the Project Trust structured list on `surface_id: :snapshot_drawer` without `FLAG_CONTIGUOUS_IDS`."
+  @spec build_project_trust(ProjectTrustDrawer.t() | nil, boolean()) :: StructuredList.t()
+  def build_project_trust(nil, _focused?), do: StructuredList.hidden(:snapshot_drawer)
+
+  def build_project_trust(%ProjectTrustDrawer{} = drawer, focused?) do
+    folder =
+      case drawer.canonical_root || drawer.root do
+        path when is_binary(path) and path != "" -> UserPaths.collapse_home(path)
+        _none -> "(none)"
+      end
+
+    {status, subtitle} = project_trust_summary(drawer, folder)
+    rows = build_grouped_rows(drawer.rows, &project_trust_group_label/1)
+
+    %StructuredList{
+      surface_id: :snapshot_drawer,
+      instance_id: 0,
+      placement: :drawer,
+      offer: drawer.offer,
+      focused?: focused?,
+      flags: @flag_selection_only_when_focused,
+      status: status,
+      status_label: "",
+      height_percent: 0,
+      selected_id: ProjectTrustDrawer.selected_id(drawer),
+      current_id: 0,
+      marked_id: 0,
+      anchor_id: 0,
+      resume_generation: 0,
+      scroll_sequence: 0,
+      title: "Project Trust",
+      subtitle: subtitle,
+      footer_caption: "",
+      hints: [],
+      controls: project_trust_controls(drawer.status),
+      banner: project_trust_banner(drawer, folder),
+      empty: project_trust_empty(drawer, folder),
+      first_retained_id: 0,
+      rows: rows
+    }
+  end
+
+  @spec project_trust_summary(ProjectTrustDrawer.t(), String.t()) ::
+          {StructuredList.status(), String.t()}
+  defp project_trust_summary(%ProjectTrustDrawer{status: :never_trusted, rows: rows}, folder),
+    do: {:waiting, "#{folder} · Untrusted (#{length(rows)} items)"}
+
+  defp project_trust_summary(%ProjectTrustDrawer{status: :changed, rows: rows}, folder),
+    do: {:waiting, "#{folder} · Changed since trusted (#{length(rows)} items)"}
+
+  defp project_trust_summary(%ProjectTrustDrawer{status: :trusted, rows: rows}, folder),
+    do: {:ready, "#{folder} · Trusted (#{length(rows)} items)"}
+
+  defp project_trust_summary(%ProjectTrustDrawer{status: :empty}, folder),
+    do: {:empty, "#{folder} · Nothing project-local"}
+
+  defp project_trust_summary(%ProjectTrustDrawer{status: :refused}, folder),
+    do: {:error, "#{folder} · Refused"}
+
+  @spec project_trust_group_label(ProjectTrustDrawer.group()) :: String.t()
+  defp project_trust_group_label(:config), do: "Project Config"
+  defp project_trust_group_label(:plugins), do: "Plugins"
+  defp project_trust_group_label(:mcp), do: "MCP Servers"
+  defp project_trust_group_label(:instructions), do: "Agent Instructions"
+  defp project_trust_group_label(:skills), do: "Agent Skills"
+  defp project_trust_group_label(:shell_rules), do: "Shell Rules"
+
+  @spec project_trust_banner(ProjectTrustDrawer.t(), String.t()) :: Banner.t() | nil
+  defp project_trust_banner(%ProjectTrustDrawer{status: :never_trusted}, _folder) do
+    %Banner{
+      id: 1,
+      tone: :warning,
+      message: "Nothing project-local runs or loads until you trust this project.",
+      action_id: "trust_project",
+      action_label: "Trust project"
+    }
+  end
+
+  defp project_trust_banner(%ProjectTrustDrawer{status: :changed}, _folder) do
+    %Banner{
+      id: 1,
+      tone: :warning,
+      message:
+        "Files in this project changed since you trusted them. Review and trust again to load.",
+      action_id: "trust_project",
+      action_label: "Trust updated"
+    }
+  end
+
+  defp project_trust_banner(%ProjectTrustDrawer{status: :trusted, digest: digest}, _folder) do
+    short = String.slice(digest || "", 0, 12)
+
+    %Banner{
+      id: 1,
+      tone: :success,
+      message: "Trusted for content digest #{short}. Any change will ask again.",
+      action_id: "",
+      action_label: ""
+    }
+  end
+
+  defp project_trust_banner(%ProjectTrustDrawer{status: :refused, refusal: reason}, folder) do
+    %Banner{
+      id: 1,
+      tone: :error,
+      message: Trust.explain(reason, folder),
+      action_id: "",
+      action_label: ""
+    }
+  end
+
+  defp project_trust_banner(%ProjectTrustDrawer{status: :empty}, _folder), do: nil
+
+  @spec project_trust_controls(ProjectTrustDrawer.status()) :: [Control.t()]
+  defp project_trust_controls(status) when status in [:never_trusted, :changed] do
+    [
+      %Control{
+        kind: :toolbar,
+        key: "t",
+        label: "Trust project",
+        action_id: "trust_project",
+        tone: :accent,
+        accessibility_label: "Trust project"
+      },
+      project_trust_close_control()
+    ]
+  end
+
+  defp project_trust_controls(:trusted) do
+    [
+      %Control{
+        kind: :toolbar,
+        key: "r",
+        label: "Revoke trust",
+        action_id: "revoke_trust",
+        tone: :warning,
+        accessibility_label: "Revoke project trust"
+      },
+      project_trust_close_control()
+    ]
+  end
+
+  defp project_trust_controls(_other), do: [project_trust_close_control()]
+
+  @spec project_trust_close_control() :: Control.t()
+  defp project_trust_close_control do
+    %Control{
+      kind: :toolbar,
+      key: "q",
+      label: "close",
+      action_id: "close",
+      accessibility_label: "Close Project Trust"
+    }
+  end
+
+  @spec project_trust_empty(ProjectTrustDrawer.t(), String.t()) :: EmptyList.t() | nil
+  defp project_trust_empty(%ProjectTrustDrawer{status: :empty}, _folder) do
+    %EmptyList{
+      title: "Nothing to trust in this project.",
+      why:
+        "No .minga.exs, plugins, MCP servers, agent instructions, skills, or saved shell rules were found.",
+      actions: [],
+      selected: 0
+    }
+  end
+
+  defp project_trust_empty(%ProjectTrustDrawer{status: :refused, refusal: reason}, folder) do
+    %EmptyList{
+      title: "Project refused by ownership check.",
+      why: Trust.explain(reason, folder),
+      actions: [],
+      selected: 0
+    }
+  end
+
+  defp project_trust_empty(_drawer, _folder), do: nil
 
   @doc "Builds the Hosts projection for the shared snapshot drawer."
   @spec build_hosts(HostsDrawer.t(), boolean()) :: StructuredList.t()

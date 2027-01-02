@@ -33,6 +33,10 @@ defmodule MingaAgent.Skills do
   Multiple skills can be active simultaneously.
   """
 
+  alias Minga.Project.Consent
+  alias Minga.Project.Root
+  alias Minga.Project.Sources
+
   @typedoc "A discovered skill with metadata and instructions."
   @type skill :: %{
           name: String.t(),
@@ -43,6 +47,13 @@ defmodule MingaAgent.Skills do
           source: :global | :project | :extension
         }
 
+  @typedoc "Options controlling project trust checks during skill discovery."
+  @type option ::
+          {:trusted?, boolean()}
+          | {:store_path, String.t()}
+          | {:consent_store, String.t()}
+          | Consent.option()
+
   @project_skills_dirs [".agents/skills", ".minga/skills"]
 
   # ── Discovery ───────────────────────────────────────────────────────────────
@@ -51,21 +62,15 @@ defmodule MingaAgent.Skills do
   Discovers all available skills from global, extension, and project directories.
 
   When multiple skills share the same name, later sources override earlier ones:
-  `global < extension < .agents/skills < .minga/skills`.
+  `global < extension < .agents/skills < .minga/skills`. Project-local skill
+  directories load only when `project_root` is trusted via `Minga.Project.Consent`.
   """
-  @spec discover(String.t() | nil) :: [skill()]
-  def discover(project_root \\ nil) do
+  @spec discover(String.t() | nil, [option()]) :: [skill()]
+  def discover(project_root \\ nil, opts \\ []) do
     global = discover_in(global_skills_dir(), :global)
     extension = discover_extension_skills()
 
-    project =
-      if project_root do
-        Enum.flat_map(@project_skills_dirs, fn rel_dir ->
-          discover_in(Path.join(project_root, rel_dir), :project)
-        end)
-      else
-        []
-      end
+    project = discover_project_skills(project_root, opts)
 
     # Later sources override earlier: global < extension < .agents/skills < .minga/skills
     (global ++ extension ++ project)
@@ -74,16 +79,41 @@ defmodule MingaAgent.Skills do
     |> Enum.sort_by(& &1.name)
   end
 
+  @spec discover_project_skills(String.t() | nil, [option()]) :: [skill()]
+  defp discover_project_skills(nil, _opts), do: []
+
+  defp discover_project_skills(project_root, opts) do
+    if project_trusted?(project_root, opts) do
+      canon_root = canonical_or_expanded(project_root)
+      Enum.flat_map(@project_skills_dirs, &discover_project_skills_dir(canon_root, &1))
+    else
+      []
+    end
+  end
+
+  @spec discover_project_skills_dir(String.t(), String.t()) :: [skill()]
+  defp discover_project_skills_dir(canon_root, rel_dir) do
+    skills_dir = Path.join(canon_root, rel_dir)
+
+    if Sources.instruction_dir_allowed?(canon_root, skills_dir),
+      do: discover_in(skills_dir, :project),
+      else: []
+  end
+
   @doc """
   Finds a skill by name from the discovered skills.
   """
-  @spec find(String.t(), String.t() | nil) :: {:ok, skill()} | :not_found
-  def find(name, project_root \\ nil) do
-    case Enum.find(discover(project_root), &(&1.name == name)) do
+  @spec find(String.t(), String.t() | nil, [option()]) :: {:ok, skill()} | :not_found
+  def find(name, project_root \\ nil, opts \\ []) do
+    case Enum.find(discover(project_root, opts), &(&1.name == name)) do
       nil -> :not_found
       skill -> {:ok, skill}
     end
   end
+
+  @spec project_trusted?(String.t(), [option()]) :: boolean()
+  defp project_trusted?(project_root, opts),
+    do: Consent.trusted_from_opts?(project_root, opts)
 
   @doc """
   Returns skills whose `activates_on` keywords match the given text.
@@ -122,10 +152,10 @@ defmodule MingaAgent.Skills do
   @doc """
   Returns a human-readable summary of all discovered skills.
   """
-  @spec summary(String.t() | nil) :: String.t()
-  def summary(project_root \\ nil) do
+  @spec summary(String.t() | nil, [option()]) :: String.t()
+  def summary(project_root \\ nil, opts \\ []) do
     project_root
-    |> discover()
+    |> discover(opts)
     |> format_summary()
   end
 
@@ -170,24 +200,40 @@ defmodule MingaAgent.Skills do
   """
   @spec parse_skill_file(String.t(), :global | :project) :: {:ok, skill()} | {:error, term()}
   def parse_skill_file(path, source) do
-    case File.read(path) do
-      {:ok, content} ->
-        {frontmatter, body} = split_frontmatter(content)
-        metadata = parse_frontmatter(frontmatter)
+    with :ok <- verify_skill_file(path, source),
+         {:ok, content} <- File.read(path) do
+      {frontmatter, body} = split_frontmatter(content)
+      metadata = parse_frontmatter(frontmatter)
 
-        skill = %{
-          name: metadata["name"] || Path.basename(Path.dirname(path)),
-          description: metadata["description"] || "",
-          activates_on: parse_list(metadata["activates_on"]),
-          instructions: String.trim(body),
-          path: path,
-          source: source
-        }
+      skill = %{
+        name: metadata["name"] || Path.basename(Path.dirname(path)),
+        description: metadata["description"] || "",
+        activates_on: parse_list(metadata["activates_on"]),
+        instructions: String.trim(body),
+        path: path,
+        source: source
+      }
 
-        {:ok, skill}
+      {:ok, skill}
+    end
+  end
 
-      {:error, reason} ->
-        {:error, reason}
+  @spec verify_skill_file(String.t(), :global | :project | :extension) ::
+          :ok | {:error, :symlink_not_allowed}
+  defp verify_skill_file(path, :project) do
+    case File.lstat(path) do
+      {:ok, %File.Stat{type: :regular}} -> :ok
+      _other -> {:error, :symlink_not_allowed}
+    end
+  end
+
+  defp verify_skill_file(_path, _source), do: :ok
+
+  @spec canonical_or_expanded(String.t()) :: String.t()
+  defp canonical_or_expanded(path) do
+    case Root.canonical_path(path) do
+      {:ok, canonical} -> canonical
+      {:error, _reason} -> Path.expand(path)
     end
   end
 
@@ -222,6 +268,21 @@ defmodule MingaAgent.Skills do
   end
 
   @spec try_load_skill(String.t(), String.t(), :global | :project | :extension) :: [skill()]
+  defp try_load_skill(dir, entry, :project) do
+    skill_dir = Path.join(dir, entry)
+    skill_file = Path.join(skill_dir, "SKILL.md")
+
+    if match?({:ok, %File.Stat{type: :directory}}, File.lstat(skill_dir)) and
+         match?({:ok, %File.Stat{type: :regular}}, File.lstat(skill_file)) do
+      case parse_skill_file(skill_file, :project) do
+        {:ok, skill} -> [skill]
+        {:error, _} -> []
+      end
+    else
+      []
+    end
+  end
+
   defp try_load_skill(dir, entry, source) do
     skill_file = Path.join([dir, entry, "SKILL.md"])
 

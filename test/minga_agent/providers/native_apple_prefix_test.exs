@@ -50,12 +50,15 @@ defmodule MingaAgent.Providers.NativeApplePrefixTest do
   end
 
   defp preview(selection, root, counter) do
+    store = Path.join(Path.dirname(root), "trusted-projects.json")
+
     pid =
       start_supervised!(
         {Native,
          subscriber: self(),
          model_selection: selection,
          project_root: root,
+         consent_store: store,
          apple_counter: counter,
          credential_opts: [env: %{"OPENAI_API_KEY" => "synthetic-key"}],
          skip_api_key_env: true},
@@ -95,11 +98,14 @@ defmodule MingaAgent.Providers.NativeApplePrefixTest do
   end
 
   defp start_apple(root, counter) do
+    store = Path.join(Path.dirname(root), "trusted-projects.json")
+
     start_supervised!(
       {Native,
        subscriber: self(),
        model_selection: apple_selection(),
        project_root: root,
+       consent_store: store,
        apple_counter: counter,
        skip_api_key_env: true},
       id: make_ref()
@@ -109,7 +115,15 @@ defmodule MingaAgent.Providers.NativeApplePrefixTest do
   defp project(dir, name, instructions) do
     root = Path.join(dir, name)
     File.mkdir_p!(Path.join(root, ".git"))
-    if instructions, do: File.write!(Path.join(root, "AGENTS.md"), instructions)
+
+    if instructions do
+      File.write!(Path.join(root, "AGENTS.md"), instructions)
+      store = Path.join(dir, "trusted-projects.json")
+
+      {:ok, _canon, _digest} =
+        Minga.Project.Consent.trust!(root, store_path: store, broadcast?: false)
+    end
+
     root
   end
 

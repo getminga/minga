@@ -1380,19 +1380,21 @@ defmodule MingaEditor.Commands.BufferManagement do
   end
 
   @doc "Schedules config reload with explicit data arguments for the reload implementation."
-  @spec reload_config(state(), module(), [term()]) :: state()
-  def reload_config(state, reload_module, reload_args)
-      when is_atom(reload_module) and is_list(reload_args) do
+  @spec reload_config(state(), module(), [term()], keyword()) :: state()
+  def reload_config(state, reload_module, reload_args, opts \\ [])
+      when is_atom(reload_module) and is_list(reload_args) and is_list(opts) do
     request = ConfigReloadEffect.request(reload_module, reload_args)
+    publish_notice? = Keyword.get(opts, :publish_notice?, true)
 
     case EffectScheduler.schedule(state.effect_scheduler, request) do
       {:ok, _request_id, _disposition} ->
-        state
-        |> cleanup_reload_state()
-        |> NoticeWorkflow.publish("Reloading config…")
+        state = cleanup_reload_state(state)
+        if publish_notice?, do: NoticeWorkflow.publish(state, "Reloading config…"), else: state
 
       {:error, :queue_full} ->
-        NoticeWorkflow.publish(state, "Config reload already in progress")
+        if publish_notice?,
+          do: NoticeWorkflow.publish(state, "Config reload already in progress"),
+          else: state
 
       {:error, reason} ->
         config_reload_admission_failure(state, reason)

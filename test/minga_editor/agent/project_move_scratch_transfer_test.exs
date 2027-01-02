@@ -885,4 +885,104 @@ defmodule MingaEditor.Agent.ProjectMoveScratchTransferTest do
       end
     end
   end
+
+  test "moving scratch files into a pre-existing untrusted project never trusts it", %{
+    tmp_dir: dir
+  } do
+    session_id = "session-move-untrusted-#{System.unique_integer([:positive])}"
+    {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+    File.mkdir_p!(scratch_dir)
+    File.write!(Path.join(scratch_dir, "notes.md"), "draft notes\n")
+
+    store = Path.join(dir, "trusted-projects.json")
+    target_dir = Path.join(dir, "untrusted-repo")
+    File.mkdir_p!(Path.join(target_dir, ".git"))
+    File.write!(Path.join(target_dir, ".minga.exs"), "use Minga.Config\nset :tab_width, 8\n")
+    File.write!(Path.join(target_dir, "AGENTS.md"), "Untrusted project instructions\n")
+    {:ok, canon_target} = Minga.Project.Root.canonical_path(target_dir)
+
+    session =
+      start_session(
+        session_id: session_id,
+        consent_store: store,
+        provider_opts: [working_folder: scratch, project_root: scratch_dir, consent_store: store]
+      )
+
+    clean_context = %{
+      displayed_pending?: false,
+      buffers: [],
+      events_registry: Minga.Events.default_registry(),
+      acquire_opts: [swap_dir: nil]
+    }
+
+    assert {:untrusted, :never_trusted, _} =
+             Minga.Project.Consent.check(canon_target, store_path: store)
+
+    assert {:ok, ^canon_target, false, true} =
+             ProjectMove.execute_move_io(
+               session,
+               scratch,
+               {:existing, canon_target},
+               true,
+               session_id: session_id,
+               review_context: clean_context,
+               consent_store: store
+             )
+
+    assert File.read!(Path.join(canon_target, "notes.md")) == "draft notes\n"
+
+    assert {:untrusted, :never_trusted, _} =
+             Minga.Project.Consent.check(canon_target, store_path: store)
+
+    refute Minga.Project.Consent.trusted?(canon_target, store_path: store)
+  end
+
+  test "moving scratch containing project config or instructions into an empty destination never auto-trusts it",
+       %{tmp_dir: dir} do
+    session_id = "session-move-scratch-config-#{System.unique_integer([:positive])}"
+    {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+    File.mkdir_p!(scratch_dir)
+    File.write!(Path.join(scratch_dir, ".minga.exs"), "use Minga.Config\nset :tab_width, 8\n")
+    File.write!(Path.join(scratch_dir, "AGENTS.md"), "Moved instructions\n")
+
+    store = Path.join(dir, "trusted-projects.json")
+    target_dir = Path.join(dir, "empty-repo")
+    File.mkdir_p!(Path.join(target_dir, ".git"))
+    {:ok, canon_target} = Minga.Project.Root.canonical_path(target_dir)
+
+    session =
+      start_session(
+        session_id: session_id,
+        consent_store: store,
+        provider_opts: [working_folder: scratch, project_root: scratch_dir, consent_store: store]
+      )
+
+    clean_context = %{
+      displayed_pending?: false,
+      buffers: [],
+      events_registry: Minga.Events.default_registry(),
+      acquire_opts: [swap_dir: nil]
+    }
+
+    assert {:ok, :empty, _} = Minga.Project.Consent.check(canon_target, store_path: store)
+
+    assert {:ok, ^canon_target, false, true} =
+             ProjectMove.execute_move_io(
+               session,
+               scratch,
+               {:existing, canon_target},
+               true,
+               session_id: session_id,
+               review_context: clean_context,
+               consent_store: store
+             )
+
+    assert File.exists?(Path.join(canon_target, ".minga.exs"))
+    assert File.exists?(Path.join(canon_target, "AGENTS.md"))
+
+    assert {:untrusted, :never_trusted, _} =
+             Minga.Project.Consent.check(canon_target, store_path: store)
+
+    refute Minga.Project.Consent.trusted?(canon_target, store_path: store)
+  end
 end

@@ -245,6 +245,14 @@ defmodule Minga.Config do
   @spec project_config_message() :: String.t() | nil
   def project_config_message, do: Loader.project_config_message(Loader.project_config())
 
+  @doc "Returns what the latest load did with project-local configuration."
+  @spec project_config() :: Loader.project_config()
+  defdelegate project_config(), to: Loader
+
+  @doc "Returns the consent store path override configured on the loader, if any."
+  @spec consent_store() :: String.t() | nil
+  defdelegate consent_store(), to: Loader
+
   @doc "Returns the error from the last config load, or nil if it loaded cleanly."
   @spec load_error() :: term() | nil
   defdelegate load_error(), to: Loader

@@ -17,6 +17,7 @@ defmodule MingaEditor.ConfigReloadEffect do
   alias MingaEditor.Effect.Request
   alias MingaEditor.Handlers.Notifications
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
+  alias MingaEditor.Shell.Traditional.ProjectTrustWorkflow
   alias MingaEditor.Startup
   alias MingaEditor.State, as: EditorState
 
@@ -32,6 +33,17 @@ defmodule MingaEditor.ConfigReloadEffect do
   What the reload left loaded: `{:loaded, failure}` carries the global config failure (nil when it evaluated), and `:unchanged` preserves the last load.
   """
   @type config_state :: {:loaded, LoadFailure.t() | nil} | :unchanged
+
+  @doc "True when this editor uses the default global config, options, project, keymap, command, and events services."
+  @spec global_config_owner?(EditorState.t()) :: boolean()
+  def global_config_owner?(%EditorState{interaction: interaction, extension_surfaces: surfaces}) do
+    interaction.options_server == Minga.Config.Options and
+      interaction.config_loader == Minga.Config.Loader and
+      interaction.project_server == Minga.Project and
+      interaction.keymap_server == Minga.Keymap.Active and
+      interaction.command_registry == Minga.Command.Registry and
+      surfaces.events_registry == Minga.Events.default_registry()
+  end
 
   @doc "Builds a request on the single bounded config-reload resource."
   @spec request() :: Request.t()
@@ -62,7 +74,11 @@ defmodule MingaEditor.ConfigReloadEffect do
         %Outcome{value: {:completed, {result, config_state, project_line}}} = outcome
       ) do
     say_project_config(project_line)
-    {finish(state, result, config_state), outcome}
+
+    next_state =
+      state |> finish(result, config_state) |> ProjectTrustWorkflow.after_config_reload()
+
+    {next_state, outcome}
   end
 
   # A reload that crashed reported nothing about what is loaded, so the last known state stands.

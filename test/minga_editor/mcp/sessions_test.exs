@@ -1362,7 +1362,15 @@ defmodule MingaEditor.MCP.SessionsTest do
     test "completes async prefix admission without crashing MingaEditor on {:sent, target}",
          ctx do
       uncounted_rule = "A rule nobody has counted yet"
+      consent_store = Path.join(Path.dirname(ctx.workspace), "trusted-projects.json")
       File.write!(Path.join(ctx.workspace, "AGENTS.md"), "Initial rule.\n")
+
+      {:ok, _canon, _digest} =
+        Minga.Project.Consent.trust!(ctx.workspace,
+          store_path: consent_store,
+          broadcast?: false
+        )
+
       owner = self()
 
       counter = fn texts, candidates, _tools, _reserve ->
@@ -1396,6 +1404,7 @@ defmodule MingaEditor.MCP.SessionsTest do
           agent_provider_module: MingaAgent.Providers.Native,
           agent_provider_opts: [
             mcp_enabled?: false,
+            consent_store: consent_store,
             apple_counter: counter,
             llm_client: llm_client,
             credential_opts: [credentials_reader: fn _path -> {:ok, %{}} end, env: %{}],
@@ -1416,6 +1425,12 @@ defmodule MingaEditor.MCP.SessionsTest do
         Path.join(ctx.workspace, "AGENTS.md"),
         "#{uncounted_rule}, #{System.unique_integer([:positive])}.\n"
       )
+
+      {:ok, _canon, _digest} =
+        Minga.Project.Consent.trust!(ctx.workspace,
+          store_path: consent_store,
+          broadcast?: false
+        )
 
       send_frame(sock, %{
         "version" => 1,
@@ -1443,7 +1458,15 @@ defmodule MingaEditor.MCP.SessionsTest do
 
     test "cancelling a turn while :starting in async admission settles turn as :cancelled", ctx do
       uncounted_rule = "A rule held for cancel"
+      consent_store = Path.join(Path.dirname(ctx.workspace), "trusted-projects.json")
       File.write!(Path.join(ctx.workspace, "AGENTS.md"), "Initial rule.\n")
+
+      {:ok, _canon, _digest} =
+        Minga.Project.Consent.trust!(ctx.workspace,
+          store_path: consent_store,
+          broadcast?: false
+        )
+
       owner = self()
 
       counter = fn texts, candidates, _tools, _reserve ->
@@ -1474,6 +1497,7 @@ defmodule MingaEditor.MCP.SessionsTest do
           agent_provider_module: MingaAgent.Providers.Native,
           agent_provider_opts: [
             mcp_enabled?: false,
+            consent_store: consent_store,
             apple_counter: counter,
             llm_client: silent_llm,
             credential_opts: [credentials_reader: fn _path -> {:ok, %{}} end, env: %{}],
@@ -1494,6 +1518,12 @@ defmodule MingaEditor.MCP.SessionsTest do
         Path.join(ctx.workspace, "AGENTS.md"),
         "#{uncounted_rule}, #{System.unique_integer([:positive])}.\n"
       )
+
+      {:ok, _canon, _digest} =
+        Minga.Project.Consent.trust!(ctx.workspace,
+          store_path: consent_store,
+          broadcast?: false
+        )
 
       assert %{"ok" => true, "result" => starting_receipt} =
                call_tool(sock1, "cs-prompt", "send_prompt", %{
