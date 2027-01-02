@@ -1,3 +1,4 @@
+import AppKit
 import MingaProtocol
 import SwiftUI
 
@@ -131,17 +132,21 @@ public struct SplitPaneHeaderView: View {
     ) -> some View {
         let folders = Self.fileFolderSegments(for: identity)
         HStack(spacing: 0) {
-            ViewThatFits(in: .horizontal) {
-                if !folders.isEmpty {
-                    breadcrumbRow(folders: folders, identity: identity, icon: icon, truncateLeaf: false)
+            HStack(spacing: PaneHeaderMetrics.iconToTitleGap) {
+                fileIconView(icon: icon, hasFolders: !folders.isEmpty)
+                    .anatomyPart("pane.header.icon")
+                ViewThatFits(in: .horizontal) {
+                    if !folders.isEmpty {
+                        breadcrumbRow(folders: folders, identity: identity)
+                    }
+                    if folders.count >= 3 {
+                        compressedMiddleBreadcrumbRow(first: folders.first!, last: folders.last!, identity: identity)
+                    }
+                    if folders.count >= 2 {
+                        tightBreadcrumbRow(lastFolder: folders.last!, identity: identity)
+                    }
+                    fileLeafView(identity: identity, truncate: true)
                 }
-                if folders.count >= 3 {
-                    compressedMiddleBreadcrumbRow(first: folders.first!, last: folders.last!, identity: identity, icon: icon)
-                }
-                if folders.count >= 2 {
-                    tightBreadcrumbRow(lastFolder: folders.last!, identity: identity, icon: icon)
-                }
-                fileLeafView(identity: identity, icon: icon, truncate: true, tagIcon: true)
             }
             Spacer(minLength: 0)
             if let reviewSource {
@@ -155,13 +160,9 @@ public struct SplitPaneHeaderView: View {
     @ViewBuilder
     private func breadcrumbRow(
         folders: [String],
-        identity: GUIFileIdentity,
-        icon: GUIFileIcon?,
-        truncateLeaf: Bool
+        identity: GUIFileIdentity
     ) -> some View {
         HStack(spacing: PaneHeaderMetrics.breadcrumbGap) {
-            folderIconView
-                .anatomyPart("pane.header.icon")
             ForEach(Array(folders.enumerated()), id: \.offset) { index, segment in
                 if index > 0 {
                     breadcrumbChevron
@@ -169,7 +170,7 @@ public struct SplitPaneHeaderView: View {
                 breadcrumbSegmentText(segment)
             }
             breadcrumbChevron
-            fileLeafView(identity: identity, icon: icon, truncate: truncateLeaf, tagIcon: false)
+            fileLeafView(identity: identity, truncate: false)
         }
     }
 
@@ -177,68 +178,48 @@ public struct SplitPaneHeaderView: View {
     private func compressedMiddleBreadcrumbRow(
         first: String,
         last: String,
-        identity: GUIFileIdentity,
-        icon: GUIFileIcon?
+        identity: GUIFileIdentity
     ) -> some View {
         HStack(spacing: PaneHeaderMetrics.breadcrumbGap) {
-            folderIconView
-                .anatomyPart("pane.header.icon")
             breadcrumbSegmentText(first)
             breadcrumbChevron
             breadcrumbSegmentText("…")
             breadcrumbChevron
             breadcrumbSegmentText(last)
             breadcrumbChevron
-            fileLeafView(identity: identity, icon: icon, truncate: false, tagIcon: false)
+            fileLeafView(identity: identity, truncate: false)
         }
     }
 
     @ViewBuilder
     private func tightBreadcrumbRow(
         lastFolder: String,
-        identity: GUIFileIdentity,
-        icon: GUIFileIcon?
+        identity: GUIFileIdentity
     ) -> some View {
         HStack(spacing: PaneHeaderMetrics.breadcrumbGap) {
             breadcrumbSegmentText("…")
             breadcrumbChevron
-            folderIconView
-                .anatomyPart("pane.header.icon")
             breadcrumbSegmentText(lastFolder)
             breadcrumbChevron
-            fileLeafView(identity: identity, icon: icon, truncate: false, tagIcon: false)
+            fileLeafView(identity: identity, truncate: false)
         }
     }
 
-    @ViewBuilder
-    private func fileLeafView(
-        identity: GUIFileIdentity,
-        icon: GUIFileIcon?,
-        truncate: Bool,
-        tagIcon: Bool
-    ) -> some View {
-        HStack(spacing: PaneHeaderMetrics.iconToTitleGap) {
-            if tagIcon {
-                fileIconView(icon: icon)
-                    .anatomyPart("pane.header.icon")
-            } else {
-                fileIconView(icon: icon)
-            }
-            leafTitleText(identity.basename, truncate: truncate, truncationMode: .middle)
+    private func fileLeafView(identity: GUIFileIdentity, truncate: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: PaneHeaderMetrics.iconToTitleGap) {
+            leafTitleText(identity.basename, weight: focused ? .semibold : .regular, truncate: truncate, truncationMode: .middle)
                 .anatomyPart("pane.header.title")
             if identity.isModified {
+                let font = NSFont.systemFont(ofSize: Typography.Step.emphasis.rawValue, weight: focused ? .semibold : .regular)
+                let halfXHeight = font.xHeight / 2
                 Circle()
                     .fill(focused ? theme.roleColor(.warning) : theme.roleColor(.textMuted))
                     .frame(width: PaneHeaderMetrics.modifiedDotSize, height: PaneHeaderMetrics.modifiedDotSize)
+                    .alignmentGuide(.firstTextBaseline) { dimensions in
+                        dimensions[VerticalAlignment.center] + halfXHeight
+                    }
             }
         }
-    }
-
-    private var folderIconView: some View {
-        Image(systemName: "folder")
-            .font(.system(size: PaneHeaderMetrics.breadcrumbIconSize, weight: .regular))
-            .foregroundStyle(theme.roleColor(.textMuted))
-            .frame(width: PaneHeaderMetrics.iconSize, height: PaneHeaderMetrics.iconSize)
     }
 
     private var breadcrumbChevron: some View {
@@ -257,11 +238,12 @@ public struct SplitPaneHeaderView: View {
 
     private func leafTitleText(
         _ title: String,
+        weight: Font.Weight = .regular,
         truncate: Bool,
         truncationMode: Text.TruncationMode
     ) -> some View {
         Text(title)
-            .font(.system(size: Typography.Step.emphasis.rawValue, weight: focused ? .semibold : .regular))
+            .font(.system(size: Typography.Step.emphasis.rawValue, weight: weight))
             .foregroundStyle(focused ? theme.roleColor(.text) : theme.roleColor(.textMuted))
             .lineLimit(1)
             .truncationMode(truncationMode)
@@ -269,21 +251,22 @@ public struct SplitPaneHeaderView: View {
     }
 
     @ViewBuilder
-    private func fileIconView(icon: GUIFileIcon?) -> some View {
-        if let icon, !icon.icon.isEmpty {
-            let tint = focused && icon.color != 0
-                ? theme.rgbColor(icon.color)
-                : theme.roleColor(.textMuted)
-            Text(icon.icon)
-                .font(.custom("Symbols Nerd Font Mono", size: PaneHeaderMetrics.iconSize))
-                .foregroundStyle(tint)
-                .frame(width: PaneHeaderMetrics.iconSize, height: PaneHeaderMetrics.iconSize)
-        } else {
-            Image(systemName: "doc.text")
-                .font(.system(size: PaneHeaderMetrics.iconSize, weight: .regular))
-                .foregroundStyle(theme.roleColor(.textMuted))
-                .frame(width: PaneHeaderMetrics.iconSize, height: PaneHeaderMetrics.iconSize)
+    private func fileIconView(icon: GUIFileIcon?, hasFolders: Bool) -> some View {
+        Group {
+            if let icon, !icon.icon.isEmpty {
+                let tint = focused && icon.color != 0
+                    ? theme.rgbColor(icon.color)
+                    : theme.roleColor(.textMuted)
+                Text(icon.icon)
+                    .font(.custom("Symbols Nerd Font Mono", size: PaneHeaderMetrics.breadcrumbIconSize))
+                    .foregroundStyle(tint)
+            } else {
+                Image(systemName: hasFolders ? "folder" : "doc.text")
+                    .font(.system(size: PaneHeaderMetrics.breadcrumbIconSize, weight: .regular))
+                    .foregroundStyle(theme.roleColor(.textMuted))
+            }
         }
+        .frame(width: PaneHeaderMetrics.iconSize, height: PaneHeaderMetrics.iconSize)
     }
 
     @ViewBuilder
@@ -314,14 +297,14 @@ public struct SplitPaneHeaderView: View {
             Group {
                 if let spineState {
                     StateMark(state: spineState)
-                        .frame(width: PaneHeaderMetrics.iconSize, height: PaneHeaderMetrics.iconSize)
+                        .frame(width: Typography.Step.caption.rawValue, height: Typography.Step.caption.rawValue)
                 } else {
                     Image(systemName: "cpu")
                         .font(.system(size: PaneHeaderMetrics.iconSize, weight: .regular))
                         .foregroundStyle(focused ? theme.roleColor(.minga) : theme.roleColor(.textMuted))
-                        .frame(width: PaneHeaderMetrics.iconSize, height: PaneHeaderMetrics.iconSize)
                 }
             }
+            .frame(width: PaneHeaderMetrics.iconSize, height: PaneHeaderMetrics.iconSize)
             .anatomyPart("pane.header.icon")
 
             if title.isEmpty {

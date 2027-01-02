@@ -3856,7 +3856,7 @@ exits = [
   { key = "SPC w d", click = "mode pill › Windows › Close window (macOS: also the menu bar)", to = "edit.plain", back = true },
   { key = "SPC w h/l", click = "click a split", to = "windows.split" },
 ]
-notes = "Needs a close click path (a split's close affordance or menu)."
+notes = "On macOS, each file breadcrumb has one leading file icon and no second icon beside the filename. Needs a close click path (a split's close affordance or menu)."
 
 [[scenario]]
 id = "windows.narrow"

@@ -30,6 +30,7 @@ defmodule MingaEditor.RenderModel.UI.Builder do
   alias MingaEditor.RenderModel.UI.WhichKeyBuilder
   alias MingaEditor.Renderer.SurfaceCache
   alias MingaEditor.StatusBar.Data, as: StatusBarData
+  alias MingaEditor.StatusBar.Data.Agent, as: AgentStatusData
   alias MingaEditor.UI.WhichKey.Counts, as: WhichKeyCounts
   alias Minga.RenderModel
 
@@ -60,7 +61,7 @@ defmodule MingaEditor.RenderModel.UI.Builder do
       focus_owner: build_focus_owner(ctx),
       notifications: NotificationsBuilder.build(ctx.intent.frame.notifications),
       search_state: SearchStateBuilder.build(ctx.workspace.search),
-      status_bar: build_status_bar(sb_data, ctx),
+      status_bar: build_status_bar(sb_data, ctx, agent_chat),
       file_tree: file_tree,
       picker: picker,
       minibuffer: MinibufferBuilder.build(minibuffer_data),
@@ -203,11 +204,31 @@ defmodule MingaEditor.RenderModel.UI.Builder do
   @spec build_focus_owner(Context.t()) :: Minga.RenderModel.UI.FocusOwner.t()
   defp build_focus_owner(%Context{intent: %{frame: %{focus_owner: owner}}}), do: owner
 
-  @spec build_status_bar(StatusBarData.t() | nil, Context.t()) ::
-          Minga.RenderModel.UI.StatusBar.t() | nil
-  defp build_status_bar(nil, _ctx), do: nil
+  @spec build_status_bar(StatusBarData.t() | nil, Context.t(), RenderModel.UI.AgentChat.t()) ::
+          RenderModel.UI.StatusBar.t() | nil
+  defp build_status_bar(nil, _ctx, _chat), do: nil
 
-  defp build_status_bar(status_bar_data, ctx) do
+  defp build_status_bar(
+         %StatusBarData{content: %AgentStatusData{queue_focused?: false}} = status_bar_data,
+         ctx,
+         %RenderModel.UI.AgentChat{visible?: true, pane_label: :focused, title: title}
+       )
+       when is_binary(title) do
+    bar = StatusBarBuilder.build(status_bar_data, ctx.intent.frame.theme)
+    segments = bar.data.modeline_segments
+    title = String.trim(title)
+    duplicate_title? = &(&1.id == :filename and &1.label == title)
+
+    segments = %{
+      segments
+      | left: Enum.reject(segments.left, duplicate_title?),
+        right: Enum.reject(segments.right, duplicate_title?)
+    }
+
+    %{bar | data: %{bar.data | modeline_segments: segments}}
+  end
+
+  defp build_status_bar(status_bar_data, ctx, _chat) do
     StatusBarBuilder.build(status_bar_data, ctx.intent.frame.theme)
   end
 

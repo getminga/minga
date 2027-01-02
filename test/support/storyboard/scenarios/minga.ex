@@ -526,8 +526,9 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
         model
       end),
-      Check.new("the focused conversation does not show a missing-file placeholder", fn model ->
-        refute Enum.any?(Model.modeline_segments(model), &(&1.text == "[no file]"))
+      Check.new("the focused conversation is named only in its pane header", fn model ->
+        assert model.ui.agent_chat.pane_label == :focused
+        refute Enum.any?(Model.modeline_segments(model), &(&1.id == :filename))
         model
       end),
       Check.new("messages carry their speaker: You, then Minga", fn model ->
@@ -550,12 +551,11 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       end),
       Check.new(
         if(turn == :stopped,
-          do: "the modeline stays quiet when stopped and names the focused conversation",
+          do: "the modeline stays quiet when stopped",
           else: "the modeline says Minga is working"
         ),
         fn model ->
           if turn == :stopped do
-            assert %{icon: nil} = Enum.find(Model.modeline_segments(model), &(&1.id == :filename))
             refute Enum.any?(Model.modeline_segments(model), &(&1.id == :minga))
             model
           else
@@ -1385,6 +1385,14 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
             assert detail =~ "minga@studio.example"
             assert detail =~ "plan-limit"
+          end),
+          Check.new("the modeline keeps the remote session identity", fn model ->
+            assert %{pane_label: :focused, title: "studio"} = model.ui.agent_chat
+
+            assert %{label: label} =
+                     Enum.find(Model.modeline_segments(model), &(&1.id == :filename))
+
+            assert label =~ "plan-limit"
           end)
         ]
       ),
