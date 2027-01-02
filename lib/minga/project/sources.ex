@@ -564,7 +564,8 @@ defmodule Minga.Project.Sources do
         ) :: {term(), [trust_item()]}
   defp build_mcp_server_entry(name, command, args, env, mcp_path, sources, opts, items) do
     with {:ok, proc} <- process(sources, command, args, Map.new(env), opts),
-         {:ok, exe_hash} <- executable_digest(proc.executable, sources.user_id, opts) do
+         {:ok, exe_hash} <-
+           executable_digest(proc.executable, sources.user_id, Keyword.put(opts, :root, proc.cwd)) do
       item = %{
         category: :mcp,
         title: name,
@@ -619,8 +620,10 @@ defmodule Minga.Project.Sources do
 
   @doc """
   Returns `{:ok, sha256}` for a file-backed executable (hashed in bounded 64 KiB chunks), `{:ok, nil}` only for bare command names without `/`, or `{:error, reason}` when a file-backed path cannot be verified.
+
+  Pass `:root` in `opts` to match `Trust.executable/4` policy (project-local executables must be owned and closed to others; external system executables outside `:root` only need to be readable regular files).
   """
-  @spec executable_digest(String.t(), Trust.user_id() | nil, [Trust.option()]) ::
+  @spec executable_digest(String.t(), Trust.user_id() | nil, keyword()) ::
           {:ok, binary() | nil} | {:error, Trust.code_refusal()}
   def executable_digest(executable, user_id, opts \\ []) when is_binary(executable) do
     if String.contains?(executable, "/") do

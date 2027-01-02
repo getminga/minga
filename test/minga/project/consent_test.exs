@@ -393,5 +393,32 @@ defmodule Minga.Project.ConsentTest do
         File.chmod!(large_exe, 0o755)
       end
     end
+
+    test "hashes readable system-owned absolute executables without refusing them as :not_yours",
+         ctx do
+      root = make_project(ctx)
+      opts = store_opts(ctx)
+      system_exe = System.find_executable("true")
+      assert is_binary(system_exe)
+      File.mkdir_p!(Path.join(root, ".minga"))
+
+      File.write!(
+        Path.join([root, ".minga", "mcp.json"]),
+        ~s({"mcpServers":{"sys_srv":{"command":#{JSON.encode!(system_exe)}}}})
+      )
+
+      assert {:ok, inspection} = Sources.inspect_trust(root, opts)
+      item = Enum.find(inspection.items, &(&1.category == :mcp and &1.title == "sys_srv"))
+      assert item.refused == nil
+      assert {:ok, _canon, _digest} = Consent.trust!(root, opts)
+      assert {:ok, :trusted, _} = Consent.check(root, opts)
+
+      assert {:ok, digest} =
+               Sources.executable_digest(system_exe, Minga.Project.Trust.current_user_id(),
+                 root: root
+               )
+
+      assert is_binary(digest)
+    end
   end
 end

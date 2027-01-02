@@ -2539,7 +2539,8 @@ defmodule Minga.Config.Loader do
           {:ok, MingaAgent.MCP.ServerConfig.t()} | {:error, String.t()}
   defp project_server(%MingaAgent.MCP.ServerConfig{} = server, %Sources{} = sources) do
     with {:ok, process} <- Sources.process(sources, server.command, server.args, server.env),
-         {:ok, digest} <- Sources.executable_digest(process.executable, sources.user_id, []) do
+         {:ok, digest} <-
+           Sources.executable_digest(process.executable, sources.user_id, root: process.cwd) do
       {:ok,
        server
        |> MingaAgent.MCP.ServerConfig.started_from(process.executable, process.cwd)

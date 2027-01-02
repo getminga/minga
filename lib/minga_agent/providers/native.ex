@@ -2026,7 +2026,7 @@ defmodule MingaAgent.Providers.Native do
         {:error,
          "MCP server #{name} withheld because project trust is no longer valid. Review with :trust and approve the changes."}
 
-      not executable_matches_digest?(command, approved_digest) ->
+      not executable_matches_digest?(command, approved_digest, source_root) ->
         {:error,
          "MCP server #{name} withheld because its executable changed since approval. Review with :trust and approve the changes."}
 
@@ -2037,14 +2037,16 @@ defmodule MingaAgent.Providers.Native do
 
   defp verify_project_mcp_trust(_state, _non_project), do: :ok
 
-  @spec executable_matches_digest?(String.t(), binary() | nil) :: boolean()
-  defp executable_matches_digest?(command, nil), do: not String.contains?(command, "/")
+  @spec executable_matches_digest?(String.t(), binary() | nil, String.t()) :: boolean()
+  defp executable_matches_digest?(command, nil, _source_root),
+    do: not String.contains?(command, "/")
 
-  defp executable_matches_digest?(command, approved_digest) when is_binary(approved_digest) do
+  defp executable_matches_digest?(command, approved_digest, source_root)
+       when is_binary(approved_digest) do
     Minga.Project.Sources.executable_digest(
       command,
       Minga.Project.Trust.current_user_id(),
-      []
+      root: source_root
     ) == {:ok, approved_digest}
   end
 

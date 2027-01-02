@@ -4594,6 +4594,37 @@ defmodule Minga.Config.LoaderTest do
       assert Options.get(test_options_server(), :agent_mcp_servers) == []
       assert Loader.project_config_error(pid_dsl) =~ "locked_srv not loaded"
     end
+
+    test "Loader admits and digests a readable system-owned absolute MCP executable" do
+      {_dir, config_home, cleanup} = make_config_dir("use Minga.Config\nset :tab_width, 2\n")
+      on_exit(cleanup)
+
+      root =
+        Path.join(
+          System.tmp_dir!(),
+          "minga_sys_mcp_#{System.unique_integer([:positive])}"
+        )
+
+      system_exe = System.find_executable("true")
+      assert is_binary(system_exe)
+      File.mkdir_p!(Path.join(root, ".minga"))
+      on_exit(fn -> File.rm_rf!(root) end)
+
+      File.write!(
+        Path.join([root, ".minga", "mcp.json"]),
+        ~s({"mcpServers":{"sys_srv":{"command":#{JSON.encode!(system_exe)}}}})
+      )
+
+      store = test_consent_store(config_home)
+      {:ok, _canon, _digest} = Consent.trust!(root, store_path: store, broadcast?: false)
+      pid = start_loader(config_home, root, consent_store: store, trust?: false)
+      assert Loader.load_error(pid) == nil
+
+      assert [%{name: "sys_srv", executable_digest: digest}] =
+               Options.get(test_options_server(), :agent_mcp_servers)
+
+      assert is_binary(digest)
+    end
   end
 
   # ── Helpers ─────────────────────────────────────────────────────────────────

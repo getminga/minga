@@ -238,9 +238,9 @@ defmodule Minga.Project.Trust do
   @doc """
   Computes the SHA-256 digest of a file-backed executable using bounded streaming reads.
 
-  Applies the same canonicalization, regular-file, and ownership checks as `read_config_file/3` on the open file descriptor without imposing the 16 MiB config size limit, so compiled MCP binaries are hashed completely in constant memory.
+  Matches `executable/4` policy on the opened file descriptor without imposing the 16 MiB config size limit: when `:root` is provided, paths resolving inside `:root` must pass ownership and write-mode checks while external executables (such as system-installed tools like `/usr/bin/true`) only need to be readable regular files. When `:root` is omitted, ownership checks always apply.
   """
-  @spec hash_executable_file(String.t(), user_id() | nil, [option()]) ::
+  @spec hash_executable_file(String.t(), user_id() | nil, keyword()) ::
           {:ok, binary(), String.t()}
           | {:error, config_refusal() | {:unreadable, String.t(), term()}}
   def hash_executable_file(path, user_id, opts \\ []) when is_binary(path) and is_list(opts) do
@@ -271,13 +271,24 @@ defmodule Minga.Project.Trust do
 
   @hash_chunk_bytes 65_536
 
-  @spec hash_open_file(File.io_device(), String.t(), user_id() | nil, [option()]) ::
+  @spec hash_open_file(File.io_device(), String.t(), user_id() | nil, keyword()) ::
           {:ok, binary(), String.t()}
           | {:error, config_refusal() | {:unreadable, String.t(), term()}}
   defp hash_open_file(device, canonical, user_id, opts) do
     found = stat_open_file(device)
+    {root, trust_opts} = Keyword.pop(opts, :root)
+    stat_opts = Keyword.put(trust_opts, :stat, fn _path -> found end)
 
-    with :ok <- owned(canonical, user_id, Keyword.put(opts, :stat, fn _path -> found end)),
+    ownership_check =
+      case root do
+        r when is_binary(r) ->
+          if inside?(r, canonical), do: owned(canonical, user_id, stat_opts), else: :ok
+
+        nil ->
+          owned(canonical, user_id, stat_opts)
+      end
+
+    with :ok <- ownership_check,
          {:ok, digest} <- stream_sha256(device, canonical, :crypto.hash_init(:sha256)) do
       {:ok, digest, canonical}
     end
