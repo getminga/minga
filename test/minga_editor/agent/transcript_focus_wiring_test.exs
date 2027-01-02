@@ -427,4 +427,115 @@ defmodule MingaEditor.Agent.TranscriptFocusWiringTest do
       assert after_esc.workspace.agent_ui.panel.focused_transcript_item == {last_id, last_block}
     end
   end
+
+  describe "targeted transcript code and message execute_command actions (#6754)" do
+    test "targets the exact code block or message without relying on focus and rejects stale epochs or malformed payloads" do
+      messages = [
+        {:user, "Update lib/demo.ex"},
+        {:assistant,
+         "Update `lib/first.ex`:\n```elixir\n:first_block\n```\nAnd `lib/second.ex`:\n```elixir\n:second_block\n```"}
+      ]
+
+      state = make_state(messages: messages, input_focused: true, visible: true, offset: 0)
+      epoch = TranscriptProjection.presentation_epoch(state.workspace.agent_ui.panel.transcript)
+
+      [{user_id, -1, :user}, {reply_id, -1, :reply} | _] =
+        TranscriptNav.items(state.workspace.agent_ui.panel.transcript)
+
+      # Clicking Copy/Apply on block 1 targets block 1 even when block 0 is focused, keeping composer focus intact.
+      focused_first =
+        Workflow.install_agent_ui(
+          state,
+          UIState.focus_transcript_item(state.workspace.agent_ui, {reply_id, 0})
+        )
+
+      # Malformed or stale epoch commands are strict no-ops.
+      for cmd <- [
+            "agent_copy_code_block:#{epoch + 1}:#{reply_id}:1",
+            "agent_copy_code_block:#{epoch}:#{reply_id}:99",
+            "agent_copy_code_block:#{epoch}:0:0",
+            "agent_copy_code_block:notanint",
+            "agent_copy_code_block:+1:#{reply_id}:0",
+            "agent_copy_message:#{epoch + 1}:#{user_id}",
+            "agent_copy_message:#{epoch}:0",
+            "agent_apply_code_block:#{epoch + 1}:#{reply_id}:1",
+            "agent_apply_code_block:#{epoch}:#{reply_id}:99"
+          ] do
+        assert MingaEditor.Handlers.GuiActionHandler.dispatch(
+                 focused_first,
+                 {:execute_command, cmd}
+               ) == focused_first
+      end
+
+      assert AgentCommands.copy_code_block_at(focused_first, epoch + 1, reply_id, 1) ==
+               focused_first
+
+      assert AgentCommands.copy_message_at(focused_first, epoch + 1, user_id) == focused_first
+
+      assert AgentCommands.apply_code_block_at(focused_first, epoch + 1, reply_id, 1) ==
+               focused_first
+
+      # Copy and message commands preserve composer focus state verbatim.
+      after_copy =
+        MingaEditor.Handlers.GuiActionHandler.dispatch(
+          focused_first,
+          {:execute_command, "agent_copy_code_block:#{epoch}:#{reply_id}:1"}
+        )
+
+      assert after_copy.workspace.agent_ui.panel.input_focused ==
+               focused_first.workspace.agent_ui.panel.input_focused
+
+      assert after_copy.workspace.agent_ui.panel.focused_transcript_item == {reply_id, 0}
+
+      after_msg =
+        MingaEditor.Handlers.GuiActionHandler.dispatch(
+          focused_first,
+          {:execute_command, "agent_copy_message:#{epoch}:#{user_id}"}
+        )
+
+      assert after_msg.workspace.agent_ui.panel.input_focused ==
+               focused_first.workspace.agent_ui.panel.input_focused
+
+      # Direct apply targets block 1 even when block 0 is focused.
+      tmp_dir = Path.join(System.tmp_dir!(), "minga_6754_#{System.unique_integer([:positive])}")
+      File.mkdir_p!(tmp_dir)
+      on_exit(fn -> File.rm_rf(tmp_dir) end)
+      target_first = Path.join(tmp_dir, "first.ex")
+      target_abs = Path.join(tmp_dir, "second.ex")
+
+      apply_state =
+        make_state(
+          messages: [
+            {:assistant,
+             "First `#{target_first}`:\n```elixir\n:first_block\n```\nSecond `#{target_abs}`:\n```elixir\n:new_second\n```"}
+          ],
+          input_focused: false,
+          visible: true,
+          offset: 0
+        )
+
+      apply_epoch =
+        TranscriptProjection.presentation_epoch(apply_state.workspace.agent_ui.panel.transcript)
+
+      [{apply_reply_id, -1, :reply} | _] =
+        TranscriptNav.items(apply_state.workspace.agent_ui.panel.transcript)
+
+      apply_conv = MingaEditor.State.Conversation.new("conv-6754", apply_state.workspace.agent_ui)
+
+      apply_state =
+        apply_state
+        |> MingaEditor.State.Conversations.open(apply_conv)
+        |> MingaEditor.State.Conversations.remember("conv-6754")
+
+      after_apply =
+        MingaEditor.Handlers.GuiActionHandler.dispatch(
+          apply_state,
+          {:execute_command, "agent_apply_code_block:#{apply_epoch}:#{apply_reply_id}:1"}
+        )
+
+      assert after_apply.workspace.agent_ui.panel.input_focused == false
+      assert File.read!(target_abs) == ":new_second"
+      refute File.exists?(target_first)
+    end
+  end
 end

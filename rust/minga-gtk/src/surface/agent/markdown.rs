@@ -10,10 +10,192 @@ use gtk4 as gtk;
 use minga_wire::hand::agent_conversation::{
     MarkdownBlock, MarkdownContent, RUN_FLAG_LINK, StyledLine, StyledRun, TableAlignment,
 };
+use minga_wire::outbound::GuiAction;
 
 use crate::editor::columns::checked_text;
+use crate::shell::intents::IntentSink;
 use crate::style::Rgb;
 use crate::style::metrics::{self, TypeStep};
+
+/// Context required to wire clickable Copy and Apply buttons on rendered code cards.
+#[derive(Clone)]
+pub struct CodeBlockContext {
+    pub epoch: u32,
+    pub entry_id: u32,
+    pub actions_enabled: bool,
+    pub sink: IntentSink,
+}
+
+/// One clickable action inside a keyboard-focused transcript metadata strip.
+pub struct FocusMetaAction {
+    pub label: &'static str,
+    pub accessible_name: &'static str,
+    pub command: String,
+    pub enabled: bool,
+}
+
+/// Optional callback overriding default `GuiAction::ExecuteCommand` emission for focus-strip buttons.
+pub type FocusMetaActionCallback = Rc<dyn Fn(&str)>;
+
+/// Duration for local confirmation feedback on code-block Copy / Apply buttons.
+const CODE_ACTION_CONFIRM_MS: u64 = 1500;
+
+thread_local! {
+    static BUTTON_CONFIRM_TIMERS: RefCell<HashMap<usize, glib::SourceId>> =
+        RefCell::new(HashMap::new());
+}
+
+fn trigger_button_confirmation(
+    btn: &gtk::Button,
+    default_label: &'static str,
+    default_a11y: &'static str,
+    confirmed_label: &'static str,
+    confirmed_a11y: &'static str,
+) {
+    let key = btn.as_ptr() as usize;
+    BUTTON_CONFIRM_TIMERS.with(|timers| {
+        if let Some(old) = timers.borrow_mut().remove(&key) {
+            old.remove();
+        }
+    });
+    btn.set_label(confirmed_label);
+    btn.add_css_class("minga-agent-code-action-confirmed");
+    btn.update_property(&[gtk::accessible::Property::Label(confirmed_a11y)]);
+    let btn_weak = btn.downgrade();
+    let tid = glib::timeout_add_local_once(
+        std::time::Duration::from_millis(CODE_ACTION_CONFIRM_MS),
+        move || {
+            BUTTON_CONFIRM_TIMERS.with(|timers| {
+                timers.borrow_mut().remove(&key);
+            });
+            if let Some(button) = btn_weak.upgrade() {
+                button.set_label(default_label);
+                button.remove_css_class("minga-agent-code-action-confirmed");
+                button.update_property(&[gtk::accessible::Property::Label(default_a11y)]);
+            }
+        },
+    );
+    BUTTON_CONFIRM_TIMERS.with(|timers| {
+        timers.borrow_mut().insert(key, tid);
+    });
+}
+
+fn clear_button_confirm_timer(btn: &gtk::Button) {
+    let key = btn.as_ptr() as usize;
+    BUTTON_CONFIRM_TIMERS.with(|timers| {
+        if let Some(old) = timers.borrow_mut().remove(&key) {
+            old.remove();
+        }
+    });
+}
+
+/// Builds a focused metadata strip holding wrapping clickable action buttons and trailing metadata text.
+pub fn build_focus_meta_strip() -> gtk::Box {
+    let strip = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(metrics::spacing::HAIRLINE as i32)
+        .hexpand(true)
+        .visible(false)
+        .css_classes(["minga-agent-focus-meta"])
+        .build();
+    strip.set_accessible_role(gtk::AccessibleRole::Group);
+
+    let actions_flow = gtk::FlowBox::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .selection_mode(gtk::SelectionMode::None)
+        .activate_on_single_click(false)
+        .homogeneous(false)
+        .min_children_per_line(1)
+        .max_children_per_line(16)
+        .row_spacing(metrics::spacing::HAIRLINE)
+        .column_spacing(metrics::spacing::XS)
+        .hexpand(true)
+        .css_classes(["minga-agent-focus-meta-actions"])
+        .build();
+    actions_flow.set_can_focus(false);
+    strip.append(&actions_flow);
+
+    let meta_lbl = gtk::Label::builder()
+        .label("")
+        .xalign(0.0)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .visible(false)
+        .css_classes(["minga-agent-focus-meta-text"])
+        .build();
+    strip.append(&meta_lbl);
+
+    strip
+}
+
+/// Populates a focused metadata strip with clickable action buttons and trailing timestamp/usage text.
+pub fn set_focus_meta_strip(
+    strip: &gtk::Box,
+    meta_text: &str,
+    actions: &[FocusMetaAction],
+    sink: &IntentSink,
+    on_action: Option<&FocusMetaActionCallback>,
+) {
+    let Some(actions_flow) = strip
+        .first_child()
+        .and_then(|w| w.downcast::<gtk::FlowBox>().ok())
+    else {
+        return;
+    };
+    actions_flow.remove_all();
+
+    let count = actions.len();
+    for (idx, item) in actions.iter().enumerate() {
+        let cell = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::XS as i32)
+            .build();
+        let btn = gtk::Button::builder()
+            .label(item.label)
+            .focus_on_click(false)
+            .sensitive(item.enabled)
+            .css_classes(["minga-agent-focus-meta-btn"])
+            .build();
+        btn.update_property(&[gtk::accessible::Property::Label(item.accessible_name)]);
+        let sink_click = sink.clone();
+        let command = item.command.clone();
+        let hook = on_action.cloned();
+        btn.connect_clicked(move |_| {
+            if let Some(cb) = hook.as_ref() {
+                cb(&command);
+            } else {
+                sink_click.action(GuiAction::ExecuteCommand {
+                    name: command.as_bytes().to_vec(),
+                });
+            }
+        });
+        cell.append(&btn);
+        if idx + 1 < count {
+            let sep = gtk::Label::builder()
+                .label("\u{00b7}")
+                .accessible_role(gtk::AccessibleRole::Presentation)
+                .css_classes(["minga-agent-focus-meta-sep"])
+                .build();
+            cell.append(&sep);
+        }
+        actions_flow.insert(&cell, -1);
+        if let Some(fb_child) = actions_flow.child_at_index(idx as i32) {
+            fb_child.set_can_focus(false);
+            fb_child.set_focusable(false);
+        }
+    }
+    actions_flow.set_visible(!actions.is_empty());
+
+    if let Some(meta_lbl) = strip
+        .last_child()
+        .and_then(|w| w.downcast::<gtk::Label>().ok())
+    {
+        meta_lbl.set_label(meta_text);
+        meta_lbl.set_visible(!meta_text.is_empty());
+    }
+
+    strip.set_visible(!meta_text.is_empty() || !actions.is_empty());
+}
 
 const RUN_FLAG_BOLD: u8 = 0x01;
 const RUN_FLAG_ITALIC: u8 = 0x02;
@@ -152,78 +334,14 @@ pub fn render_styled_line(
     monospaced: bool,
     allow_horizontal_scroll: bool,
 ) -> gtk::Widget {
-    render_styled_line_with_softening(line, step, monospaced, allow_horizontal_scroll, false, None)
-}
-
-fn render_styled_line_with_softening(
-    line: &StyledLine,
-    step: TypeStep,
-    monospaced: bool,
-    allow_horizontal_scroll: bool,
-    soften_prose: bool,
-    code_bg: Option<Rgb>,
-) -> gtk::Widget {
-    let step_class = format!("minga-text-{}", step.name());
-    let empty = line.runs.is_empty() || line.runs.iter().all(|r| r.text.is_empty());
-    if empty {
-        let mut classes = vec![step_class.as_str()];
-        if monospaced {
-            classes.push("monospace");
-        } else if step == TypeStep::Title {
-            classes.push("minga-agent-prose-line");
-        }
-        return gtk::Label::builder()
-            .label(" ")
-            .xalign(0.0)
-            .css_classes(classes)
-            .build()
-            .upcast();
-    }
-
-    let hscroll = allow_horizontal_scroll && should_scroll_horizontally(&line.runs);
-    let (markup, has_links) =
-        styled_line_markup_with_softening(&line.runs, monospaced, soften_prose, code_bg);
-    let mut classes = vec![step_class.as_str()];
-    if monospaced {
-        classes.push("monospace");
-    } else if step == TypeStep::Title {
-        classes.push("minga-agent-prose-line");
-    }
-
-    let label = gtk::Label::builder()
-        .xalign(0.0)
-        .selectable(true)
-        .wrap(!hscroll)
-        .wrap_mode(gtk::pango::WrapMode::WordChar)
-        .css_classes(classes)
-        .build();
-    label.set_markup(&markup);
-
-    if has_links {
-        label.connect_activate_link(|lbl, uri| {
-            if let Some(safe) = safe_link_url(uri) {
-                let window = lbl.root().and_then(|r| r.downcast::<gtk::Window>().ok());
-                gtk::UriLauncher::new(safe).launch(
-                    window.as_ref(),
-                    None::<&gio::Cancellable>,
-                    |_| {},
-                );
-            }
-            glib::Propagation::Stop
-        });
-    }
-
-    if hscroll {
-        let scroller = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Automatic)
-            .vscrollbar_policy(gtk::PolicyType::Never)
-            .propagate_natural_height(true)
-            .child(&label)
-            .build();
-        scroller.upcast()
-    } else {
-        label.upcast()
-    }
+    build_single_block_label(
+        std::slice::from_ref(line),
+        step,
+        monospaced,
+        allow_horizontal_scroll,
+        false,
+        None,
+    )
 }
 
 struct SelectionRestoreGuard {
@@ -415,51 +533,6 @@ pub fn update_label_preserving_selection_with(
     }
 }
 
-fn try_update_styled_line_widget(
-    widget: &gtk::Widget,
-    old_line: &StyledLine,
-    new_line: &StyledLine,
-    monospaced: bool,
-    allow_horizontal_scroll: bool,
-    soften_prose: bool,
-    code_bg: Option<Rgb>,
-) -> bool {
-    let old_empty = old_line.runs.is_empty() || old_line.runs.iter().all(|r| r.text.is_empty());
-    let new_empty = new_line.runs.is_empty() || new_line.runs.iter().all(|r| r.text.is_empty());
-    if old_empty || new_empty {
-        return false;
-    }
-
-    let old_hscroll = allow_horizontal_scroll && should_scroll_horizontally(&old_line.runs);
-    let new_hscroll = allow_horizontal_scroll && should_scroll_horizontally(&new_line.runs);
-    if old_hscroll != new_hscroll {
-        return false;
-    }
-
-    let (_, old_has_links) =
-        styled_line_markup_with_softening(&old_line.runs, monospaced, soften_prose, code_bg);
-    let (new_markup, new_has_links) =
-        styled_line_markup_with_softening(&new_line.runs, monospaced, soften_prose, code_bg);
-    if old_has_links || new_has_links {
-        return false;
-    }
-
-    let label = if new_hscroll {
-        widget
-            .downcast_ref::<gtk::ScrolledWindow>()
-            .and_then(|s| s.child())
-            .and_then(|c| c.downcast::<gtk::Label>().ok())
-    } else {
-        widget.clone().downcast::<gtk::Label>().ok()
-    };
-    let Some(lbl) = label else {
-        return false;
-    };
-
-    update_label_preserving_selection(&lbl, |l| l.set_markup(&new_markup));
-    true
-}
-
 fn collect_box_children(vbox: &gtk::Box) -> Vec<gtk::Widget> {
     let mut children = Vec::new();
     let mut cur = vbox.first_child();
@@ -470,7 +543,110 @@ fn collect_box_children(vbox: &gtk::Box) -> Vec<gtk::Widget> {
     children
 }
 
-/// Reconciles a vertical `gtk::Box` of `StyledLine` widgets in place, keeping unchanged leading lines untouched and updating streaming line labels in place while preserving active selection.
+/// Builds combined Pango markup for a contiguous multi-line block joined by newlines.
+pub fn styled_lines_markup_with_softening(
+    lines: &[StyledLine],
+    monospaced: bool,
+    soften_prose: bool,
+    code_bg: Option<Rgb>,
+) -> (String, bool) {
+    let mut markup = String::new();
+    let mut has_links = false;
+    for (idx, line) in lines.iter().enumerate() {
+        if idx > 0 {
+            markup.push('\n');
+        }
+        let (line_markup, line_has_links) =
+            styled_line_markup_with_softening(&line.runs, monospaced, soften_prose, code_bg);
+        has_links |= line_has_links;
+        markup.push_str(&line_markup);
+    }
+    (markup, has_links)
+}
+
+fn build_single_block_label(
+    lines: &[StyledLine],
+    step: TypeStep,
+    monospaced: bool,
+    allow_horizontal_scroll: bool,
+    soften_prose: bool,
+    code_bg: Option<Rgb>,
+) -> gtk::Widget {
+    let step_class = format!("minga-text-{}", step.name());
+    let all_empty = lines
+        .iter()
+        .all(|l| l.runs.is_empty() || l.runs.iter().all(|r| r.text.is_empty()));
+    if all_empty {
+        let mut classes = vec![step_class.as_str()];
+        if monospaced {
+            classes.push("monospace");
+            classes.push("minga-agent-code-body");
+        } else if step == TypeStep::Title {
+            classes.push("minga-agent-prose-line");
+        }
+        let filler = if lines.len() <= 1 {
+            " ".to_string()
+        } else {
+            "\n".repeat(lines.len() - 1)
+        };
+        return gtk::Label::builder()
+            .label(&filler)
+            .xalign(0.0)
+            .css_classes(classes)
+            .build()
+            .upcast();
+    }
+
+    let hscroll =
+        lines.len() == 1 && allow_horizontal_scroll && should_scroll_horizontally(&lines[0].runs);
+    let (markup, has_links) =
+        styled_lines_markup_with_softening(lines, monospaced, soften_prose, code_bg);
+    let mut classes = vec![step_class.as_str()];
+    if monospaced {
+        classes.push("monospace");
+        classes.push("minga-agent-code-body");
+    } else if step == TypeStep::Title {
+        classes.push("minga-agent-prose-line");
+    }
+
+    let wrap = !hscroll && !monospaced;
+    let label = gtk::Label::builder()
+        .xalign(0.0)
+        .selectable(true)
+        .wrap(wrap)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .css_classes(classes)
+        .build();
+    label.set_markup(&markup);
+
+    if has_links {
+        label.connect_activate_link(|lbl, uri| {
+            if let Some(safe) = safe_link_url(uri) {
+                let window = lbl.root().and_then(|r| r.downcast::<gtk::Window>().ok());
+                gtk::UriLauncher::new(safe).launch(
+                    window.as_ref(),
+                    None::<&gio::Cancellable>,
+                    |_| {},
+                );
+            }
+            glib::Propagation::Stop
+        });
+    }
+
+    if hscroll {
+        let scroller = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Automatic)
+            .vscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
+            .child(&label)
+            .build();
+        scroller.upcast()
+    } else {
+        label.upcast()
+    }
+}
+
+/// Reconciles a `gtk::Box` holding a contiguous single-label `StyledLine` block in place while preserving active text selection across streaming appends.
 #[allow(clippy::too_many_arguments)]
 pub fn reconcile_styled_lines_box(
     vbox: &gtk::Box,
@@ -482,74 +658,60 @@ pub fn reconcile_styled_lines_box(
     soften_prose: bool,
     code_bg: Option<Rgb>,
 ) {
-    let mut children = collect_box_children(vbox);
-    if children.len() != old_lines.len() {
-        for child in children {
+    if new_lines.is_empty() {
+        while let Some(child) = vbox.first_child() {
             vbox.remove(&child);
-        }
-        for line in new_lines {
-            vbox.append(&render_styled_line_with_softening(
-                line,
-                step,
-                monospaced,
-                allow_horizontal_scroll,
-                soften_prose,
-                code_bg,
-            ));
         }
         return;
     }
 
-    while children.len() > new_lines.len() {
-        if let Some(removed) = children.pop() {
-            vbox.remove(&removed);
+    let old_hscroll = old_lines.len() == 1
+        && allow_horizontal_scroll
+        && should_scroll_horizontally(&old_lines[0].runs);
+    let new_hscroll = new_lines.len() == 1
+        && allow_horizontal_scroll
+        && should_scroll_horizontally(&new_lines[0].runs);
+    let old_empty = old_lines.is_empty()
+        || old_lines
+            .iter()
+            .all(|l| l.runs.is_empty() || l.runs.iter().all(|r| r.text.is_empty()));
+    let new_empty = new_lines
+        .iter()
+        .all(|l| l.runs.is_empty() || l.runs.iter().all(|r| r.text.is_empty()));
+
+    let children = collect_box_children(vbox);
+    if children.len() == 1 && !old_empty && !new_empty && old_hscroll == new_hscroll {
+        let (_, old_has_links) =
+            styled_lines_markup_with_softening(old_lines, monospaced, soften_prose, code_bg);
+        let (new_markup, new_has_links) =
+            styled_lines_markup_with_softening(new_lines, monospaced, soften_prose, code_bg);
+        if !old_has_links && !new_has_links {
+            let label = if new_hscroll {
+                children[0]
+                    .downcast_ref::<gtk::ScrolledWindow>()
+                    .and_then(|s| s.child())
+                    .and_then(|c| c.downcast::<gtk::Label>().ok())
+            } else {
+                children[0].clone().downcast::<gtk::Label>().ok()
+            };
+            if let Some(lbl) = label {
+                update_label_preserving_selection(&lbl, |l| l.set_markup(&new_markup));
+                return;
+            }
         }
     }
 
-    for (idx, new_line) in new_lines.iter().enumerate() {
-        if idx < children.len() {
-            if &old_lines[idx] == new_line {
-                continue;
-            }
-            if try_update_styled_line_widget(
-                &children[idx],
-                &old_lines[idx],
-                new_line,
-                monospaced,
-                allow_horizontal_scroll,
-                soften_prose,
-                code_bg,
-            ) {
-                continue;
-            }
-            let replacement = render_styled_line_with_softening(
-                new_line,
-                step,
-                monospaced,
-                allow_horizontal_scroll,
-                soften_prose,
-                code_bg,
-            );
-            if idx == 0 {
-                vbox.prepend(&replacement);
-            } else {
-                replacement.insert_after(vbox, Some(&children[idx - 1]));
-            }
-            vbox.remove(&children[idx]);
-            children[idx] = replacement;
-        } else {
-            let added = render_styled_line_with_softening(
-                new_line,
-                step,
-                monospaced,
-                allow_horizontal_scroll,
-                soften_prose,
-                code_bg,
-            );
-            vbox.append(&added);
-            children.push(added);
-        }
+    for child in children {
+        vbox.remove(&child);
     }
+    vbox.append(&build_single_block_label(
+        new_lines,
+        step,
+        monospaced,
+        allow_horizontal_scroll,
+        soften_prose,
+        code_bg,
+    ));
 }
 
 /// Renders a vertical stack of `StyledLine`s (`AgentChatView.markdownLines`).
@@ -569,8 +731,7 @@ pub fn render_styled_lines(
     )
 }
 
-/// Renders a vertical stack of `StyledLine`s, optionally softening non-bold prose runs and applying
-/// `code_bg` to inline code runs whose wire background is `0`.
+/// Renders a contiguous block of `StyledLine`s inside one selectable multi-line label so drag-selection spans continuously across all lines.
 pub fn render_styled_lines_with_softening(
     lines: &[StyledLine],
     step: TypeStep,
@@ -579,19 +740,14 @@ pub fn render_styled_lines_with_softening(
     soften_prose: bool,
     code_bg: Option<Rgb>,
 ) -> gtk::Box {
-    let line_gap = if monospaced {
-        metrics::spacing::HAIRLINE as i32
-    } else {
-        metrics::conversation::PROSE_LINE_GAP_PX as i32
-    };
     let vbox = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .spacing(line_gap)
+        .spacing(0)
         .hexpand(true)
         .build();
-    for line in lines {
-        vbox.append(&render_styled_line_with_softening(
-            line,
+    if !lines.is_empty() {
+        vbox.append(&build_single_block_label(
+            lines,
             step,
             monospaced,
             allow_horizontal_scroll,
@@ -683,14 +839,37 @@ pub fn markdown_block_top_spacing(
 
 /// Renders BEAM-authored semantic `MarkdownBlock`s (`AgentChatView.assistantMarkdownBlock`).
 pub fn render_markdown_blocks(blocks: &[MarkdownBlock], code_bg: Option<Rgb>) -> gtk::Box {
+    render_markdown_blocks_with_actions(blocks, code_bg, None)
+}
+
+/// Renders BEAM-authored semantic `MarkdownBlock`s with clickable code-card Copy and Apply buttons.
+pub fn render_markdown_blocks_with_actions(
+    blocks: &[MarkdownBlock],
+    code_bg: Option<Rgb>,
+    ctx: Option<&CodeBlockContext>,
+) -> gtk::Box {
     let vbox = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(0)
         .hexpand(true)
         .build();
 
+    let mut code_idx = 0usize;
     for (block, top_spacing) in visible_markdown_blocks(blocks) {
-        vbox.append(&render_visible_markdown_block(block, top_spacing, code_bg));
+        let current_code_idx = if matches!(&block.content, MarkdownContent::CodeBlock { .. }) {
+            let idx = code_idx;
+            code_idx += 1;
+            idx
+        } else {
+            0
+        };
+        vbox.append(&render_visible_markdown_block(
+            block,
+            top_spacing,
+            code_bg,
+            current_code_idx,
+            ctx,
+        ));
     }
 
     vbox
@@ -703,16 +882,50 @@ pub fn reconcile_markdown_blocks_box(
     new_blocks: &[MarkdownBlock],
     code_bg: Option<Rgb>,
 ) {
+    reconcile_markdown_blocks_box_with_actions(vbox, old_blocks, new_blocks, code_bg, None);
+}
+
+/// Reconciles a `gtk::Box` built by `render_markdown_blocks_with_actions` in place.
+pub fn reconcile_markdown_blocks_box_with_actions(
+    vbox: &gtk::Box,
+    old_blocks: &[MarkdownBlock],
+    new_blocks: &[MarkdownBlock],
+    code_bg: Option<Rgb>,
+    ctx: Option<&CodeBlockContext>,
+) {
     let old_visible = visible_markdown_blocks(old_blocks);
     let new_visible = visible_markdown_blocks(new_blocks);
     let mut children = collect_box_children(vbox);
+
+    let code_indices = |items: &[(&MarkdownBlock, i32)]| {
+        let mut idx = 0usize;
+        items
+            .iter()
+            .map(|(block, _)| {
+                if matches!(&block.content, MarkdownContent::CodeBlock { .. }) {
+                    let cur = idx;
+                    idx += 1;
+                    cur
+                } else {
+                    0
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    let new_code_indices = code_indices(&new_visible);
 
     if children.len() != old_visible.len() {
         for child in children {
             vbox.remove(&child);
         }
-        for (block, top_spacing) in new_visible {
-            vbox.append(&render_visible_markdown_block(block, top_spacing, code_bg));
+        for (idx, (block, top_spacing)) in new_visible.into_iter().enumerate() {
+            vbox.append(&render_visible_markdown_block(
+                block,
+                top_spacing,
+                code_bg,
+                new_code_indices[idx],
+                ctx,
+            ));
         }
         return;
     }
@@ -724,6 +937,7 @@ pub fn reconcile_markdown_blocks_box(
     }
 
     for (idx, (new_block, new_spacing)) in new_visible.iter().enumerate() {
+        let code_idx = new_code_indices[idx];
         if idx < children.len() {
             let (old_block, old_spacing) = old_visible[idx];
             if old_block == *new_block && old_spacing == *new_spacing {
@@ -735,10 +949,12 @@ pub fn reconcile_markdown_blocks_box(
                 new_block,
                 *new_spacing,
                 code_bg,
+                ctx,
             ) {
                 continue;
             }
-            let replacement = render_visible_markdown_block(new_block, *new_spacing, code_bg);
+            let replacement =
+                render_visible_markdown_block(new_block, *new_spacing, code_bg, code_idx, ctx);
             if idx == 0 {
                 vbox.prepend(&replacement);
             } else {
@@ -747,7 +963,8 @@ pub fn reconcile_markdown_blocks_box(
             vbox.remove(&children[idx]);
             children[idx] = replacement;
         } else {
-            let added = render_visible_markdown_block(new_block, *new_spacing, code_bg);
+            let added =
+                render_visible_markdown_block(new_block, *new_spacing, code_bg, code_idx, ctx);
             vbox.append(&added);
             children.push(added);
         }
@@ -777,6 +994,7 @@ fn try_update_markdown_block_widget(
     new_block: &MarkdownBlock,
     new_spacing: i32,
     code_bg: Option<Rgb>,
+    ctx: Option<&CodeBlockContext>,
 ) -> bool {
     let updated = match (&old_block.content, &new_block.content) {
         (
@@ -904,6 +1122,7 @@ fn try_update_markdown_block_widget(
             new_block.flags & BLOCK_FLAG_COMPLETE != 0,
             old_lines,
             new_lines,
+            ctx,
         ),
         _ => false,
     };
@@ -920,6 +1139,7 @@ fn try_update_code_card(
     is_complete: bool,
     old_lines: &[StyledLine],
     new_lines: &[StyledLine],
+    ctx: Option<&CodeBlockContext>,
 ) -> bool {
     let Some(card) = widget.downcast_ref::<gtk::Box>() else {
         return false;
@@ -951,12 +1171,19 @@ fn try_update_code_card(
         false,
         None,
     );
+    let actions_enabled = ctx.is_some_and(|c| c.actions_enabled && c.entry_id > 0);
     if let Some(header) = children.first().and_then(|c| c.downcast_ref::<gtk::Box>()) {
         for child in collect_box_children(header) {
             if let Some(lbl) = child.downcast_ref::<gtk::Label>()
                 && lbl.has_css_class("minga-agent-code-streaming")
             {
                 lbl.set_visible(!is_complete);
+            } else if let Some(btn) = child.downcast_ref::<gtk::Button>() {
+                if btn.has_css_class("minga-agent-code-apply-btn") {
+                    btn.set_sensitive(actions_enabled && is_complete);
+                } else if btn.has_css_class("minga-agent-code-copy-btn") {
+                    btn.set_sensitive(actions_enabled);
+                }
             }
         }
     }
@@ -982,6 +1209,8 @@ fn render_visible_markdown_block(
     block: &MarkdownBlock,
     top_spacing: i32,
     code_bg: Option<Rgb>,
+    code_idx: usize,
+    ctx: Option<&CodeBlockContext>,
 ) -> gtk::Widget {
     if let MarkdownContent::Spacer { height } = &block.content {
         let px = i32::from(height.saturating_sub(1)) * metrics::spacing::SM as i32;
@@ -1076,6 +1305,8 @@ fn render_visible_markdown_block(
             target_path,
             block.flags & BLOCK_FLAG_COMPLETE != 0,
             lines,
+            code_idx,
+            ctx,
         )
         .upcast(),
         MarkdownContent::Table {
@@ -1250,6 +1481,8 @@ fn render_code_card(
     target_path: &[u8],
     is_complete: bool,
     lines: &[StyledLine],
+    code_idx: usize,
+    ctx: Option<&CodeBlockContext>,
 ) -> gtk::Box {
     let card = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -1281,10 +1514,12 @@ fn render_code_card(
     header.append(&title_lbl);
 
     let path_str = checked_text(target_path);
-    if !path_str.is_empty() {
+    let has_target_path = !path_str.is_empty();
+    if has_target_path {
         let path_lbl = gtk::Label::builder()
             .label(path_str.as_ref())
             .xalign(0.0)
+            .hexpand(true)
             .ellipsize(gtk::pango::EllipsizeMode::Middle)
             .css_classes(["minga-agent-code-meta"])
             .build();
@@ -1298,6 +1533,78 @@ fn render_code_card(
         .css_classes(["minga-agent-code-meta", "minga-agent-code-streaming"])
         .build();
     header.append(&streaming_lbl);
+
+    if !has_target_path {
+        let spacer = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .hexpand(true)
+            .build();
+        header.append(&spacer);
+    }
+
+    let can_target = ctx.is_some_and(|c| c.actions_enabled && c.entry_id > 0);
+    if has_target_path {
+        let apply_btn = gtk::Button::builder()
+            .label("Apply")
+            .focus_on_click(false)
+            .sensitive(can_target && is_complete)
+            .tooltip_text("Compare proposed code (ga)")
+            .css_classes(["minga-agent-code-action-btn", "minga-agent-code-apply-btn"])
+            .build();
+        apply_btn.update_property(&[gtk::accessible::Property::Label("Apply code block")]);
+        if let Some(ctx) = ctx {
+            let sink = ctx.sink.clone();
+            let epoch = ctx.epoch;
+            let entry_id = ctx.entry_id;
+            let btn_cb = apply_btn.clone();
+            apply_btn.connect_clicked(move |_| {
+                sink.action(GuiAction::ExecuteCommand {
+                    name: format!("agent_apply_code_block:{epoch}:{entry_id}:{code_idx}")
+                        .into_bytes(),
+                });
+                trigger_button_confirmation(
+                    &btn_cb,
+                    "Apply",
+                    "Apply code block",
+                    "Sent",
+                    "Apply requested",
+                );
+            });
+            let btn_destroy = apply_btn.clone();
+            apply_btn.connect_destroy(move |_| clear_button_confirm_timer(&btn_destroy));
+        }
+        header.append(&apply_btn);
+    }
+
+    let copy_btn = gtk::Button::builder()
+        .label("Copy")
+        .focus_on_click(false)
+        .sensitive(can_target)
+        .tooltip_text("Copy code block (y)")
+        .css_classes(["minga-agent-code-action-btn", "minga-agent-code-copy-btn"])
+        .build();
+    copy_btn.update_property(&[gtk::accessible::Property::Label("Copy code block")]);
+    if let Some(ctx) = ctx {
+        let sink = ctx.sink.clone();
+        let epoch = ctx.epoch;
+        let entry_id = ctx.entry_id;
+        let btn_cb = copy_btn.clone();
+        copy_btn.connect_clicked(move |_| {
+            sink.action(GuiAction::ExecuteCommand {
+                name: format!("agent_copy_code_block:{epoch}:{entry_id}:{code_idx}").into_bytes(),
+            });
+            trigger_button_confirmation(
+                &btn_cb,
+                "Copy",
+                "Copy code block",
+                "Copied",
+                "Copied code block",
+            );
+        });
+        let btn_destroy = copy_btn.clone();
+        copy_btn.connect_destroy(move |_| clear_button_confirm_timer(&btn_destroy));
+    }
+    header.append(&copy_btn);
 
     card.append(&header);
 
@@ -1314,15 +1621,7 @@ fn render_code_card(
         .build();
     card.append(&scroller);
 
-    let focus_meta = gtk::Label::builder()
-        .label("")
-        .xalign(0.0)
-        .single_line_mode(true)
-        .ellipsize(gtk::pango::EllipsizeMode::End)
-        .visible(false)
-        .accessible_role(gtk::AccessibleRole::Presentation)
-        .css_classes(["minga-agent-focus-meta"])
-        .build();
+    let focus_meta = build_focus_meta_strip();
     card.append(&focus_meta);
 
     let accessible = format!(

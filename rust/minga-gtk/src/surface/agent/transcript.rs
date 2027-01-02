@@ -1327,7 +1327,7 @@ struct RenderedTurn {
     hover_pill: Option<gtk::Label>,
     hover_meta_text: Rc<RefCell<String>>,
     hover_active: Rc<Cell<bool>>,
-    focus_meta_label: Option<gtk::Label>,
+    focus_meta_strip: Option<gtk::Box>,
     header_widget: Option<gtk::Widget>,
     items: Vec<RenderedItem>,
 }
@@ -1377,6 +1377,7 @@ pub struct TranscriptView {
     theme_generation: Cell<u64>,
     last_theme_generation: Cell<u64>,
     last_transcript: RefCell<Option<HeldTranscript>>,
+    last_epoch: Cell<u32>,
     last_turn_active: Cell<bool>,
     last_show_working_tail: Cell<bool>,
     last_actions_enabled: Cell<bool>,
@@ -1562,6 +1563,7 @@ impl TranscriptView {
             theme_generation: Cell::new(0),
             last_theme_generation: Cell::new(0),
             last_transcript: RefCell::new(None),
+            last_epoch: Cell::new(0),
             last_turn_active: Cell::new(false),
             last_show_working_tail: Cell::new(false),
             last_actions_enabled: Cell::new(true),
@@ -2470,6 +2472,7 @@ impl TranscriptView {
             .map_or(0, |t| t.messages().len());
         let new_count = transcript.messages().len();
         *self.last_transcript.borrow_mut() = Some(transcript.clone());
+        self.last_epoch.set(transcript.epoch());
         self.last_turn_active.set(turn_active);
         self.last_show_working_tail.set(show_working_tail);
         self.last_actions_enabled.set(actions_enabled);
@@ -3048,10 +3051,13 @@ impl TranscriptView {
     }
 
     fn apply_focus_in_place(&self, focus: TranscriptFocusState) {
+        let epoch = self.last_epoch.get();
+        let actions_enabled = self.last_actions_enabled.get();
         let rendered = self.rendered_turns.borrow();
         for turn in rendered.iter() {
             let mut turn_has_whole_focus = false;
-            let mut turn_focus_text = String::new();
+            let mut turn_focus_meta = String::new();
+            let mut turn_focus_actions: Vec<markdown::FocusMetaAction> = Vec::new();
 
             if turn.speaker == Speaker::You {
                 let user_focused = focus.entry_id > 0
@@ -3059,12 +3065,24 @@ impl TranscriptView {
                     && turn.user_entry_id == Some(focus.entry_id);
                 set_css_class(&turn.container, "minga-agent-item-focused", user_focused);
                 if user_focused {
+                    let entry_id = turn.user_entry_id.unwrap_or(0);
                     turn_has_whole_focus = true;
-                    turn_focus_text = format_focus_metadata_line(
-                        turn.occurred_at_unix_ms,
-                        None,
-                        &["Y copy", "i compose"],
-                    );
+                    turn_focus_meta =
+                        format_focus_metadata_line(turn.occurred_at_unix_ms, None, &[]);
+                    turn_focus_actions = vec![
+                        markdown::FocusMetaAction {
+                            label: "Y copy",
+                            accessible_name: "Copy message",
+                            command: format!("agent_copy_message:{epoch}:{entry_id}"),
+                            enabled: actions_enabled && entry_id > 0,
+                        },
+                        markdown::FocusMetaAction {
+                            label: "i compose",
+                            accessible_name: "Compose",
+                            command: "agent_focus_input".to_string(),
+                            enabled: actions_enabled,
+                        },
+                    ];
                 }
             } else if turn.speaker == Speaker::Minga {
                 for item in &turn.items {
@@ -3091,16 +3109,35 @@ impl TranscriptView {
                             if reply_focused {
                                 turn_has_whole_focus = true;
                                 let has_code = message_has_code_blocks(&msg.body);
-                                let keys: &[&str] = if has_code {
-                                    &["Y copy", "y copy code", "i compose"]
-                                } else {
-                                    &["Y copy", "i compose"]
-                                };
-                                turn_focus_text = format_focus_metadata_line(
+                                turn_focus_meta = format_focus_metadata_line(
                                     turn.occurred_at_unix_ms,
                                     turn.usage,
-                                    keys,
+                                    &[],
                                 );
+                                let mut list = vec![markdown::FocusMetaAction {
+                                    label: "Y copy",
+                                    accessible_name: "Copy reply",
+                                    command: format!("agent_copy_message:{epoch}:{}", msg.id),
+                                    enabled: actions_enabled && msg.id > 0,
+                                }];
+                                if has_code {
+                                    list.push(markdown::FocusMetaAction {
+                                        label: "y copy code",
+                                        accessible_name: "Copy code block",
+                                        command: format!(
+                                            "agent_copy_code_block:{epoch}:{}:0",
+                                            msg.id
+                                        ),
+                                        enabled: actions_enabled && msg.id > 0,
+                                    });
+                                }
+                                list.push(markdown::FocusMetaAction {
+                                    label: "i compose",
+                                    accessible_name: "Compose",
+                                    command: "agent_focus_input".to_string(),
+                                    enabled: actions_enabled,
+                                });
+                                turn_focus_actions = list;
                             }
 
                             let mut code_cards = Vec::new();
@@ -3114,25 +3151,63 @@ impl TranscriptView {
                                     && focus.block_index >= 0
                                     && usize::try_from(focus.block_index).ok() == Some(idx);
                                 set_css_class(&card, "minga-agent-item-focused", code_focused);
-                                if let Some(meta) =
+                                if let Some(strip) =
                                     find_descendant_with_class(&card, "minga-agent-focus-meta")
-                                        .and_then(|w| w.downcast::<gtk::Label>().ok())
+                                        .and_then(|w| w.downcast::<gtk::Box>().ok())
                                 {
                                     if code_focused {
-                                        let text = format_focus_metadata_line(
+                                        let meta_text = format_focus_metadata_line(
                                             turn.occurred_at_unix_ms,
                                             turn.usage,
-                                            &[
-                                                "y copy code",
-                                                "ga apply",
-                                                "Y copy reply",
-                                                "i compose",
-                                            ],
+                                            &[],
                                         );
-                                        meta.set_label(&text);
-                                        meta.set_visible(!text.is_empty());
+                                        let apply_enabled = actions_enabled
+                                            && msg.id > 0
+                                            && find_descendant_with_class(
+                                                &card,
+                                                "minga-agent-code-streaming",
+                                            )
+                                            .is_none_or(|w| !w.is_visible());
+                                        let actions = vec![
+                                            markdown::FocusMetaAction {
+                                                label: "y copy code",
+                                                accessible_name: "Copy code block",
+                                                command: format!(
+                                                    "agent_copy_code_block:{epoch}:{}:{idx}",
+                                                    msg.id
+                                                ),
+                                                enabled: actions_enabled && msg.id > 0,
+                                            },
+                                            markdown::FocusMetaAction {
+                                                label: "ga apply",
+                                                accessible_name: "Apply code block",
+                                                command: format!(
+                                                    "agent_apply_code_block:{epoch}:{}:{idx}",
+                                                    msg.id
+                                                ),
+                                                enabled: apply_enabled,
+                                            },
+                                            markdown::FocusMetaAction {
+                                                label: "Y copy reply",
+                                                accessible_name: "Copy reply",
+                                                command: format!(
+                                                    "agent_copy_message:{epoch}:{}",
+                                                    msg.id
+                                                ),
+                                                enabled: actions_enabled && msg.id > 0,
+                                            },
+                                            markdown::FocusMetaAction {
+                                                label: "i compose",
+                                                accessible_name: "Compose",
+                                                command: "agent_focus_input".to_string(),
+                                                enabled: actions_enabled,
+                                            },
+                                        ];
+                                        markdown::set_focus_meta_strip(
+                                            &strip, &meta_text, &actions, &self.sink, None,
+                                        );
                                     } else {
-                                        meta.set_visible(false);
+                                        strip.set_visible(false);
                                     }
                                 }
                             }
@@ -3161,12 +3236,19 @@ impl TranscriptView {
                 }
             }
 
-            if let Some(ref meta_lbl) = turn.focus_meta_label {
-                if turn_has_whole_focus && !turn_focus_text.is_empty() {
-                    meta_lbl.set_label(&turn_focus_text);
-                    meta_lbl.set_visible(true);
+            if let Some(ref strip) = turn.focus_meta_strip {
+                if turn_has_whole_focus
+                    && (!turn_focus_meta.is_empty() || !turn_focus_actions.is_empty())
+                {
+                    markdown::set_focus_meta_strip(
+                        strip,
+                        &turn_focus_meta,
+                        &turn_focus_actions,
+                        &self.sink,
+                        None,
+                    );
                 } else {
-                    meta_lbl.set_visible(false);
+                    strip.set_visible(false);
                 }
             }
         }
@@ -3473,7 +3555,19 @@ impl TranscriptView {
                         .borrow()
                         .get(minga_model::design_tokens::ColorRole::SurfaceBar),
                 );
-                markdown::reconcile_markdown_blocks_box(vbox, old_blocks, new_blocks, code_bg);
+                let code_ctx = markdown::CodeBlockContext {
+                    epoch: self.last_epoch.get(),
+                    entry_id: new_msg.id,
+                    actions_enabled: new_snap.actions_enabled,
+                    sink: self.sink.clone(),
+                };
+                markdown::reconcile_markdown_blocks_box_with_actions(
+                    vbox,
+                    old_blocks,
+                    new_blocks,
+                    code_bg,
+                    Some(&code_ctx),
+                );
                 true
             }
             _ => false,
@@ -3517,7 +3611,7 @@ impl TranscriptView {
                 hover_pill: None,
                 hover_meta_text: Rc::new(RefCell::new(String::new())),
                 hover_active: Rc::new(Cell::new(false)),
-                focus_meta_label: None,
+                focus_meta_strip: None,
                 header_widget: None,
                 items: rendered_items,
             };
@@ -3545,16 +3639,8 @@ impl TranscriptView {
             });
         }
 
-        let focus_meta_label = gtk::Label::builder()
-            .label("")
-            .xalign(0.0)
-            .single_line_mode(true)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
-            .visible(false)
-            .accessible_role(gtk::AccessibleRole::Presentation)
-            .css_classes(["minga-agent-focus-meta"])
-            .build();
-        container.append(&focus_meta_label);
+        let focus_meta_strip = markdown::build_focus_meta_strip();
+        container.append(&focus_meta_strip);
 
         let hover_usage = if speaker == Speaker::Minga {
             usage
@@ -3617,7 +3703,7 @@ impl TranscriptView {
             hover_pill: Some(pill),
             hover_meta_text,
             hover_active,
-            focus_meta_label: Some(focus_meta_label),
+            focus_meta_strip: Some(focus_meta_strip),
             header_widget: None,
             items: rendered_items,
         }
@@ -3806,15 +3892,24 @@ impl TranscriptView {
                 ),
             )
             .upcast(),
-            MessageBody::AssistantMarkdown { blocks } => markdown::render_markdown_blocks(
-                blocks,
-                Some(
-                    self.roles
-                        .borrow()
-                        .get(minga_model::design_tokens::ColorRole::SurfaceBar),
-                ),
-            )
-            .upcast(),
+            MessageBody::AssistantMarkdown { blocks } => {
+                let code_ctx = markdown::CodeBlockContext {
+                    epoch: self.last_epoch.get(),
+                    entry_id: msg.id,
+                    actions_enabled,
+                    sink: self.sink.clone(),
+                };
+                markdown::render_markdown_blocks_with_actions(
+                    blocks,
+                    Some(
+                        self.roles
+                            .borrow()
+                            .get(minga_model::design_tokens::ColorRole::SurfaceBar),
+                    ),
+                    Some(&code_ctx),
+                )
+                .upcast()
+            }
             MessageBody::ApprovalToolCall(card) => {
                 if let Some(hook) = self.approval_hook.borrow().as_ref() {
                     hook(msg.id, card, actions_enabled, &self.sink)

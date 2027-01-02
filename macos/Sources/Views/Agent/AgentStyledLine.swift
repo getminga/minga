@@ -30,25 +30,25 @@ struct AgentStyledLine: View {
                     .modernOverlayScrollbars()
             }
         } else if !monospaced {
-            buildProseText(runs, baseFontSize: baseFontSize)
+            Self.buildProseLineText(runs, baseFontSize: baseFontSize, theme: theme, softenProse: softenProse)
                 .font(Typography.relative(to: baseFontSize, design: .default))
                 .lineSpacing(spacing)
                 .textRenderer(InlineCodePillTextRenderer(fillColor: theme.agentCodeBg, borderColor: pillBorder))
                 .textSelection(.enabled)
         } else {
-            Text(buildAttributedString(runs, baseFontSize: baseFontSize, monospaced: true))
+            Text(Self.buildAttributedString(runs, baseFontSize: baseFontSize, monospaced: true, theme: theme, softenProse: softenProse))
                 .font(Typography.relative(to: baseFontSize, design: .monospaced))
                 .lineSpacing(spacing)
                 .textSelection(.enabled)
         }
     }
 
-    private func buildProseText(_ runs: [Wire.StyledTextRun], baseFontSize: CGFloat) -> Text {
+    static func buildProseLineText(_ runs: [Wire.StyledTextRun], baseFontSize: CGFloat, theme: ThemeColors, softenProse: Bool) -> Text {
         var pieces: [Text] = []
         pieces.reserveCapacity(runs.count)
         for index in runs.indices {
             let run = runs[index]
-            var attr = buildAttributedRun(run, baseFontSize: baseFontSize, monospaced: false, inlineCodePill: true)
+            var attr = buildAttributedRun(run, baseFontSize: baseFontSize, monospaced: false, inlineCodePill: true, theme: theme, softenProse: softenProse)
             let nextRun = index + 1 < runs.count ? runs[index + 1] : nil
             if run.code {
                 let isLastInCodeGroup = nextRun?.code != true
@@ -72,15 +72,19 @@ struct AgentStyledLine: View {
         return pieces.dropFirst().reduce(first) { Text("\($0)\($1)") }
     }
 
-    private func buildAttributedString(_ runs: [Wire.StyledTextRun], baseFontSize: CGFloat = ConversationMetrics.proseFontSize, monospaced: Bool = false) -> AttributedString {
+    static func buildAttributedString(_ runs: [Wire.StyledTextRun], baseFontSize: CGFloat = ConversationMetrics.proseFontSize, monospaced: Bool = false, theme: ThemeColors, softenProse: Bool = false) -> AttributedString {
         var result = AttributedString()
         for run in runs {
-            result += buildAttributedRun(run, baseFontSize: baseFontSize, monospaced: monospaced, inlineCodePill: false)
+            result += buildAttributedRun(run, baseFontSize: baseFontSize, monospaced: monospaced, inlineCodePill: false, theme: theme, softenProse: softenProse)
         }
         return result
     }
 
-    private func buildAttributedRun(_ run: Wire.StyledTextRun, baseFontSize: CGFloat, monospaced: Bool, inlineCodePill: Bool) -> AttributedString {
+    private func buildAttributedString(_ runs: [Wire.StyledTextRun], baseFontSize: CGFloat = ConversationMetrics.proseFontSize, monospaced: Bool = false) -> AttributedString {
+        Self.buildAttributedString(runs, baseFontSize: baseFontSize, monospaced: monospaced, theme: theme, softenProse: softenProse)
+    }
+
+    static func buildAttributedRun(_ run: Wire.StyledTextRun, baseFontSize: CGFloat, monospaced: Bool, inlineCodePill: Bool, theme: ThemeColors, softenProse: Bool) -> AttributedString {
         var attr = AttributedString(run.text)
         let isLink = run.linkURL != nil
         let shouldSoften = softenProse && !monospaced && !run.bold && !run.code && !isLink
@@ -123,7 +127,7 @@ struct AgentStyledLine: View {
         if run.underline {
             attr.underlineStyle = .single
         }
-        if let url = safeLinkURL(run.linkURL) {
+        if let url = Self.safeLinkURL(run.linkURL) {
             attr.link = url
         }
         return attr
@@ -134,7 +138,7 @@ struct AgentStyledLine: View {
         return !textRuns.isEmpty && textRuns.allSatisfy(\.code)
     }
 
-    private func safeLinkURL(_ value: String?) -> URL? {
+    static func safeLinkURL(_ value: String?) -> URL? {
         guard let value, let url = URL(string: value), let scheme = url.scheme?.lowercased() else { return nil }
         switch scheme {
         case "http", "https":
@@ -146,5 +150,87 @@ struct AgentStyledLine: View {
         default:
             return nil
         }
+    }
+}
+
+/// Contiguous multi-line block of styled runs rendered as one selectable `Text`
+/// so pointer drag-selection spans continuously across lines and copies with newlines.
+struct AgentStyledBlock: View {
+    let lines: [[Wire.StyledTextRun]]
+    let baseFontSize: CGFloat
+    let monospaced: Bool
+    var allowHorizontalScroll: Bool = true
+    var softenProse: Bool = false
+
+    @Environment(\.themeColors) private var theme
+
+    var body: some View {
+        let spacing = monospaced ? ConversationMetrics.monoOutputLineSpacing : ConversationMetrics.proseLineSpacing
+        let pillBorder = theme.agentTextFg.opacity(0.08)
+        if lines.isEmpty {
+            EmptyView()
+        } else if lines.count == 1 {
+            AgentStyledLine(
+                runs: lines[0],
+                baseFontSize: baseFontSize,
+                monospaced: monospaced,
+                allowHorizontalScroll: allowHorizontalScroll,
+                softenProse: softenProse
+            )
+        } else if monospaced {
+            Text(Self.buildMonospacedBlock(lines, baseFontSize: baseFontSize, theme: theme, softenProse: softenProse))
+                .font(Typography.relative(to: baseFontSize, design: .monospaced))
+                .lineSpacing(spacing)
+                .textSelection(.enabled)
+        } else {
+            Self.buildProseBlockText(lines, baseFontSize: baseFontSize, theme: theme, softenProse: softenProse)
+                .font(Typography.relative(to: baseFontSize, design: .default))
+                .lineSpacing(spacing)
+                .textRenderer(InlineCodePillTextRenderer(fillColor: theme.agentCodeBg, borderColor: pillBorder))
+                .textSelection(.enabled)
+        }
+    }
+
+    static func buildMonospacedBlock(
+        _ lines: [[Wire.StyledTextRun]],
+        baseFontSize: CGFloat,
+        theme: ThemeColors,
+        softenProse: Bool
+    ) -> AttributedString {
+        var result = AttributedString()
+        for (idx, runs) in lines.enumerated() {
+            if idx > 0 {
+                result += AttributedString("\n")
+            }
+            if !runs.isEmpty {
+                result += AgentStyledLine.buildAttributedString(
+                    runs,
+                    baseFontSize: baseFontSize,
+                    monospaced: true,
+                    theme: theme,
+                    softenProse: softenProse
+                )
+            }
+        }
+        return result
+    }
+
+    static func buildProseBlockText(
+        _ lines: [[Wire.StyledTextRun]],
+        baseFontSize: CGFloat,
+        theme: ThemeColors,
+        softenProse: Bool
+    ) -> Text {
+        var result = Text("")
+        for (idx, runs) in lines.enumerated() {
+            if idx > 0 {
+                result = Text("\(result)\(Text("\n"))")
+            }
+            let lineText = runs.isEmpty
+                ? Text("")
+                : AgentStyledLine.buildProseLineText(runs, baseFontSize: baseFontSize, theme: theme, softenProse: softenProse)
+            result = Text("\(result)\(lineText)")
+        }
+        return result
     }
 }

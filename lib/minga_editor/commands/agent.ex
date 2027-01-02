@@ -2344,6 +2344,22 @@ defmodule MingaEditor.Commands.Agent do
     end
   end
 
+  @doc "Copies the exact code block identified by transcript `epoch`, `entry_id`, and 0-based `block_index`."
+  @spec copy_code_block_at(state(), non_neg_integer(), pos_integer(), non_neg_integer()) ::
+          state()
+  def copy_code_block_at(state, epoch, entry_id, block_index)
+      when is_integer(epoch) and epoch >= 0 and is_integer(entry_id) and entry_id > 0 and
+             is_integer(block_index) and block_index >= 0 do
+    panel = state.workspace.agent_ui.panel
+
+    with ^epoch <- TranscriptProjection.presentation_epoch(panel.transcript),
+         {:ok, _msg, _text, block, _idx} <- focused_code_block(panel, entry_id, block_index) do
+      copy_to_clipboard(state, block.content, "code block")
+    else
+      _stale -> state
+    end
+  end
+
   @spec copy_code_block_at_scroll(state()) :: state()
   defp copy_code_block_at_scroll(state) do
     case scroll_context(state) do
@@ -2378,6 +2394,20 @@ defmodule MingaEditor.Commands.Agent do
           {^entry_id, msg} -> copy_to_clipboard(state, Message.text(msg), "message")
           nil -> state
         end
+    end
+  end
+
+  @doc "Copies the exact transcript message identified by transcript `epoch` and `entry_id`."
+  @spec copy_message_at(state(), non_neg_integer(), pos_integer()) :: state()
+  def copy_message_at(state, epoch, entry_id)
+      when is_integer(epoch) and epoch >= 0 and is_integer(entry_id) and entry_id > 0 do
+    panel = state.workspace.agent_ui.panel
+
+    with ^epoch <- TranscriptProjection.presentation_epoch(panel.transcript),
+         {^entry_id, msg} <- TranscriptNav.resolve_entry(panel.transcript, entry_id) do
+      copy_to_clipboard(state, Message.text(msg), "message")
+    else
+      _stale -> state
     end
   end
 
@@ -2475,6 +2505,22 @@ defmodule MingaEditor.Commands.Agent do
       apply_code_block_for_panel(state, panel)
     else
       _unavailable -> state
+    end
+  end
+
+  @doc "Compares the exact code block identified by transcript `epoch`, `entry_id`, and 0-based `block_index` with its target file, or creates an absent target."
+  @spec apply_code_block_at(state(), non_neg_integer(), pos_integer(), non_neg_integer()) ::
+          state()
+  def apply_code_block_at(state, epoch, entry_id, block_index)
+      when is_integer(epoch) and epoch >= 0 and is_integer(entry_id) and entry_id > 0 and
+             is_integer(block_index) and block_index >= 0 do
+    with id when is_binary(id) <- Conversations.focused_id(state),
+         {:ok, %{ui: %{panel: panel}}} <- Conversations.fetch(state, id),
+         ^epoch <- TranscriptProjection.presentation_epoch(panel.transcript),
+         {:ok, _msg, text, block, idx} <- focused_code_block(panel, entry_id, block_index) do
+      apply_code_block(state, text, block, idx)
+    else
+      _stale -> state
     end
   end
 

@@ -2085,20 +2085,27 @@ fn child() {
             "focusing user prompt must reuse the live turn widget"
         );
         assert!(you_turn_after.has_css_class("minga-agent-item-focused"));
-        let you_focus_meta: gtk::Label =
-            find_descendant(you_turn_after.upcast_ref(), |l: &gtk::Label| {
-                l.css_classes()
+        let you_focus_meta: gtk::Box =
+            find_descendant(you_turn_after.upcast_ref(), |b: &gtk::Box| {
+                b.css_classes()
                     .iter()
                     .any(|c| c == "minga-agent-focus-meta")
             })
-            .expect("you focus metadata label exists");
+            .expect("you focus metadata strip exists");
         assert!(you_focus_meta.is_visible());
-        assert_eq!(
-            you_focus_meta.accessible_role(),
-            gtk::AccessibleRole::Presentation
-        );
-        assert!(you_focus_meta.label().as_str().contains("Y copy"));
-        assert!(you_focus_meta.label().as_str().contains("i compose"));
+        assert_eq!(you_focus_meta.accessible_role(), gtk::AccessibleRole::Group);
+        let you_copy_btn: gtk::Button =
+            find_descendant(you_focus_meta.upcast_ref(), |b: &gtk::Button| {
+                b.label().as_deref() == Some("Y copy")
+            })
+            .expect("you focus strip has clickable Y copy button");
+        assert!(!you_copy_btn.gets_focus_on_click());
+        let you_compose_btn: gtk::Button =
+            find_descendant(you_focus_meta.upcast_ref(), |b: &gtk::Button| {
+                b.label().as_deref() == Some("i compose")
+            })
+            .expect("you focus strip has clickable i compose button");
+        assert!(!you_compose_btn.gets_focus_on_click());
 
         // Move focus to Minga reply 502.
         publish_frame(
@@ -2146,21 +2153,31 @@ fn child() {
             .expect("first item still exists");
         assert_eq!(first_item_before, first_item_after);
         assert!(first_item_after.has_css_class("minga-agent-reply-focused"));
-        let minga_focus_meta: gtk::Label =
-            find_descendant(minga_turn_after.upcast_ref(), |l: &gtk::Label| {
-                l.css_classes()
+        let minga_focus_meta: gtk::Box =
+            find_descendant(minga_turn_after.upcast_ref(), |b: &gtk::Box| {
+                b.css_classes()
                     .iter()
                     .any(|c| c == "minga-agent-focus-meta")
             })
-            .expect("minga focus metadata label exists");
+            .expect("minga focus metadata strip exists");
         assert!(minga_focus_meta.is_visible());
+        let minga_meta_text: gtk::Label =
+            find_descendant(minga_focus_meta.upcast_ref(), |l: &gtk::Label| {
+                l.has_css_class("minga-agent-focus-meta-text")
+            })
+            .expect("minga focus metadata text label exists");
         assert!(
-            minga_focus_meta
+            minga_meta_text
                 .label()
                 .as_str()
                 .contains("\u{2191} 571,654 \u{2193} 2,458 \u{00b7} $0.045")
         );
-        assert!(minga_focus_meta.label().as_str().contains("Y copy"));
+        assert!(
+            find_descendant(minga_focus_meta.upcast_ref(), |b: &gtk::Button| {
+                b.label().as_deref() == Some("Y copy")
+            })
+            .is_some()
+        );
 
         // Clear focus (back to composer).
         publish_frame(
@@ -3094,9 +3111,11 @@ fn child() {
         });
         settle(&window);
 
-        let code_line_before: gtk::Label =
-            find_descendant(&widget, |l: &gtk::Label| l.text() == "defmodule Demo do")
-                .expect("streaming code block line 0 exists");
+        let code_line_before: gtk::Label = find_descendant(&widget, |l: &gtk::Label| {
+            l.has_css_class("minga-agent-code-body")
+                && l.text() == "defmodule Demo do\n  def ok, do: :ok"
+        })
+        .expect("streaming code block renders as a single selectable multi-line label");
         code_line_before.select_region(0, 9);
         assert_eq!(code_line_before.selection_bounds(), Some((0, 9)));
         let streaming_badge: gtk::Label = find_descendant(&widget, |l: &gtk::Label| {
@@ -3132,9 +3151,11 @@ fn child() {
         });
         settle(&window);
 
-        let code_line_mid: gtk::Label =
-            find_descendant(&widget, |l: &gtk::Label| l.text() == "defmodule Demo do")
-                .expect("streaming code line 0 still exists");
+        let code_line_mid: gtk::Label = find_descendant(&widget, |l: &gtk::Label| {
+            l.has_css_class("minga-agent-code-body")
+                && l.text() == "defmodule Demo do\n  def ok, do: :ok\nend"
+        })
+        .expect("streaming code block updated in place with appended line");
         assert_eq!(code_line_before, code_line_mid);
         assert_eq!(code_line_mid.selection_bounds(), Some((0, 9)));
         assert!(streaming_badge.is_visible());
@@ -3166,9 +3187,11 @@ fn child() {
         });
         settle(&window);
 
-        let code_line_after: gtk::Label =
-            find_descendant(&widget, |l: &gtk::Label| l.text() == "defmodule Demo do")
-                .expect("completed code line 0 exists");
+        let code_line_after: gtk::Label = find_descendant(&widget, |l: &gtk::Label| {
+            l.has_css_class("minga-agent-code-body")
+                && l.text() == "defmodule Demo do\n  def ok, do: :ok\nend"
+        })
+        .expect("completed code block label exists");
         assert_eq!(code_line_before, code_line_after);
         assert_eq!(code_line_after.selection_bounds(), Some((0, 9)));
         assert!(!streaming_badge.is_visible());
@@ -3450,6 +3473,7 @@ fn child() {
     expanded_live_thinking_keeps_last_three_lines_on_append(&frappe.roles);
     expanded_rail_leading_trim_preserves_inner_reading_position(&frappe.roles);
     streaming_bullet_list_item_preserves_selection(&frappe.roles);
+    verify_multiline_selection_and_code_actions(&display);
 }
 
 fn streaming_bullet_list_item_preserves_selection(frappe_roles: &RoleColors) {
@@ -4336,7 +4360,7 @@ fn transcript_search_focus_highlights_code_block_and_system_notice_and_scrolls_i
 
     let latest_code_window = gtk::Window::new();
     latest_code_window.set_decorated(false);
-    latest_code_window.set_default_size(640, 180);
+    latest_code_window.set_default_size(640, 240);
     let latest_code_surface = AgentSurface::new(SurfaceKind::AgentChat, IntentSink::new(|_| true));
     latest_code_window.set_child(Some(&latest_code_surface.widget()));
     latest_code_window.present();
@@ -4459,4 +4483,261 @@ fn transcript_search_focus_highlights_code_block_and_system_notice_and_scrolls_i
     );
 
     latest_code_window.destroy();
+}
+
+fn verify_multiline_selection_and_code_actions(display: &gdk::Display) {
+    let themes = bundled_themes();
+    let widths = [780, 320];
+    let run = |text: &str| StyledRun {
+        text: text.as_bytes().to_vec(),
+        fg: 0,
+        bg: 0,
+        flags: 0,
+        url: None,
+    };
+    let line = |text: &str| StyledLine {
+        runs: vec![run(text)],
+    };
+
+    for theme in themes.expect("bundled themes") {
+        let theme_name = theme.id;
+        let roles = &theme.roles;
+        let _active_sheet = Stylesheet::install(display, roles);
+        for width in widths {
+            let recorded: Rc<RefCell<Vec<Outbound>>> = Rc::new(RefCell::new(Vec::new()));
+            let recorded_cb = Rc::clone(&recorded);
+            let sink = IntentSink::new(move |msg| {
+                recorded_cb.borrow_mut().push(msg.clone());
+                true
+            });
+            let window = gtk::Window::builder()
+                .default_width(width)
+                .default_height(520)
+                .build();
+            let surface = AgentSurface::new(SurfaceKind::AgentChat, sink);
+            let widget = surface.widget();
+            window.set_child(Some(&widget));
+            window.present();
+
+            let mut model = Model::new();
+            let mut chrome = Chrome::default();
+            let target_roles = roles;
+            publish_frame(
+                &mut model,
+                &mut chrome,
+                1,
+                target_roles,
+                vec![
+                    Command::GuiAgentChat(GuiAgentChat {
+                        sections: vec![
+                            AgentChatSection::Header(GuiAgentChatHeader {
+                                visible: 1,
+                                status: 0,
+                            }),
+                            AgentChatSection::TranscriptFocus(GuiAgentChatTranscriptFocus {
+                                focused_entry_id: 42,
+                                focused_block_index: 1,
+                                rail_toggle_entry_id: 0,
+                                rail_toggle_gen: 0,
+                                scroll_cmd: 0,
+                                scroll_gen: 0,
+                            }),
+                        ],
+                    }),
+                    Command::GuiAgentTranscript(Transcript {
+                        epoch: 7,
+                        truncated: false,
+                        update: TranscriptUpdate::FullReplace,
+                        messages: vec![TranscriptMessage {
+                            id: 42,
+                            body: MessageBody::AssistantMarkdown {
+                                blocks: vec![
+                                    MarkdownBlock {
+                                        block_id: 1,
+                                        flags: 1,
+                                        content: MarkdownContent::Paragraph {
+                                            lines: vec![
+                                                line("First prose line"),
+                                                line("Second prose line"),
+                                            ],
+                                        },
+                                    },
+                                    MarkdownBlock {
+                                        block_id: 2,
+                                        flags: 1,
+                                        content: MarkdownContent::CodeBlock {
+                                            language: b"elixir".to_vec(),
+                                            label: b"Elixir".to_vec(),
+                                            target_path: Vec::new(),
+                                            capability_flags: 1,
+                                            lines: vec![
+                                                line("IO.puts(:one)"),
+                                                line("IO.puts(:two)"),
+                                            ],
+                                        },
+                                    },
+                                    MarkdownBlock {
+                                        block_id: 3,
+                                        flags: 1,
+                                        content: MarkdownContent::CodeBlock {
+                                            language: b"elixir".to_vec(),
+                                            label: b"Elixir".to_vec(),
+                                            target_path: b"lib/demo.ex".to_vec(),
+                                            capability_flags: 1,
+                                            lines: vec![
+                                                line("defmodule Demo do"),
+                                                line("  def run, do: :ok"),
+                                                line("end"),
+                                            ],
+                                        },
+                                    },
+                                ],
+                            },
+                        }],
+                    }),
+                ],
+            );
+            let _ = target_roles;
+            surface.present(Presented {
+                committed: model.committed(),
+                chrome: &chrome,
+            });
+            settle(&window);
+
+            // Multi-line prose is one selectable label spanning both lines.
+            let prose_lbl: gtk::Label = find_descendant(&widget, |l: &gtk::Label| {
+                l.text() == "First prose line\nSecond prose line"
+            })
+            .expect("multi-line prose renders as a single selectable label");
+            assert!(prose_lbl.is_selectable());
+            prose_lbl.select_region(0, 24);
+            assert_eq!(prose_lbl.selection_bounds(), Some((0, 24)));
+
+            // Collect both code cards.
+            let mut cards = Vec::new();
+            collect_descendants_of_class(&widget, "minga-agent-code-card", &mut cards);
+            assert_eq!(cards.len(), 2);
+
+            // Card 0 has no target_path: Copy button present, Apply button absent.
+            let copy0: gtk::Button = find_descendant(cards[0].upcast_ref(), |b: &gtk::Button| {
+                b.has_css_class("minga-agent-code-copy-btn")
+            })
+            .expect("card 0 has Copy button");
+            assert!(!copy0.gets_focus_on_click());
+            assert!(
+                find_descendant(cards[0].upcast_ref(), |b: &gtk::Button| {
+                    b.has_css_class("minga-agent-code-apply-btn")
+                })
+                .is_none(),
+                "card without target_path must omit Apply button"
+            );
+
+            // Card 1 has target_path: single multi-line selectable code body + Copy + Apply buttons.
+            let code1: gtk::Label = find_descendant(cards[1].upcast_ref(), |l: &gtk::Label| {
+                l.has_css_class("minga-agent-code-body")
+            })
+            .expect("card 1 has single code body label");
+            assert_eq!(code1.text(), "defmodule Demo do\n  def run, do: :ok\nend");
+            assert!(code1.is_selectable());
+            code1.select_region(0, code1.text().chars().count() as i32);
+            assert!(code1.selection_bounds().is_some());
+
+            let copy1: gtk::Button = find_descendant(cards[1].upcast_ref(), |b: &gtk::Button| {
+                b.has_css_class("minga-agent-code-copy-btn")
+            })
+            .expect("card 1 has Copy button");
+            let apply1: gtk::Button = find_descendant(cards[1].upcast_ref(), |b: &gtk::Button| {
+                b.has_css_class("minga-agent-code-apply-btn")
+            })
+            .expect("card 1 has Apply button");
+            assert!(!copy1.gets_focus_on_click());
+            assert!(!apply1.gets_focus_on_click());
+
+            let surface_w = widget.width() as f32;
+            for (name, btn) in [("copy0", &copy0), ("copy1", &copy1), ("apply1", &apply1)] {
+                let bounds = btn.compute_bounds(&widget).expect("button bounds");
+                assert!(
+                    bounds.x() + bounds.width() <= surface_w + 1.0,
+                    "{name} overflows right edge at width {width} ({theme_name}): x={}, w={}, surface_w={surface_w}",
+                    bounds.x(),
+                    bounds.width()
+                );
+            }
+
+            if let Some(dir) = std::env::var_os(CAPTURE_ENV) {
+                let png = render_png(&window, &widget, width, 520);
+                let out_dir = PathBuf::from(dir);
+                std::fs::create_dir_all(&out_dir).expect("create capture dir");
+                std::fs::write(
+                    out_dir.join(format!("6754_code_actions_{theme_name}_{width}.png")),
+                    &png,
+                )
+                .expect("write capture png");
+            }
+
+            copy0.emit_clicked();
+            copy1.emit_clicked();
+            apply1.emit_clicked();
+            assert_eq!(copy1.label().as_deref(), Some("Copied"));
+            assert!(copy1.has_css_class("minga-agent-code-action-confirmed"));
+            assert_eq!(apply1.label().as_deref(), Some("Sent"));
+            assert!(apply1.has_css_class("minga-agent-code-action-confirmed"));
+
+            // Focused metadata strip on card 1 exposes clickable action buttons.
+            let strip: gtk::Box = find_descendant(cards[1].upcast_ref(), |b: &gtk::Box| {
+                b.has_css_class("minga-agent-focus-meta")
+            })
+            .expect("card 1 focus metadata strip exists");
+            assert!(strip.is_visible());
+            let click_strip = |label: &str| {
+                let btn: gtk::Button = find_descendant(strip.upcast_ref(), |b: &gtk::Button| {
+                    b.label().as_deref() == Some(label)
+                })
+                .unwrap_or_else(|| panic!("strip button {label:?} exists"));
+                assert!(!btn.gets_focus_on_click());
+                btn.emit_clicked();
+            };
+            click_strip("y copy code");
+            click_strip("ga apply");
+            click_strip("Y copy reply");
+            click_strip("i compose");
+
+            let commands: Vec<String> = recorded
+                .borrow()
+                .iter()
+                .filter_map(|out| match out {
+                    Outbound::GuiAction(GuiAction::ExecuteCommand { name }) => {
+                        Some(String::from_utf8_lossy(name).into_owned())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                commands,
+                vec![
+                    "agent_copy_code_block:7:42:0",
+                    "agent_copy_code_block:7:42:1",
+                    "agent_apply_code_block:7:42:1",
+                    "agent_copy_code_block:7:42:1",
+                    "agent_apply_code_block:7:42:1",
+                    "agent_copy_message:7:42",
+                    "agent_focus_input",
+                ],
+                "unexpected commands for {theme_name} at width {width}"
+            );
+
+            window.destroy();
+        }
+    }
+}
+
+fn collect_descendants_of_class(root: &gtk::Widget, class_name: &str, out: &mut Vec<gtk::Widget>) {
+    if root.has_css_class(class_name) {
+        out.push(root.clone());
+    }
+    let mut child = root.first_child();
+    while let Some(c) = child {
+        child = c.next_sibling();
+        collect_descendants_of_class(&c, class_name, out);
+    }
 }

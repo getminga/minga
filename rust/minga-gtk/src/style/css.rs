@@ -1592,6 +1592,36 @@ fn agent_conversation() -> String {
 }}
 .minga-agent-code-header {{ font-size: {caption}px; font-family: monospace; color: @minga_text_muted; }}
 .minga-agent-code-meta {{ font-size: {caption}px; font-family: monospace; color: alpha(@minga_text_muted, 0.72); }}
+.minga-agent-code-body {{ line-height: 1.2; }}
+.minga-agent-chat button.minga-agent-code-action-btn {{
+  min-height: 0;
+  min-width: 0;
+  margin: 0;
+  padding: 0 {xs}px;
+  border-radius: {radius_sm}px;
+  background-image: none;
+  box-shadow: none;
+  background-color: alpha(@minga_text, 0.03);
+  border: 1px solid alpha(@minga_text, 0.14);
+  color: alpha(@minga_text, 0.72);
+  font-size: {caption}px;
+  font-family: monospace;
+  line-height: 1.1;
+}}
+.minga-agent-chat button.minga-agent-code-action-btn:hover {{
+  background-color: alpha(@minga_text, 0.08);
+  color: @minga_text;
+}}
+.minga-agent-chat button.minga-agent-code-action-btn:disabled {{
+  background-color: transparent;
+  border-color: alpha(@minga_text, 0.08);
+  color: alpha(@minga_text, 0.32);
+}}
+.minga-agent-chat button.minga-agent-code-action-btn.minga-agent-code-action-confirmed {{
+  color: @minga_done;
+  border-color: alpha(@minga_done, 0.38);
+  background-color: alpha(@minga_done, 0.08);
+}}
 
 .minga-agent-chat button.minga-agent-thinking-btn {{
   min-height: {pitch}px;
@@ -1897,6 +1927,45 @@ button.minga-agent-sticky-bar:hover {{
   font-size: {caption}px;
   font-family: monospace;
   color: @minga_text_muted;
+}}
+.minga-agent-focus-meta-actions flowboxchild {{
+  min-height: 0;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: none;
+  background-color: transparent;
+}}
+.minga-agent-focus-meta-sep {{
+  font-size: {caption}px;
+  font-family: monospace;
+  color: alpha(@minga_focus, 0.55);
+}}
+.minga-agent-focus-meta-text {{
+  font-size: {caption}px;
+  font-family: monospace;
+  color: @minga_text_muted;
+}}
+.minga-agent-chat button.minga-agent-focus-meta-btn {{
+  min-height: 0;
+  min-width: 0;
+  margin: 0;
+  padding: 0 {hairline}px;
+  border-radius: {radius_sm}px;
+  background-image: none;
+  background-color: transparent;
+  border: none;
+  box-shadow: none;
+  font-size: {caption}px;
+  font-family: monospace;
+  line-height: 1.1;
+  color: @minga_focus;
+}}
+.minga-agent-chat button.minga-agent-focus-meta-btn:hover {{
+  background-color: alpha(@minga_focus, 0.10);
+}}
+.minga-agent-chat button.minga-agent-focus-meta-btn:disabled {{
+  color: alpha(@minga_focus, 0.42);
 }}
 .minga-agent-rail-focus-hint {{
   font-size: {caption}px;
