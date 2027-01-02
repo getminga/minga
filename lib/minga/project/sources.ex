@@ -249,24 +249,17 @@ defmodule Minga.Project.Sources do
   defp inspect_config(%__MODULE__{config: {:ok, %{path: path, content: content}}} = sources, opts) do
     {ext_count, path_roots} = static_extension_info(path, content)
 
-    {hashed_ext_roots, truncation_refusal} =
+    {hashed_ext_roots, ext_refusal} =
       Enum.map_reduce(path_roots, nil, &inspect_extension_root(&1, sources.user_id, opts, &2))
 
     has_ext? = ext_count > 0
 
     detail =
-      case {truncation_refusal, ext_count} do
-        {{:too_many_entries, _root, _limit} = reason, _count} ->
-          Trust.explain(reason, @config_file)
-
-        {nil, 0} ->
-          "Elixir project config"
-
-        {nil, 1} ->
-          "Elixir project config (declares 1 extension)"
-
-        {nil, n} ->
-          "Elixir project config (declares #{n} extensions)"
+      case {ext_refusal, ext_count} do
+        {nil, 0} -> "Elixir project config"
+        {nil, 1} -> "Elixir project config (declares 1 extension)"
+        {nil, n} -> "Elixir project config (declares #{n} extensions)"
+        {reason, _count} -> Trust.explain(reason, @config_file)
       end
 
     manifest = {:ok, :crypto.hash(:sha256, content), hashed_ext_roots}
@@ -276,7 +269,7 @@ defmodule Minga.Project.Sources do
       title: @config_file,
       detail: detail,
       path: path,
-      refused: truncation_refusal
+      refused: ext_refusal
     }
 
     {manifest, [item], has_ext?}
@@ -825,8 +818,15 @@ defmodule Minga.Project.Sources do
     names
     |> Enum.sort()
     |> Enum.flat_map(fn name ->
-      skill_file = Path.join([canon_dir, name, "SKILL.md"])
-      if File.regular?(skill_file), do: [{name, skill_file}], else: []
+      skill_dir = Path.join(canon_dir, name)
+      skill_file = Path.join(skill_dir, "SKILL.md")
+
+      if match?({:ok, %File.Stat{type: :directory}}, File.lstat(skill_dir)) and
+           match?({:ok, %File.Stat{type: :regular}}, File.lstat(skill_file)) do
+        [{name, skill_file}]
+      else
+        []
+      end
     end)
   end
 

@@ -170,6 +170,47 @@ defmodule MingaAgent.SkillsTest do
       assert "proj-agents" in names
       assert "proj-minga" in names
     end
+
+    test "ignores symlinked skill directories and symlinked SKILL.md files even when project is trusted",
+         %{tmp_dir: dir} do
+      store = Path.join(dir, "trusted-projects.json")
+      project = Path.join(dir, "project")
+      outside = Path.join(dir, "outside")
+      skills_root = Path.join(project, ".agents/skills")
+      File.mkdir_p!(skills_root)
+      File.mkdir_p!(outside)
+
+      create_skill(skills_root, "regular-skill", description: "Regular")
+      create_skill(outside, "linked-dir-skill", description: "Linked dir")
+
+      File.ln_s!(
+        Path.join(outside, "linked-dir-skill"),
+        Path.join(skills_root, "linked-dir-skill")
+      )
+
+      linked_file_dir = Path.join(skills_root, "linked-file-skill")
+      File.mkdir_p!(linked_file_dir)
+      outside_file = Path.join(outside, "EXTERNAL_SKILL.md")
+
+      File.write!(
+        outside_file,
+        "---\nname: linked-file-skill\ndescription: Linked file\n---\nExternal"
+      )
+
+      File.ln_s!(outside_file, Path.join(linked_file_dir, "SKILL.md"))
+
+      {:ok, _canon, _digest} = Consent.trust!(project, store_path: store, broadcast?: false)
+
+      assert {:ok, inspection} = Minga.Project.Sources.inspect_trust(project)
+      skill_titles = for %{category: :skills, title: title} <- inspection.items, do: title
+      assert skill_titles == [".agents/skills/regular-skill"]
+
+      names = project |> Skills.discover(store_path: store) |> Enum.map(& &1.name)
+      assert names == ["regular-skill"]
+
+      assert {:error, :symlink_not_allowed} =
+               Skills.parse_skill_file(Path.join(linked_file_dir, "SKILL.md"), :project)
+    end
   end
 
   describe "find/2" do

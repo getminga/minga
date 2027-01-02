@@ -220,5 +220,35 @@ defmodule Minga.Project.ConsentTest do
       refute Consent.trusted?(root, opts)
       assert Consent.list(opts) == []
     end
+
+    test "inspect_trust returns refused items for missing or world-writable extension paths without raising",
+         ctx do
+      root = make_project(ctx)
+      opts = store_opts(ctx)
+
+      File.write!(
+        Path.join(root, ".minga.exs"),
+        ~s(use Minga.Config\nextension :missing_ext, path: "does_not_exist"\n)
+      )
+
+      assert {:ok, missing_inspection} = Sources.inspect_trust(root, opts)
+      missing_item = Enum.find(missing_inspection.items, &(&1.category == :config))
+      assert {:unreadable, _path, :enoent} = missing_item.refused
+      assert is_binary(missing_item.detail)
+
+      open_ext = Path.join(root, "open_ext")
+      File.mkdir_p!(open_ext)
+      File.chmod!(open_ext, 0o777)
+
+      File.write!(
+        Path.join(root, ".minga.exs"),
+        ~s(use Minga.Config\nextension :open_ext, path: "open_ext"\n)
+      )
+
+      assert {:ok, open_inspection} = Sources.inspect_trust(root, opts)
+      open_item = Enum.find(open_inspection.items, &(&1.category == :config))
+      assert {:writable_by_others, _path} = open_item.refused
+      assert open_item.detail =~ "anyone on this machine"
+    end
   end
 end

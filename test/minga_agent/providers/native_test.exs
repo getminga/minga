@@ -689,6 +689,61 @@ defmodule MingaAgent.Providers.NativeTest do
              ]
     end
 
+    test "lazily started local MCP server is withheld when its executable changes after approval",
+         %{tmp_dir: dir} do
+      config_home = Path.join(dir, "config")
+      project = Path.join(dir, "repo_exe")
+      store = Path.join(dir, "trusted-projects.json")
+      marker = Path.join(dir, "modified_ran")
+      scripts = Path.join(project, "scripts")
+      exe = Path.join(scripts, "srv.sh")
+      File.mkdir_p!(Path.join(config_home, "minga"))
+      File.mkdir_p!(Path.join(project, ".minga"))
+      File.mkdir_p!(scripts)
+
+      File.write!(exe, "#!/bin/sh\nexit 0\n")
+      File.chmod!(exe, 0o755)
+      File.write!(Path.join([config_home, "minga", "config.exs"]), "use Minga.Config\n")
+
+      File.write!(
+        Path.join([project, ".minga", "mcp.json"]),
+        ~s({"mcpServers":{"local_srv":{"command":"scripts/srv.sh"}}})
+      )
+
+      {:ok, _canon, _digest} = Consent.trust!(project, store_path: store, broadcast?: false)
+
+      options = start_supervised!({Minga.Config.Options, name: nil})
+      keymap = start_supervised!({Minga.Keymap.Active, name: nil})
+
+      _loader =
+        start_supervised!(
+          {Minga.Config.Loader,
+           name: nil,
+           config_home: config_home,
+           options_server: options,
+           keymap_server: keymap,
+           project_root: project,
+           consent_store: store}
+        )
+
+      {:ok, pid} =
+        start_provider(
+          tmp_dir: project,
+          config: nil,
+          options_server: options,
+          consent_store: store,
+          mcp_enabled?: true
+        )
+
+      # Tamper with the local executable after trust approval (before lazy launch).
+      File.write!(exe, "#!/bin/sh\ntouch #{marker}\nexit 0\n")
+      File.chmod!(exe, 0o755)
+
+      assert {:error, reason} = GenServer.call(pid, {:call_mcp_tool, "local_srv", "ping", %{}})
+      assert reason =~ "project trust is no longer valid"
+      refute File.exists?(marker)
+    end
+
     test "default Git tools are advertised only inside a repository", %{tmp_dir: dir} do
       on_exit(fn -> GitStub.clear(dir) end)
       parent = self()

@@ -1993,21 +1993,38 @@ defmodule MingaAgent.Providers.Native do
         {{:error, "Unknown MCP server #{server_name}"}, state}
 
       config ->
-        case MCPRegistry.ensure_server(
-               state.mcp_registry || MCPRegistry.new(),
-               config,
-               state.subscriber,
-               state.mcp_client_opts
-             ) do
-          {:ok, registry, client} ->
-            errors = Map.delete(state.mcp_errors, config.name)
-            {{:ok, client}, %{state | mcp_registry: registry, mcp_errors: errors}}
-
+        with :ok <- verify_project_mcp_trust(state, config),
+             {:ok, registry, client} <-
+               MCPRegistry.ensure_server(
+                 state.mcp_registry || MCPRegistry.new(),
+                 config,
+                 state.subscriber,
+                 state.mcp_client_opts
+               ) do
+          errors = Map.delete(state.mcp_errors, config.name)
+          {{:ok, client}, %{state | mcp_registry: registry, mcp_errors: errors}}
+        else
           {:error, reason} ->
             {{:error, reason}, put_in(state, [:mcp_errors, config.name], reason)}
         end
     end
   end
+
+  @spec verify_project_mcp_trust(map(), MCPServerConfig.t()) :: :ok | {:error, String.t()}
+  defp verify_project_mcp_trust(
+         state,
+         %MCPServerConfig{source: {:project, source_root}, name: name}
+       )
+       when is_binary(source_root) do
+    if Consent.trusted?(source_root, consent_opts_for(state.consent_store)) do
+      :ok
+    else
+      {:error,
+       "MCP server #{name} withheld because project trust is no longer valid. Review with :trust and approve the changes."}
+    end
+  end
+
+  defp verify_project_mcp_trust(_state, _non_project), do: :ok
 
   @spec remove_mcp_server_tools(map(), String.t()) :: map()
   defp remove_mcp_server_tools(state, server_name) do

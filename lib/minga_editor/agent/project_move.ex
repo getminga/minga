@@ -12,7 +12,6 @@ defmodule MingaEditor.Agent.ProjectMove do
   alias Minga.Editing
   alias Minga.Platform.System, as: PlatformSystem
   alias Minga.Project
-  alias Minga.Project.Consent
   alias Minga.Project.MoveCoordinator
   alias Minga.Project.Root
   alias Minga.Project.WorkspaceSnapshot
@@ -170,8 +169,8 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @typep publish_state ::
            :not_published
-           | {:published, boolean(), boolean()}
-           | {:published_cleanup_error, boolean(), boolean(), move_error()}
+           | {:published, boolean()}
+           | {:published_cleanup_error, boolean(), move_error()}
            | {:publish_error, move_error()}
 
   @typep task_attempt :: create_attempt() | nil
@@ -2717,7 +2716,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           keyword()
         ) :: execute_result()
   defp resolve_move_publish_result(
-         {:published, moved_any?, was_empty?},
+         {:published, moved_any?},
          session,
          _source,
          canonical,
@@ -2725,23 +2724,17 @@ defmodule MingaEditor.Agent.ProjectMove do
          _superseded,
          opts
        ) do
-    trusted? =
-      if moved_any? and was_empty?,
-        do: trust_moved_destination(canonical, session, opts),
-        else: false
-
     case maybe_refresh_session_prefix(session, committed_folder, moved_any?, opts) do
       :ok ->
         {:ok, canonical, created?, move_files?}
 
       {:error, _reason} = error ->
-        if trusted?, do: untrust_moved_destination(canonical, session, opts)
         error
     end
   end
 
   defp resolve_move_publish_result(
-         {:published_cleanup_error, moved_any?, _was_empty?, err},
+         {:published_cleanup_error, moved_any?, err},
          session,
          _source,
          _canonical,
@@ -9713,11 +9706,9 @@ defmodule MingaEditor.Agent.ProjectMove do
           keyword()
         ) :: :ok | {:error, move_error()}
   defp transfer_and_refresh_prefix(session, dir, canonical, committed_folder, opts) do
-    was_empty? = destination_consent_empty?(canonical, session, opts)
-
     case move_scratch_files_with_status(dir, canonical, opts) do
       {:ok, moved_any?} ->
-        refresh_moved_prefix(session, canonical, committed_folder, moved_any?, was_empty?, opts)
+        maybe_refresh_session_prefix(session, committed_folder, moved_any?, opts)
 
       {:cleanup_error, moved_any?, reason} ->
         _ = maybe_refresh_session_prefix(session, committed_folder, moved_any?, opts)
@@ -9726,65 +9717,6 @@ defmodule MingaEditor.Agent.ProjectMove do
       {:error, _reason} = error ->
         error
     end
-  end
-
-  @spec refresh_moved_prefix(
-          pid(),
-          String.t(),
-          WorkingFolder.t(),
-          boolean(),
-          boolean(),
-          keyword()
-        ) :: :ok | {:error, term()}
-  defp refresh_moved_prefix(session, canonical, committed_folder, moved_any?, was_empty?, opts) do
-    trusted? =
-      if moved_any? and was_empty?,
-        do: trust_moved_destination(canonical, session, opts),
-        else: false
-
-    case maybe_refresh_session_prefix(session, committed_folder, moved_any?, opts) do
-      :ok ->
-        :ok
-
-      {:error, _reason} = error ->
-        if trusted?, do: untrust_moved_destination(canonical, session, opts)
-        error
-    end
-  end
-
-  @spec destination_consent_empty?(String.t(), pid(), keyword()) :: boolean()
-  defp destination_consent_empty?(canonical, session, opts) do
-    match?({:ok, :empty, _}, Consent.check(canonical, move_consent_opts(session, opts)))
-  end
-
-  @spec trust_moved_destination(String.t(), pid(), keyword()) :: boolean()
-  defp trust_moved_destination(canonical, session, opts) do
-    c_opts = move_consent_opts(session, opts)
-
-    case Consent.check(canonical, c_opts) do
-      {:untrusted, _reason, _inspection} ->
-        match?({:ok, _canon, _digest}, Consent.trust!(canonical, c_opts))
-
-      _already_trusted_or_empty ->
-        false
-    end
-  end
-
-  @spec untrust_moved_destination(String.t(), pid(), keyword()) :: :ok
-  defp untrust_moved_destination(canonical, session, opts) do
-    _ = Consent.untrust!(canonical, move_consent_opts(session, opts))
-    :ok
-  end
-
-  @spec move_consent_opts(pid(), keyword()) :: [Consent.option()]
-  defp move_consent_opts(session, opts) do
-    store =
-      Keyword.get_lazy(opts, :consent_store, fn ->
-        Session.consent_store(session)
-      end)
-
-    base = if is_binary(store), do: [store_path: store], else: []
-    Keyword.put(base, :broadcast?, false)
   end
 
   @spec maybe_refresh_session_prefix(pid(), WorkingFolder.t(), boolean(), keyword()) ::
@@ -11490,10 +11422,8 @@ defmodule MingaEditor.Agent.ProjectMove do
           {:ok, canonical, created?, receipt, dest_check, committed_folder, observed,
            :not_published}
         else
-          was_empty? = destination_consent_empty?(canonical, session, opts)
-
           publish_result =
-            publish_after_commit(prestage, source, canonical, dest_check, was_empty?, opts)
+            publish_after_commit(prestage, source, canonical, dest_check, opts)
 
           {:ok, canonical, created?, receipt, dest_check, committed_folder, observed,
            publish_result}
@@ -11509,7 +11439,6 @@ defmodule MingaEditor.Agent.ProjectMove do
           WorkingFolder.t(),
           String.t(),
           destination_check(),
-          boolean(),
           keyword()
         ) :: publish_state()
   defp publish_after_commit(
@@ -11517,16 +11446,15 @@ defmodule MingaEditor.Agent.ProjectMove do
          {:scratch, scratch_dir} = scratch,
          canonical,
          dest_check,
-         was_empty?,
          opts
        ) do
     with :ok <- ensure_destination_intact_for_opts(dest_check, opts),
          :ok <- publish_prestaged_scratch(prestage, scratch_dir, canonical, opts) do
       _ = WorkingFolder.cleanup_if_empty(scratch)
-      {:published, prestage.items != [], was_empty?}
+      {:published, prestage.items != []}
     else
       {:cleanup_error, reason} ->
-        {:published_cleanup_error, prestage.items != [], was_empty?, reason}
+        {:published_cleanup_error, prestage.items != [], reason}
 
       {:error, reason} ->
         {:publish_error, reason}

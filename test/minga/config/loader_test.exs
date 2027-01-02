@@ -4360,6 +4360,47 @@ defmodule Minga.Config.LoaderTest do
       assert {:ok, _entry} = ExtRegistry.get(:untrusted_marker_plugin)
       assert {:loaded, ^canonical, _files, []} = Loader.project_config(restarted)
     end
+
+    test "revoking trust on a startup project that declares an extension withdraws settings and hooks on reload" do
+      {_dir, config_home, cleanup} = make_config_dir("use Minga.Config\nset :tab_width, 2\n")
+      on_exit(cleanup)
+
+      root =
+        Path.join(
+          System.tmp_dir!(),
+          "minga_revoke_ext_#{System.unique_integer([:positive])}"
+        )
+
+      ext_dir = Path.join([root, "ext"])
+      File.mkdir_p!(ext_dir)
+      on_exit(fn -> File.rm_rf!(root) end)
+
+      File.write!(Path.join(ext_dir, "ext.ex"), "defmodule RevokedExtProbe, do: :ok\n")
+
+      File.write!(
+        Path.join(root, ".minga.exs"),
+        """
+        use Minga.Config
+        set :tab_width, 8
+        extension :revoked_ext_probe, path: "ext"
+        on :after_save, fn _buf -> :ok end
+        """
+      )
+
+      {:ok, canonical} = Minga.Project.Root.canonical_path(root)
+      store = test_consent_store(config_home)
+      {:ok, ^canonical, _digest} = Consent.trust!(root, store_path: store, broadcast?: false)
+
+      pid = start_loader(config_home, root, consent_store: store, trust?: false)
+      assert Options.get(test_options_server(), :tab_width) == 8
+      assert {:loaded, ^canonical, _files, []} = Loader.project_config(pid)
+
+      :ok = Consent.untrust!(root, store_path: store, broadcast?: false)
+      assert :ok = Loader.reload(pid)
+      assert Options.get(test_options_server(), :tab_width) == 2
+      assert ExtRegistry.get(:revoked_ext_probe) == :error
+      assert Loader.project_config(pid) == {:untrusted, canonical, :never_trusted}
+    end
   end
 
   # ── Helpers ─────────────────────────────────────────────────────────────────

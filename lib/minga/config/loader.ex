@@ -984,6 +984,12 @@ defmodule Minga.Config.Loader do
           declarations: binary(),
           admitted?: boolean()
         }) :: {:ok, trusted_project()} | String.t()
+  # Revoking trust (or content changing since approval) must always withdraw project settings,
+  # hooks, and extension registrations on reload rather than trapping the project active behind
+  # the startup declaration fingerprint fence.
+  defp admit_project({:untrusted, _canonical, _reason} = project, _root, _startup),
+    do: {:ok, project}
+
   defp admit_project(project, root, %{root: startup_root, declarations: admitted, admitted?: true}) do
     if project_identity(project, root) == startup_root,
       do: admit_startup_project(project, admitted),
