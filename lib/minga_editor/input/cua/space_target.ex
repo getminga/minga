@@ -51,7 +51,9 @@ defmodule MingaEditor.Input.CUA.SpaceTarget do
 
   @spec resolve_surface(EditorState.t(), atom()) :: t()
   defp resolve_surface(state, :sessions_sidebar) do
-    if generic_sidebar_focused?(state), do: :no_text, else: :overlay
+    if match?({:rail, _, _}, NativeFocus.occurrence(state)) or generic_sidebar_focused?(state),
+      do: :no_text,
+      else: :overlay
   end
 
   defp resolve_surface(_state, surface) when surface not in @surfaces, do: :overlay

@@ -17,12 +17,15 @@ use std::time::{Duration, Instant};
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 use gtk4 as gtk;
-use minga_gtk::shell::focus::{ExtensionFocusStream, LocalExtensionFocus};
+use minga_gtk::shell::focus::{self, ExtensionFocusStream, LocalExtensionFocus, PostPresentFocus};
 use minga_gtk::shell::intents::ExtensionFocusClass;
 use minga_gtk::shell::keys::{self, KeyRoute, PhysicalSpaceEvent};
 use minga_gtk::style::{Stylesheet, bundled_themes};
 use minga_gtk::surface::file_tree::FileTree;
-use minga_gtk::surface::panels::{self, Panel};
+use minga_gtk::surface::new_project_modal::NewProjectModal;
+use minga_gtk::surface::onboarding::OnboardingSurface;
+use minga_gtk::surface::panels::{self, CommittedRailFocus, Panel};
+use minga_gtk::surface::picker::Picker;
 use minga_gtk::surface::{
     Chrome, IntentSink, Placement, Presented, Surface, SurfaceKind, SurfacePlacement,
 };
@@ -36,7 +39,8 @@ use minga_wire::generated::enums::{
     StructuredListSurface, StructuredListTone,
 };
 use minga_wire::generated::messages::{
-    GuiStructuredList, StructuredListControl, StructuredListHint, StructuredListRow,
+    GuiFocusOwner, GuiPicker, GuiPickerHeader, GuiPickerQuery, GuiStructuredList,
+    StructuredListControl, StructuredListHint, StructuredListRow,
 };
 use minga_wire::hand::gui_file_tree::{GuiFileTree, TreeState};
 use minga_wire::outbound::{GuiAction, Outbound, SpaceLeaderGesture};
@@ -55,6 +59,7 @@ fn main() {
             .expect("GTK settings")
             .set_gtk_enable_animations(false);
         exercise_surfaces();
+        exercise_committed_rail_focus();
         exercise_extension_rail_space();
         return;
     }
@@ -169,6 +174,26 @@ fn header_pixels(window: &gtk::Window, header: &gtk::Widget) -> [[u8; 3]; 4] {
     })
 }
 
+fn press_native_keys(window: &gtk::Window, keys: &[&str]) {
+    let xid = window
+        .surface()
+        .and_downcast::<gdk_x11::X11Surface>()
+        .expect("X11 test window")
+        .xid()
+        .to_string();
+    let output = ProcessCommand::new("xdotool")
+        .args(["windowfocus", "--sync", &xid, "key"])
+        .args(keys)
+        .output()
+        .expect("xdotool sends physical GTK events");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    settle(window);
+}
+
 fn flush() {
     let context = glib::MainContext::default();
     while context.iteration(false) {}
@@ -267,26 +292,18 @@ impl Session {
         sidebar: &Panel,
         timeline: &Panel,
     ) {
-        let mut commands = Vec::new();
-        if self.frame_seq == 0 {
-            commands.push(theme(1));
-        }
-        commands.push(command);
-        let frame = ReferenceFrame::committed(1, self.frame_seq + 1, self.frame_seq, commands);
-        let minga_reference::FrameEnd::Commit(end) = frame.end() else {
-            unreachable!("committed test frame")
-        };
-        let (status, staged) = self.model.apply_staged(
-            &Frame {
-                begin: frame.begin(),
-                commands: frame.commands(),
-                end: FrameEnd::Commit(end),
-            },
-            |next, frame| self.chrome.stage(next, frame),
-        );
-        assert!(matches!(status, Some(Status::Applied(_))), "{status:?}");
-        self.frame_seq += 1;
-        self.chrome = staged.expect("frame committed").chrome;
+        self.apply_cmd_with_echo(command, file_tree, sidebar, timeline, 0);
+    }
+
+    fn apply_cmd_with_echo(
+        &mut self,
+        command: Command,
+        file_tree: Option<&FileTree>,
+        sidebar: &Panel,
+        timeline: &Panel,
+        input_seq: u32,
+    ) {
+        let _ = self.commit(vec![command], input_seq);
         let presented = Presented {
             committed: self.model.committed(),
             chrome: &self.chrome,
@@ -297,6 +314,253 @@ impl Session {
         sidebar.present(presented);
         timeline.present(presented);
     }
+
+    fn commit(&mut self, mut commands: Vec<Command>, input_seq: u32) -> Option<CommittedRailFocus> {
+        if self.frame_seq == 0 {
+            commands.insert(0, theme(1));
+        }
+        let frame = ReferenceFrame::committed(1, self.frame_seq + 1, self.frame_seq, commands);
+        let minga_reference::FrameEnd::Commit(end) = frame.end() else {
+            unreachable!("committed test frame")
+        };
+        let end = minga_wire::hand::commit_frame::CommitFrame {
+            input_seq,
+            ..end.clone()
+        };
+        let (status, staged) = self.model.apply_staged(
+            &Frame {
+                begin: frame.begin(),
+                commands: frame.commands(),
+                end: FrameEnd::Commit(&end),
+            },
+            |next, frame| self.chrome.stage(next, frame),
+        );
+        assert!(matches!(status, Some(Status::Applied(_))), "{status:?}");
+        self.frame_seq += 1;
+        let next = staged.expect("frame committed").chrome;
+        let rail_request = CommittedRailFocus::request(&self.chrome, &next);
+        self.chrome = next;
+        rail_request
+    }
+}
+
+fn exercise_committed_rail_focus() {
+    let (sink, sent, _) = recording_sink();
+    let sidebar = Rc::new(Panel::new(SurfaceKind::Sidebar, sink.clone()));
+    let picker = Rc::new(Picker::new(sink.clone()));
+    let modal = NewProjectModal::new(sink.clone());
+    let onboarding = OnboardingSurface::new(sink);
+    let editor = gtk::Box::builder().focusable(true).build();
+    let file_tree = gtk::Box::builder().visible(false).build();
+    let body = panels::SidebarBody::new(
+        Rc::clone(&sidebar),
+        file_tree.upcast(),
+        editor.clone().upcast(),
+    );
+    let overlay = gtk::Overlay::builder().child(&body).build();
+    overlay.add_overlay(&picker.widget());
+    let window = gtk::Window::builder()
+        .default_width(1000)
+        .default_height(600)
+        .decorated(false)
+        .child(&overlay)
+        .build();
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    keys.connect_key_pressed({
+        let sidebar = Rc::clone(&sidebar);
+        let picker = Rc::clone(&picker);
+        let editor = editor.clone();
+        move |_, keyval, _, state| {
+            if picker.query_has_focus() {
+                return glib::Propagation::Proceed;
+            }
+            panels::route_panel_key_press(
+                Some(&sidebar),
+                None,
+                || {
+                    editor.grab_focus();
+                },
+                keyval,
+                state,
+                true,
+            )
+            .unwrap_or(glib::Propagation::Stop)
+        }
+    });
+    window.add_controller(keys);
+
+    let mut session = Session::new();
+    let mut present = |commands| {
+        let picker_had_focus = picker.query_has_focus();
+        let request = session.commit(commands, 0);
+        let model = Presented {
+            committed: session.model.committed(),
+            chrome: &session.chrome,
+        };
+        sidebar.present(model);
+        picker.present(model);
+        focus::reconcile_post_present_focus(
+            PostPresentFocus {
+                picker_owns_focus: session.chrome.picker_query_owns_focus(),
+                picker_had_focus,
+                modal_was_open: false,
+                resync_retry_has_focus: false,
+                focus_surface: session.chrome.focus().map(|owner| owner.surface),
+                agent_composer_focused: false,
+                rail_request: request.map(|target| (sidebar.as_ref(), target)),
+                picker: &picker,
+                new_project_modal: &modal,
+                onboarding: &onboarding,
+                home_panel: None,
+            },
+            || {},
+            || {
+                editor.grab_focus();
+            },
+        );
+    };
+
+    let offer = |instance_id, placement, offer, label: &str| GuiStructuredList {
+        surface_id: StructuredListSurface::ExtensionSidebar,
+        instance_id,
+        placement,
+        offer,
+        title: label.as_bytes().to_vec(),
+        status: StructuredListStatus::Ready,
+        selected_id: 1,
+        replace_rows: 1,
+        rows: (1..=2)
+            .map(|id| StructuredListRow {
+                id,
+                flags: ROW_ACTIONABLE,
+                title: format!("{label} {id}").into_bytes(),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let left = offer(92, StructuredListPlacement::Sidebar, 501, "Left");
+    let right = offer(11, StructuredListPlacement::SidebarRight, 502, "Right");
+    let mark = |list: &GuiStructuredList, focused| {
+        Command::GuiStructuredList(GuiStructuredList {
+            replace_rows: 0,
+            rows: Vec::new(),
+            focused,
+            ..list.clone()
+        })
+    };
+    let visit = |offer, row| (7, offer, b"visit".to_vec(), row);
+    present(vec![
+        Command::GuiStructuredList(right.clone()),
+        Command::GuiStructuredList(left.clone()),
+    ]);
+    window.present();
+    settle(&window);
+    assert!(editor.grab_focus());
+
+    present(vec![mark(&left, 1)]);
+    press_native_keys(&window, &["Return"]);
+    assert_eq!(sent.take(), [visit(501, 1)]);
+
+    present(vec![mark(&right, 1), mark(&left, 0)]);
+    press_native_keys(&window, &["Tab", "Return"]);
+    assert_eq!(sent.take(), [visit(502, 2)]);
+
+    present(vec![
+        mark(&right, 0),
+        Command::GuiPicker(GuiPicker {
+            header: Some(GuiPickerHeader {
+                visible: 1,
+                activation_generation: 7,
+                list_revision: 1,
+                title: b"Switch sidebar".to_vec(),
+                ..Default::default()
+            }),
+            query: Some(GuiPickerQuery {
+                generation: 1,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        Command::GuiFocusOwner(GuiFocusOwner {
+            surface: 8,
+            responder: 1,
+            generation: 7,
+            ..Default::default()
+        }),
+    ]);
+    settle(&window);
+    assert!(picker.query_has_focus(), "picker covers both native rails");
+    press_native_keys(&window, &["Escape"]);
+    present(vec![
+        Command::GuiPicker(GuiPicker::default()),
+        Command::GuiFocusOwner(GuiFocusOwner::default()),
+        mark(&right, 1),
+    ]);
+    press_native_keys(&window, &["Tab", "Return"]);
+    assert_eq!(sent.take(), [visit(502, 2)]);
+
+    // An unchanged committed mark must not overwrite a local navigation stop.
+    let left_row = buttons_under(&sidebar.widget())
+        .into_iter()
+        .find(|button| button_has_text(button, "Left 1"))
+        .expect("left row");
+    assert!(left_row.grab_focus());
+    present(vec![]);
+    press_native_keys(&window, &["Return"]);
+    assert_eq!(sent.take(), [visit(501, 1)]);
+
+    window.set_default_size(510, 600);
+    settle(&window);
+    let leading = sidebar.widget();
+    assert!(!leading.is_mapped(), "right owns the only fitted column");
+
+    present(vec![
+        mark(&left, 1),
+        Command::GuiStructuredList(GuiStructuredList {
+            offer: 0,
+            focused: 0,
+            replace_rows: 0,
+            rows: Vec::new(),
+            ..right.clone()
+        }),
+    ]);
+    assert!(
+        !leading.is_mapped(),
+        "frame application precedes allocation"
+    );
+    assert!(sidebar.has_pending_focus());
+    settle(&window);
+    assert!(leading.is_mapped());
+    press_native_keys(&window, &["Tab", "Return"]);
+    assert_eq!(sent.take(), [visit(501, 2)]);
+
+    let reopened = GuiStructuredList {
+        offer: 503,
+        focused: 1,
+        ..right
+    };
+    present(vec![
+        Command::GuiStructuredList(reopened.clone()),
+        Command::GuiStructuredList(GuiStructuredList {
+            offer: 0,
+            focused: 0,
+            replace_rows: 0,
+            rows: Vec::new(),
+            ..left
+        }),
+    ]);
+    assert!(sidebar.has_pending_focus());
+
+    present(vec![mark(&reopened, 0)]);
+    settle(&window);
+    press_native_keys(&window, &["Return"]);
+    assert!(
+        sent.take().is_empty(),
+        "an unmarked offer cannot take focus"
+    );
+    window.close();
 }
 
 fn exercise_extension_rail_space() {
@@ -481,25 +745,7 @@ fn exercise_extension_rail_space() {
     window.present();
     settle(&window);
     assert!(button.grab_focus());
-    let xid = window
-        .surface()
-        .and_downcast::<gdk_x11::X11Surface>()
-        .unwrap()
-        .xid()
-        .to_string();
-    let press = |keys: &[&str]| {
-        let output = ProcessCommand::new("xdotool")
-            .args(["windowfocus", "--sync", &xid, "key"])
-            .args(keys)
-            .output()
-            .expect("xdotool sends physical GTK events");
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        settle(&window);
-    };
+    let press = |keys: &[&str]| press_native_keys(&window, keys);
     press(&["g", "space"]);
     assert_eq!(messages.borrow()[0], edge(11, b"rail_enter"));
     assert!(
@@ -559,14 +805,11 @@ fn exercise_surfaces() {
         .focusable(true)
         .build();
 
-    let body_box = gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .hexpand(true)
-        .vexpand(true)
-        .build();
-    body_box.append(&file_tree.widget());
-    body_box.append(&sidebar.widget());
-    body_box.append(&editor);
+    let body_box = panels::SidebarBody::new(
+        Rc::clone(&sidebar),
+        file_tree.widget(),
+        editor.clone().upcast(),
+    );
 
     let split_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -751,7 +994,98 @@ fn exercise_surfaces() {
         ],
     };
 
+    let mut right = GuiStructuredList {
+        instance_id: 11,
+        placement: StructuredListPlacement::SidebarRight,
+        offer: 502,
+        focused: 0,
+        title: b"Bookmarks".to_vec(),
+        ..ext_list.clone()
+    };
+    session.apply(ext_list.clone(), &sidebar, &timeline);
+    session.apply(right.clone(), &sidebar, &timeline);
+    let trailing = sidebar.trailing_widget().expect("right column");
+    assert_eq!(body_box.measure(gtk::Orientation::Horizontal, -1).0, 0);
+    for (width, left_width, right_width) in [
+        (1200, 288, 288),
+        (510, 230, 0),
+        (390, 0, 0),
+        (1200, 288, 288),
+    ] {
+        window.set_default_size(width, 600);
+        settle(&window);
+        assert_eq!(body_box.width(), width);
+        assert_eq!(sidebar.widget().is_mapped(), left_width > 0);
+        assert_eq!(trailing.is_mapped(), right_width > 0);
+        let bounds = editor.compute_bounds(&body_box).expect("editor allocation");
+        assert_eq!(bounds.x(), left_width as f32);
+        assert_eq!(bounds.width(), (width - left_width - right_width) as f32);
+        if right_width > 0 {
+            let edge = trailing
+                .compute_bounds(&body_box)
+                .expect("right allocation");
+            assert_eq!(edge.x(), bounds.x() + bounds.width());
+            assert_eq!(edge.width(), right_width as f32);
+        }
+    }
+    let keys = IntentSink::new(|_| true);
+    session.apply(
+        GuiStructuredList {
+            focused: 0,
+            ..ext_list.clone()
+        },
+        &sidebar,
+        &timeline,
+    );
+    right.focused = 1;
+    session.apply(right.clone(), &sidebar, &timeline);
+    let right_button = buttons_under(&trailing)
+        .into_iter()
+        .find(|button| button_has_text(button, "Pin"))
+        .expect("trailing rail row action");
+    assert!(right_button.grab_focus());
+    let (offer, root) = sidebar
+        .extension_rail_keyboard_focus(&session.chrome)
+        .expect("trailing rail receives native keyboard input");
+    assert_eq!(offer, right.offer);
+    let mut focus = ExtensionFocusStream::default();
+    focus.observe(
+        Some(LocalExtensionFocus {
+            class: ExtensionFocusClass::Rail,
+            offer,
+            root,
+        }),
+        &keys,
+    );
+    focus.send_key(&keys, '\x1b', 0);
+    let echo = keys.last_key_seq();
+    assert!(!focus.settle_escape(&session.chrome));
+
+    session.apply_cmd_with_echo(
+        Command::GuiStructuredList(right.clone()),
+        None,
+        &sidebar,
+        &timeline,
+        echo,
+    );
+    assert!(!focus.settle_escape(&session.chrome));
+
+    right.focused = 0;
+    session.apply_cmd_with_echo(
+        Command::GuiStructuredList(right.clone()),
+        None,
+        &sidebar,
+        &timeline,
+        echo,
+    );
+    assert!(focus.settle_escape(&session.chrome));
+    assert!(editor.grab_focus());
+
+    right.offer = 0;
+    right.rows.clear();
+    session.apply(right, &sidebar, &timeline);
     session.apply(ext_list, &sidebar, &timeline);
+    window.set_default_size(900, 600);
     session.apply(timeline_initial.clone(), &sidebar, &timeline);
     settle(&window);
 
@@ -2481,7 +2815,7 @@ fn exercise_surfaces() {
         &timeline,
     );
     settle(&window);
-    assert_eq!(sidebar.widget().width_request(), 336);
+    assert_eq!(sidebar.widget().width(), 336);
     session.apply_cmd(
         Command::GuiStructuredList(ext_resize(701)),
         Some(&file_tree),
@@ -2489,12 +2823,12 @@ fn exercise_surfaces() {
         &timeline,
     );
     settle(&window);
-    assert_eq!(sidebar.widget().width_request(), 336);
+    assert_eq!(sidebar.widget().width(), 336);
     assert_eq!(sidebar.drag_sidebar_width(-500), Some(180));
     assert_eq!(sidebar.drag_sidebar_width(1000), Some(560));
     sidebar.reset_sidebar_width();
     settle(&window);
-    assert_eq!(sidebar.widget().width_request(), 288);
+    assert_eq!(sidebar.widget().width(), 288);
 
     // Extension sidebar distinguishes current_id from selected_id visually and via CSS classes.
     session.apply_cmd(

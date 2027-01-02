@@ -24,7 +24,7 @@ defmodule MingaEditor.RenderModel.UI.FileTreeBuilder do
 
   @spec build(Context.t()) :: FileTreeModel.t()
   def build(%Context{workspace: %{file_tree: %FileTreeState{} = file_tree}} = ctx) do
-    status = FileTreeState.status(file_tree)
+    status = presented_status(ctx, file_tree)
 
     case {status, FileTreeState.tree(file_tree)} do
       {:hidden, %FileTree{entries: [_ | _]} = tree} ->
@@ -58,7 +58,7 @@ defmodule MingaEditor.RenderModel.UI.FileTreeBuilder do
   @doc "Returns a compact dependency key for `SurfaceCache` and `FileTreeEncoder`."
   @spec dep_key(Context.t()) :: term()
   def dep_key(%Context{workspace: %{file_tree: %FileTreeState{} = file_tree}} = ctx) do
-    status = FileTreeState.status(file_tree)
+    status = presented_status(ctx, file_tree)
 
     case {status, FileTreeState.tree(file_tree)} do
       {row_status, %FileTree{} = tree}
@@ -115,6 +115,15 @@ defmodule MingaEditor.RenderModel.UI.FileTreeBuilder do
     do: {:ready, {:hidden, root_path}, {0, "", false}}
 
   def dep_key(%Context{}), do: {:ready, {:hidden, nil}, {0, "", false}}
+
+  @spec presented_status(Context.t(), FileTreeState.t()) :: FileTreeState.status()
+  defp presented_status(
+         %Context{intent: %{frame: %{active_left_sidebar: %{id: "file_tree"}}}},
+         tree
+       ),
+       do: FileTreeState.status(tree)
+
+  defp presented_status(_ctx, _tree), do: :hidden
 
   @spec build_full(FileTree.t(), FileTreeState.t(), Context.t(), FileTreeModel.status()) ::
           FileTreeModel.t()

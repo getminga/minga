@@ -2110,6 +2110,7 @@ mod ffi_tests {
                 instance_id: 42,
                 placement: StructuredListPlacement::Sidebar,
                 offer: 9,
+                replace_rows: 1,
                 focused: 1,
                 title: b"Git Status".to_vec(),
                 ..GuiStructuredList::default()

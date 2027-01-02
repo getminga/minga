@@ -433,6 +433,7 @@ fn child() {
                 resync_retry_has_focus: resync.retry_has_focus(),
                 focus_surface,
                 agent_composer_focused: false,
+                rail_request: None,
                 picker: &picker,
                 new_project_modal: &modal,
                 onboarding: &onboarding,

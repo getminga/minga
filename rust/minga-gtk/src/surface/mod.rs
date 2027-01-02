@@ -30,7 +30,7 @@ pub mod which_key;
 
 use gtk4 as gtk;
 use minga_model::Committed;
-use minga_wire::generated::enums::StructuredListSurface;
+use minga_wire::generated::enums::{StructuredListPlacement, StructuredListSurface};
 
 pub use fallback::Fallback;
 pub use minga_frontend_core::surface::SurfaceKind;
@@ -53,6 +53,11 @@ pub trait Surface {
     /// The surface's root widget. The shell places it once, where [`SurfacePlacement::placement`] says, and never reparents it.
     fn widget(&self) -> gtk::Widget;
 
+    /// Optional second column of the same surface, outside the editor allocation.
+    fn trailing_widget(&self) -> Option<gtk::Widget> {
+        None
+    }
+
     /// Shows the published model. Called on the main loop after every published frame and theme change, never while another frame is being applied.
     fn present(&self, model: Presented<'_>);
 }
@@ -71,7 +76,11 @@ pub enum LeadingSidebarSlot {
 pub fn active_leading_sidebar(chrome: &Chrome) -> Option<LeadingSidebarSlot> {
     if let Some(ext) = chrome
         .structured_lists_for(StructuredListSurface::ExtensionSidebar)
-        .find(|list| list.visible() && list.drawer.focused != 0)
+        .find(|list| {
+            list.visible()
+                && list.drawer.placement == StructuredListPlacement::Sidebar
+                && list.drawer.focused != 0
+        })
     {
         return Some(LeadingSidebarSlot::ExtensionSidebar(ext.drawer.instance_id));
     }
@@ -90,7 +99,7 @@ pub fn active_leading_sidebar(chrome: &Chrome) -> Option<LeadingSidebarSlot> {
     }
     if let Some(ext) = chrome
         .structured_lists_for(StructuredListSurface::ExtensionSidebar)
-        .find(|list| list.visible())
+        .find(|list| list.visible() && list.drawer.placement == StructuredListPlacement::Sidebar)
     {
         return Some(LeadingSidebarSlot::ExtensionSidebar(ext.drawer.instance_id));
     }

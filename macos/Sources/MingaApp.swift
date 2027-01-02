@@ -69,6 +69,11 @@ struct MingaApp: App {
                     }
                 }
             )
+                .environment(\.sidebarLayoutObservation, SidebarLayoutObservation(
+                    context: appDelegate.sidebarGeometry.context,
+                    cellWidth: appDelegate.sidebarGeometry.cellWidth,
+                    report: appDelegate.sidebarGeometry.observe
+                ))
                 .environment(\.editorFocusPolicy, appDelegate.appState.editorNSView?.focusPolicy)
                 .environment(\.agentPromptSurface, appDelegate.appState.editorNSView.map { AgentPromptSurface(editor: $0) })
                 .environment(\.anatomyPartRecorder, appDelegate.anatomyPartRecorder)
@@ -682,6 +687,7 @@ struct MingaMenuCommands: Commands {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let appState: AppState
+    fileprivate let sidebarGeometry = SidebarGeometry()
     fileprivate let anatomyPartRecorder: AnatomyPartRecorder?
 
     private var beamManager: BEAMProcessManager?
@@ -861,6 +867,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Font manager owns the primary and all registered font faces.
         let fm = FontManager(name: defaultFontName, size: defaultFontSize, scale: scale)
         self.fontManager = fm
+        sidebarGeometry.cellWidth = fm.cellWidth
         recordStartupPhase("fonts_ready")
 
         // Initial grid dimensions via the shared formula (GridFit). No gutter
@@ -895,6 +902,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let core = EditorCoreSession { [weak self] status in
             self?.encoder?.sendCoreStatus(status)
         }
+
+        core.sidebarGeometry = sidebarGeometry
 
         // Command dispatcher.
         let disp = CommandDispatcher(
@@ -1615,6 +1624,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Rebuild renderer resources before the view requests drawing with new metrics.
         nsView.coreTextRenderer.setupRenderers(fontManager: fontManager)
         nsView.fontConfigurationChanged(metricsChanged: update.metricsChanged)
+        if sidebarGeometry.cellWidth != update.current.cellWidth {
+            sidebarGeometry.cellWidth = update.current.cellWidth
+        }
     }
 
     // MARK: - Font registration

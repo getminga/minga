@@ -261,3 +261,26 @@ pub unsafe extern "C" fn minga_chrome_snapshot_same_file_tree_selection(
     // SAFETY: forwarded from the caller.
     unsafe { same(snapshot, previous, Chrome::same_file_tree_selection_command) }
 }
+
+/// The two nonzero words identifying committed sidebar geometry, or zero if absent.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_sidebar_context(
+    snapshot: *const MingaChromeSnapshot,
+    epoch: bool,
+) -> u64 {
+    // SAFETY: forwarded from the caller.
+    let chrome = unsafe { super::snapshot_chrome(snapshot) };
+    match chrome.and_then(Chrome::sidebar_context) {
+        Some((token, layout)) => {
+            if epoch {
+                layout
+            } else {
+                token
+            }
+        }
+        None => 0,
+    }
+}

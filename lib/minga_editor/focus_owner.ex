@@ -97,7 +97,7 @@ defmodule MingaEditor.FocusOwner do
     surface = derive(state).surface
 
     if surface == :sessions_sidebar and NativeFocus.returned_to_document?(state) and
-         match?(%{source: {:extension, _}}, Sidebar.active_in_editor(state)),
+         user_sidebar?(Sidebar.active_in_editor(state)),
        do: :editor,
        else: surface
   end
@@ -165,16 +165,19 @@ defmodule MingaEditor.FocusOwner do
   @spec document_owner(EditorState.t()) :: :document | :none
   defp document_owner(state) do
     case Sidebar.active_in_editor(state) do
-      %{source: {:extension, _}, focused?: true} ->
-        if NativeFocus.returned_to_document?(state), do: :document, else: :none
-
-      %{focused?: true} ->
-        :none
+      %{focused?: true} = entry ->
+        if user_sidebar?(entry) and NativeFocus.returned_to_document?(state),
+          do: :document,
+          else: :none
 
       _unfocused ->
         :document
     end
   end
+
+  defp user_sidebar?(%{source: :config}), do: true
+  defp user_sidebar?(%{source: {:extension, _}}), do: true
+  defp user_sidebar?(_entry), do: false
 
   defp modal(%ShellState{modal: modal}), do: modal
   defp modal(_shell_state), do: :none

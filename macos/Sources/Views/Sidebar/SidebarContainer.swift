@@ -93,6 +93,8 @@ public struct SidebarContainer: View {
     @Binding public var sidebarWidth: CGFloat
     let frameProbe: ContentViewFrameProbe?
 
+    private var trailing: Bool { input.trailingSidebarSlot == activeSlot }
+
     @State private var isDraggingResize: Bool = false
     @State private var dragStartWidth: CGFloat = 0
     @State private var dragStartPreference: CGFloat = 0
@@ -128,9 +130,9 @@ public struct SidebarContainer: View {
             presentedWidth = width
         }
         // Straddles the boundary, so the content column must draw it above itself (see `zIndex` on the sidebar in ContentView).
-        .overlay(alignment: .trailing) {
+        .overlay(alignment: trailing ? .leading : .trailing) {
             resizeHandle
-                .offset(x: SidebarSizing.resizeHandleWidth / 2)
+                .offset(x: SidebarSizing.resizeHandleWidth / (trailing ? -2 : 2))
         }
     }
 
@@ -150,7 +152,7 @@ public struct SidebarContainer: View {
                 Rectangle()
                     .fill(isDraggingResize ? theme.treeActiveFg.opacity(0.3) : theme.treeSeparatorFg.opacity(0.4))
                     .frame(width: 1)
-                    .offset(x: -0.5)
+                    .offset(x: trailing ? 0.5 : -0.5)
             }
             .contentShape(Rectangle())
             .gesture(
@@ -165,7 +167,7 @@ public struct SidebarContainer: View {
                         sidebarWidth = SidebarSizing.draggedWidth(
                             start: dragStartWidth,
                             preference: dragStartPreference,
-                            translation: value.translation.width,
+                            translation: trailing ? -value.translation.width : value.translation.width,
                             for: activeSlot,
                             fileTreeColumns: input.fileTreeState.treeWidth
                         )

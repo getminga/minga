@@ -475,6 +475,24 @@ defmodule MingaEditor.Input.Ordered do
     end
   end
 
+  @doc "Retires input stamped for an old native responder without abandoning the same editor wait."
+  @spec observe_native_handoff(State.t(), State.t()) :: State.t()
+  def observe_native_handoff(%{interaction: %{ordered_input: %{wait: nil}}} = state, _previous),
+    do: state
+
+  def observe_native_handoff(%{interaction: %{ordered_input: order}} = state, previous) do
+    case {order.focus, Target.focus(state)} do
+      {{shell, tab, pane, buffer, scope, _} = old, {shell, tab, pane, buffer, scope, _} = next}
+      when old != next ->
+        if Target.focus(previous) == old,
+          do: state |> put(record_focus(order, next)) |> retire_epoch(),
+          else: state
+
+      _other ->
+        state
+    end
+  end
+
   @doc "Retires a closed focus owner before its successor can release parked input."
   @spec observe_closed_focus(State.t()) :: State.t()
   def observe_closed_focus(%{interaction: %{ordered_input: order}} = state) do

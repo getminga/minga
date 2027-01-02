@@ -1,9 +1,11 @@
 /// Tests for extension overlay/panel state routing and layout math.
 
-import Testing
+import MingaCore
+import MingaProtocol
+import MingaRustCore
 @testable import MingaUI
 import SwiftUI
-import MingaProtocol
+import Testing
 
 // MARK: - Fixtures
 
@@ -224,3 +226,78 @@ struct PanelCrossSizeTests {
     }
 }
 
+@Suite("Sidebar width budget")
+@MainActor
+struct SidebarWidthBudgetTests {
+    @Test func nestedSplitsReserveOnlyConcurrentDividers() {
+        let top: (startRow: UInt16, endRow: UInt16) = (0, 19)
+        let bottom: (startRow: UInt16, endRow: UInt16) = (20, 39)
+        let dividers = SidebarGeometry.simultaneousVerticalDividers([bottom, top])
+
+        let wide = SidebarWidthBudget(width: 800, dockWidth: 0, verticalDividerCount: dividers)
+        #expect(wide.slots == 1)
+        let fitted = wide.allocation(left: 288, right: 288, rightFocused: true)
+        #expect(fitted.left == 0)
+        #expect(fitted.right == 239)
+
+        let narrow = SidebarWidthBudget(width: 680, dockWidth: 0, verticalDividerCount: dividers)
+        #expect(narrow.slots == 0)
+        let hidden = narrow.allocation(left: 288, right: 288, rightFocused: true)
+        #expect(hidden.left == 0)
+        #expect(hidden.right == 0)
+
+        // Sharing one row still requires space for both dividers on that row.
+        let acrossBoundary: (startRow: UInt16, endRow: UInt16) = (0, 20)
+        let deeper = SidebarGeometry.simultaneousVerticalDividers([bottom, acrossBoundary, top])
+        #expect(SidebarWidthBudget(width: 980, dockWidth: 0, verticalDividerCount: deeper).slots == 0)
+        #expect(SidebarWidthBudget(width: 982, dockWidth: 0, verticalDividerCount: deeper).slots == 1)
+    }
+
+    @Test func dockAndSplitShareOneFitBudget() throws {
+        let dock = Wire.PopoverCard(
+            surface: .extensionPanel, cardID: 1, offer: 1, placement: .dockRight,
+            extentKind: .percent, extentValue: 20, title: "Docked tasks"
+        )
+        func budget(dockPanels: [Wire.PopoverCard]) -> SidebarWidthBudget {
+            ContentView<Color>.sidebarWidthBudget(
+                width: 1000, dockPanels: dockPanels, cellWidth: 8, verticalDividerCount: 1
+            )
+        }
+        let occupied = budget(dockPanels: [dock])
+        let fitted = occupied.allocation(left: 288, right: 288, rightFocused: true)
+        #expect(occupied.dockWidth == 200)
+        #expect(fitted.left == 0)
+        #expect(fitted.right == 239)
+        #expect(1000 - occupied.dockWidth - fitted.left - fitted.right == 561)
+
+        let geometry = SidebarGeometry()
+        let context = SidebarLayoutContext(token: 3, epoch: 5, verticalDividerCount: 1)
+        var packets: [Data] = []
+        geometry.commit(context) { packets.append($0) }
+        geometry.observe(SidebarCapacitySample(context: context, slots: occupied.slots))
+
+        // Removing the unrelated dock at the same outer width lets both rails fit.
+        let unoccupied = budget(dockPanels: [])
+        let restored = unoccupied.allocation(left: 288, right: 288, rightFocused: true)
+        #expect(restored.left == 151)
+        #expect(restored.right == 288)
+        geometry.observe(SidebarCapacitySample(context: context, slots: unoccupied.slots))
+        let one = try #require(MingaOutboundEncoder.encode(
+            MingaOutboundMessage(opcode: OP_SIDEBAR_CAPACITY, u8s: [1], u64s: [3, 5, 1])
+        ))
+        let two = try #require(MingaOutboundEncoder.encode(
+            MingaOutboundMessage(opcode: OP_SIDEBAR_CAPACITY, u8s: [2], u64s: [3, 5, 2])
+        ))
+        #expect(packets == [one, two])
+    }
+
+    @Test func singlePaneFitTracksOuterWidth() {
+        let wide = SidebarWidthBudget(width: 510, dockWidth: 0, verticalDividerCount: 0)
+        let narrow = SidebarWidthBudget(width: 390, dockWidth: 0, verticalDividerCount: 0)
+
+        #expect(wide.slots == 1)
+        #expect(wide.allocation(left: 0, right: 288, rightFocused: true).right == 230)
+        #expect(narrow.slots == 0)
+        #expect(narrow.allocation(left: 0, right: 288, rightFocused: true).right == 0)
+    }
+}

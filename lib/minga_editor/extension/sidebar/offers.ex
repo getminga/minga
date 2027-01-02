@@ -36,7 +36,22 @@ defmodule MingaEditor.Extension.Sidebar.Offers do
           banner: {String.t(), String.t()} | nil,
           filter_alias: {pos_integer(), %{String.t() => control() | nil}} | nil
         }
-  @type target :: extension_target() | stock_target()
+  @type target ::
+          extension_target()
+          | stock_target()
+          | {:pair, extension_target() | stock_target(), extension_target()}
+
+  @spec pair(target() | nil, extension_target() | nil) :: target() | nil
+  def pair(nil, right), do: right
+  def pair(left, nil), do: left
+  def pair(left, right), do: {:pair, left, right}
+
+  @spec lookup(target() | nil, pos_integer()) :: extension_target() | stock_target() | nil
+  def lookup({:pair, _, %{offer: offer} = right}, offer), do: right
+  def lookup({:pair, left, _}, offer), do: lookup(left, offer)
+  def lookup(%{offer: offer} = target, offer), do: target
+  def lookup(%{provider: :sessions, filter_alias: {offer, _}} = target, offer), do: target
+  def lookup(_, _), do: nil
   @type stock_action :: %{item_id: String.t() | nil, row_id: non_neg_integer(), approval: term()}
   @type wire_action ::
           {:simple, pos_integer(), String.t(), non_neg_integer()}
@@ -198,6 +213,8 @@ defmodule MingaEditor.Extension.Sidebar.Offers do
 
   @spec retained_filter(target() | nil, pos_integer()) ::
           {pos_integer(), %{String.t() => control() | nil}} | nil
+  defp retained_filter({:pair, left, _}, offer), do: retained_filter(left, offer)
+
   defp retained_filter(%{provider: :sessions, offer: offer, controls: controls}, offer),
     do: {offer, Map.take(controls, @filter_actions)}
 
@@ -238,14 +255,14 @@ defmodule MingaEditor.Extension.Sidebar.Offers do
   @doc "Recognizes an acknowledged extension rail without trusting Sessions or an alias."
   @spec extension_offer?(State.t(), pos_integer()) :: boolean()
   def extension_offer?(%{extension_surfaces: %{displayed_sidebar_offer: target}}, offer),
-    do: match?(%{provider: :extension, offer: ^offer}, target)
+    do: match?(%{provider: :extension, offer: ^offer}, lookup(target, offer))
 
   @doc "Binds a native focus lineage to a live, exact acknowledged extension rail."
   @spec native_keyboard_witness(State.t(), pos_integer(), reference()) :: keyboard_witness() | nil
   def native_keyboard_witness(%{extension_surfaces: surfaces} = state, offer, lineage) do
     with %{provider: :extension, offer: ^offer, slot: slot, advice_slot: advice_slot} <-
-           surfaces.displayed_sidebar_offer,
-         %{offer: ^offer} <- surfaces.sidebar_view do
+           lookup(surfaces.displayed_sidebar_offer, offer),
+         %{offer: ^offer} <- View.by_offer(surfaces.sidebar_view, offer) do
       if current_extension_offer?(surfaces.panel_publication, slot, advice_slot) and
            FocusOwner.exclusive_modal(state) == :none,
          do: {slot.key, slot.revision, lineage, offer}
@@ -268,7 +285,7 @@ defmodule MingaEditor.Extension.Sidebar.Offers do
     with %{selected: key, slot: %{revision: revision}, offer: offer, focus_lineage: lineage}
          when is_integer(offer) and is_reference(lineage) <- surfaces.sidebar_view,
          %{provider: :extension, offer: ^offer, slot: %{key: ^key, revision: ^revision}} <-
-           surfaces.displayed_sidebar_offer,
+           lookup(surfaces.displayed_sidebar_offer, offer),
          %{surface: :sessions_sidebar} <- FocusOwner.derive(state) do
       {key, revision, lineage, offer}
     else
@@ -337,7 +354,7 @@ defmodule MingaEditor.Extension.Sidebar.Offers do
   @spec resolve(State.t(), wire_action()) :: resolved()
   defp resolve(state, event) do
     if FocusOwner.exclusive_modal(state) == :none do
-      case state.extension_surfaces.displayed_sidebar_offer do
+      case lookup(state.extension_surfaces.displayed_sidebar_offer, elem(event, 1)) do
         %{provider: :extension} = target -> resolve_extension(state, target, event)
         %{provider: :sessions} = target -> resolve_sessions(state, target, event)
         _unacknowledged -> :error
@@ -352,7 +369,7 @@ defmodule MingaEditor.Extension.Sidebar.Offers do
   defp resolve_extension(%State{extension_surfaces: surfaces}, target, event) do
     with {offer, action, row, wire} <- input(event),
          %{offer: ^offer, slot: slot, advice_slot: advice_slot} <- target,
-         %{offer: ^offer} <- surfaces.sidebar_view,
+         %{offer: ^offer} <- View.by_offer(surfaces.sidebar_view, offer),
          :ok <- admit_extension(surfaces.panel_publication, slot, advice_slot, action, row),
          {:ok, control, item_id} <- control(target, action, row),
          {:ok, context} <- enabled_wire_context(wire, action, control, row) do
@@ -409,7 +426,7 @@ defmodule MingaEditor.Extension.Sidebar.Offers do
   defp resolve_sessions(state, target, event) do
     sidebar = SessionsSidebarWorkflow.state(state)
 
-    with %{id: "sessions"} <- Sidebar.active_in_editor(state),
+    with %{id: "sessions"} <- Sidebar.active_left(state),
          {offer, action, row, wire} <- input(event),
          {:ok, control, stock_target} <- stock_action(sidebar, target, offer, action, row),
          {:ok, context} <- enabled_wire_context(wire, action, control, row) do
@@ -558,7 +575,9 @@ defmodule MingaEditor.Extension.Sidebar.Offers do
 
   @doc "Closes the Editor-selected replacement through its usual action advice."
   @spec close_active(State.t(), String.t()) :: State.t()
-  def close_active(%State{extension_surfaces: %{sidebar_view: %{offered: target}}} = state, id) do
+  def close_active(%State{} = state, id) do
+    target = View.by_id(state, id).offered
+
     case target do
       %{slot: %{value: %{id: ^id}}} ->
         context = %{sidebar_id: id, row_id: 0}

@@ -1249,11 +1249,13 @@ impl RowWidgets {
         self.visit_button.set_sensitive(state.allows_hits);
         self.trace_button.set_sensitive(state.allows_hits);
         self.sync_row_actions(row, state);
-        if is_section {
-            self.button
-                .set_accessible_role(gtk::AccessibleRole::Heading);
+        let role = if is_section {
+            gtk::AccessibleRole::Heading
         } else {
-            self.button.set_accessible_role(gtk::AccessibleRole::Button);
+            gtk::AccessibleRole::Button
+        };
+        if self.button.accessible_role() != role {
+            self.button.set_accessible_role(role);
         }
         self.button
             .update_state(&[gtk::accessible::State::Selected(Some(
@@ -2079,6 +2081,56 @@ impl StructuredListDrawer {
         self.frame.clone().upcast()
     }
 
+    pub(super) fn matches_marked_rail(&self, offer: u64) -> bool {
+        let state = self.view_state.get();
+        state.offer == offer && state.focused && state.allows_hits
+    }
+
+    pub(super) fn focus_rail_rows(&self) -> bool {
+        if widget_has_focus(self.frame.upcast_ref())
+            || (self.has_pending_focus() && can_grab_pending_focus(self.frame.upcast_ref()))
+        {
+            return true;
+        }
+        if !self.scroller.is_mapped() {
+            return false;
+        }
+        let Some(list) = self.current.borrow().clone() else {
+            return false;
+        };
+        let index = list
+            .row_index(list.drawer.selected_id)
+            .filter(|&index| list.rows[index].flags & ROW_SECTION_HEADER == 0)
+            .or_else(|| {
+                list.rows
+                    .iter()
+                    .position(|row| row.flags & ROW_SECTION_HEADER == 0)
+            });
+        let Some(index) = index else {
+            return false;
+        };
+        let offer = list.drawer.offer;
+        let target =
+            DrawerFocus::RowPrimary(RowFocusKey::from_row(self.surface, &list.rows[index]));
+        if let Some(button) = self.find_realized_focus_button(&target, offer, true)
+            && button.is_mapped()
+            && button.grab_focus()
+        {
+            return true;
+        }
+
+        // A virtualized row can bind after this frame. Hand its focus to the same
+        // restoration path used for row refreshes; a new native focus supersedes it.
+        let Some(root) = self.frame.root() else {
+            return false;
+        };
+        root.set_focus(None::<&gtk::Widget>);
+        *self.pending_focus.borrow_mut() = Some((offer, true, target));
+        self.list_view
+            .scroll_to(index as u32, gtk::ListScrollFlags::empty(), None);
+        true
+    }
+
     fn capture_focus(&self) -> Option<DrawerFocus> {
         if !widget_has_focus(self.frame.upcast_ref()) {
             return None;
@@ -2187,7 +2239,10 @@ impl StructuredListDrawer {
         let next_state = RowViewState::from_drawer(drawer);
         let root_focus_is_none = self.frame.root().and_then(|r| r.focus()).is_none();
         let captured_focus = self.capture_focus();
-        let prior_pending = if captured_focus.is_none() && root_focus_is_none {
+        // Losing the committed rail mark retires a not-yet-bound row handoff.
+        let rail_mark_lost =
+            prev_state.is_extension_sidebar && prev_state.focused && !next_state.focused;
+        let prior_pending = if captured_focus.is_none() && root_focus_is_none && !rail_mark_lost {
             self.pending_focus
                 .borrow()
                 .as_ref()

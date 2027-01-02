@@ -28,8 +28,10 @@ defmodule MingaEditor.Shell.Traditional.SidebarWorkflow do
   @doc "Selects one rail and aligns File Tree focus and the keymap scope."
   @spec select(state(), String.t() | nil) :: state()
   def select(state, id) do
-    state = if id, do: NativeFocus.select_legacy_rail(state), else: state
-    state |> apply_selection(id) |> MingaEditor.Extension.Sidebar.View.capture()
+    state
+    |> NativeFocus.select_legacy_rail(id)
+    |> apply_selection(id)
+    |> MingaEditor.Extension.Sidebar.View.capture()
   end
 
   @doc "Applies the rail selection and focus while the current sidebar frame is being assembled."

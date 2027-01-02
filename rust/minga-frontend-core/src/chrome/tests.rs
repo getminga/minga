@@ -4601,9 +4601,17 @@ mod drawers {
             Command::GuiStructuredList(GuiStructuredList {
                 surface_id,
                 instance_id,
-                placement: StructuredListPlacement::Drawer,
+                placement: match (surface_id, instance_id) {
+                    (StructuredListSurface::ExtensionSidebar, 10) => {
+                        StructuredListPlacement::Sidebar
+                    }
+                    (StructuredListSurface::ExtensionSidebar, 20) => {
+                        StructuredListPlacement::SidebarRight
+                    }
+                    _ => StructuredListPlacement::Drawer,
+                },
                 offer,
-                focused: 1,
+                focused: u8::from(surface_id != ext || instance_id == 10),
                 flags,
                 replace_rows,
                 first_retained_id,
@@ -5831,7 +5839,7 @@ fn picker_presentation_section_0x0b_defaults_and_overrides() {
 
 #[test]
 fn extension_sidebar_uses_wire_surface_id_7_not_discriminant_6() {
-    use minga_wire::generated::enums::StructuredListSurface;
+    use minga_wire::generated::enums::{StructuredListPlacement, StructuredListSurface};
     use minga_wire::generated::messages::GuiStructuredList;
 
     assert_eq!(StructuredListSurface::ExtensionSidebar.to_wire(), 7);
@@ -5848,6 +5856,8 @@ fn extension_sidebar_uses_wire_surface_id_7_not_discriminant_6() {
                     surface_id: StructuredListSurface::ExtensionSidebar,
                     instance_id: 42,
                     offer: 9,
+                    replace_rows: 1,
+                    placement: StructuredListPlacement::Sidebar,
                     title: b"Git Status".to_vec(),
                     ..GuiStructuredList::default()
                 }),

@@ -504,7 +504,8 @@ defmodule MingaEditor.MCP.ServerTest do
       assert placement =~
                "Installed Help matches:\n- MingaEditor.Extension.Sidebar.register/2 (extension):"
 
-      assert placement =~ "Only `placement: :left` is supported."
+      assert placement =~ "`:left`"
+      assert placement =~ "`placement: :right`"
 
       guide = "help:guide:minga/architecture#the-big-idea"
 

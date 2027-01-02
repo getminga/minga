@@ -648,13 +648,21 @@ defmodule MingaEditor.Shell.Traditional.ModalWorkflow do
           MingaEditor.Shell.Runtime.install_traditional_state(state.shell_runtime, shell_state)
     }
 
-    if MingaEditor.FocusOwner.exclusive_modal(state) !=
-         MingaEditor.FocusOwner.exclusive_modal(updated) do
-      updated
-      |> MingaEditor.Extension.Sidebar.View.interrupt_focus()
-      |> MingaEditor.Extension.NativeFocus.interrupt()
-    else
-      updated
+    prior = MingaEditor.FocusOwner.exclusive_modal(state)
+
+    case MingaEditor.FocusOwner.exclusive_modal(updated) do
+      ^prior ->
+        updated
+
+      :none ->
+        updated
+        |> MingaEditor.Extension.Sidebar.View.interrupt_focus()
+        |> MingaEditor.Extension.NativeFocus.restore_covered_rail()
+
+      _modal ->
+        updated
+        |> MingaEditor.Extension.Sidebar.View.interrupt_focus()
+        |> MingaEditor.Extension.NativeFocus.interrupt()
     end
   end
 end

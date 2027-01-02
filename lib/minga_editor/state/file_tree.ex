@@ -208,6 +208,17 @@ defmodule MingaEditor.State.FileTree do
   @spec show(t()) :: t()
   def show(%__MODULE__{} = ft), do: %{ft | visibility: :focused}
 
+  @doc "Retires native handles and inline input when there is no room for the tree."
+  @spec withdraw_presentation(t()) :: t()
+  def withdraw_presentation(%__MODULE__{} = ft) do
+    %{
+      ft
+      | visibility: :visible,
+        interaction: :browse,
+        presentation_generation: next_presentation_generation(ft.presentation_generation)
+    }
+  end
+
   @spec width(t()) :: pos_integer()
   def width(%__MODULE__{} = ft) do
     case tree(ft) do

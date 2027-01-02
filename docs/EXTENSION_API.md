@@ -375,7 +375,23 @@ Minga runs the action the focused panel displays, with the same context as click
 
 ### Sidebar contributions
 
-Use sidebar contributions for persistent left-side UI such as file trees, symbol outlines, bookmarks, search results, and source-control lists. A sidebar contribution has two parts: stable metadata registered once, and cached snapshots published whenever the extension state changes.
+Use a native sidebar for persistent lists such as outlines or bookmarks. Omit `placement` for `:left`, or choose `:right` to keep File Tree on the left. Only these two atoms are valid. For example, `"right"` returns `{:error, {:invalid, :placement}}` without changing the current registration.
+
+In trusted `config.exs`, use `:config` as the source. You can add, move or remove the sidebar by reloading config without installing an extension or replacing Sessions:
+
+```elixir
+alias MingaEditor.Extension.Sidebar
+
+:ok = Sidebar.register(:config, id: "reading", display_name: "Reading", placement: :right)
+:ok = Sidebar.publish_snapshot(:config, "reading", %{rows: [%{id: "intro", text: "Introduction"}]})
+:ok = Sidebar.set_visible(:config, "reading", true)
+```
+
+Each edge shows one sidebar. Showing a list or moving it onto an occupied edge during reload leaves the selected list and its row in place. The moved list loses focus. To switch that edge, call `Sidebar.focus/2` or select the list with `SPC o s` and handle `"activate"`. Hiding one side leaves the other open.
+
+In a narrow window, Minga protects the editor and its splits first. Both columns shrink before either disappears. If only one fits, the sidebar selected for keyboard input stays visible, even under a picker. Otherwise the left side wins. If neither fits, both wait for space. Widening restores requested sidebars and their widths, not ones you closed.
+
+In an admitted extension (including a local path extension), use `{:extension, name}` from `init/1` or an extension callback. Register metadata once, then publish new snapshots with the same source and ID:
 
 ```elixir
 source = {:extension, :my_outline}
@@ -384,7 +400,7 @@ source = {:extension, :my_outline}
   id: "my_outline",
   display_name: "Outline",
   description: "Symbols in the current file",
-  placement: :left,
+  placement: :right,
   priority: 40,
   preferred_width: 32,
   visible?: true,

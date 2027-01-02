@@ -73,7 +73,8 @@ defmodule MingaEditor.Integration.AproposIntentsTest do
       assert reference_ids(picker(ctx)) == [@sidebar_registration]
       send_keys_sync(ctx, "<CR>")
       assert active_content(ctx) =~ "# #{@sidebar_registration}\n"
-      assert active_content(ctx) =~ "Only `placement: :left` is supported."
+      assert active_content(ctx) =~ "`:left`"
+      assert active_content(ctx) =~ "`placement: :right`"
 
       send_keys_sync(ctx, keys)
       edit_query(ctx, "Minga.Config.bind")
@@ -124,7 +125,8 @@ defmodule MingaEditor.Integration.AproposIntentsTest do
 
       send_keys_sync(ctx, "<CR>")
       assert active_content(ctx) =~ "# #{@sidebar_registration}\n"
-      assert active_content(ctx) =~ "Only `placement: :left` is supported."
+      assert active_content(ctx) =~ "`:left`"
+      assert active_content(ctx) =~ "`placement: :right`"
     end
   end
 

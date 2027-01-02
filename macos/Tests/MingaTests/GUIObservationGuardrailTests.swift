@@ -36,6 +36,7 @@ struct GUIObservationGuardrailTests {
     /// Every production `@Observable` type is classified here.
     private static let observationTypeAllowlist: [String: String] = [
         "Sources/AppState.swift#AppState": "application-owned observable state",
+        "Sources/Protocol/FrameCommitAuthority.swift#SidebarGeometry": "committed sidebar capacity context and native sizing input",
         "Sources/StartupReport.swift#StartupReport": "attempt-local draft safety as late startup output arrives",
         "Sources/Extensions/FrontendExtensionRuntime.swift#FrontendExtensionRuntimeRegistry": "extension registry observable state",
         "Sources/Views/Agent/AgentChatState.swift#AgentChatState": "protocol presentation owner",

@@ -1658,6 +1658,13 @@ defmodule MingaEditor do
       |> Startup.fetch_capabilities()
       |> Capabilities.with_backend(state.frontend.backend)
 
+    state =
+      if caps.platform in [:gtk4, :macos] and state.frontend.backend != :headless do
+        MingaEditor.SidebarCapacity.connect(state)
+      else
+        state
+      end
+
     Startup.apply_gui_defaults(caps, state.interaction.options_server)
 
     # The frontend already floored content pixels into rows-that-fit at the
@@ -1726,6 +1733,13 @@ defmodule MingaEditor do
   def handle_info({:minga_input, {:terminal_report, report}}, %MingaEditor.State{} = state) do
     log_terminal_report(MingaEditor.State.Frontend.terminal_report(state.frontend), report)
     {:noreply, MingaEditor.State.accept_terminal_report(state, report)}
+  end
+
+  def handle_info({:minga_input, {:sidebar_capacity, _, _, _, _} = sample}, state) do
+    case MingaEditor.SidebarCapacity.observe(state, sample) do
+      {:accepted, next} -> {:noreply, next |> observe_input_focus() |> Renderer.render_or_async()}
+      :stale -> {:noreply, state}
+    end
   end
 
   def handle_info({:minga_input, {:resize, width, height}}, %MingaEditor.State{} = state),
@@ -3025,7 +3039,7 @@ defmodule MingaEditor do
   defp observe_native_extension_focus(state, surface, edge, offer, pending) do
     case MingaEditor.Extension.NativeFocus.observe(state, surface, edge, offer, pending) do
       ^state -> state
-      next -> schedule_render(next, 0)
+      next -> next |> Input.Ordered.observe_native_handoff(state) |> schedule_render(0)
     end
   end
 

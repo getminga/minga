@@ -3,6 +3,7 @@ import AppKit
 import Foundation
 import MingaProtocol
 @testable import MingaUI
+import SwiftUI
 import Testing
 
 /// The `minga-drive` script format and the debug control socket's handlers (#4656).
@@ -271,6 +272,7 @@ struct DriverHandlerTests {
         let spy: SpyEncoder
         let controller: DriverController
         let completions: NativeCompletionQueue
+        let harness: CoreFrameHarness
     }
 
     private final class DragReceiver: NSView {
@@ -322,13 +324,14 @@ struct DriverHandlerTests {
         try #require(dispatcher.committedEditorSnapshot?.frameSeq == frame)
     }
 
-    private func mount() throws -> Mounted {
+    private func mount(windowVisible: Bool = true) throws -> Mounted {
         let fontManager = FontManager(name: "Menlo", size: 13, scale: 1)
         let completions = NativeCompletionQueue()
         var factories = offscreenNativeTestFactories()
         factories.observeCompletion = { _, completion in completions.append(completion) }
         let renderer = try #require(makeOffscreenRenderer(factories: factories, fontManager: fontManager))
-        let dispatcher = CoreFrameHarness().makeDispatcher(cols: Self.cols, rows: Self.rows, guiState: GUIState())
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(cols: Self.cols, rows: Self.rows, guiState: GUIState())
         let spy = SpyEncoder()
         let editor = EditorNSView(
             encoder: spy, dispatcher: dispatcher, coreTextRenderer: renderer, fontManager: fontManager,
@@ -351,14 +354,14 @@ struct DriverHandlerTests {
         window.isReleasedWhenClosed = false
         window.contentView = editor
         // AppKit routes a scroll event only into a window that is on screen; a driven app's window always is.
-        window.orderFrontRegardless()
+        if windowVisible { window.orderFrontRegardless() }
         window.makeFirstResponder(editor)
         try commit(editor, frame: 1)
         drawAtNextPresentationBoundary(editor)
         try completions.completePresentation(0)
         try #require(dispatcher.visibleEditorSnapshot?.frameSeq == 1)
         let controller = DriverController(session: DriverSession(editor: editor, anatomyPartRecorder: nil, quit: {}, observedPanelDirectory: { _ in nil }))
-        return Mounted(editor: editor, window: window, spy: spy, controller: controller, completions: completions)
+        return Mounted(editor: editor, window: window, spy: spy, controller: controller, completions: completions, harness: harness)
     }
 
     private func reply(_ text: String) throws -> [String: Any] {
@@ -634,6 +637,245 @@ struct DriverHandlerTests {
             "rail_enter 10", "r", "g", "space down", "space tap", "visit 10",
             "space down", "space-h chord", "k", "rail_enter 11", "q", "rail_leave 11", "visit 99",
         ])
+    }
+
+    @Test("Both extension rails take F6 stops and settle Escape against their own committed offer")
+    func twoExtensionRailsTraverseAndSettleEscape() throws {
+        let mounted = try mount()
+        defer { mounted.window.close() }
+        let editor = mounted.editor
+        let dispatcher = editor.dispatcher
+        dispatcher.onFramePresented = { [weak editor] sequence in
+            editor?.focusPolicy.settleExtensionEscape(inputSequence: sequence)
+        }
+
+        func rail(
+            instanceID: UInt64, placement: Wire.StructuredListPlacement, offer: UInt64, focused: Bool
+        ) -> Wire.StructuredList {
+            Wire.StructuredList(
+                surface: .extensionSidebar, instanceID: instanceID, placement: placement.rawValue,
+                offer: offer, focused: focused, flags: [], selectedID: 1, currentID: 0, title: "Rail \(instanceID)",
+                hints: [], controls: [Wire.StructuredListControl(kind: .footer, label: "Details", actionID: "details")],
+                empty: nil, rows: [Wire.StructuredListRow(id: 1, flags: [.actionable], title: "Result")]
+            )
+        }
+        let harness = CoreFrameHarness()
+        var frame: UInt32 = 1
+        func publish(echo: UInt32 = 0, leadingFocused: Bool = false, trailingFocused: Bool = false) {
+            let base = frame
+            frame += 1
+            let left = rail(instanceID: 92, placement: .sidebar, offer: 501, focused: leadingFocused)
+            let right = rail(instanceID: 11, placement: .sidebarRight, offer: 502, focused: trailingFocused)
+            harness.send([
+                .beginFrame(frameSeq: frame, baseFrameSeq: base, generation: 1),
+                .commitFrame(frameSeq: frame, seq: echo),
+            ], to: dispatcher, coreOnly: CoreFrameHarness.structuredList(right) + CoreFrameHarness.structuredList(left))
+        }
+
+        publish()
+        let sidebars = dispatcher.guiState.extensionSidebarsState
+        let left = try #require(sidebars.orderedStates.first { $0.list.instanceID == 92 })
+        let right = try #require(sidebars.orderedStates.first { $0.list.instanceID == 11 })
+        let sendAction: ViewActionHandler<StructuredListView.Action> = { action in
+            _ = mounted.spy.send(FrontendActionComposition.outbound(action))
+        }
+        let host = NSHostingView(rootView: HStack {
+            StructuredListView(state: left, sendAction: sendAction, availableHeight: editor.bounds.height)
+            StructuredListView(state: right, sendAction: sendAction, availableHeight: editor.bounds.height)
+        }
+        .environment(\.editorFocusPolicy, editor.focusPolicy))
+        host.frame = editor.bounds
+        editor.addSubview(host)
+        mounted.window.layoutIfNeeded()
+        #expect(mounted.window.firstResponder === editor)
+
+        func keys(_ input: String) throws {
+            for key in try DriverKey.sequence(input) {
+                for event in DriverEvents.keyEvents(key, windowNumber: mounted.window.windowNumber, timestamp: 0) {
+                    mounted.window.sendEvent(event)
+                }
+            }
+        }
+        func escape() throws -> UInt32 {
+            try keys("<Esc>")
+            return try #require(mounted.spy.actions.reversed().lazy.compactMap { action -> UInt32? in
+                guard case .keyPress(27, 0, let sequence, 0) = action else { return nil }
+                return sequence
+            }.first)
+        }
+
+        try keys("<F6><CR>")
+        let leading = try #require(mounted.window.firstResponder as? StructuredListKeyboardResponder)
+        #expect(left.focusedKeyboardTarget?.rowID == 1)
+        #expect(right.focusedKeyboardTarget == nil)
+        try keys("<F6><CR>")
+        let trailing = try #require(mounted.window.firstResponder as? StructuredListKeyboardResponder)
+        #expect(trailing !== leading)
+        #expect(left.focusedKeyboardTarget == nil)
+        #expect(right.focusedKeyboardTarget?.rowID == 1)
+        #expect(mounted.spy.actions.compactMap { action -> UInt64? in
+            guard case .surfaceAction(.structuredList(.extensionSidebar), let offer, "visit", 1) = action else { return nil }
+            return offer
+        } == [501, 502])
+
+        try keys("<F6>")
+        #expect(mounted.window.firstResponder === editor)
+        try keys("<S-F6>")
+        #expect(mounted.window.firstResponder === trailing)
+        #expect(right.focusedKeyboardTarget?.actionID == "details")
+        try keys("<S-F6>")
+        #expect(mounted.window.firstResponder === leading)
+        #expect(left.focusedKeyboardTarget?.actionID == "details")
+        #expect(right.focusedKeyboardTarget == nil)
+
+        let leadingEscape = try escape()
+        publish(echo: leadingEscape, leadingFocused: true)
+        #expect(mounted.window.firstResponder === leading)
+        publish(echo: leadingEscape)
+        #expect(mounted.window.firstResponder === editor)
+
+        try keys("<S-F6>")
+        let trailingEscape = try escape()
+        try #require(trailingEscape != leadingEscape)
+        publish(echo: leadingEscape)
+        #expect(mounted.window.firstResponder === trailing)
+        publish(echo: trailingEscape, trailingFocused: true)
+        #expect(mounted.window.firstResponder === trailing)
+        publish(echo: trailingEscape)
+        #expect(mounted.window.firstResponder === editor)
+    }
+
+    @Test("Committed rail focus transfers between mounted responders and resumes native row keys after picker cancellation")
+    func committedExtensionRailFocusTransfersAndRestoresAfterPicker() throws {
+        let mounted = try mount()
+        let (editor, window) = (mounted.editor, mounted.window)
+        defer { window.close() }
+        let dispatcher = editor.dispatcher
+        let policy = editor.focusPolicy
+#if DEBUG
+        policy.activatesApplication = false
+#endif
+        dispatcher.editorFocusPolicy = policy
+        let document = Wire.FocusOwner(responder: 0, surface: 0, windowID: 1, generation: 0)
+        let pickerOwner = Wire.FocusOwner(responder: 1, surface: Wire.FocusOwner.pickerSurface, windowID: 1, generation: 7)
+        let rows = [
+            Wire.StructuredListRow(id: 1, flags: [.actionable], title: "First"),
+            Wire.StructuredListRow(id: 2, flags: [.actionable], title: "Second"),
+        ]
+
+        var frame: UInt32 = 1
+        func publish(
+            leftFocused: Bool = false, rightFocused: Bool = false, rightTitle: String = "Right",
+            owner: Wire.FocusOwner? = nil, picker: Data = Data()
+        ) {
+            let left = Wire.StructuredList(
+                surface: .extensionSidebar, instanceID: 92, placement: Wire.StructuredListPlacement.sidebar.rawValue,
+                offer: 501, focused: leftFocused, flags: [], selectedID: 1, currentID: 0, title: "Left",
+                hints: [], empty: nil, rows: rows
+            )
+            let right = Wire.StructuredList(
+                surface: .extensionSidebar, instanceID: 11, placement: Wire.StructuredListPlacement.sidebarRight.rawValue,
+                offer: 502, focused: rightFocused, flags: [], selectedID: 1, currentID: 0, title: rightTitle,
+                hints: [], empty: nil, rows: rows
+            )
+            let base = frame
+            frame += 1
+            mounted.harness.send(
+                CoreFrameHarness.delta(frameSeq: frame, base: base), to: dispatcher,
+                coreOnly: CoreFrameHarness.structuredList(right) + CoreFrameHarness.structuredList(left)
+                    + (owner.map { CoreFrameHarness.focusOwner($0) } ?? Data()) + picker
+            )
+        }
+        func keys(_ input: String) throws {
+            for key in try DriverKey.sequence(input) {
+                for event in DriverEvents.keyEvents(key, windowNumber: window.windowNumber, timestamp: 0) {
+                    window.sendEvent(event)
+                }
+            }
+        }
+        func visits() -> [[UInt64]] {
+            mounted.spy.actions.compactMap { action in
+                guard case .surfaceAction(.structuredList(.extensionSidebar), let offer, "visit", let row) = action else { return nil }
+                return [offer, row]
+            }
+        }
+
+        publish(owner: document)
+        let states = dispatcher.guiState.extensionSidebarsState.orderedStates
+        let left = StructuredListKeyboardResponder(frame: NSRect(x: 0, y: 0, width: 100, height: 100))
+        let right = StructuredListKeyboardResponder(frame: NSRect(x: 100, y: 0, width: 100, height: 100))
+        let rails: [(StructuredListKeyboardResponder, UInt64, NativePanelFocusKind)] = [
+            (left, 92, .sidebar), (right, 11, .trailingSidebar),
+        ]
+        for (view, instance, kind) in rails {
+            editor.addSubview(view)
+            let state = try #require(states.first { $0.list.instanceID == instance })
+            view.configure(state: state, kind: kind, focusPolicy: policy, sendAction: {
+                mounted.spy.send(FrontendActionComposition.outbound($0))
+            })
+        }
+
+        // Echoing the offer already focused by F6 must not reset the row.
+        try keys("<F6><Down>")
+        publish(leftFocused: true)
+        try keys("<CR>")
+        #expect(visits() == [[501, 2]])
+
+        var responderAtACK: NSResponder?
+        mounted.harness.core.writeStatus = { [weak window] data in
+            #expect(data.dropFirst(4).first == 0x0A)
+            responderAtACK = window?.firstResponder
+        }
+        defer { mounted.harness.core.writeStatus = { _ in } }
+
+        publish(rightFocused: true)
+        #expect(responderAtACK === left)
+        #expect(window.firstResponder === right)
+        try keys("<Down><CR>")
+        #expect(visits().last == [502, 2])
+
+        try keys("<S-F6>")
+        publish(rightFocused: true, rightTitle: "Right updated")
+        try keys("<Up><CR>")
+        #expect(visits().last == [501, 1])
+        try keys("<F6>")
+
+        // The driven window can acquire the picker without becoming key.
+        // Cancellation revokes that lease before SwiftUI removes the field.
+        let query = PickerNSTextField(frame: NSRect(x: 0, y: 100, width: 200, height: 24))
+        let queryStyle = InlineEditFieldStyle(
+            textColor: .primary, selectionBackgroundColor: .accentColor,
+            selectionForegroundColor: .primary, insertionPointColor: .accentColor
+        )
+        var pickerActions: [PickerQueryField.Action] = []
+        let coordinator = PickerQueryField.Coordinator(
+            sendAction: { pickerActions.append($0) }, style: queryStyle,
+            binds: { $0 == KeyPressIdentity(codepoint: 27, modifiers: 0) }
+        )
+        query.isEditable = true
+        query.delegate = coordinator
+        editor.addSubview(query)
+        coordinator.reconcileFocusPolicy(policy, field: query)
+        publish(owner: pickerOwner, picker: CoreFrameHarness.picker(.init(title: "Pick", queryGeneration: 7, activationGeneration: 7)))
+        try #require(window.firstResponder === query || query.currentEditor() === window.firstResponder)
+        query.selectText(nil)
+        let fieldEditor = try #require(query.currentEditor())
+        try #require(window.firstResponder === fieldEditor)
+        try keys("<Esc>")
+        #expect(pickerActions == [.keyPress(codepoint: 27, modifiers: 0)])
+
+        publish(rightFocused: true, owner: document, picker: CoreFrameHarness.picker(nil))
+        #expect(responderAtACK === fieldEditor)
+        #expect(window.firstResponder === right)
+        try keys("<Down><CR>")
+        #expect(visits() == [[501, 2], [502, 2], [501, 1], [502, 2]])
+
+        // A late SwiftUI mount must not leave the other rail handling Return.
+        left.removeFromSuperview()
+        publish(leftFocused: true)
+        #expect(window.firstResponder === editor)
+        try keys("<CR>")
+        #expect(visits().count == 4)
     }
 
     @Test("waitFrame accepts an input barrier echo even when the editor keeps its existing presented snapshot",

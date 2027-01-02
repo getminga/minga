@@ -612,6 +612,9 @@ bool minga_core_window_chrome(
  */
 typedef struct MingaChromeSnapshot MingaChromeSnapshot;
 
+/** Reads the committed sidebar window token (epoch=false) or layout epoch (epoch=true). Zero means absent. */
+uint64_t minga_chrome_sidebar_context(const MingaChromeSnapshot *snapshot, bool epoch);
+
 /** One window's committed authorship, borrowed from a `MingaChromeSnapshot`. */
 typedef struct MingaAuthorship MingaAuthorship;
 

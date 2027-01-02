@@ -13,6 +13,7 @@ defmodule MingaEditor.State.ExtensionSurfaces do
           panel_publication: Minga.Extension.Publication.t() | nil,
           panel_owner_monitor: reference() | nil,
           sidebar_view: MingaEditor.Extension.Sidebar.View.t(),
+          right_sidebar: MingaEditor.Extension.Sidebar.Entry.t() | nil,
           displayed_sidebar_offer: MingaEditor.Extension.Sidebar.Offers.target() | nil,
           panel_offers: MingaEditor.Extension.PanelOffers.t(),
           displayed_panel_offers: %{pos_integer() => MingaEditor.Extension.PanelOffers.target()},
@@ -24,6 +25,7 @@ defmodule MingaEditor.State.ExtensionSurfaces do
 
   defstruct events_registry: Minga.EventBus,
             sidebar_registry: nil,
+            right_sidebar: nil,
             shell_registry_snapshot: nil,
             panel_publication: nil,
             panel_owner_monitor: nil,
@@ -79,9 +81,29 @@ defmodule MingaEditor.State.ExtensionSurfaces do
       | panel_publication: nil,
         panel_owner_monitor: nil,
         sidebar_view: %MingaEditor.Extension.Sidebar.View{},
+        right_sidebar: right_sidebar(surfaces),
         displayed_sidebar_offer: nil,
         panel_offers: %MingaEditor.Extension.PanelOffers{},
         displayed_panel_offers: %{},
         native_focus: nil
     }
+
+  defp right_sidebar(surfaces) do
+    view = surfaces.sidebar_view
+
+    Enum.find_value([view, view.peer], fn
+      %{entry: %{placement: :right} = entry, offer: offer} when is_integer(offer) ->
+        focused? =
+          MingaEditor.Extension.NativeFocus.rail_focused?(
+            surfaces.native_focus,
+            offer,
+            entry.focused?
+          )
+
+        %{entry | offer: offer, focused?: focused?}
+
+      _other ->
+        nil
+    end)
+  end
 end

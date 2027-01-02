@@ -96,6 +96,15 @@ defmodule MingaEditor.Commands.FileTree do
 
   def leave_focus(state), do: state
 
+  @doc "Withdraws a fitted tree without closing its resident data or selection."
+  @spec defer(state()) :: state()
+  def defer(state) do
+    state
+    |> leave_focus()
+    |> update_file_tree(&FileTreeState.withdraw_presentation/1)
+    |> Layout.invalidate()
+  end
+
   @spec leave_text_entry(state()) :: state()
   defp leave_text_entry(%{workspace: %{agent_ui: %{panel: %{input_focused: true}}}} = state),
     do: state |> MingaEditor.CompletionHandling.dismiss() |> AgentCommands.scope_unfocus_input()

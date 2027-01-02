@@ -184,6 +184,7 @@ struct FocusLifecycleConformanceTests {
         let methods = Set(pattern.matches(in: policySource, range: NSRange(location: 0, length: text.length)).map { text.substring(with: $0.range(at: 1)) })
         // Queries, attachment lifetime, key routing, and native panel cycling have separate contracts.
         // The committed owner and its publish/reconcile phases come from a frame, not native lifecycle input.
+        let committedFrameMethods: Set<String> = ["publishFocusOwner", "reconcileCommittedFocus"]
         // CommandDispatcherRoutingTests checks the owner is installed before ACK and callbacks.
         // `deferredReclaimSettled` only observes completion of work that a lifecycle entry point already scheduled.
         // Surface-local text fields (such as onboarding's custom font input) have no wire responder kind and are covered by OnboardingViewTests.
@@ -192,7 +193,8 @@ struct FocusLifecycleConformanceTests {
         // startupFocus replays the local pre-frame registration. There is no
         // committed focus owner or wire transcript until the editor starts.
         let mapped = Set(FocusConformanceHarness.eventMethods.values).union(["registerStartupText"])
-        #expect(methods.subtracting(excluded) == mapped, "unmapped lifecycle methods: \(methods.subtracting(excluded).subtracting(mapped)); obsolete mappings: \(mapped.subtracting(methods))")
+        let lifecycle = methods.subtracting(excluded).subtracting(committedFrameMethods)
+        #expect(lifecycle == mapped, "unmapped lifecycle methods: \(lifecycle.subtracting(mapped)); obsolete mappings: \(mapped.subtracting(methods))")
         var recorded: Set<String> = []
         let entries = ConformanceTranscriptTests.loadIndex().filter { $0.category == "focus" && !$0.go }
         #expect(!entries.isEmpty, "missing focus corpus; run mix conformance.gen")

@@ -40,6 +40,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
     private var modalKeyHandlerID: UUID?
     private var modalKeyHandler: (@MainActor (NSEvent) -> Bool)?
     private weak var sidebarPanel: (any NativePanelFocusResponder)?
+    private weak var trailingSidebarPanel: (any NativePanelFocusResponder)?
     private weak var editTimelinePanel: (any NativePanelFocusResponder)?
     private var extensionPanels: [UInt64: WeakPanelResponder] = [:]
     private weak var agentChatPanel: (any NativePanelFocusResponder)?
@@ -47,6 +48,15 @@ package final class EditorFocusPolicy: EditorFocusControlling {
     private weak var subagentPeekPanel: (any NativePanelFocusResponder)?
     private weak var agentErrorRecoveryPanel: (any NativePanelFocusResponder)?
     private var activeNativePanel: NativePanelFocusKind?
+
+    private struct MarkedRail {
+        let kind: NativePanelFocusKind
+        let offer: UInt64
+    }
+
+    private var committedMarkedRail: MarkedRail?
+    private var pendingMarkedRail: MarkedRail?
+
     private enum ExtensionFocus: Equatable {
         case card(UInt64)
         case rail(UInt64)
@@ -105,8 +115,37 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         return ownerChanged
     }
 
-    /// Runs responder work only after the frame's applied status entered the writer.
-    package func reconcileFocusOwner(_ owner: Wire.FocusOwner, changed ownerChanged: Bool) {
+    /// The mark is a presentation request on transition, not a standing instruction
+    /// to undo local focus changes. Sample the whole retained composition after ACK.
+    package func reconcileCommittedFocus(ownerChanged: Bool?) {
+        let markedRail = committedOwnerAllowsPanelFocus ? committedRailFocusMark() : nil
+        let markChanged = markedRail?.offer != committedMarkedRail?.offer
+            || markedRail?.kind != committedMarkedRail?.kind
+        if markChanged {
+            committedMarkedRail = markedRail
+            pendingMarkedRail = nativeModalDepth == 0 && modalKeyHandlerID == nil ? markedRail : nil
+        }
+        if let ownerChanged, let owner = decodedOwner {
+            reconcileFocusOwner(owner, changed: ownerChanged)
+        } else if markChanged {
+            applyDecodedOwner()
+            syncExtensionCardFocus()
+        }
+    }
+
+    private func committedRailFocusMark() -> MarkedRail? {
+        guard let editor = editorView as? EditorNSView else { return nil }
+        for state in editor.dispatcher.guiState.extensionSidebarsState.orderedStates {
+            let list = state.list
+            guard list.focused,
+                  let offer = StructuredListKeyboardResponder.extensionRailOffer(for: list),
+                  let kind = StructuredListView.sidebarFocusKind(for: list.placement) else { continue }
+            return MarkedRail(kind: kind, offer: offer)
+        }
+        return nil
+    }
+
+    private func reconcileFocusOwner(_ owner: Wire.FocusOwner, changed ownerChanged: Bool) {
         if owner.ownsBlockingOverlay || (ownerChanged && focusedExtensionPanel == nil) {
             clearActiveNativePanel()
         }
@@ -149,6 +188,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
     /// without replacing any committed `Wire.FocusOwner.Responder` registration.
     package func registerLocalTextField(_ responder: NSResponder, wantsFocus: Bool) {
         if wantsFocus {
+            pendingMarkedRail = nil
             if activeNativePanel != nil {
                 clearActiveNativePanel()
             }
@@ -198,6 +238,9 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         case .sidebar:
             sidebarPanel = responder
             if attachedWindow?.firstResponder === responder { syncExtensionCardFocus() }
+        case .trailingSidebar:
+            trailingSidebarPanel = responder
+            if attachedWindow?.firstResponder === responder { syncExtensionCardFocus() }
         case .editTimeline: editTimelinePanel = responder
         case .extensionPanel(let cardID):
             extensionPanels[cardID] = WeakPanelResponder(responder: responder)
@@ -207,6 +250,11 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         case .subagentPeek: subagentPeekPanel = responder
         case .agentErrorRecovery: agentErrorRecoveryPanel = responder
         }
+        if let pendingMarkedRail, pendingMarkedRail.kind == kind,
+           responder.extensionRailFocusOffer == pendingMarkedRail.offer,
+           let window = attachedWindow, (responder as? NSView)?.window === window {
+            scheduleDeferredReclaim()
+        }
     }
 
     package func unregisterNativePanel(_ responder: any NativePanelFocusResponder, kind: NativePanelFocusKind) {
@@ -214,6 +262,9 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         case .sidebar:
             guard sidebarPanel === responder else { return }
             sidebarPanel = nil
+        case .trailingSidebar:
+            guard trailingSidebarPanel === responder else { return }
+            trailingSidebarPanel = nil
         case .editTimeline:
             guard editTimelinePanel === responder else { return }
             editTimelinePanel = nil
@@ -241,15 +292,15 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         syncExtensionCardFocus()
     }
 
-    private var focusedExtensionCard: (any NativePanelFocusResponder)? {
-        guard let window = attachedWindow, let firstResponder = window.firstResponder else { return nil }
-        return extensionPanels.values.lazy.compactMap(\.responder).first { $0 === firstResponder }
-    }
-
     private var focusedExtensionPanel: (any NativePanelFocusResponder)? {
-        if let sidebarPanel, attachedWindow?.firstResponder === sidebarPanel,
-           sidebarPanel.extensionRailFocusOffer != nil { return sidebarPanel }
-        return focusedExtensionCard
+        guard let firstResponder = attachedWindow?.firstResponder else { return nil }
+        if let sidebarPanel, firstResponder === sidebarPanel, sidebarPanel.extensionRailFocusOffer != nil {
+            return sidebarPanel
+        }
+        if let trailingSidebarPanel, firstResponder === trailingSidebarPanel, trailingSidebarPanel.extensionRailFocusOffer != nil {
+            return trailingSidebarPanel
+        }
+        return extensionPanels.values.lazy.compactMap(\.responder).first { $0 === firstResponder }
     }
 
     /// Sample the current responder, never the responder that triggered a teardown.
@@ -277,6 +328,8 @@ package final class EditorFocusPolicy: EditorFocusControlling {
     }
 
     package func retireExtensionCardFocus() {
+        committedMarkedRail = nil
+        pendingMarkedRail = nil
         reportedExtensionFocus = nil
         observedExtensionFocus = nil
         observedExtensionResponder = nil
@@ -314,8 +367,9 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         case .card(let offer):
             guard state.extensionPanelsState.cards.contains(where: { $0.offer == offer && !$0.focused }) else { return }
         case .rail(let offer):
-            guard case .structuredList(let rail) = state.shellInput.activeSidebarSlot,
-                  rail.list.surface == .extensionSidebar, rail.list.offer == offer, !rail.list.focused else { return }
+            guard state.extensionSidebarsState.orderedStates.contains(where: {
+                $0.list.offer == offer && !$0.list.focused
+            }) else { return }
         }
         pendingExtensionEscape = nil
         returnFocusFromNativePanel()
@@ -338,6 +392,9 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         if let sidebar = sidebarPanel, (sidebar as? NSView)?.window === window, sidebar.hasFocusableControls {
             stops.append(.sidebar)
         }
+        if let sidebar = trailingSidebarPanel, (sidebar as? NSView)?.window === window, sidebar.hasFocusableControls {
+            stops.append(.trailingSidebar)
+        }
         if let timeline = editTimelinePanel, (timeline as? NSView)?.window === window, timeline.hasFocusableControls {
             stops.append(.editTimeline)
         }
@@ -359,16 +416,21 @@ package final class EditorFocusPolicy: EditorFocusControlling {
             stops.append(.agentErrorRecovery)
         }
         guard stops.count > 1 else { return false }
+        pendingMarkedRail = nil
 
-        let currentIndex = stops.firstIndex(where: { $0 == activeNativePanel }) ?? 0
+        let currentIndex = stops.firstIndex { kind in
+            guard let kind, let responder = panelResponder(for: kind) else { return false }
+            return hasFocus(responder, in: window)
+        } ?? 0
         let nextIndex = reverse
             ? (currentIndex + stops.count - 1) % stops.count
             : (currentIndex + 1) % stops.count
         let targetKind = stops[nextIndex]
 
-        if let previous = activeNativePanel {
-            panelResponder(for: previous)?.exitPanelFocus()
+        if let current = stops[currentIndex], current != activeNativePanel {
+            panelResponder(for: current)?.exitPanelFocus()
         }
+        clearActiveNativePanel()
 
         if let targetKind, let responder = panelResponder(for: targetKind) {
             activeNativePanel = targetKind
@@ -400,6 +462,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
     package func returnFocusFromNativePanel() {
         let returningFromCard = focusedExtensionPanel != nil
         guard activeNativePanel != nil || returningFromCard else { return }
+        pendingMarkedRail = nil
         clearActiveNativePanel()
         if returningFromCard, nativeModalDepth == 0, committedOwnerAllowsPanelFocus,
            let window = attachedWindow, let editor = editorView, editor.window === window {
@@ -413,6 +476,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
     private func panelResponder(for kind: NativePanelFocusKind) -> (any NativePanelFocusResponder)? {
         switch kind {
         case .sidebar: return sidebarPanel
+        case .trailingSidebar: return trailingSidebarPanel
         case .editTimeline: return editTimelinePanel
         case .extensionPanel(let cardID): return extensionPanels[cardID]?.responder
         case .agentChat: return agentChatPanel
@@ -444,6 +508,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
     /// Registers a modal chrome key handler (such as onboarding traversal) keyed by identity
     /// so an old view dismantling cannot clear its replacement.
     package func registerModalKeyHandler(_ id: UUID, accessibilityTarget: AnyObject?, handler: @escaping @MainActor (NSEvent) -> Bool) {
+        pendingMarkedRail = nil
         modalKeyHandlerID = id
         modalKeyHandler = handler
         syncExtensionCardFocus()
@@ -560,6 +625,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         windowResignedKey = false
         syncExtensionCardFocus()
         activeNativePanel = nil
+        pendingMarkedRail = nil
         leftMouseDownActive = false
         nativeSelectionSurface = nil
         presentationFocusRequested = false
@@ -593,6 +659,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
 
     /// Reapplies the decoded owner when a pointer interaction returns to the editor.
     package func pointerReturnedToEditor() {
+        pendingMarkedRail = nil
         clearActiveNativePanel()
         let focusedLocal = localTextField
         localTextFieldWantsFocus = false
@@ -620,6 +687,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
 
     /// Suspends owner application while an AppKit sheet or modal panel owns focus.
     package func beginNativeModal() {
+        pendingMarkedRail = nil
         nativeModalDepth += 1
         syncExtensionCardFocus()
         deferredReclaimTask?.cancel()
@@ -932,6 +1000,36 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         window.makeFirstResponder(responder)
     }
 
+    private func applyMarkedRail(in window: NSWindow) -> Bool {
+        guard let target = pendingMarkedRail, nativeModalDepth == 0, modalKeyHandlerID == nil,
+              window.attachedSheet == nil, committedOwnerAllowsPanelFocus,
+              let responder = panelResponder(for: target.kind) as? StructuredListKeyboardResponder,
+              responder.extensionRailFocusOffer == target.offer,
+              responder.window === window, !responder.isHiddenOrHasHiddenAncestor,
+              !responder.visibleRect.isEmpty else { return false }
+        let alreadyFocused = hasFocus(responder, in: window)
+        guard alreadyFocused || resolvedKind(in: window, forMarkedRail: true) == .editorView else { return false }
+        let targets = responder.focusableTargets
+        guard !targets.isEmpty else { return false }
+
+        if !alreadyFocused {
+            let previous = focusedExtensionPanel
+            applyingOwner = true
+            let applied = Self.applyFirstResponder(responder, in: window)
+            applyingOwner = false
+            guard applied else { return false }
+            if let previous, activeNativePanel.flatMap({ panelResponder(for: $0) }) !== previous {
+                previous.exitPanelFocus()
+            }
+            if activeNativePanel != target.kind { clearActiveNativePanel() }
+        }
+        activeNativePanel = target.kind
+        pendingMarkedRail = nil
+        responder.enterCommittedRailFocus(targets: targets)
+        syncExtensionCardFocus()
+        return true
+    }
+
     /// The only native first-responder writer. Missing fields and text/modal leases
     /// retain the latest owner until registration or a lifecycle retry can apply it.
     private func applyDecodedOwner() {
@@ -941,7 +1039,8 @@ package final class EditorFocusPolicy: EditorFocusControlling {
             syncPromptControlsSuspended()
             return
         }
-        if activeNativePanelHoldsFocus(in: window) {
+        if applyMarkedRail(in: window)
+            || (pendingMarkedRail == nil && activeNativePanelHoldsFocus(in: window)) {
             pendingOwnerApply = false
             syncPromptControlsSuspended()
             return
@@ -1007,7 +1106,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         }
     }
 
-    private func resolvedKind(in window: NSWindow) -> Wire.FocusOwner.Responder? {
+    private func resolvedKind(in window: NSWindow, forMarkedRail: Bool = false) -> Wire.FocusOwner.Responder? {
         let alreadyFocused = responderForDecodedOwner().map { hasFocus($0, in: window) } ?? false
         // A mounted picker or search toolbar field (Find or Replace) can hand focus to the Act menu.
         // Search toolbar fields and File Tree inline rename hand focus
@@ -1018,8 +1117,11 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         let pickerHasFocus = pickerQuery.map { hasFocus($0, in: window) } == true
         let searchToolbarHasFocus = searchHasFocus || searchReplaceHasFocus
         let promptFieldHasFocus = searchToolbarHasFocus || inlineEditHasFocus
+        // A committed rail restoration can reclaim the dismissed picker's field
+        // before SwiftUI dismantles it, but not while AppKit has marked text.
+        let releasedPickerHandsOff = forMarkedRail && decodedOwner?.ownsPicker == false && pickerHasFocus
         let overlayFieldHandsOff = ((decodedOwner?.ownsActMenu == true && (pickerHasFocus || searchToolbarHasFocus))
-            || (decodedOwner?.ownsPrompt == true && promptFieldHasFocus))
+            || (decodedOwner?.ownsPrompt == true && promptFieldHasFocus) || releasedPickerHandsOff)
             && (window.firstResponder as? NSTextView)?.hasMarkedText() != true
         let hoverHandsOff = decodedOwner?.retainsNativeHoverSelection == false
             && PopoverCardView.isNativeDocumentResponder(window.firstResponder)
@@ -1038,13 +1140,18 @@ package final class EditorFocusPolicy: EditorFocusControlling {
             }
             nativeSelectionRetained = false
         }
+#if DEBUG
+        let drivenWindow = !activatesApplication
+#else
+        let drivenWindow = false
+#endif
         return FocusResolution.resolve(
             committed: decodedOwner,
             lifecycle: FocusLifecycleState(
                 nativeModalDepth: nativeModalDepth,
                 // Offscreen hierarchies may prepare their initial responder;
-                // visible non-key windows never steal native input.
-                windowIsKey: window.isKeyWindow || !window.isVisible,
+                // A driven window receives synthetic events without becoming key.
+                windowIsKey: window.isKeyWindow || !window.isVisible || drivenWindow,
                 nativeTextEditingActive: (editorView as? EditorNSView)?.hasMarkedText() == true
                     || (nativeTextEditingIsActive() && !alreadyFocused && !overlayFieldHandsOff && !hoverHandsOff)
                     || nativeSelectionRetained
@@ -1075,6 +1182,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
                 return self.routeAgentOverlayEvent(event)
             case .leftMouseDown:
                 if let window = self.attachedWindow, event.window === window {
+                    self.pendingMarkedRail = nil
                     self.leftMouseDownActive = true
                     if editorView?.window === window {
                         editorView?.retireEarlyKeyOffer()

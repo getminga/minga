@@ -45,8 +45,9 @@ public struct StructuredListView: View {
     public var body: some View {
         let list = state.list
         Group {
-            if list.placement == Wire.StructuredListPlacement.sidebar.rawValue {
-                sidebarBody(list)
+            if let focusKind = Self.sidebarFocusKind(for: list.placement) {
+                sidebarBody(list, focusKind: focusKind)
+                    .allowsHitTesting(!list.flags.contains(.requiresFocusForHitTesting) || list.focused)
             } else if list.placement == Wire.StructuredListPlacement.strip.rawValue {
                 stripBody(list)
             } else {
@@ -142,7 +143,7 @@ public struct StructuredListView: View {
 
     // MARK: - Sidebar placement (`observatory`, `extension_sidebar`)
 
-    private func sidebarBody(_ list: Wire.StructuredList) -> some View {
+    private func sidebarBody(_ list: Wire.StructuredList, focusKind: NativePanelFocusKind) -> some View {
         let queryControl = list.controls.first { $0.kind == .filter && $0.actionID == "set_query" }
         let filters = list.controls.filter { $0.kind == .filter && $0.actionID != "set_query" }
         let toolbar = list.controls.filter { $0.kind == .toolbar }
@@ -419,7 +420,7 @@ public struct StructuredListView: View {
         .background(
             StructuredListKeyboardHost(
                 state: state,
-                kind: .sidebar,
+                kind: focusKind,
                 focusPolicy: focusPolicy,
                 sendAction: sendAction
             )
@@ -3206,6 +3207,14 @@ package struct ExtensionApprovalActionsLayout: Layout {
 }
 
 extension StructuredListView {
+    package static func sidebarFocusKind(for placement: UInt8) -> NativePanelFocusKind? {
+        switch Wire.StructuredListPlacement(rawValue: placement) {
+        case .sidebar: .sidebar
+        case .sidebarRight: .trailingSidebar
+        default: nil
+        }
+    }
+
     /// Stable cross-refresh identity for a row control.
     package static func rowStableID(
         surface: Wire.StructuredListSurface,
@@ -3228,10 +3237,11 @@ extension StructuredListView {
         rows: StructuredListState.Rows
     ) -> [StructuredListKeyboardTarget] {
         var targets: [StructuredListKeyboardTarget] = []
+        let isSidebar = sidebarFocusKind(for: list.placement) != nil
         let toolbarActionIDs = list.surface == .extensionSidebar
             ? Set(list.controls.filter { $0.kind == .toolbar }.map(\.actionID))
             : []
-        if list.placement == Wire.StructuredListPlacement.sidebar.rawValue {
+        if isSidebar {
             for hint in list.hints where !hint.actionID.isEmpty && !toolbarActionIDs.contains(hint.actionID) {
                 targets.append(StructuredListKeyboardTarget(
                     stableID: "hint:\(hint.actionID)",
@@ -3241,7 +3251,7 @@ extension StructuredListView {
                 ))
             }
         }
-        if list.placement == Wire.StructuredListPlacement.sidebar.rawValue {
+        if isSidebar {
             for control in list.controls where control.kind == .filter && !control.flags.contains(.disabled) {
                 if control.actionID == "set_query" && !(control.flags.contains(.active) || !control.value.isEmpty) {
                     continue
@@ -3306,7 +3316,7 @@ extension StructuredListView {
                 ))
             }
         }
-        if list.placement == Wire.StructuredListPlacement.sidebar.rawValue {
+        if isSidebar {
             for control in list.controls where control.kind == .footer && !control.flags.contains(.disabled) {
                 targets.append(StructuredListKeyboardTarget(
                     stableID: "footer:\(control.actionID)",
@@ -3372,14 +3382,20 @@ package final class StructuredListKeyboardResponder: NSView, NativePanelFocusRes
 
     override package var acceptsFirstResponder: Bool { true }
 
-    package var hasFocusableControls: Bool {
-        guard let state, sendAction != nil, state.list.offer != 0 else { return false }
-        return !StructuredListView.keyboardTargets(for: state.list, rows: state.rows).isEmpty
+    package var hasFocusableControls: Bool { !focusableTargets.isEmpty }
+
+    package var focusableTargets: [StructuredListKeyboardTarget] {
+        guard let state, sendAction != nil, state.list.offer != 0 else { return [] }
+        return StructuredListView.keyboardTargets(for: state.list, rows: state.rows)
     }
 
     package var extensionRailFocusOffer: UInt64? {
+        state.flatMap { Self.extensionRailOffer(for: $0.list) }
+    }
+
+    package static func extensionRailOffer(for list: Wire.StructuredList) -> UInt64? {
         // Sessions shares surface 7 but has a reserved, deterministic instance ID.
-        guard let list = state?.list, list.surface == .extensionSidebar,
+        guard list.surface == .extensionSidebar,
               list.instanceID != 726_079_627_764_575_566, list.offer != 0 else { return nil }
         return list.offer
     }
@@ -3485,10 +3501,21 @@ package final class StructuredListKeyboardResponder: NSView, NativePanelFocusRes
             exitPanelFocus()
             return
         }
-        let index = fromEnd ? targets.count - 1 : 0
-        let chosen = targets[index]
-        focusedEntry = (surface: state.list.surface, instanceID: state.list.instanceID, offer: state.list.offer, target: chosen)
-        state.focusedKeyboardTarget = chosen
+        focus(fromEnd ? targets[targets.count - 1] : targets[0], in: state)
+    }
+
+    /// A committed handoff starts at the selected row unless this offer already has local focus.
+    package func enterCommittedRailFocus(targets: [StructuredListKeyboardTarget]) {
+        guard let state,
+              reconcileFocus(targets: targets, offer: state.list.offer) == nil,
+              let target = targets.first(where: { $0.rowID == state.list.selectedID && $0.actionID == "visit" })
+                  ?? targets.first else { return }
+        focus(target, in: state)
+    }
+
+    private func focus(_ target: StructuredListKeyboardTarget, in state: StructuredListState) {
+        focusedEntry = (surface: state.list.surface, instanceID: state.list.instanceID, offer: state.list.offer, target: target)
+        state.focusedKeyboardTarget = target
     }
 
     package func exitPanelFocus() {
@@ -3683,9 +3710,6 @@ package final class StructuredListKeyboardResponder: NSView, NativePanelFocusRes
         } else {
             chosen = delta >= 0 ? targets[0] : targets[targets.count - 1]
         }
-        if let state {
-            focusedEntry = (surface: state.list.surface, instanceID: state.list.instanceID, offer: offer, target: chosen)
-            state.focusedKeyboardTarget = chosen
-        }
+        if let state { focus(chosen, in: state) }
     }
 }

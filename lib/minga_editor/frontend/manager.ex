@@ -398,6 +398,7 @@ defmodule MingaEditor.Frontend.Manager do
         state
       ) do
     Telemetry.hop_latency(:send_commands, sent_at)
+    commands = MingaEditor.SidebarCapacity.attach(commands, panel_binding)
     if state.command_observer, do: state.command_observer.(commands)
 
     {admission, state} =
@@ -1073,8 +1074,17 @@ defmodule MingaEditor.Frontend.Manager do
     {:noreply, resize(state, width, height, text_inset)}
   end
 
-  # Version 158 reserves the observation. It has no subscriber until the sidebar runtime lands.
-  defp handle_decoded_event({:sidebar_capacity, _, _, _, _}, state), do: {:noreply, state}
+  defp handle_decoded_event({:sidebar_capacity, token, epoch, _, _} = sample, state) do
+    if state.ready and
+         match?(
+           {:sidebar_layout, {^token, ^epoch}, _},
+           state.output_pressure.displayed_panel_version
+         ) do
+      broadcast(state.subscribers, {:minga_input, sample})
+    end
+
+    {:noreply, state}
+  end
 
   defp handle_decoded_event(
          {:frame_applied, generation, frame_seq} = event,
@@ -1184,7 +1194,14 @@ defmodule MingaEditor.Frontend.Manager do
        )
        when in_flight != nil do
     %{generation: generation, frame_seq: seq, panel_binding: binding} = in_flight
-    pending = NativeFocus.in_flight(binding, {generation, seq}, surface, offer)
+
+    pending =
+      NativeFocus.in_flight(
+        MingaEditor.SidebarCapacity.unwrap(binding),
+        {generation, seq},
+        surface,
+        offer
+      )
 
     broadcast(
       state.subscribers,

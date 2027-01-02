@@ -146,6 +146,8 @@ pub(crate) struct Shell {
     connection: Rc<RefCell<Option<Connection>>>,
     model: RefCell<Model>,
     chrome: RefCell<Chrome>,
+    sidebar_sample: Cell<Option<SidebarSample>>,
+    outer_width: Cell<i32>,
     sink: IntentSink,
     editor: Rc<EditorSurface>,
     assets: AssetCache,
@@ -214,7 +216,51 @@ fn focus_owner_blocks_panel_focus(
         })
 }
 
+#[derive(Clone, Copy)]
+struct SidebarSample {
+    context: (u64, u64),
+    sequence: u64,
+    slots: u8,
+}
+
 impl Shell {
+    // Read only the outer allocation. Grid resize already excludes the two rails.
+    fn measure_sidebars(&self) {
+        let width = self.outer_width.get();
+        if width <= 0 || self.halted.get() || self.presenting.get() {
+            return;
+        }
+        let chrome = self.chrome.borrow();
+        let Some(context) = chrome.sidebar_context() else {
+            self.sidebar_sample.set(None);
+            return;
+        };
+        let Some(slots) = self
+            .sidebar_panel
+            .as_ref()
+            .and_then(|panel| panel.sidebar_slots(width))
+        else {
+            return;
+        };
+        let previous = self.sidebar_sample.get().filter(|s| s.context == context);
+        if previous.is_some_and(|s| s.slots == slots) {
+            return;
+        }
+        let sequence = previous.map_or(1, |s| s.sequence + 1);
+        if self.send(&Outbound::SidebarCapacity {
+            window_token: context.0,
+            layout_epoch: context.1,
+            sample_seq: sequence,
+            slots,
+        }) {
+            self.sidebar_sample.set(Some(SidebarSample {
+                context,
+                sequence,
+                slots,
+            }));
+        }
+    }
+
     fn build(app: &gtk::Application) -> Rc<Shell> {
         Shell::build_with(app, None)
     }
@@ -345,10 +391,11 @@ impl Shell {
         let notice = Notice::new();
         let new_project_modal = Rc::new(new_project_modal::NewProjectModal::new(sink.clone()));
         let onboarding = Rc::new(onboarding::OnboardingSurface::new(sink.clone()));
-        let (content, drawers_box) = layout(
+        let (content, drawers_box, split_sizer) = layout(
             &surfaces,
             &list_drawers,
             &popover_popups,
+            sidebar_panel.as_ref(),
             extension_panels.as_ref(),
             &tasks_drawer,
             &new_project_modal,
@@ -365,6 +412,8 @@ impl Shell {
             connection,
             model: RefCell::new(Model::new()),
             chrome: RefCell::new(Chrome::default()),
+            sidebar_sample: Cell::new(None),
+            outer_width: Cell::new(0),
             sink,
             editor,
             assets,
@@ -405,6 +454,13 @@ impl Shell {
             storyboard_stats: RefCell::new(ReplayStats::default()),
             primary: RefCell::new(None),
             wake_pending: Arc::new(AtomicBool::new(false)),
+        });
+        let weak = Rc::downgrade(&shell);
+        split_sizer.connect_resize(move |_, width, _| {
+            if let Some(shell) = weak.upgrade() {
+                shell.outer_width.set(width);
+                shell.measure_sidebars();
+            }
         });
         let shell_for_anchor = Rc::downgrade(&shell);
         let act_widget = shell.act_menu.widget();
@@ -653,7 +709,7 @@ impl Shell {
                             foreground,
                         }));
                         shell.run_effects(remaining);
-                        shell.present();
+                        shell.present(None);
                         if had_retry_focus {
                             shell.restore_primary_focus();
                         }
@@ -756,6 +812,7 @@ impl Shell {
         let Some(staged) = staged else {
             return Handled::with_effects(status, Box::new(|| {}));
         };
+        let rail_request = panels::CommittedRailFocus::request(&chrome, &staged.chrome);
         self.storyboard_stats.borrow_mut().frames_committed += 1;
         *self.chrome.borrow_mut() = staged.chrome;
         #[cfg(feature = "visible-response")]
@@ -774,8 +831,10 @@ impl Shell {
         Handled::with_effects(
             status,
             Box::new(move || {
+                // Delivery queues frame_applied before presentation and its focus observations.
                 shell.run_effects(effects);
-                shell.present();
+                shell.present(rail_request);
+                shell.measure_sidebars();
                 shell.settle_extension_escape();
             }),
         )
@@ -925,7 +984,7 @@ impl Shell {
     }
 
     /// Presents the published model to every surface.
-    fn present(&self) {
+    fn present(&self, rail_request: Option<panels::CommittedRailFocus>) {
         self.presenting.set(true);
         {
             let model = self.model.borrow();
@@ -954,7 +1013,7 @@ impl Shell {
             .flatten()
             .any(panels::Panel::focus_inside)
             || self.file_tree.focus_inside();
-        let (switcher_open, picker_owns_focus, focus_surface) = {
+        let (switcher_open, picker_owns_focus, picker_open, focus_surface) = {
             let model = self.model.borrow();
             let chrome = self.chrome.borrow();
             let presented = Presented {
@@ -969,11 +1028,17 @@ impl Shell {
             (
                 chrome.is_switcher_open(),
                 chrome.picker_query_owns_focus(),
+                chrome.is_open(minga_gtk::surface::SurfaceKind::Picker),
                 chrome.focus().map(|f| f.surface),
             )
         };
         // Bottom Switcher docks in the TasksDrawer slot when open; hiding drawers_box preserves drawer state across Switcher toggles without showing two bottom drawers at once.
         self.drawers_box.set_visible(!switcher_open);
+        let panel_focus_blocked = self.committed_owner_blocks_panel_focus();
+        let rail_request = self
+            .sidebar_panel
+            .as_deref()
+            .zip(rail_request.filter(|_| !picker_open && !panel_focus_blocked));
         focus::reconcile_post_present_focus(
             focus::PostPresentFocus {
                 picker_owns_focus,
@@ -982,6 +1047,7 @@ impl Shell {
                 resync_retry_has_focus: self.resync.retry_has_focus(),
                 focus_surface,
                 agent_composer_focused: self.composer_focused(),
+                rail_request,
                 picker: &self.picker,
                 new_project_modal: &self.new_project_modal,
                 onboarding: &self.onboarding,
@@ -1013,7 +1079,7 @@ impl Shell {
         {
             view.grab_focus();
         }
-        if self.committed_owner_blocks_panel_focus() {
+        if panel_focus_blocked {
             let panel_focused = self
                 .panel_focus_targets()
                 .into_iter()
@@ -2171,6 +2237,7 @@ fn layout(
     surfaces: &[Box<dyn Surface>],
     list_drawers: &[Rc<drawers::StructuredListDrawer>],
     popover_popups: &[Rc<popups::Popup>],
+    sidebar_panel: Option<&Rc<panels::Panel>>,
     extension_panels: Option<&Rc<panels::Panel>>,
     tasks_drawer: &Rc<tasks_drawer::TasksDrawer>,
     new_project_modal: &Rc<new_project_modal::NewProjectModal>,
@@ -2178,7 +2245,7 @@ fn layout(
     resync: &ResyncOverlay,
     error: &ErrorOverlay,
     notice: &Notice,
-) -> (gtk::Widget, gtk::Box) {
+) -> (gtk::Widget, gtk::Box, gtk::DrawingArea) {
     let column = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .hexpand(true)
@@ -2189,14 +2256,8 @@ fn layout(
         .hexpand(true)
         .vexpand(true)
         .build();
-    let body_box = gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .hexpand(true)
-        .vexpand(true)
-        .build();
-    file_tree::install_sidebar_split_layout(&body_box);
+    let mut tree = None;
     let panes = gtk::Overlay::builder().hexpand(true).vexpand(true).build();
-    let mut sidebars = Vec::new();
     let mut strips = Vec::new();
     let mut drawers = Vec::new();
     let mut bottom = Vec::new();
@@ -2213,7 +2274,8 @@ fn layout(
         let widget = surface.widget();
         match kind.placement() {
             Placement::Editor => panes.set_child(Some(&widget)),
-            Placement::Sidebar => sidebars.push(widget),
+            Placement::Sidebar if kind == K::FileTree => tree = Some(widget),
+            Placement::Sidebar => {}
             Placement::Strip => strips.push(widget),
             Placement::Drawer => drawers.push(widget),
             Placement::Bottom => bottom.push(widget),
@@ -2240,11 +2302,12 @@ fn layout(
             Placement::Window => window_overlays.push(widget),
         }
     }
-    for widget in sidebars {
-        body_box.append(&widget);
+    if let (Some(panel), Some(tree)) = (sidebar_panel, tree) {
+        let body = panels::SidebarBody::new(Rc::clone(panel), tree, panes.clone().upcast());
+        split_box.append(&body);
+    } else {
+        split_box.append(&panes);
     }
-    body_box.append(&panes);
-    split_box.append(&body_box);
     for widget in strips {
         split_box.append(&widget);
     }
@@ -2303,7 +2366,7 @@ fn layout(
     root.add_overlay(&resync.widget());
     root.add_overlay(&notice.widget());
     root.add_overlay(&error.widget());
-    (root.upcast(), drawers_box)
+    (root.upcast(), drawers_box, split_sizer)
 }
 
 #[cfg(test)]

@@ -2423,6 +2423,7 @@ fn child() {
                 instance_id: 123,
                 placement: StructuredListPlacement::Sidebar,
                 offer: 42,
+                replace_rows: 1,
                 focused: 1,
                 banner: StructuredListBanner {
                     id: 1,

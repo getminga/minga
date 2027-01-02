@@ -4376,6 +4376,50 @@ defmodule MingaEditor.Frontend.ManagerTest do
     end
 
     @tag :native_focus_return
+    test "Escape from a trusted config right sidebar restores editing without closing it" do
+      {manager, port, ctx, origin} = start_native_focus_editor()
+
+      assert :ok =
+               Sidebar.register(origin.host, :config,
+                 id: "outline",
+                 display_name: "Outline",
+                 placement: :right
+               )
+
+      assert :ok =
+               Sidebar.publish_snapshot(origin.host, :config, "outline", %{
+                 rows: [%{id: "row", text: "Row"}]
+               })
+
+      assert :ok = Sidebar.focus(origin.host, :config, "outline")
+
+      state = Call.replace_state(ctx.editor, &View.capture/1)
+      rail = View.right_frame(state)
+      emit_focus_result(state, 41, 0)
+      send_port_data(manager, port, <<0x0A, 7::32, 41::32>>)
+
+      EditorCase.wait_until(
+        ctx,
+        &MingaEditor.Extension.Sidebar.Offers.extension_offer?(&1, rail.offer)
+      )
+
+      native_focus_packet(manager, port, :rail, :enter, rail.offer)
+      card_key(manager, port, 27, 1)
+      state = await_card_key(ctx, 1)
+      emit_focus_result(state, 42, 1)
+      send_port_data(manager, port, <<0x0A, 7::32, 42::32>>)
+      native_focus_packet(manager, port, :rail, :leave, rail.offer)
+      card_key(manager, port, ?r, 2)
+      card_key(manager, port, ?X, 3)
+      state = await_card_key(ctx, 3)
+
+      assert Minga.Buffer.content(state.workspace.buffers.active) == "Xocument"
+
+      assert %{visible?: true, source: :config, placement: :right} =
+               Sidebar.get(origin.host, "outline")
+    end
+
+    @tag :native_focus_return
     test "native rail Escape restores document q and r even with a legacy-selected rail" do
       {manager, port, ctx, origin} = start_native_focus_editor()
       offer = publish_colliding_focus_surfaces(ctx.editor, origin, focus_rail?: true)

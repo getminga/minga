@@ -580,12 +580,13 @@ public struct ContentView<EditorSurface: View>: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.sidebarLayoutObservation) private var sidebarLayoutObservation
 
     @State private var rightPaneHeight: CGFloat = 600
     /// How tall the open bottom drawers and panels stand above the status bar, as laid out, so a notification card sits above them and never covers their footer controls.
     @State private var bottomDrawerHeight: CGFloat = 0
-    @State private var workspaceWidth: CGFloat = 800
     @State private var sidebarWidth: CGFloat = SidebarSizing.defaultWidth
+    @State private var rightSidebarWidth: CGFloat = SidebarSizing.columnWidth * 36
     @Namespace private var frontendExtensionNamespace
 
     let frameProbe: ContentViewFrameProbe?
@@ -708,23 +709,59 @@ public struct ContentView<EditorSurface: View>: View {
                 UnifiedToolbarHost(input: shellInput) { input in
                     unifiedToolbar(input, focusedFile: focusedFile)
                 }
-                SidebarSplitLayout(contentMinimum: SidebarSizing.contentMinWidth) {
-                    SidebarHost(input: shellInput) { input in
-                        sidebarBody(input)
-                            .onAppear { applyActiveSidebarPreferredWidth(input) }
-                            .onChange(of: input.activeSidebarSlot) { _, _ in
-                                applyActiveSidebarPreferredWidth(input)
+                GeometryReader { shell in
+                    let width = shell.size.width
+                    let layout = sidebarLayoutObservation
+                    let dockPanels = shellInput.extensionPanelsState.cards(for: .dockRight)
+                    let budget = Self.sidebarWidthBudget(
+                        width: width, dockPanels: dockPanels,
+                        cellWidth: dockPanels.isEmpty ? 0 : (layout?.cellWidth ?? editorGeometry().cellWidth),
+                        verticalDividerCount: layout?.context?.verticalDividerCount ?? 0
+                    )
+                    let split = sidebarAllocation(shellInput, budget: budget)
+                    let editorColumnWidth = max(0, width - split.left - split.right)
+                    let capacity: SidebarCapacitySample? = width > 0 && width.isFinite
+                        ? layout?.context.map { SidebarCapacitySample(context: $0, slots: budget.slots) }
+                        : nil
+                    HStack(spacing: 0) {
+                        SidebarHost(input: shellInput) { input in
+                            if split.left > 0 {
+                                sidebarBody(input)
+                                    .onAppear { applyActiveSidebarPreferredWidth(input) }
+                                    .onChange(of: input.activeSidebarSlot) { _, _ in
+                                        applyActiveSidebarPreferredWidth(input)
+                                    }
                             }
+                        }
+                        .frame(width: split.left)
+                        .zIndex(1)
+                        EditorColumnHost(input: shellInput) { input in
+                            editorBody(
+                                input,
+                                editorInput: editorInput,
+                                editorOverlayInput: editorOverlayInput,
+                                metrics: metrics,
+                                dockPanels: dockPanels,
+                                dockWidth: budget.dockWidth,
+                                paneWidth: max(0, editorColumnWidth - budget.dockWidth)
+                            )
+                        }
+                        .frame(width: editorColumnWidth)
+                        .clipped()
+                        SidebarHost(input: shellInput) { input in
+                            if split.right > 0, let slot = input.trailingSidebarSlot {
+                                SidebarContainer(
+                                    input: input, activeSlot: slot,
+                                    sendAction: translatedAction(FrontendActionComposition.outbound),
+                                    sidebarWidth: $rightSidebarWidth, frameProbe: frameProbe
+                                )
+                            }
+                        }
+                        .frame(width: split.right)
+                        .zIndex(1)
                     }
-                    // The sidebar's resize handle straddles the boundary, so the sidebar draws and hit tests above the content column.
-                    .zIndex(1)
-                    EditorColumnHost(input: shellInput) { input in
-                        editorBody(
-                            input,
-                            editorInput: editorInput,
-                            editorOverlayInput: editorOverlayInput,
-                            metrics: metrics
-                        )
+                    .onChange(of: capacity, initial: true) { _, sample in
+                        if let sample { layout?.report(sample) }
                     }
                 }
                 StatusBarHost(input: shellInput) { input in
@@ -751,6 +788,31 @@ public struct ContentView<EditorSurface: View>: View {
             .environment(\.themeColors, windowOverlayInput.currentTheme)
             .frameNativeDrawProbe(domain: .windowOverlay, metrics: metrics)
         }
+    }
+
+    static func sidebarWidthBudget(
+        width: CGFloat, dockPanels: [Wire.PopoverCard], cellWidth: CGFloat, verticalDividerCount: Int
+    ) -> SidebarWidthBudget {
+        // Resolve percentage/auto widths before allocating either rail, so showing
+        // or dragging a rail never changes the unrelated dock's reservation.
+        let dockWidth = dockPanels.reduce(CGFloat.zero) { current, panel in
+            max(current, panelCrossSize(
+                extentKind: panel.extentKind, extentValue: panel.extentValue,
+                cellExtent: cellWidth, basis: width, minimum: 160
+            ))
+        }
+        return SidebarWidthBudget(width: width, dockWidth: dockWidth, verticalDividerCount: verticalDividerCount)
+    }
+
+    private func sidebarAllocation(_ input: ShellHostInput, budget: SidebarWidthBudget) -> (left: CGFloat, right: CGFloat) {
+        let right = input.trailingSidebarSlot
+        let focused: Bool
+        if case .structuredList(let rail) = right { focused = rail.list.focused } else { focused = false }
+        return budget.allocation(
+            left: input.activeSidebarSlot == nil ? 0 : sidebarWidth,
+            right: right == nil ? 0 : rightSidebarWidth,
+            rightFocused: focused
+        )
     }
 
     private func applyActiveSidebarPreferredWidth(_ input: ShellHostInput) {
@@ -815,7 +877,10 @@ public struct ContentView<EditorSurface: View>: View {
         _ input: ShellHostInput,
         editorInput: EditorHostInput,
         editorOverlayInput: EditorOverlayHostInput,
-        metrics: GUIFramePresentationMetrics
+        metrics: GUIFramePresentationMetrics,
+        dockPanels: [Wire.PopoverCard],
+        dockWidth: CGFloat,
+        paneWidth: CGFloat
     ) -> some View {
         VStack(spacing: 0) {
             if input.searchState.visible {
@@ -841,8 +906,9 @@ public struct ContentView<EditorSurface: View>: View {
                         tasksFocused: !input.pickerState.switcherVisible && input.tasksDrawerState.visible && input.tasksDrawerState.drawer.focused
                     )
                 }
+                .frame(width: dockPanels.isEmpty ? nil : paneWidth)
 
-                extensionRightPanels(input)
+                extensionRightPanels(dockPanels, width: dockWidth, theme: input.currentTheme)
             }
             .onChange(of: input.agentChatState.visible) { _, visible in
                 onAgentChatVisibleChange(visible)
@@ -927,11 +993,9 @@ public struct ContentView<EditorSurface: View>: View {
                 )
             }
         }
-        // The editor column's size is the basis for percent-sized drawers and panels. They live inside it, so it
-        // does not change when one opens. The preference keys this replaces never updated, so drawers sized against 600 pt.
-        .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
-            rightPaneHeight = size.height
-            workspaceWidth = size.width
+        // Bottom drawers and panels size against the editor column's full height, not the height left after they open.
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+            rightPaneHeight = height
         }
     }
 
@@ -1279,16 +1343,8 @@ public struct ContentView<EditorSurface: View>: View {
     /// Right-docked extension panels (`dockRight`), shown as a sidebar column sized to
     /// the widest panel's requested size.
     @ViewBuilder
-    private func extensionRightPanels(_ input: ShellHostInput) -> some View {
-        let panels = input.extensionPanelsState.cards(for: .dockRight)
-        let theme = input.currentTheme
+    private func extensionRightPanels(_ panels: [Wire.PopoverCard], width: CGFloat, theme: ThemeColors) -> some View {
         if !panels.isEmpty {
-            let cw = editorGeometry().cellWidth
-            let basis = workspaceWidth
-            let width = panels
-                .map { panelCrossSize($0, cellExtent: cw, basis: basis, minimum: 160) }
-                .max() ?? 280
-
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(panels) { panel in
