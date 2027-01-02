@@ -86,8 +86,7 @@ defmodule MingaEditor.Commands.Project do
       |> clear_file_tree_root()
 
     if state.session.session_started? and state.effect_scheduler != nil and
-         state.interaction.options_server == Minga.Config.Options and
-         state.interaction.config_loader == Minga.Config.Loader and
+         MingaEditor.State.Interaction.global_config_owner?(state.interaction) and
          Process.whereis(Minga.Config.Loader) != nil do
       BufferManagement.reload_config(state, Minga.Config, [nil])
     else
@@ -255,8 +254,7 @@ defmodule MingaEditor.Commands.Project do
     isolated_store? = Keyword.has_key?(consent_opts, :store_path)
 
     if reload? and state.session.session_started? and state.effect_scheduler != nil and
-         state.interaction.options_server == Minga.Config.Options and
-         state.interaction.config_loader == Minga.Config.Loader and
+         MingaEditor.State.Interaction.global_config_owner?(state.interaction) and
          Process.whereis(Minga.Config.Loader) != nil and
          (not isolated_store? or safe_consent_store() == Keyword.get(consent_opts, :store_path)) do
       BufferManagement.reload_config(state, Minga.Config, [target])

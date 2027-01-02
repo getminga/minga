@@ -267,8 +267,7 @@ defmodule MingaEditor.Shell.Traditional.ProjectTrustDrawerWorkflow do
     store_matches? = is_nil(consent_store) or active_consent_store() == consent_store
 
     if store_matches? and state.session.session_started? and state.effect_scheduler != nil and
-         state.interaction.options_server == Minga.Config.Options and
-         state.interaction.config_loader == Minga.Config.Loader and
+         MingaEditor.State.Interaction.global_config_owner?(state.interaction) and
          Process.whereis(Minga.Config.Loader) != nil do
       BufferManagement.reload_config(state, Minga.Config, [target])
     else
