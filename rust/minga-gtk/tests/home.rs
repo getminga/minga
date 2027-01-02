@@ -7,11 +7,16 @@ mod xserver;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::Command as ProcessCommand;
 use std::rc::Rc;
+use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
+use gtk::gdk::subclass::prelude::ContentProviderImpl;
+use gtk::glib::subclass::prelude::*;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib, graphene};
 use gtk4 as gtk;
@@ -41,6 +46,95 @@ use minga_wire::outbound::{
 
 const CHILD: &str = "MINGA_HOME_TEST_CHILD";
 const CAPTURE_ENV: &str = "MINGA_CAPTURE_DIR";
+
+#[derive(Default)]
+struct GateState {
+    released: Cell<bool>,
+    waker: RefCell<Option<Waker>>,
+}
+
+impl GateState {
+    fn release(&self) {
+        self.released.set(true);
+        if let Some(w) = self.waker.borrow_mut().take() {
+            w.wake();
+        }
+    }
+}
+
+struct WaitForGate(Rc<GateState>);
+
+impl Future for WaitForGate {
+    type Output = ();
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        if self.0.released.get() {
+            Poll::Ready(())
+        } else {
+            *self.0.waker.borrow_mut() = Some(cx.waker().clone());
+            Poll::Pending
+        }
+    }
+}
+
+mod delayed_png_provider {
+    use super::*;
+
+    #[derive(Default)]
+    pub struct DelayedPngProvider {
+        pub(super) gate: RefCell<Option<Rc<GateState>>>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for DelayedPngProvider {
+        const NAME: &'static str = "MingaTestDelayedPngProvider";
+        type Type = super::DelayedPngProvider;
+        type ParentType = gdk::ContentProvider;
+    }
+
+    impl ObjectImpl for DelayedPngProvider {}
+
+    impl ContentProviderImpl for DelayedPngProvider {
+        fn formats(&self) -> gdk::ContentFormats {
+            gdk::ContentFormatsBuilder::new()
+                .add_mime_type("image/png")
+                .build()
+        }
+
+        fn write_mime_type_future(
+            &self,
+            _mime_type: &str,
+            stream: &gio::OutputStream,
+            io_priority: glib::Priority,
+        ) -> Pin<Box<dyn Future<Output = Result<(), glib::Error>> + 'static>> {
+            let gate = self
+                .gate
+                .borrow()
+                .clone()
+                .expect("DelayedPngProvider gate initialized");
+            let stream = stream.clone();
+            Box::pin(async move {
+                WaitForGate(gate).await;
+                let bytes = glib::Bytes::from_static(b"\x89PNG\r\n\x1a\nheld-png");
+                stream.write_bytes_future(&bytes, io_priority).await?;
+                stream.close_future(io_priority).await?;
+                Ok(())
+            })
+        }
+    }
+}
+
+glib::wrapper! {
+    pub struct DelayedPngProvider(ObjectSubclass<delayed_png_provider::DelayedPngProvider>)
+        @extends gdk::ContentProvider;
+}
+
+impl DelayedPngProvider {
+    fn new(gate: Rc<GateState>) -> Self {
+        let obj: Self = glib::Object::new();
+        *obj.imp().gate.borrow_mut() = Some(gate);
+        obj
+    }
+}
 
 fn main() {
     if std::env::var_os(CHILD).is_some() {
@@ -1389,7 +1483,36 @@ fn child() {
             pump(25);
         }
 
-        assert!(sent_actions.borrow().is_empty());
+        let promise_actions = sent_actions.borrow();
+        let [
+            GuiAction::SurfaceActionPayload {
+                surface_id: SURFACE_EMPTY_STATE,
+                offer: SINGLETON_OFFER,
+                action_id: promise_id,
+                row_id: reserved_drop_id,
+                aux_id: 77,
+                payload: promise_payload,
+            },
+            GuiAction::SurfaceActionPayload {
+                surface_id: SURFACE_EMPTY_STATE,
+                offer: SINGLETON_OFFER,
+                action_id: cancel_id,
+                row_id: canceled_drop_id,
+                aux_id: 77,
+                payload: cancel_payload,
+            },
+        ] = promise_actions.as_slice()
+        else {
+            panic!("expected promise + cancel actions for refused drop, got: {promise_actions:?}");
+        };
+        assert_eq!(promise_id, b"composer_image_promise");
+        assert_eq!(cancel_id, b"composer_image_cancel");
+        assert!(promise_payload.is_empty());
+        assert!(cancel_payload.is_empty());
+        assert_eq!(reserved_drop_id, canceled_drop_id);
+        assert_ne!(*reserved_drop_id & u64::from(HOME_DROP_ID_MASK), 0);
+        drop(promise_actions);
+
         assert!(
             surface
                 .drop_refusal_message()
@@ -1413,6 +1536,184 @@ fn child() {
         source_win.close();
         surface.clear_drop_feedback();
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    // Native X11 held async image drop: `composer_image_promise` fires on drop release while bytes are held, then `DropImageData` resolves with the same `drop_id`.
+    {
+        surface.clear_drop_feedback();
+        sent_actions.borrow_mut().clear();
+        sent_logs.borrow_mut().clear();
+
+        let mut held_home = home_payload(b"Hold send for my screenshot!");
+        held_home.composer_image_offer = 88;
+        let held_chrome = stage_home(&mut model, &chrome, 12, held_home);
+        surface.present(Presented {
+            committed: model.committed(),
+            chrome: &held_chrome,
+        });
+
+        let gate = Rc::new(GateState::default());
+        let delayed = DelayedPngProvider::new(Rc::clone(&gate));
+        let content: gdk::ContentProvider = delayed.upcast();
+
+        let source_handle = gtk::Label::new(Some("drag-png"));
+        source_handle.set_size_request(60, 60);
+        let source_win = gtk::Window::builder()
+            .decorated(false)
+            .default_width(60)
+            .default_height(60)
+            .child(&source_handle)
+            .build();
+        source_win.present();
+
+        let pump = |ms: u64| {
+            let done = Rc::new(Cell::new(false));
+            let flag = Rc::clone(&done);
+            glib::timeout_add_local_once(Duration::from_millis(ms), move || {
+                flag.set(true);
+            });
+            while !done.get() {
+                glib::MainContext::default().iteration(true);
+            }
+        };
+        let xdotool = |args: &[&str]| {
+            let output = ProcessCommand::new("xdotool")
+                .args(args)
+                .output()
+                .expect("xdotool must be installed for Home DND tests");
+            assert!(
+                output.status.success(),
+                "xdotool {args:?} failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+
+        let _ = settle_and_render_png(&window, &root, 1160, 820);
+        pump(100);
+        let dest_xid = window
+            .surface()
+            .and_downcast::<gdk_x11::X11Surface>()
+            .expect("dest X11 surface in Xvfb")
+            .xid()
+            .to_string();
+        let src_xid = source_win
+            .surface()
+            .and_downcast::<gdk_x11::X11Surface>()
+            .expect("source X11 surface in Xvfb")
+            .xid()
+            .to_string();
+        xdotool(&["windowmove", &src_xid, "0", "0"]);
+        xdotool(&["windowraise", &dest_xid]);
+        xdotool(&["windowraise", &src_xid]);
+        xdotool(&["windowfocus", "--sync", &src_xid]);
+        pump(80);
+
+        let active_gdk_drag: Rc<RefCell<Option<gdk::Drag>>> = Rc::new(RefCell::new(None));
+        let click_drag_ctrl = gtk::GestureClick::new();
+        let active_gdk_drag_cb = Rc::clone(&active_gdk_drag);
+        let src_win_weak = source_win.downgrade();
+        click_drag_ctrl.connect_pressed(move |gesture, _, _, _| {
+            let Some(win) = src_win_weak.upgrade() else {
+                return;
+            };
+            let Some(gdk_surface) = win.surface() else {
+                return;
+            };
+            let Some(device) = gesture.current_event().and_then(|e| e.device()) else {
+                return;
+            };
+            let drag = gdk::Drag::begin(
+                &gdk_surface,
+                &device,
+                &content,
+                gdk::DragAction::COPY,
+                0.0,
+                0.0,
+            );
+            *active_gdk_drag_cb.borrow_mut() = drag;
+        });
+        source_handle.add_controller(click_drag_ctrl);
+
+        let composer_bounds = composer_view
+            .compute_bounds(&window)
+            .expect("compute composer bounds inside window");
+        let cx_num = (composer_bounds.x() + composer_bounds.width() / 2.0).round() as i32;
+        let cy_num = (composer_bounds.y() + composer_bounds.height() / 2.0).round() as i32;
+        let cx = cx_num.to_string();
+        let cy = cy_num.to_string();
+        let cx2 = (cx_num + 2).to_string();
+        let cy2 = (cy_num + 2).to_string();
+
+        xdotool(&["mousemove", "--window", &src_xid, "30", "30"]);
+        pump(40);
+        xdotool(&["mousedown", "1"]);
+        pump(80);
+        assert!(active_gdk_drag.borrow().is_some());
+        xdotool(&["mousemove", &cx, &cy]);
+        pump(80);
+        xdotool(&["mousemove", &cx2, &cy2]);
+        pump(120);
+
+        xdotool(&["mouseup", "1"]);
+        let promise_deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < promise_deadline && sent_actions.borrow().is_empty() {
+            pump(25);
+        }
+
+        // While PNG bytes are held, the promise is emitted immediately and no DropImageData exists yet.
+        let held_drop_id = {
+            let actions = sent_actions.borrow();
+            assert_eq!(
+                actions.len(),
+                1,
+                "expected only composer_image_promise while bytes are held, got: {actions:?}"
+            );
+            let GuiAction::SurfaceActionPayload {
+                surface_id: SURFACE_EMPTY_STATE,
+                offer: SINGLETON_OFFER,
+                action_id,
+                row_id,
+                aux_id: 88,
+                payload,
+            } = &actions[0]
+            else {
+                panic!("expected composer_image_promise, got: {actions:?}");
+            };
+            assert_eq!(action_id, b"composer_image_promise");
+            assert!(payload.is_empty());
+            assert_ne!(*row_id & u64::from(HOME_DROP_ID_MASK), 0);
+            *row_id as u32
+        };
+
+        // Release the held bytes and verify DropImageData arrives with the exact same drop_id.
+        gate.release();
+        let resolve_deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < resolve_deadline && sent_actions.borrow().len() < 2 {
+            pump(25);
+        }
+        let actions = sent_actions.borrow();
+        assert_eq!(
+            actions.len(),
+            2,
+            "expected promise + DropImageData: {actions:?}"
+        );
+        match &actions[1] {
+            GuiAction::DropImageData {
+                drop_id,
+                target: DropTarget::Home(88),
+                media_type,
+                data,
+                ..
+            } => {
+                assert_eq!(*drop_id, held_drop_id);
+                assert_eq!(media_type, b"image/png");
+                assert_eq!(data, b"\x89PNG\r\n\x1a\nheld-png");
+            }
+            other => panic!("expected DropImageData with drop_id {held_drop_id}, got: {other:?}"),
+        }
+
+        source_win.close();
+        surface.clear_drop_feedback();
     }
 
     // 9. Theme renders across astrodark, catppuccin_frappe, and catppuccin_latte (saved when MINGA_CAPTURE_DIR is set).

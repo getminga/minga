@@ -476,6 +476,7 @@ fn scroll_widget_into_view(scroller: &gtk::ScrolledWindow, target: &gtk::Widget)
 fn extract_and_send_home_raw_image(
     drop: gdk::Drop,
     release_offer: u64,
+    drop_id: u32,
     suggested_name: String,
     inner: Rc<HomeInner>,
 ) {
@@ -488,6 +489,7 @@ fn extract_and_send_home_raw_image(
             None::<&gio::Cancellable>,
             move |res| {
                 if !inner.root.is_visible() || inner.composer_image_offer.get() != release_offer {
+                    inner.cancel_image_promise(release_offer, drop_id);
                     inner.record_local_refusal("The Home draft changed. Drop the image again.");
                     drop_clone.finish(gdk::DragAction::empty());
                     return;
@@ -499,6 +501,7 @@ fn extract_and_send_home_raw_image(
                             if !inner.root.is_visible()
                                 || inner.composer_image_offer.get() != release_offer
                             {
+                                inner.cancel_image_promise(release_offer, drop_id);
                                 inner.record_local_refusal(
                                     "The Home draft changed. Drop the image again.",
                                 );
@@ -507,13 +510,17 @@ fn extract_and_send_home_raw_image(
                             }
                             match bytes_res {
                                 Ok(bytes) => {
-                                    let sent = inner.commit_drop_raw_image_with_offer(
+                                    let sent = inner.commit_drop_raw_image_with_drop_id(
                                         release_offer,
+                                        Some(drop_id),
                                         &media_type,
                                         &suggested_name,
                                         "",
                                         &bytes,
                                     );
+                                    if !sent {
+                                        inner.cancel_image_promise(release_offer, drop_id);
+                                    }
                                     drop_clone.finish(if sent {
                                         gdk::DragAction::COPY
                                     } else {
@@ -521,6 +528,7 @@ fn extract_and_send_home_raw_image(
                                     });
                                 }
                                 Err(_) => {
+                                    inner.cancel_image_promise(release_offer, drop_id);
                                     inner.record_local_refusal(
                                         "Not attached: could not read dropped image data",
                                     );
@@ -530,6 +538,7 @@ fn extract_and_send_home_raw_image(
                         });
                     }
                     Err(_) => {
+                        inner.cancel_image_promise(release_offer, drop_id);
                         inner.record_local_refusal(
                             "Not attached: could not read dropped image data",
                         );
@@ -549,28 +558,35 @@ fn extract_and_send_home_raw_image(
             None::<&gio::Cancellable>,
             move |res| {
                 if !inner.root.is_visible() || inner.composer_image_offer.get() != release_offer {
+                    inner.cancel_image_promise(release_offer, drop_id);
                     inner.record_local_refusal("The Home draft changed. Drop the image again.");
                     drop_clone.finish(gdk::DragAction::empty());
                     return;
                 }
                 let Ok(val) = res else {
+                    inner.cancel_image_promise(release_offer, drop_id);
                     inner.record_local_refusal("Not attached: could not read dropped image data");
                     drop_clone.finish(gdk::DragAction::empty());
                     return;
                 };
                 let Ok(texture) = val.get::<gdk::Texture>() else {
+                    inner.cancel_image_promise(release_offer, drop_id);
                     inner.record_local_refusal("Not attached: could not read dropped image data");
                     drop_clone.finish(gdk::DragAction::empty());
                     return;
                 };
                 let bytes = texture.save_to_png_bytes().as_ref().to_vec();
-                let sent = inner.commit_drop_raw_image_with_offer(
+                let sent = inner.commit_drop_raw_image_with_drop_id(
                     release_offer,
+                    Some(drop_id),
                     "image/png",
                     &suggested_name,
                     "",
                     &bytes,
                 );
+                if !sent {
+                    inner.cancel_image_promise(release_offer, drop_id);
+                }
                 drop_clone.finish(if sent {
                     gdk::DragAction::COPY
                 } else {
@@ -581,6 +597,7 @@ fn extract_and_send_home_raw_image(
         return;
     }
 
+    inner.cancel_image_promise(release_offer, drop_id);
     inner.record_local_refusal("Can't attach dropped item · PNG, JPEG, GIF or WebP only");
     drop.finish(gdk::DragAction::empty());
 }
@@ -1484,6 +1501,17 @@ impl HomeInner {
                     return false;
                 }
 
+                let drop_id = inner
+                    .drop_overlay
+                    .next_drop_id_with_mask(HOME_DROP_ID_MASK, true);
+                if !inner.send_image_promise(release_offer, drop_id) {
+                    inner.record_local_refusal(
+                        "Not attached: Home composer could not accept the dropped item.",
+                    );
+                    drop.finish(gdk::DragAction::empty());
+                    return false;
+                }
+
                 let formats = drop.formats();
                 if formats.contains_type(gdk::FileList::static_type())
                     || formats.contain_mime_type("text/uri-list")
@@ -1498,6 +1526,7 @@ impl HomeInner {
                             if !inner_cb.root.is_visible()
                                 || inner_cb.composer_image_offer.get() != release_offer
                             {
+                                inner_cb.cancel_image_promise(release_offer, drop_id);
                                 inner_cb.record_local_refusal(
                                     "The Home draft changed. Drop the files again.",
                                 );
@@ -1514,8 +1543,14 @@ impl HomeInner {
                             if !local_paths.is_empty() {
                                 let refs: Vec<&Path> =
                                     local_paths.iter().map(PathBuf::as_path).collect();
-                                let sent =
-                                    inner_cb.commit_drop_paths_with_offer(release_offer, &refs);
+                                let sent = inner_cb.commit_drop_paths_with_drop_id(
+                                    release_offer,
+                                    Some(drop_id),
+                                    &refs,
+                                );
+                                if !sent {
+                                    inner_cb.cancel_image_promise(release_offer, drop_id);
+                                }
                                 drop_clone.finish(if sent {
                                     gdk::DragAction::COPY
                                 } else {
@@ -1529,6 +1564,7 @@ impl HomeInner {
                                 extract_and_send_home_raw_image(
                                     drop_clone,
                                     release_offer,
+                                    drop_id,
                                     suggested,
                                     inner_cb,
                                 );
@@ -1538,7 +1574,13 @@ impl HomeInner {
                     return true;
                 }
 
-                extract_and_send_home_raw_image(drop.clone(), release_offer, String::new(), inner);
+                extract_and_send_home_raw_image(
+                    drop.clone(),
+                    release_offer,
+                    drop_id,
+                    String::new(),
+                    inner,
+                );
                 true
             });
         }
@@ -1576,6 +1618,28 @@ impl HomeInner {
         self.drop_refusal_label.set_label("");
     }
 
+    fn send_image_promise(&self, offer: u64, drop_id: u32) -> bool {
+        self.sink.action(GuiAction::SurfaceActionPayload {
+            surface_id: SURFACE_EMPTY_STATE,
+            offer: SINGLETON_OFFER,
+            action_id: b"composer_image_promise".to_vec(),
+            row_id: u64::from(drop_id),
+            aux_id: offer,
+            payload: Vec::new(),
+        })
+    }
+
+    fn cancel_image_promise(&self, offer: u64, drop_id: u32) {
+        self.sink.action(GuiAction::SurfaceActionPayload {
+            surface_id: SURFACE_EMPTY_STATE,
+            offer: SINGLETON_OFFER,
+            action_id: b"composer_image_cancel".to_vec(),
+            row_id: u64::from(drop_id),
+            aux_id: offer,
+            payload: Vec::new(),
+        });
+    }
+
     fn record_local_refusal(&self, message: &str) {
         self.drop_overlay.flash_refusal();
         self.show_refusal_feedback(message);
@@ -1583,6 +1647,15 @@ impl HomeInner {
     }
 
     fn commit_drop_paths_with_offer(&self, offer: u64, paths: &[&Path]) -> bool {
+        self.commit_drop_paths_with_drop_id(offer, None, paths)
+    }
+
+    fn commit_drop_paths_with_drop_id(
+        &self,
+        offer: u64,
+        reserved_drop_id: Option<u32>,
+        paths: &[&Path],
+    ) -> bool {
         self.drop_overlay.clear();
         if !self.root.is_visible() || offer == 0 || self.composer_image_offer.get() != offer {
             self.record_local_refusal("The Home draft changed. Drop the files again.");
@@ -1607,9 +1680,10 @@ impl HomeInner {
             self.record_local_refusal("Can't attach file · PNG, JPEG, GIF or WebP only");
             return false;
         }
-        let drop_id = self
-            .drop_overlay
-            .next_drop_id_with_mask(HOME_DROP_ID_MASK, true);
+        let drop_id = reserved_drop_id.unwrap_or_else(|| {
+            self.drop_overlay
+                .next_drop_id_with_mask(HOME_DROP_ID_MASK, true)
+        });
         self.clear_refusal_feedback();
         self.sink.action(GuiAction::DropFiles {
             drop_id,
@@ -1626,6 +1700,25 @@ impl HomeInner {
         source_label: &str,
         data: &[u8],
     ) -> bool {
+        self.commit_drop_raw_image_with_drop_id(
+            offer,
+            None,
+            media_type,
+            suggested_name,
+            source_label,
+            data,
+        )
+    }
+
+    fn commit_drop_raw_image_with_drop_id(
+        &self,
+        offer: u64,
+        reserved_drop_id: Option<u32>,
+        media_type: &str,
+        suggested_name: &str,
+        source_label: &str,
+        data: &[u8],
+    ) -> bool {
         self.drop_overlay.clear();
         if !self.root.is_visible() || offer == 0 || self.composer_image_offer.get() != offer {
             self.record_local_refusal("The Home draft changed. Drop the image again.");
@@ -1635,9 +1728,10 @@ impl HomeInner {
             self.record_local_refusal(&msg);
             return false;
         }
-        let drop_id = self
-            .drop_overlay
-            .next_drop_id_with_mask(HOME_DROP_ID_MASK, true);
+        let drop_id = reserved_drop_id.unwrap_or_else(|| {
+            self.drop_overlay
+                .next_drop_id_with_mask(HOME_DROP_ID_MASK, true)
+        });
         self.clear_refusal_feedback();
         self.sink.action(GuiAction::DropImageData {
             drop_id,

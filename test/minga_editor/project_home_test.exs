@@ -918,6 +918,109 @@ defmodule MingaEditor.ProjectHomeTest do
     assert editor_state(editor).workspace.launchpad.composer_images == []
   end
 
+  test "Home holds Send while a GTK drop promise is in flight and delivers prompt + image once it settles",
+       ctx do
+    provider_opts =
+      Minga.Test.ScriptedProvider.script([
+        {:event, %MingaAgent.Event.AgentStart{}},
+        {:event, %MingaAgent.Event.TextDelta{delta: "I see the screenshot"}},
+        {:event, %MingaAgent.Event.AgentEnd{}}
+      ])
+
+    session_manager = MingaAgent.ArtifactRuntimeCase.start_session_manager()
+    owner = self()
+    start_proxy = start_supervised!({Task, fn -> home_start_manager(owner) end}, id: make_ref())
+
+    editor =
+      open_home(ctx,
+        editing_model: :cua,
+        capabilities: MingaEditor.Frontend.Capabilities.for_backend(:gtk),
+        agent_session_manager: start_proxy,
+        agent_provider_opts: [observe_requests?: true] ++ provider_opts
+      )
+
+    send(
+      editor.editor,
+      {:minga_input,
+       {:gui_action,
+        {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Inspect this screenshot"}}}
+    )
+
+    wait_until(editor, fn state ->
+      state.workspace.launchpad.composer_text == "Inspect this screenshot"
+    end)
+
+    offer = editor_state(editor).workspace.launchpad.composer_image_offer
+    drop_id = Bitwise.bor(0x4000_0000, 1)
+
+    send(
+      editor.editor,
+      {:minga_input,
+       {:gui_action,
+        {:surface_action_payload, 192, 1, "composer_image_promise", drop_id, offer, ""}}}
+    )
+
+    wait_until(editor, fn state ->
+      state.workspace.launchpad.composer_image_promise == drop_id
+    end)
+
+    # Pressing Send while GTK is still reading the drop must not start a text-only conversation.
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+    )
+
+    wait_until(editor, fn state ->
+      NoticeWorkflow.message(state) == "Wait for the images to attach before sending."
+    end)
+
+    refute_receive {:home_start_requested, _, _}, 50
+    assert editor_state(editor).workspace.launchpad.composer_text == "Inspect this screenshot"
+
+    # Once GTK finishes reading and sends DropImageData with the same drop_id, Send delivers both.
+    png = <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A, "held-gtk-bytes">>
+
+    send(
+      editor.editor,
+      {:minga_input,
+       {:gui_action,
+        {:drop_image_data, drop_id, {:home, offer},
+         %{media_type: "image/png", suggested_name: "shot.png", source_label: "", data: png}}}}
+    )
+
+    wait_until(editor, fn state ->
+      state.workspace.launchpad.composer_image_promise == nil and
+        match?([{_, %{path: "shot.png", bytes: ^png}}], state.workspace.launchpad.composer_images)
+    end)
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+    )
+
+    assert_receive {:home_start_requested, from, start_opts}
+
+    assert {:ok, _id, _session} =
+             started =
+             MingaAgent.SessionManager.start_session(
+               session_manager,
+               Keyword.put(start_opts, :provider_capabilities, [:images])
+             )
+
+    send(start_proxy, {:reply, from, started})
+
+    assert_receive {:scripted_provider_request, request}
+
+    assert [
+             %{
+               content: [
+                 %ReqLLM.Message.ContentPart{type: :text, text: "Inspect this screenshot"},
+                 %ReqLLM.Message.ContentPart{type: :image, media_type: "image/png", data: ^png}
+               ]
+             }
+           ] = Enum.filter(request.messages, &(&1.role == :user))
+  end
+
   test "Home raw image drop against a stale offer logs only the stale refusal, not a validation error" do
     Minga.Events.subscribe(:log_message)
     on_exit(fn -> Minga.Events.unsubscribe(:log_message) end)
