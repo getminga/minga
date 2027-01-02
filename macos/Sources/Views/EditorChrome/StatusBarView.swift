@@ -340,9 +340,6 @@ public struct StatusBarView: View {
 
         public var body: some View {
             HStack(spacing: 0) {
-                if review.conflictIndex != nil {
-                    conflictButtons
-                }
                 reviewButton("Back to chat", symbol: "arrow.uturn.backward", accessibility: "Back to chat") {
                     sendAction?(.reviewBack(generation: review.generation, itemID: review.itemID))
                 }
@@ -356,24 +353,6 @@ public struct StatusBarView: View {
                 }
             }
             .fixedSize()
-        }
-
-        /// Conflict decisions name the BEAM-authored key for the active editing model.
-        private var conflictButtons: some View {
-            HStack(spacing: 0) {
-                reviewButton(compact ? "Keep mine" : Self.withKey("Keep mine", review.keepMineKey), symbol: nil, accessibility: Self.withKey("Keep my version", review.keepMineKey), key: review.keepMineKey) {
-                    sendAction?(.reviewKeepMine(generation: review.generation, itemID: review.itemID))
-                }
-                reviewButton(compact ? "Use Agent" : Self.withKey("Use Agent version", review.useAgentKey), symbol: nil, accessibility: Self.withKey("Use Agent version", review.useAgentKey), key: review.useAgentKey) {
-                    sendAction?(.reviewUseAgentVersion(generation: review.generation, itemID: review.itemID))
-                }
-            }
-            .disabled(review.freshness == .stale)
-            .opacity(review.freshness == .stale ? 0.4 : 1)
-        }
-
-        static func withKey(_ title: String, _ key: String) -> String {
-            key.isEmpty ? title : "\(title) (\(key))"
         }
 
         private func reviewButton(_ title: String, symbol: String?, accessibility: String, key: String? = nil, action: @escaping () -> Void) -> some View {

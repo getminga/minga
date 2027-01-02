@@ -718,4 +718,43 @@ struct TaskReviewPaneTests {
             selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
             paneGeometry: geometry, scrollPresentation: scroll, hiddenRows: hidden)
     }
+
+    @Test("ReviewSummaryData keeps unknown, unavailable, and failed verification distinct from settled completion")
+    func summaryTruthfulnessAndVerification() throws {
+        let taskUnknown = Node(id: "task", parentID: "", kind: .task, line: 0xFFFFFFF2, flags: 0, fields: [
+            Field(role: .title, state: 0, action: 0, firstByte: 0, lastByte: 8, text: "Fix bug")
+        ])
+        let summaryAllDecided = Node(id: "summary", parentID: "task", kind: .summary, line: 0xFFFFFFF3, flags: 0, fields: [
+            Field(role: .meta, state: 0, action: 0, firstByte: 0, lastByte: 20, text: " · 2 of 2 changes kept")
+        ])
+        let verificationFailedNode = Node(id: "ver", parentID: "task", kind: .summary, line: 0xFFFFFFF4, flags: 0, fields: [
+            Field(role: .state, state: 5, action: 0, firstByte: 0, lastByte: 2, text: "! "),
+            Field(role: .current, state: 0, action: 0, firstByte: 2, lastByte: 30, text: "Verification failed · exit 1"),
+            Field(role: .meta, state: 0, action: 0, firstByte: 30, lastByte: 41, text: " · mix test"),
+            Field(role: .key, state: 0, action: 3, firstByte: 43, lastByte: 44, text: "v"),
+            Field(role: .action, state: 0, action: 3, firstByte: 44, lastByte: 56, text: " View output")
+        ])
+        let unavailableSection = Node(id: "unavail", parentID: "task", kind: .section, line: 0, flags: 0, fields: [
+            Field(role: .section, state: 0, action: 0, firstByte: 0, lastByte: 28, text: "History unavailable · 1 file")
+        ])
+
+        #expect(ReviewSummaryData.isVerificationNode(verificationFailedNode))
+        #expect(!ReviewSummaryData.isVerificationNode(summaryAllDecided))
+        #expect(ReviewSummaryData.isUnavailableNode(unavailableSection))
+
+        let unknownData = try #require(ReviewSummaryData(taskNode: taskUnknown, summaryNode: summaryAllDecided))
+        #expect(unknownData.state == nil)
+        #expect(unknownData.allSettled)
+
+        let unavailableData = try #require(ReviewSummaryData(taskNode: taskUnknown, summaryNode: summaryAllDecided, hasUnavailable: true))
+        #expect(!unavailableData.allSettled)
+
+        let failedData = try #require(ReviewSummaryData(taskNode: taskUnknown, summaryNode: summaryAllDecided, verificationNode: verificationFailedNode))
+        #expect(failedData.verificationFailed)
+        #expect(!failedData.allSettled)
+        #expect(failedData.verification?.label == "Verification failed · exit 1")
+        #expect(failedData.verification?.summary == "mix test")
+        #expect(failedData.verification?.keyText == "v")
+        #expect(failedData.verification?.actionIndex == 4)
+    }
 }

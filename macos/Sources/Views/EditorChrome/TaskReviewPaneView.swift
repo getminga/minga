@@ -36,9 +36,17 @@ public struct TaskReviewPaneView: View {
             let actionRows = document.pinned.filter { $0.kind == .actions }
             let taskNode = document.pinned.first { $0.kind == .task }
                 ?? document.nodes.values.first { $0.kind == .task }
-            let summaryNode = document.pinned.first { $0.kind == .summary }
-                ?? document.nodes.values.first { $0.kind == .summary }
-            let summaryData = ReviewSummaryData(taskNode: taskNode, summaryNode: summaryNode)
+            let summaryNode = document.pinned.first { $0.kind == .summary && !ReviewSummaryData.isVerificationNode($0) }
+                ?? document.nodes.values.first { $0.kind == .summary && !ReviewSummaryData.isVerificationNode($0) }
+            let verificationNode = document.pinned.first { ReviewSummaryData.isVerificationNode($0) }
+                ?? document.nodes.values.first { ReviewSummaryData.isVerificationNode($0) }
+            let hasUnavailable = document.nodes.values.contains { ReviewSummaryData.isUnavailableNode($0) }
+            let summaryData = ReviewSummaryData(
+                taskNode: taskNode,
+                summaryNode: summaryNode,
+                verificationNode: verificationNode,
+                hasUnavailable: hasUnavailable
+            )
             let isEmptyReview = document.nodes.values.contains { $0.kind == .emptyAction }
             let decisionActions = resolveDecisionActions(in: actionRows)
             let showSummaryCard = summaryData != nil && !isEmptyReview
@@ -399,6 +407,10 @@ public struct TaskReviewPaneView: View {
             if data.total > 0 {
                 segmentedProgressBar(kept: data.kept, rejected: data.rejected, total: data.total)
             }
+
+            if let verification = data.verification {
+                verificationRow(verification)
+            }
         }
         .padding(.horizontal, TaskReviewMetrics.cardPaddingH)
         .padding(.vertical, TaskReviewMetrics.cardPaddingV)
@@ -411,17 +423,93 @@ public struct TaskReviewPaneView: View {
     }
 
     @ViewBuilder
+    private func verificationRow(_ verification: ReviewSummaryData.Verification) -> some View {
+        let accentColor: Color = switch verification.state {
+        case .failed: theme.roleColor(.failure)
+        case .working: theme.stateColor(.working)
+        case .done: theme.roleColor(.done)
+        default: theme.roleColor(.textMuted)
+        }
+
+        HStack(spacing: Spacing.xs) {
+            Group {
+                if let state = verification.state {
+                    StateMark(state: state)
+                        .frame(width: Spacing.md, height: Spacing.md)
+                } else {
+                    Image(systemName: "questionmark.circle")
+                        .font(Typography.font(.small, weight: .semibold))
+                        .foregroundStyle(theme.roleColor(.textMuted))
+                }
+            }
+            .accessibilityHidden(true)
+
+            Text(verification.label)
+                .font(Typography.font(.small, weight: .semibold))
+                .foregroundStyle(accentColor)
+                .lineLimit(1)
+
+            if !verification.summary.isEmpty {
+                Text("· \(verification.summary)")
+                    .font(Typography.font(.small))
+                    .foregroundStyle(theme.roleColor(.textMuted))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+
+            Spacer(minLength: Spacing.xs)
+
+            Button {
+                press(verification.node, index: verification.actionIndex)
+            } label: {
+                HStack(spacing: Spacing.xs) {
+                    if let keyText = verification.keyText, !keyText.isEmpty {
+                        Text(keyText)
+                            .font(Typography.font(.small, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(theme.roleColor(.textMuted))
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    Text(verification.actionLabel)
+                        .font(Typography.font(.small, weight: .medium))
+                        .foregroundStyle(theme.roleColor(.text))
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, Spacing.sm)
+                .padding(.vertical, Spacing.hairline)
+                .background(theme.roleColor(.surface).opacity(TaskReviewMetrics.cardSurfaceOpacity), in: RoundedRectangle(cornerRadius: Radius.sm))
+                .overlay {
+                    RoundedRectangle(cornerRadius: Radius.sm)
+                        .strokeBorder(theme.roleColor(.border).opacity(TaskReviewMetrics.subtleBorderOpacity), lineWidth: Spacing.pixel)
+                }
+                .contentShape(RoundedRectangle(cornerRadius: Radius.sm))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(verification.label), \(verification.actionLabel)")
+        }
+        .anatomyPart("review.verification", text: verification.label, font: .small)
+    }
+
+    @ViewBuilder
     private func kickerLabel(for data: ReviewSummaryData) -> some View {
-        if data.allSettled {
-            let label = data.celebrationWord.flatMap { $0.isEmpty ? nil : "\($0) · All changes reviewed" }
-                ?? "All changes reviewed"
+        if data.hasUnavailable {
             HStack(spacing: Spacing.xs) {
-                Image(systemName: "checkmark.circle.fill")
+                Image(systemName: "exclamationmark.triangle.fill")
                     .font(Typography.font(.small, weight: .semibold))
-                    .foregroundStyle(theme.roleColor(.done))
-                Text(label)
+                    .foregroundStyle(theme.stateColor(.needsYou))
+                    .anatomyPart("review.taskMark")
+                Text("Review incomplete")
                     .font(Typography.font(.small, weight: .semibold))
-                    .foregroundStyle(theme.roleColor(.done))
+                    .foregroundStyle(theme.stateColor(.needsYou))
+                    .lineLimit(1)
+            }
+        } else if data.verificationFailed {
+            HStack(spacing: Spacing.xs) {
+                StateMark(state: .failed)
+                    .frame(width: Spacing.md, height: Spacing.md)
+                    .anatomyPart("review.taskMark")
+                Text("Verification failed")
+                    .font(Typography.font(.small, weight: .semibold))
+                    .foregroundStyle(theme.roleColor(.failure))
                     .lineLimit(1)
             }
         } else if let state = data.state, state != .done {
@@ -434,7 +522,30 @@ public struct TaskReviewPaneView: View {
                     .foregroundStyle(theme.stateColor(state))
                     .lineLimit(1)
             }
-        } else {
+        } else if data.allSettled, data.state == .done {
+            let label = data.celebrationWord.flatMap { $0.isEmpty ? nil : "\($0) · All changes reviewed" }
+                ?? "All changes reviewed"
+            HStack(spacing: Spacing.xs) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(Typography.font(.small, weight: .semibold))
+                    .foregroundStyle(theme.roleColor(.done))
+                Text(label)
+                    .font(Typography.font(.small, weight: .semibold))
+                    .foregroundStyle(theme.roleColor(.done))
+                    .lineLimit(1)
+            }
+        } else if data.allSettled {
+            HStack(spacing: Spacing.xs) {
+                Image(systemName: "checkmark.circle")
+                    .font(Typography.font(.small, weight: .semibold))
+                    .foregroundStyle(theme.roleColor(.textMuted))
+                    .anatomyPart("review.taskMark")
+                Text("Changes reviewed · Outcome unknown")
+                    .font(Typography.font(.small, weight: .semibold))
+                    .foregroundStyle(theme.roleColor(.textMuted))
+                    .lineLimit(1)
+            }
+        } else if data.state == .done {
             HStack(spacing: Spacing.xs) {
                 Image(systemName: "checkmark.circle.fill")
                     .font(Typography.font(.small, weight: .semibold))
@@ -443,6 +554,17 @@ public struct TaskReviewPaneView: View {
                 Text("Completed task")
                     .font(Typography.font(.small, weight: .semibold))
                     .foregroundStyle(theme.roleColor(.done))
+                    .lineLimit(1)
+            }
+        } else {
+            HStack(spacing: Spacing.xs) {
+                Image(systemName: "questionmark.circle")
+                    .font(Typography.font(.small, weight: .semibold))
+                    .foregroundStyle(theme.roleColor(.textMuted))
+                    .anatomyPart("review.taskMark")
+                Text("Outcome unknown")
+                    .font(Typography.font(.small, weight: .semibold))
+                    .foregroundStyle(theme.roleColor(.textMuted))
                     .lineLimit(1)
             }
         }
@@ -1324,18 +1446,30 @@ public struct TaskReviewPaneView: View {
     }
 }
 
-/// Structured values extracted from BEAM `:task` and `:summary` nodes without string guessing.
-private struct ReviewSummaryData: Equatable {
+/// Structured values extracted from BEAM `:task`, `:summary`, and verification nodes without string guessing.
+struct ReviewSummaryData: Equatable {
     struct StopField: Equatable {
         let node: Wire.TaskReview.Node
         let index: Int
         let label: String
     }
 
+    struct Verification: Equatable {
+        let node: Wire.TaskReview.Node
+        let state: SpineState?
+        let label: String
+        let summary: String
+        let keyText: String?
+        let actionLabel: String
+        let actionIndex: Int
+    }
+
     let state: SpineState?
     let title: String
     let celebrationWord: String?
     let stopField: StopField?
+    let verification: Verification?
+    let hasUnavailable: Bool
     let metaSummary: String
     let addedText: String?
     let removedText: String?
@@ -1345,14 +1479,60 @@ private struct ReviewSummaryData: Equatable {
 
     var decided: Int { kept + rejected }
     var pendingCount: Int { max(0, total - decided) }
-    var allSettled: Bool { total > 0 && pendingCount == 0 }
+    var verificationFailed: Bool { verification?.state == .failed }
+    var allSettled: Bool { total > 0 && pendingCount == 0 && !hasUnavailable && !verificationFailed }
 
-    init?(taskNode: Wire.TaskReview.Node?, summaryNode: Wire.TaskReview.Node?) {
-        guard taskNode != nil || summaryNode != nil else { return nil }
+    static func isVerificationNode(_ node: Wire.TaskReview.Node) -> Bool {
+        node.kind == .summary && node.fields.contains(where: { $0.role == .action && $0.action == 3 })
+    }
+
+    static func isUnavailableNode(_ node: Wire.TaskReview.Node) -> Bool {
+        if node.kind == .section {
+            return node.fields.contains {
+                $0.role == .section && $0.text.trimmingCharacters(in: .whitespaces).hasPrefix("History unavailable")
+            }
+        }
+        if node.kind == .outcome {
+            return node.fields.contains {
+                $0.role == .blocked && $0.text.trimmingCharacters(in: .whitespaces) == "Review incomplete"
+            }
+        }
+        return false
+    }
+
+    init?(
+        taskNode: Wire.TaskReview.Node?,
+        summaryNode: Wire.TaskReview.Node?,
+        verificationNode: Wire.TaskReview.Node? = nil,
+        hasUnavailable: Bool = false
+    ) {
+        guard taskNode != nil || summaryNode != nil || verificationNode != nil else { return nil }
 
         self.state = taskNode?.fields.first(where: { $0.role == .state }).flatMap { SpineState(wire: $0.state) }
         self.title = taskNode?.fields.first(where: { $0.role == .title })?.text.trimmingCharacters(in: .whitespaces) ?? ""
         self.celebrationWord = taskNode?.fields.first(where: { $0.role == .done })?.text.trimmingCharacters(in: .whitespaces)
+        self.hasUnavailable = hasUnavailable
+
+        if let verificationNode,
+           let actionIndex = verificationNode.fields.firstIndex(where: { $0.role == .action && $0.action == 3 }) {
+            let vState = verificationNode.fields.first(where: { $0.role == .state }).flatMap { SpineState(wire: $0.state) }
+            let vLabel = verificationNode.fields.first(where: { $0.role == .current })?.text.trimmingCharacters(in: .whitespaces) ?? "Verification"
+            let rawMeta = verificationNode.fields.first(where: { $0.role == .meta })?.text.trimmingCharacters(in: .whitespaces) ?? ""
+            let vSummary = rawMeta.trimmingCharacters(in: CharacterSet(charactersIn: "· "))
+            let vKey = verificationNode.fields.first(where: { $0.role == .key && $0.action == 3 })?.text.trimmingCharacters(in: .whitespaces)
+            let vActionLabel = verificationNode.fields[actionIndex].text.trimmingCharacters(in: .whitespaces)
+            self.verification = Verification(
+                node: verificationNode,
+                state: vState,
+                label: vLabel,
+                summary: vSummary,
+                keyText: vKey,
+                actionLabel: vActionLabel.isEmpty ? "View output" : vActionLabel,
+                actionIndex: actionIndex
+            )
+        } else {
+            self.verification = nil
+        }
 
         let fields = summaryNode?.fields ?? []
         if let summaryNode,

@@ -682,6 +682,16 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     state: state,
     buffer: buffer
   } do
+    session = state.workspace.agent_ui.connection.target.session
+
+    entry =
+      MingaEditor.Agent.Tasks.Entry.new(session, 1, 10)
+      |> MingaEditor.Agent.Tasks.Entry.bind_conversation(@task)
+      |> Map.put(:turns, 1)
+
+    tasks = %{state.agent_connection.tasks | entries: %{session => entry}}
+    state = %{state | agent_connection: %{state.agent_connection | tasks: tasks}}
+
     edit(buffer, @first, "a")
     {state, review, _, _} = open_review(state)
     refute Buffer.content(review) =~ "Passt."
@@ -2621,5 +2631,102 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
 
     refute PromptUI.open?(applied)
     assert NoticeWorkflow.message(applied) == "The review changed. Confirm Keep all again."
+  end
+
+  test "deleted file stays reviewable and rejectable after its buffer closes",
+       %{state: state} = ctx do
+    deleted = file_buffer(ctx, "deleted.ex", @original)
+    path = Buffer.file_path(deleted)
+    edit(deleted, "", "delete file")
+    assert :ok = Buffer.save(deleted)
+    File.rm!(path)
+    refute File.exists?(path)
+
+    # Record the deleted file in the task's timeline, then stop the windowless buffer.
+    timeline =
+      MingaEditor.Agent.EditTimeline.record_edit(
+        state.workspace.agent_ui.edit_timeline,
+        %MingaEditor.Agent.FileChange{
+          path: path,
+          before_content: @original,
+          after_content: :absent,
+          tool_call_id: "delete-1",
+          tool_name: "delete_file"
+        }
+      )
+
+    state = %{
+      state
+      | session: %{state.session | swap_dir: ctx.swap_dir}
+    }
+
+    state =
+      Workflow.install_agent_ui(state, %{state.workspace.agent_ui | edit_timeline: timeline})
+
+    assert :ok = stop_supervised(path)
+    assert Buffer.pid_for_file(path) == :not_found
+
+    {opened, review_buf, _review_win, _source} = open_review(state)
+    text = Buffer.content(review_buf)
+    refute text =~ "History unavailable"
+    assert text =~ Path.basename(path)
+
+    # Confirm Keep all is still offered because durable review text hydrated cleanly.
+    {_, _, _, view, _, _} = TaskReviewWorkflow.document(opened.workspace)
+
+    assert Enum.any?(view.nodes, fn node ->
+             Enum.any?(node.fields, &(&1.action == {:command, :task_review_keep_all}))
+           end)
+
+    # Rejecting the deletion restores the original content cleanly.
+    _rejected = decision(opened, :task_review_reject) |> finish(:decide) |> settle()
+    after_text = Buffer.content(review_buf)
+    assert after_text =~ "Rejected 1"
+    assert {:ok, reopened} = Buffer.pid_for_file(path)
+    assert Buffer.content(reopened) == @original
+  end
+
+  test "verification verdict projects from JobLedger and opens preview output", %{
+    state: state,
+    buffer: buffer
+  } do
+    edit(buffer, @first, "one")
+
+    session = state.workspace.agent_ui.connection.target.session
+    now = DateTime.utc_now()
+
+    job = %MingaAgent.Session.JobLedger.Record{
+      id: "job-7",
+      epoch: 3,
+      command: "mix test",
+      cwd: SessionState.project_root(state.workspace) || ".",
+      background?: false,
+      timeout_secs: 60,
+      started_at: now,
+      finished_at: now,
+      status: {:terminal, :failed, 2},
+      output_ref: nil,
+      preview: "1) test failure\nAssertion with == failed"
+    }
+
+    entry =
+      MingaEditor.Agent.Tasks.Entry.new(session, 1, 10)
+      |> MingaEditor.Agent.Tasks.Entry.bind_conversation(@task)
+      |> MingaEditor.Agent.Tasks.Entry.name("Verify")
+      |> Map.put(:jobs, [job])
+
+    tasks = %{state.agent_connection.tasks | entries: %{session => entry}}
+    state = %{state | agent_connection: %{state.agent_connection | tasks: tasks}}
+
+    {opened, review_buf, _review_win, _source} = open_review(state)
+    review_text = Buffer.content(review_buf)
+    assert review_text =~ "Verification failed · exit 2"
+    assert review_text =~ "mix test"
+    assert review_text =~ "View output"
+
+    after_open = press(opened, semantic_target(opened, :task_review_verification))
+    active_buf = after_open.workspace.buffers.active
+    assert Buffer.buffer_name(active_buf) == "*job-output:#{@task}:job-7:3*"
+    assert Buffer.content(active_buf) == "1) test failure\nAssertion with == failed"
   end
 end

@@ -341,8 +341,12 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
   end
 
   @spec task_rows(TaskReview.t(), MapSet.t(Path.t()), boolean()) :: [row()]
-  defp task_rows(%TaskReview{pending: [], decisions: [], unavailable: []}, _paths, _pin_summary?),
-    do: []
+  defp task_rows(
+         %TaskReview{pending: [], decisions: [], unavailable: [], verification: nil},
+         _paths,
+         _pin_summary?
+       ),
+       do: []
 
   defp task_rows(review, paths, pin_summary?) do
     {mark, status} =
@@ -358,13 +362,7 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
           {[], nil}
       end
 
-    celebration =
-      if pin_summary? and review.celebrate? and review.pending == [] and
-           review.unavailable == [] and review.decisions != [] do
-        [{" " <> Tokens.voice(:done), :done}]
-      else
-        []
-      end
+    celebration = celebration_parts(review, pin_summary?)
 
     summary_parts =
       case {pin_summary?, TaskReview.active_stop(review)} do
@@ -390,7 +388,67 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
         {[{"  ", :plain} | mark] ++ [{title(review, paths), :title}] ++ celebration, false, nil}
       ),
       tag({:summary}, {:task}, :summary, {summary_parts ++ progress(review), false, nil})
+      | verification_rows(review)
     ]
+  end
+
+  @spec celebration_parts(TaskReview.t(), boolean()) :: [part()]
+  defp celebration_parts(review, true) do
+    if review.celebrate? and review.pending == [] and review.unavailable == [] and
+         not TaskReview.verification_failed?(review) and match?({:done, _}, review.status) and
+         review.decisions != [] do
+      [{" " <> Tokens.voice(:done), :done}]
+    else
+      []
+    end
+  end
+
+  defp celebration_parts(_review, false), do: []
+
+  @spec verification_rows(TaskReview.t()) :: [row()]
+  defp verification_rows(%TaskReview{verification: nil}), do: []
+
+  defp verification_rows(%TaskReview{verification: verification}) do
+    mark =
+      case verification.status do
+        :failed ->
+          token = Tokens.state(:failed)
+          [{token.tui_glyph <> " ", {:state, :failed}}]
+
+        :running ->
+          token = Tokens.state(:working)
+          [{token.tui_glyph <> " ", {:state, :working}}]
+
+        :passed ->
+          token = Tokens.state(:done)
+          [{token.tui_glyph <> " ", {:state, :done}}]
+
+        :unknown ->
+          [{"○ ", :meta}]
+      end
+
+    summary_part =
+      case verification.summary do
+        text when is_binary(text) and text != "" ->
+          [{" · " <> elide(one_line(text), 48), :meta}]
+
+        _ ->
+          []
+      end
+
+    action = {:command, :task_review_verification}
+
+    parts =
+      [{"  ", :plain} | mark] ++
+        [{verification.label, :current}] ++
+        summary_part ++
+        [
+          {"  ", :plain},
+          {"v", :key, action, false},
+          {" View output", :action, action, false}
+        ]
+
+    [tag({:verification}, {:task}, :summary, {parts, false, nil})]
   end
 
   @spec drop_leading_blank([row()]) :: [row()]
@@ -495,11 +553,21 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
   defp outcome(_review, _decisions, true), do: []
 
   defp outcome(review, {kept, rejected}, false) do
-    message = if review.celebrate?, do: Tokens.voice(:done), else: "All changes reviewed."
+    {message, role} =
+      cond do
+        TaskReview.verification_failed?(review) ->
+          {"Verification failed.", {:state, :failed}}
+
+        match?({:done, _}, review.status) ->
+          {if(review.celebrate?, do: Tokens.voice(:done), else: "All changes reviewed."), :done}
+
+        true ->
+          {"Changes reviewed. Task outcome unknown.", :meta}
+      end
 
     [
       blank(),
-      row(message, :done, nil, true),
+      row(message, role, nil, true),
       {[{"  Kept #{kept}", :addition}, {" · ", :meta}, {"Rejected #{rejected}", :removal}], false,
        nil},
       row("Nothing left to decide.", :meta)

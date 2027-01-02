@@ -834,6 +834,14 @@ struct HoverSignature {
     context_detail: Option<Vec<u8>>,
 }
 
+fn changes_button_label<'a>(full: &'a str, compact: &'a str, width_px: f64) -> &'a str {
+    if width_px > 0.0 && width_px < 520.0 && !compact.is_empty() {
+        compact
+    } else {
+        full
+    }
+}
+
 #[derive(PartialEq, Eq)]
 struct ChangesSignature {
     offer: u64,
@@ -915,6 +923,8 @@ struct SharedState {
     working_folder_signature: Option<GuiAgentChatWorkingFolder>,
     hints_signature: (bool, u8, Vec<ComposerHint>),
     changes_signature: Option<ChangesSignature>,
+    changes_full_label: String,
+    changes_compact_label: String,
     hover_timer: Option<gtk::glib::SourceId>,
     asset_cache: Option<AssetCache>,
 }
@@ -1497,6 +1507,8 @@ impl AgentComposer {
             working_folder_signature: None,
             hints_signature: (false, 0, Vec::new()),
             changes_signature: None,
+            changes_full_label: String::new(),
+            changes_compact_label: String::new(),
             hover_timer: None,
             asset_cache: None,
         }));
@@ -1617,13 +1629,23 @@ impl AgentComposer {
             let sink = sink.clone();
             let shared = Rc::clone(&state);
             let view_weak = editor_view.downgrade();
+            let changes_label_weak = changes_label.downgrade();
             editor_view.connect_width_changed(move |width_px| {
                 let Some(view) = view_weak.upgrade() else {
                     return;
                 };
-                let mut s = shared.borrow_mut();
-                s.last_width_px = width_px;
-                maybe_report_fit(&mut s, &view.pango_context(), &sink);
+                let label_text = {
+                    let mut s = shared.borrow_mut();
+                    s.last_width_px = width_px;
+                    maybe_report_fit(&mut s, &view.pango_context(), &sink);
+                    changes_button_label(&s.changes_full_label, &s.changes_compact_label, width_px)
+                        .to_string()
+                };
+                if let Some(lbl) = changes_label_weak.upgrade()
+                    && !label_text.is_empty()
+                {
+                    lbl.set_label(&label_text);
+                }
             });
         }
 
@@ -2814,7 +2836,10 @@ impl AgentComposer {
                 self.changes_current_id.set(0);
                 self.changes_rows.borrow_mut().clear();
                 clear_box(&self.changes_list_box);
-                self.state.borrow_mut().changes_signature = None;
+                let mut st = self.state.borrow_mut();
+                st.changes_signature = None;
+                st.changes_full_label.clear();
+                st.changes_compact_label.clear();
             }
             return;
         };
@@ -2841,8 +2866,21 @@ impl AgentComposer {
         } else {
             format!("{} files", rows_vec.len())
         };
+        let compact_label = if !list.drawer.subtitle.is_empty() {
+            checked_text(&list.drawer.subtitle).into_owned()
+        } else if rows_vec.len() == 1 {
+            "1 file".to_string()
+        } else {
+            format!("{} files", rows_vec.len())
+        };
+        let visible_label = {
+            let mut s = self.state.borrow_mut();
+            s.changes_full_label = full_label.clone();
+            s.changes_compact_label = compact_label.clone();
+            changes_button_label(&full_label, &compact_label, s.last_width_px).to_string()
+        };
 
-        self.changes_label.set_label(&full_label);
+        self.changes_label.set_label(&visible_label);
         self.changes_header_count.set_label(&full_label);
         self.changes_btn
             .update_property(&[gtk::accessible::Property::Description(&full_label)]);
@@ -3706,5 +3744,25 @@ mod tests {
 
         chat.stop_key_hint = "\u{2325}.".as_bytes().to_vec();
         assert_eq!(stop_tooltip(&chat), "Stop (\u{2325}.)");
+    }
+
+    #[test]
+    fn changes_button_label_degrades_cleanly_when_narrow() {
+        assert_eq!(
+            changes_button_label("3 files · +12 −4", "3 files", 720.0),
+            "3 files · +12 −4"
+        );
+        assert_eq!(
+            changes_button_label("3 files · +12 −4", "3 files", 420.0),
+            "3 files"
+        );
+        assert_eq!(
+            changes_button_label("3 files · +12 −4", "3 files", 0.0),
+            "3 files · +12 −4"
+        );
+        assert_eq!(
+            changes_button_label("3 files · +12 −4", "", 420.0),
+            "3 files · +12 −4"
+        );
     }
 }

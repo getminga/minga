@@ -150,6 +150,29 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
     end)
   end
 
+  @doc "Opens the tasks drawer directly on the given task's output view when that task is followed."
+  @spec open_task_output(EditorState.t(), pid(), String.t()) :: EditorState.t()
+  def open_task_output(%EditorState{} = state, session, task_id)
+      when is_pid(session) and is_binary(task_id) do
+    case Tasks.fetch(state.agent_connection.tasks, session, task_id) do
+      {:ok, %Entry{seq: seq} = entry} ->
+        row = "t#{seq}"
+
+        state
+        |> leave_text_entry()
+        |> resolve_output_refs(entry)
+        |> update(fn shell ->
+          shell
+          |> TraditionalState.open_tasks_drawer()
+          |> TraditionalState.select_task_row(row)
+          |> TraditionalState.show_drawer_view({:output, row})
+        end)
+
+      :error ->
+        state
+    end
+  end
+
   @doc "Keeps the row already shown when a background admission changes the task order."
   @spec keep_presented_selection(EditorState.t(), EditorState.t()) :: EditorState.t()
   def keep_presented_selection(
