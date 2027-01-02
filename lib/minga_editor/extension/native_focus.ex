@@ -19,6 +19,7 @@ defmodule MingaEditor.Extension.NativeFocus do
           nil
           | {occurrence(), in_flight() | nil}
           | {:outside, outside_owner(), occurrence() | nil, reference()}
+  @typep focus_state :: %{extension_surfaces: %{native_focus: selection()}}
   @type space_owner :: :blocked | occurrence() | reference() | nil
   @type witness ::
           {:panel, PanelOffers.keyboard_witness()} | {:sidebar, SidebarOffers.keyboard_witness()}
@@ -160,7 +161,7 @@ defmodule MingaEditor.Extension.NativeFocus do
   def interrupt(state), do: state
 
   @doc "Returns the native occurrence independently of its display status."
-  @spec occurrence(State.t()) :: occurrence() | nil
+  @spec occurrence(focus_state()) :: occurrence() | nil
   def occurrence(%{extension_surfaces: %{native_focus: {focus, _}}}), do: focus
   def occurrence(_state), do: nil
 
@@ -184,11 +185,11 @@ defmodule MingaEditor.Extension.NativeFocus do
   def rail_reported?(_state), do: false
 
   @doc "Tests the exact displayed extension surface independently of its action authority."
-  @spec focused?(State.t(), surface(), pos_integer() | nil) :: boolean()
+  @spec focused?(focus_state(), surface(), pos_integer() | nil) :: boolean()
   def focused?(state, surface, offer), do: match?({^surface, ^offer, _}, occurrence(state))
 
   @doc "Allows host-directed rail selection only when it has not been superseded by native focus."
-  @spec legacy_rail?(State.t()) :: boolean()
+  @spec legacy_rail?(focus_state()) :: boolean()
   def legacy_rail?(%{extension_surfaces: %{native_focus: nil}}), do: true
   def legacy_rail?(%{extension_surfaces: %{native_focus: {:outside, :legacy, _, _}}}), do: true
   def legacy_rail?(_state), do: false

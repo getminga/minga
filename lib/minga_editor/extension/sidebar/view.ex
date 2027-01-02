@@ -203,7 +203,7 @@ defmodule MingaEditor.Extension.Sidebar.View do
         |> SidebarWorkflow.apply_selection(id)
         |> SessionsSidebarWorkflow.sidebar_focused(id)
 
-      id not in [nil, "file_tree", "observatory", "sessions"] and selected == nil ->
+      is_binary(id) and id not in ["file_tree", "observatory", "sessions"] and is_nil(selected) ->
         SidebarWorkflow.apply_selection(state, nil)
 
       true ->
