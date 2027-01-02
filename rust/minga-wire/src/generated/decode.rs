@@ -121,6 +121,20 @@ fn read_completion_kind(cursor: &mut Cursor<'_>) -> Result<CompletionKind, Error
     }
 }
 
+fn read_draft_attachment_kind(cursor: &mut Cursor<'_>) -> Result<DraftAttachmentKind, ErrorKind> {
+    let raw = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match DraftAttachmentKind::from_wire(raw) {
+        Some(v) => Ok(v),
+        None => {
+            cursor.pos -= 1;
+            Err(ErrorKind::UnknownEnumValue)
+        }
+    }
+}
+
 fn read_extension_overlay_shape(cursor: &mut Cursor<'_>) -> Result<ExtensionOverlayShape, ErrorKind> {
     let raw = match cursor.read_u8() {
         Ok(v) => v,
@@ -1823,6 +1837,26 @@ fn read_array_u8_composer_hint(cursor: &mut Cursor<'_>) -> Result<Vec<ComposerHi
     Ok(items)
 }
 
+fn read_array_u8_draft_attachment_item(cursor: &mut Cursor<'_>) -> Result<Vec<DraftAttachmentItem>, ErrorKind> {
+    let count = match cursor.read_u8() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 15 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_draft_attachment_item(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
 fn read_array_u8_empty_list_action(cursor: &mut Cursor<'_>) -> Result<Vec<EmptyListAction>, ErrorKind> {
     let count = match cursor.read_u8() {
         Ok(v) => v as usize,
@@ -2642,6 +2676,32 @@ pub fn decode_composer_hint(cursor: &mut Cursor<'_>) -> Result<ComposerHint, Err
     Ok(ComposerHint {
         keys: f_keys,
         action: f_action,
+    })
+}
+
+/// Decodes one `DraftAttachmentItem`.
+pub fn decode_draft_attachment_item(cursor: &mut Cursor<'_>) -> Result<DraftAttachmentItem, ErrorKind> {
+    let f_row_id = match cursor.read_u64() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_kind = match read_draft_attachment_kind(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_byte_size = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(DraftAttachmentItem {
+        row_id: f_row_id,
+        kind: f_kind,
+        label: f_label,
+        byte_size: f_byte_size,
     })
 }
 
@@ -7817,6 +7877,17 @@ pub fn decode_gui_agent_chat_stopping(cursor: &mut Cursor<'_>) -> Result<GuiAgen
     };
     Ok(GuiAgentChatStopping {
         pending: f_pending,
+    })
+}
+
+/// Decodes one `GuiAgentChatDraftAttachmentItems`.
+pub fn decode_gui_agent_chat_draft_attachment_items(cursor: &mut Cursor<'_>) -> Result<GuiAgentChatDraftAttachmentItems, ErrorKind> {
+    let f_items = match read_array_u8_draft_attachment_item(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(GuiAgentChatDraftAttachmentItems {
+        items: f_items,
     })
 }
 

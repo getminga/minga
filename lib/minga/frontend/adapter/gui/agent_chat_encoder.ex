@@ -68,6 +68,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
   @section_chat_working_folder 0x1C
   @section_chat_send_error_recovery 0x1D
   @section_chat_stopping 0x1E
+  @section_chat_draft_attachment_items 0x20
 
   @spec encode(AgentChat.t(), Caches.t()) :: {binary() | nil, Caches.t()}
   def encode(%AgentChat{} = model, %Caches{} = caches) do
@@ -166,6 +167,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
       |> add_working_folder_section(model.working_folder)
       |> add_send_error_recovery_section(model.send_error_recovery)
       |> add_stopping_section(model.stopping?)
+      |> add_draft_attachment_items_section(model.draft_attachment_items)
 
     sections =
       case model.prompt_presentation do
@@ -510,6 +512,29 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
       |> Writer.finish()
 
     [encode_section(section, payload) | sections]
+  end
+
+  @spec add_draft_attachment_items_section([binary()], [AgentChat.draft_attachment_item()]) ::
+          [binary()]
+  defp add_draft_attachment_items_section(sections, []), do: sections
+
+  defp add_draft_attachment_items_section(sections, items) when is_list(items) do
+    encoded_items =
+      Enum.map(items, fn item ->
+        %{
+          row_id: item.row_id,
+          kind: item.kind,
+          label: item.label,
+          byte_size: item.byte_size
+        }
+      end)
+
+    payload =
+      %{items: encoded_items}
+      |> Minga.Protocol.Encode.encode_gui_agent_chat_draft_attachment_items()
+      |> IO.iodata_to_binary()
+
+    [encode_section(@section_chat_draft_attachment_items, payload) | sections]
   end
 
   @spec encode_prompt(AgentChat.t()) :: binary()

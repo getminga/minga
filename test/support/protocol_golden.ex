@@ -83,7 +83,8 @@ defmodule Minga.Test.ProtocolGolden do
       theme_fixtures() ++
       working_folder_fixtures() ++
       send_error_recovery_fixtures() ++
-      stopping_fixtures()
+      stopping_fixtures() ++
+      draft_attachment_items_fixtures()
   end
 
   @doc """
@@ -1158,6 +1159,44 @@ defmodule Minga.Test.ProtocolGolden do
   defp stopping_payload(model) do
     model
     |> Encode.encode_gui_agent_chat_stopping()
+    |> IO.iodata_to_binary()
+  end
+
+  # ── Fixtures: gui_agent_chat draft_attachment_items (GuiAgentChatDraftAttachmentItems) ──
+
+  @spec draft_attachment_items_fixtures() :: [fixture()]
+  defp draft_attachment_items_fixtures do
+    [
+      %{
+        name: "gui_agent_chat_draft_attachment_items.empty",
+        decoder: "GuiAgentChatDraftAttachmentItems",
+        payload: draft_attachment_items_payload(%{items: []}),
+        expected: %{items: []}
+      },
+      %{
+        name: "gui_agent_chat_draft_attachment_items.populated",
+        decoder: "GuiAgentChatDraftAttachmentItems",
+        payload:
+          draft_attachment_items_payload(%{
+            items: [
+              %{row_id: 1, kind: :file, label: "notes.md", byte_size: 420},
+              %{row_id: 2, kind: :selection, label: "lib/app.ex:1-12", byte_size: 312}
+            ]
+          }),
+        expected: %{
+          items: [
+            %{row_id: 1, kind: 2, label: "notes.md", byte_size: 420},
+            %{row_id: 2, kind: 0, label: "lib/app.ex:1-12", byte_size: 312}
+          ]
+        }
+      }
+    ]
+  end
+
+  @spec draft_attachment_items_payload(map()) :: binary()
+  defp draft_attachment_items_payload(model) do
+    model
+    |> Encode.encode_gui_agent_chat_draft_attachment_items()
     |> IO.iodata_to_binary()
   end
 

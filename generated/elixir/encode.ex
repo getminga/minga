@@ -558,6 +558,13 @@ defmodule Minga.Protocol.Encode do
   def encode_agent_send_error_recovery_kind(:open_messages), do: 4
   def encode_agent_send_error_recovery_kind(_), do: 0
 
+  @spec encode_draft_attachment_kind(atom()) :: non_neg_integer()
+  def encode_draft_attachment_kind(:selection), do: 0
+  def encode_draft_attachment_kind(:buffer), do: 1
+  def encode_draft_attachment_kind(:file), do: 2
+  def encode_draft_attachment_kind(:diagnostics), do: 3
+  def encode_draft_attachment_kind(_), do: 2
+
   @spec encode_subagent_setting_source(atom()) :: non_neg_integer()
   def encode_subagent_setting_source(:unavailable), do: 0
   def encode_subagent_setting_source(:unsupported), do: 1
@@ -622,6 +629,19 @@ defmodule Minga.Protocol.Encode do
     [
       (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:keys | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :keys)),
       (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:action | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :action)),
+    ]
+  end
+
+  @spec encode_draft_attachment_item(map()) :: iodata()
+  def encode_draft_attachment_item(model), do: encode_draft_attachment_item(model, :draft_attachment_item, [])
+
+  @spec encode_draft_attachment_item(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_draft_attachment_item(model, command, path) do
+    [
+      (fn value -> validate_uint!(command, [:row_id | path], value, 18446744073709551615); <<value::64>> end).(Map.fetch!(model, :row_id)),
+      (fn value -> validate_uint!(command, [:kind | path], value, 255); <<value::8>> end).(encode_draft_attachment_kind(Map.fetch!(model, :kind))),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :label)),
+      (fn value -> validate_uint!(command, [:byte_size | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :byte_size)),
     ]
   end
 
@@ -3299,6 +3319,16 @@ defmodule Minga.Protocol.Encode do
   defp encode_gui_agent_chat_stopping(model, command, path) do
     [
       (fn value -> validate_uint!(command, [:pending | path], value, 255); <<value::8>> end).(Map.fetch!(model, :pending)),
+    ]
+  end
+
+  @spec encode_gui_agent_chat_draft_attachment_items(map()) :: iodata()
+  def encode_gui_agent_chat_draft_attachment_items(model), do: encode_gui_agent_chat_draft_attachment_items(model, :gui_agent_chat, [:draft_attachment_items])
+
+  @spec encode_gui_agent_chat_draft_attachment_items(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_gui_agent_chat_draft_attachment_items(model, command, path) do
+    [
+      (fn items -> count = Enum.count(items); validate_uint!(command, [:items | path], count, 255); [<<count::8>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_draft_attachment_item(value, command, [index | [:items | path]]) end)] end).(Map.fetch!(model, :items)),
     ]
   end
 

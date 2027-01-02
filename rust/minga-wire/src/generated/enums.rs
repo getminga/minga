@@ -2318,6 +2318,39 @@ impl AgentSendErrorRecoveryKind {
     }
 }
 
+/// The `draft_attachment_kind` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DraftAttachmentKind {
+    Selection,
+    Buffer,
+    #[default]
+    File,
+    Diagnostics,
+}
+
+impl DraftAttachmentKind {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<DraftAttachmentKind> {
+        match raw {
+            0 => Some(DraftAttachmentKind::Selection),
+            1 => Some(DraftAttachmentKind::Buffer),
+            2 => Some(DraftAttachmentKind::File),
+            3 => Some(DraftAttachmentKind::Diagnostics),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            DraftAttachmentKind::Selection => 0,
+            DraftAttachmentKind::Buffer => 1,
+            DraftAttachmentKind::File => 2,
+            DraftAttachmentKind::Diagnostics => 3,
+        }
+    }
+}
+
 /// The `subagent_setting_source` vocabulary, sent as a u8.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SubagentSettingSource {

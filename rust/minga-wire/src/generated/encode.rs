@@ -890,6 +890,22 @@ fn write_array_u8_composer_hint(out: &mut Vec<u8>, items: &[ComposerHint]) -> Re
     Ok(())
 }
 
+fn write_array_u8_draft_attachment_item(out: &mut Vec<u8>, items: &[DraftAttachmentItem]) -> Result<(), TooLarge> {
+    match write_count_u8(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_draft_attachment_item(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
 fn write_array_u8_empty_list_action(out: &mut Vec<u8>, items: &[EmptyListAction]) -> Result<(), TooLarge> {
     match write_count_u8(out, items.len()) {
         Ok(()) => {}
@@ -1716,6 +1732,18 @@ pub fn encode_composer_hint(value: &ComposerHint, out: &mut Vec<u8>) -> Result<(
         Ok(()) => {}
         Err(e) => return Err(e),
     }
+    Ok(())
+}
+
+/// Encodes one `DraftAttachmentItem`.
+pub fn encode_draft_attachment_item(value: &DraftAttachmentItem, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    write_u64(out, value.row_id);
+    out.push(value.kind.to_wire());
+    match write_string16(out, &value.label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    write_u32(out, value.byte_size);
     Ok(())
 }
 
@@ -4661,6 +4689,15 @@ pub fn encode_gui_agent_chat_send_error_recovery(value: &GuiAgentChatSendErrorRe
 /// Encodes one `GuiAgentChatStopping`.
 pub fn encode_gui_agent_chat_stopping(value: &GuiAgentChatStopping, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.pending);
+    Ok(())
+}
+
+/// Encodes one `GuiAgentChatDraftAttachmentItems`.
+pub fn encode_gui_agent_chat_draft_attachment_items(value: &GuiAgentChatDraftAttachmentItems, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_array_u8_draft_attachment_item(out, &value.items) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
     Ok(())
 }
 

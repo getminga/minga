@@ -62,6 +62,99 @@ defmodule MingaAgent.DraftAttachment do
 
   @type identity :: {String.t(), String.t()}
   @type text_snapshot :: {DraftSnapshot.source_kind(), String.t(), String.t(), String.t()}
+  @type text_file_refusal ::
+          :not_found
+          | :directory
+          | :empty
+          | :binary
+          | {:too_large, non_neg_integer(), pos_integer()}
+          | {:unreadable, String.t()}
+
+  @doc """
+  Reads and validates an eligible UTF-8 text file for composer snapshot attachment.
+
+  Calls `Minga.SecureFile.read/2` directly so symlinks, directories, special files, and oversized files are rejected without a TOCTOU pre-check. Empty files, NUL-containing files, and invalid UTF-8 are refused rather than converted to references or binary uploads.
+  """
+  @spec read_text_file(String.t()) :: {:ok, text_snapshot()} | {:error, text_file_refusal()}
+  def read_text_file(path) when is_binary(path) do
+    case Minga.SecureFile.read(path, @max_bytes) do
+      {:ok, ""} ->
+        {:error, :empty}
+
+      {:ok, bytes} ->
+        validate_utf8_text_file(path, bytes)
+
+      {:error, reason} ->
+        {:error, translate_text_file_error(reason)}
+    end
+  end
+
+  @spec validate_utf8_text_file(String.t(), binary()) ::
+          {:ok, text_snapshot()} | {:error, :binary}
+  defp validate_utf8_text_file(path, bytes) do
+    if String.valid?(bytes) and :binary.match(bytes, <<0>>) == :nomatch do
+      {:ok, {:file, path, Path.basename(path), bytes}}
+    else
+      {:error, :binary}
+    end
+  end
+
+  @spec translate_text_file_error(term()) :: text_file_refusal()
+  defp translate_text_file_error({:file_too_large, _path, actual, limit}),
+    do: {:too_large, actual, limit}
+
+  defp translate_text_file_error({:non_regular_file, _path, :directory}), do: :directory
+
+  defp translate_text_file_error({:non_regular_file, _path, :symlink}),
+    do: {:unreadable, "symbolic links cannot be attached"}
+
+  defp translate_text_file_error({:non_regular_file, _path, type}),
+    do: {:unreadable, "only regular files can be attached (#{type})"}
+
+  defp translate_text_file_error({:file_changed_during_read, _path}),
+    do: {:unreadable, "the file changed while it was being read"}
+
+  defp translate_text_file_error({:file_read_failed, _path, :enoent}), do: :not_found
+  defp translate_text_file_error({:file_read_failed, _path, :enotdir}), do: :not_found
+  defp translate_text_file_error({:file_read_failed, _path, :eisdir}), do: :directory
+
+  defp translate_text_file_error({:file_read_failed, _path, reason}),
+    do: {:unreadable, format_posix_reason(reason)}
+
+  @doc "Short reason clause explaining why a text file cannot be attached as a snapshot."
+  @spec text_file_refusal_reason(text_file_refusal()) :: String.t()
+  def text_file_refusal_reason(:not_found), do: "the file could not be found"
+  def text_file_refusal_reason(:directory), do: "directories cannot be attached"
+  def text_file_refusal_reason(:empty), do: "it is empty"
+
+  def text_file_refusal_reason(:binary),
+    do: "only PNG, JPEG, GIF or WebP images and UTF-8 text files can be attached"
+
+  def text_file_refusal_reason({:too_large, actual, limit}),
+    do:
+      "it is #{format_text_size(actual)}, the limit for text snapshots is #{format_text_size(limit)}"
+
+  def text_file_refusal_reason({:unreadable, reason}), do: reason
+
+  @doc "Formats a user-facing refusal message for a rejected text file."
+  @spec text_file_refusal_message(String.t(), text_file_refusal()) :: String.t()
+  def text_file_refusal_message(name, {:too_large, actual, limit}),
+    do:
+      "Not attached: #{name} is #{format_text_size(actual)}, the limit for text snapshots is #{format_text_size(limit)}"
+
+  def text_file_refusal_message(name, reason),
+    do: "Not attached: #{name}, because #{text_file_refusal_reason(reason)}"
+
+  @spec format_posix_reason(atom()) :: String.t()
+  defp format_posix_reason(:eacces), do: "permission denied"
+  defp format_posix_reason(reason), do: "it could not be read (#{reason})"
+
+  @spec format_text_size(non_neg_integer()) :: String.t()
+  defp format_text_size(bytes) when bytes < 1024, do: "#{bytes} B"
+  defp format_text_size(bytes) when bytes < 1_048_576, do: "#{ceil(bytes / 1024)} KiB"
+
+  defp format_text_size(bytes),
+    do: :erlang.float_to_binary(bytes / 1_048_576, decimals: 1) <> " MB"
 
   @doc "Labels how a retained text snapshot was captured."
   @spec snapshot_label(DraftSnapshot.source_kind()) :: String.t()

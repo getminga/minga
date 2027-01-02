@@ -611,6 +611,8 @@ Section `0x1D` (SendErrorRecovery, protocol version 157, #6515) carries `message
 
 Section `0x1E` (Stopping, protocol version 159, #3449) carries `pending(u8)`. Omitting section `0x1E` clears the stopping indicator. When present, `pending` must be in `0..=1` (values above `1` are rejected); `1` indicates that a `{:stop, target}` request for the displayed active turn is awaiting settlement, so frontends disable repeated Stop activations and show `"Stopping..."`.
 
+Section `0x20` (DraftAttachmentItems, protocol version 161, #6700) carries a `u8`-counted array of `draft_attachment_item` records: `row_id(u64) + kind(u8) + label(string16) + byte_size(u32)`. Omitting section `0x20` clears the displayed snapshot list. `kind` uses the closed `draft_attachment_kind` enum (`0` = `selection`, `1` = `buffer`, `2` = `file`, `3` = `diagnostics`). `row_id` is a 1-based index bound to section `0x0A`'s `draft_attachments.offer`. Clicking Remove emits `surface_action` (`0x89`) on singleton `surface_id = 201` (`SURFACE_AGENT_DRAFT_ATTACHMENTS`) with `offer = section_0x0A.offer`, `action_id = "remove_snapshot"`, and `row_id = item.row_id`.
+
 Pending approval payload:
 ```
 0(1) — no pending approval
@@ -1571,7 +1573,7 @@ The payload is `epoch(u32) + count(u32)`, then `count` records: `id(u32) + has_d
 
 ### 0x87 — gui_request
 
-Requests an AppKit-native Open or Save As panel. The BEAM owns the request lifecycle and the target buffer. The frontend owns only native panel presentation and returns the selected filesystem paths through `file_dialog_result`.
+Requests a native Open, Save As, or Attach Files panel. The BEAM owns the request lifecycle, target buffer, or initiating conversation draft. The frontend owns only native panel presentation and returns the selected filesystem paths through `file_dialog_result`. `request_type` is `0` for Open, `1` for Save As, and `2` for Attach Files (multi-select composer chooser with `Attach` as the confirmation button and `suggested_path` naming the conversation's working directory when available).
 
 ```
 opcode(1) + payload_len(2) + request_id(4) + request_type(1) + suggested_path_len(2) + suggested_path

@@ -1102,6 +1102,13 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   end
 
   def decode_gui_action(
+        @gui_action_surface_action,
+        <<201, offer::64, 15, "remove_snapshot", row_id::64>>
+      )
+      when offer > 0 and row_id > 0,
+      do: {:ok, {:surface_action, 201, offer, "remove_snapshot", row_id}}
+
+  def decode_gui_action(
         @gui_action_surface_action_payload,
         <<surface_id::8, offer::64, action_len::8, action_id::binary-size(action_len), row_id::64,
           aux_id::64, payload_len::16, payload::binary-size(payload_len)>>

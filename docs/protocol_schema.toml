@@ -206,7 +206,8 @@ version = "2.0.0"
 # Register it with the next protocol version at activation, after the sidebar allocation at v158 (#6743).
 # protocol_version 159 (#3449) reserves optional gui_agent_chat (0x78) section 0x1E (stopping) carrying pending(u8) for in-flight turn stop requests.
 # protocol_version 160 (#6812) adds Capabilities v4 (chrome_flags bit 0x01 = has_header_bar), gui_header_bar (0xC7, len32, leaving 0xC6 reserved for #6459), singleton surface_id 200 (header_bar), structured_list_surface 9 (remote_nodes_popover) with structured_list_placement 4 (popover), popover_card_surface 132 (mcp_status) with popover_placement 5 (anchored_chrome), and closed chrome_anchor (0 = none, 1 = modeline_mcp, 2 = header_nodes, 3 = modeline_nodes) on gui_structured_list (0xBB) and gui_popover_card (0xBC).
-protocol_version = 160
+# protocol_version 161 (#6700) extends gui_request (0x87) request_type with 2 (attach_files), adds optional gui_agent_chat (0x78) section 0x20 (draft_attachment_items) with enum draft_attachment_kind and structure draft_attachment_item, and reserves singleton surface_id 201 (SURFACE_AGENT_DRAFT_ATTACHMENTS) on surface_action (0x89) for remove_snapshot.
+protocol_version = 161
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -1044,9 +1045,10 @@ consumers = ["swift", "go", "rust"]
 framing = "len32"
 
 # Out-of-band native file-dialog request. Payload:
-# request_id(u32) + request_type(u8: 0=open, 1=save_as) + suggested_path(string16).
+# request_id(u32) + request_type(u8: 0=open, 1=save_as, 2=attach_files) + suggested_path(string16).
 # The request id correlates the frontend result with BEAM-owned request state;
-# suggested_path is empty for Open and the current buffer path/name for Save As.
+# suggested_path is empty for Open, the current buffer path/name for Save As, and
+# the initiating conversation's working directory (or empty) for Attach Files.
 [[opcodes]]
 category = "gui_semantic"
 name = "gui_request"
@@ -1854,6 +1856,7 @@ value = 0x88
 # Remote nodes popover uses structured_list_surface 9 (remote_nodes_popover): per-row "open_file", "new_agent", "retry_host", and "connect_host" require row_id > 0; footer "manage_all_hosts" and "dismiss" require row_id == 0.
 # MCP status popover uses popover_card_surface 132 (mcp_status): "mcp_setup", "mcp_stop", and "dismiss" require row_id == 0.
 # Window-scoped header bar uses singleton surface_id 200 (header_bar) echoing gui_header_bar.offer: "open_agents" passes the clicked item's displayed item_id in row_id (0 falls back to SPC a l only for a combined single chip; unknown item_id values are ignored by the BEAM); "toggle_which_key", "open_project_switcher", "toggle_nodes_popover", "toggle_left_sidebar", "toggle_bottom_drawer", and "toggle_right_sidebar" require row_id == 0.
+# Composer draft attachments use singleton surface_id 201 (SURFACE_AGENT_DRAFT_ATTACHMENTS) with offer = draft_attachments.offer, action_id = "remove_snapshot", and row_id = item.row_id (> 0, 1-based index into the displayed attachment list).
 [[gui_actions]]
 name = "surface_action"
 value = 0x89
@@ -2298,6 +2301,15 @@ name = "composer_hint"
 fields = [
   { name = "keys", type = "string16" },
   { name = "action", type = "string16" },
+]
+
+[[structures]]
+name = "draft_attachment_item"
+fields = [
+  { name = "row_id", type = "u64" },
+  { name = "kind", type = "enum", enum = "draft_attachment_kind" },
+  { name = "label", type = "string16" },
+  { name = "byte_size", type = "u32" },
 ]
 
 [[structures]]
@@ -4957,6 +4969,28 @@ id = 0x1E
 name = "stopping"
 fields = [
   { name = "pending", type = "u8" },
+]
+
+# Source kind of a captured composer draft text snapshot (protocol_version 160, #6700).
+[[enums]]
+name = "draft_attachment_kind"
+repr = "u8"
+default = "file"
+values = [
+  { name = "selection", value = 0 },
+  { name = "buffer", value = 1 },
+  { name = "file", value = 2 },
+  { name = "diagnostics", value = 3 },
+]
+
+# Captured composer draft text snapshots displayed with filename and Remove action (protocol_version 161, #6700).
+# Omitting section 0x20 clears the displayed snapshot list. row_id is a 1-based index bound to section 0x0A draft_attachments.offer.
+[[sections]]
+opcode = "gui_agent_chat"
+id = 0x20
+name = "draft_attachment_items"
+fields = [
+  { name = "items", type = "counted_array", count_type = "u8", element = "draft_attachment_item" },
 ]
 
 # ── Command field layouts for custom-framed commands ───────────────────────

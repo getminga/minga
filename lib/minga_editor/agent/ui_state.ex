@@ -561,6 +561,31 @@ defmodule MingaEditor.Agent.UIState do
     {pending, %{state | panel: %{panel | image_attaches: attaches}}}
   end
 
+  @doc "Remembers a text snapshot batch waiting for the session to store its copies."
+  @spec track_text_attach(t(), reference(), MingaEditor.Agent.ImageAttach.pending_texts()) :: t()
+  def track_text_attach(%__MODULE__{panel: panel} = state, ref, pending) when is_reference(ref),
+    do: %{state | panel: %{panel | text_attaches: Map.put(panel.text_attaches, ref, pending)}}
+
+  @doc "Takes the text snapshot batch a session answer belongs to, if any."
+  @spec take_text_attach(t(), reference()) ::
+          {MingaEditor.Agent.ImageAttach.pending_texts() | nil, t()}
+  def take_text_attach(%__MODULE__{panel: panel} = state, ref) do
+    {pending, attaches} = Map.pop(panel.text_attaches, ref)
+    {pending, %{state | panel: %{panel | text_attaches: attaches}}}
+  end
+
+  @doc "Holds a text snapshot batch that arrived while the draft was being written."
+  @spec hold_text_attach(t(), MingaEditor.Agent.ImageAttach.held_texts()) :: t()
+  def hold_text_attach(%__MODULE__{panel: panel} = state, held),
+    do: %{state | panel: %{panel | held_text_attaches: [held | panel.held_text_attaches]}}
+
+  @doc "Takes every held text snapshot batch, oldest first."
+  @spec take_held_text_attaches(t()) :: {[MingaEditor.Agent.ImageAttach.held_texts()], t()}
+  def take_held_text_attaches(%__MODULE__{panel: panel} = state),
+    do:
+      {Enum.reverse(panel.held_text_attaches),
+       %{state | panel: %{panel | held_text_attaches: []}}}
+
   @doc "Installs the images of a restored draft, keeping this composer's object ids counting forward."
   @spec restore_draft_images(t(), MingaAgent.DraftImages.t()) :: t()
   def restore_draft_images(%__MODULE__{panel: panel} = state, %MingaAgent.DraftImages{} = saved) do

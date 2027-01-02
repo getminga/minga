@@ -13,6 +13,7 @@ defmodule Minga.Protocol.GoldenFields do
     "GuiAgentChatContextUsage" => [{"label", "Label", :string}, {"detail", "Detail", :string}],
     "GuiAgentChatContinueTarget" => [{"session_id", "SessionID", :string}, {"request_id", "RequestID", :string}],
     "GuiAgentChatConversationTitle" => [{"title", "Title", :string}],
+    "GuiAgentChatDraftAttachmentItems" => [{"items", "Items", {:array, {:struct, [{"row_id", "RowID", :scalar}, {"kind", "Kind", :scalar}, {"label", "Label", :string}, {"byte_size", "ByteSize", :scalar}]}}}],
     "GuiAgentChatDraftAttachments" => [{"count", "Count", :scalar}, {"offer", "Offer", :scalar}],
     "GuiAgentChatHeader" => [{"visible", "Visible", :scalar}, {"status", "Status", :scalar}],
     "GuiAgentChatLifecycle" => [{"kind", "Kind", :scalar}, {"reason", "Reason", :string}, {"remedy", "Remedy", :scalar}, {"action_label", "ActionLabel", :string}, {"key_hint", "KeyHint", :string}, {"headline", "Headline", :string}, {"note", "Note", :string}],

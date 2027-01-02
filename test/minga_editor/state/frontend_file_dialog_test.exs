@@ -12,9 +12,12 @@ defmodule MingaEditor.State.FrontendFileDialogTest do
 
     Enum.each(file_dialog_states(buffer), fn
       {:idle, frontend} ->
+        origin = %{owner: "conv-1", buffer: buffer, mark: "m1", mode: :insert}
+
         for {request, expected_pending} <- [
               {:open, {:open, @next_request_id}},
-              {{:save_as, buffer}, {:save_as, @next_request_id, buffer}}
+              {{:save_as, buffer}, {:save_as, @next_request_id, buffer}},
+              {{:attach_files, origin}, {:attach_files, @next_request_id, origin}}
             ] do
           assert {:ok, @next_request_id, pending} =
                    Frontend.begin_file_dialog(frontend, request)
@@ -93,6 +96,13 @@ defmodule MingaEditor.State.FrontendFileDialogTest do
       {:save_as,
        %Frontend{
          file_dialog: {:save_as, @request_id, buffer},
+         next_file_dialog_request_id: @next_request_id
+       }},
+      {:attach_files,
+       %Frontend{
+         file_dialog:
+           {:attach_files, @request_id,
+            %{owner: "conv-1", buffer: buffer, mark: "m1", mode: :insert}},
          next_file_dialog_request_id: @next_request_id
        }}
     ]

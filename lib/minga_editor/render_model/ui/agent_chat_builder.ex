@@ -240,6 +240,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       prompt_presentation: submission_generation(ctx.prompt),
       draft_attachment_count: attachment_count(agent_ui.draft_save),
       draft_attachment_offer: DraftSave.attachment_offer(agent_ui.draft_save),
+      draft_attachment_items: draft_attachment_items(agent_ui.draft_save),
       pending_question: pending_question_model,
       stop_target: stop_target,
       stop_key_hint: if(stop_target, do: ctx.intent.frame.agent_stop_key_hint),
@@ -925,6 +926,24 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   @spec attachment_count(DraftSave.t() | nil) :: non_neg_integer()
   defp attachment_count(%DraftSave{attachments: attachments}), do: length(attachments)
   defp attachment_count(nil), do: 0
+
+  @spec draft_attachment_items(DraftSave.t() | nil) :: [AgentChat.draft_attachment_item()]
+  defp draft_attachment_items(%DraftSave{attachments: attachments}) do
+    attachments
+    |> Enum.take(255)
+    |> Enum.with_index(1)
+    |> Enum.flat_map(fn
+      {{kind, _source, label, _revision,
+        {:snapshot, %MingaAgent.Tool.Output.Reference{bytes: bytes}}}, row_id}
+      when kind in [:selection, :buffer, :file, :diagnostics] ->
+        [%{row_id: row_id, kind: kind, label: label, byte_size: bytes}]
+
+      _other ->
+        []
+    end)
+  end
+
+  defp draft_attachment_items(nil), do: []
 
   @spec pending_approval(PendingApproval.t() | nil, pid() | nil) :: PublicApproval.t() | nil
   defp pending_approval(%PendingApproval{session_pid: session, approval: approval}, session),

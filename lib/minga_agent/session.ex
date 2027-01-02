@@ -926,6 +926,8 @@ defmodule MingaAgent.Session do
           | {:remove_attachment, SessionStore.draft_revision(), DraftSnapshot.t() | nil}
           | {:attach_text, SessionStore.draft_revision(), DraftSnapshot.t(),
              DraftAttachment.text_snapshot()}
+          | {:attach_texts, SessionStore.draft_revision(), DraftSnapshot.t(),
+             [DraftAttachment.text_snapshot(), ...]}
           | {:attach_images, SessionStore.draft_revision(), DraftSnapshot.t(),
              [SessionStore.image_capture(), ...]}
 
@@ -21246,6 +21248,19 @@ defmodule MingaAgent.Session do
     )
   end
 
+  defp composer_draft(state, record_id, {:attach_texts, expected, draft, [_ | _] = snapshots})
+       when is_integer(expected) and expected >= 0 and is_struct(draft, DraftSnapshot) and
+              is_list(draft.attachments) do
+    SessionStore.attach_texts(
+      record_id,
+      expected,
+      draft,
+      snapshots,
+      state.session_store_dir,
+      artifact_store_opts(state)
+    )
+  end
+
   defp composer_draft(state, record_id, {:attach_images, expected, draft, [_ | _] = images})
        when is_integer(expected) and expected >= 0 and is_struct(draft, DraftSnapshot) do
     SessionStore.attach_images(
@@ -22687,8 +22702,9 @@ defmodule MingaAgent.Session do
       %{message: {:composer_draft, _, _, _, {:queue, _, _, _, _}}} ->
         status |> Map.replace(:message, :submit_queued_draft) |> Map.replace(:reason, :redacted)
 
-      %{message: {:composer_draft, _, _, _, {:attach_images, _, _, _}}} ->
-        status |> Map.replace(:message, :attach_images) |> Map.replace(:reason, :redacted)
+      %{message: {:composer_draft, _, _, _, {op, _, _, _}}}
+      when op in [:attach_images, :attach_text, :attach_texts] ->
+        status |> Map.replace(:message, op) |> Map.replace(:reason, :redacted)
 
       %{message: {:confirm_queue_receipt, _, _, _}} ->
         status |> Map.replace(:message, :confirm_queue_receipt) |> Map.replace(:reason, :redacted)
