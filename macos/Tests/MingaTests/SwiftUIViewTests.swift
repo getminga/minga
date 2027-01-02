@@ -2704,7 +2704,7 @@ struct AgentChatViewTests {
             .toolCall(id: 2, name: "shell", summary: "git status --short", status: 1, isError: false, collapsed: true, autoApprovedScope: 2, durationMs: 250, result: "", previewKind: 0, previewLines: [])
         ])
 
-        let sut = AgentChatView(state: state, isInsertMode: false, sendAction: nil)
+        let sut = AgentConversationList(state: state, sendAction: nil)
             .environment(\.themeColors, ThemeColors())
         let body = try sut.inspect()
         let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
