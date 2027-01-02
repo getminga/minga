@@ -2619,6 +2619,34 @@ defmodule MingaEditor.Commands.Agent do
           Conversation.t() | nil
         ) :: state()
   defp apply_code_block(state, message_text, block, block_index, conversation) do
+    case apply_read_only_notice(state, conversation) do
+      {:read_only, message} ->
+        NoticeWorkflow.publish(state, message)
+
+      :writable ->
+        do_apply_code_block(state, message_text, block, block_index, conversation)
+    end
+  end
+
+  @spec apply_read_only_notice(state(), Conversation.t() | nil) ::
+          {:read_only, String.t()} | :writable
+  defp apply_read_only_notice(_state, %Conversation{read_only_peek: project})
+       when is_binary(project),
+       do: {:read_only, "Cannot apply code blocks in a read-only preview."}
+
+  defp apply_read_only_notice(state, %Conversation{id: id}),
+    do: MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.read_only_peek_notice_for(state, id)
+
+  defp apply_read_only_notice(_state, _conversation), do: :writable
+
+  @spec do_apply_code_block(
+          state(),
+          String.t(),
+          Markdown.code_block(),
+          non_neg_integer(),
+          Conversation.t() | nil
+        ) :: state()
+  defp do_apply_code_block(state, message_text, block, block_index, conversation) do
     case Markdown.infer_target_path(message_text, block_index) do
       nil ->
         NoticeWorkflow.publish(

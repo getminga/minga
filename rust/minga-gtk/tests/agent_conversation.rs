@@ -5014,6 +5014,74 @@ fn verify_multiline_selection_and_code_actions(display: &gdk::Display) {
     drop(apply_shifted);
     drop(cards);
 
+    // Regression check for PR #6823 review #3: read-only previews suppress Apply buttons
+    // (both card header Apply and focused strip "ga apply") while keeping Copy available.
+    chat_tv.set_apply_enabled(false);
+    let ro_transcript = model.committed().conversation().transcript().clone();
+    chat_tv.update(&ro_transcript, false, false, true);
+    chat_tv.apply_transcript_focus(42, 0, 0, 0, 0, 0);
+    let mut ro_cards = Vec::new();
+    collect_descendants_of_class(&widget, "minga-agent-code-card", &mut ro_cards);
+    assert_eq!(ro_cards.len(), 1);
+    assert!(
+        find_descendant(ro_cards[0].upcast_ref(), |b: &gtk::Button| {
+            b.has_css_class("minga-agent-code-apply-btn")
+        })
+        .is_none(),
+        "read-only preview must hide code-card header Apply button"
+    );
+    let ro_copy: gtk::Button = find_descendant(ro_cards[0].upcast_ref(), |b: &gtk::Button| {
+        b.has_css_class("minga-agent-code-copy-btn")
+    })
+    .expect("read-only preview keeps Copy button");
+    assert!(ro_copy.is_sensitive());
+    let ro_strip: gtk::Box = find_descendant(ro_cards[0].upcast_ref(), |b: &gtk::Box| {
+        b.has_css_class("minga-agent-focus-meta")
+    })
+    .expect("read-only preview focused card has meta strip");
+    assert!(
+        find_descendant(ro_strip.upcast_ref(), |b: &gtk::Button| {
+            b.label().as_deref() == Some("ga apply")
+        })
+        .is_none(),
+        "read-only preview must suppress 'ga apply' strip button"
+    );
+    assert!(
+        find_descendant(ro_strip.upcast_ref(), |b: &gtk::Button| {
+            b.label().as_deref() == Some("y copy code")
+        })
+        .is_some(),
+        "read-only preview must keep 'y copy code' strip button"
+    );
+    chat_tv.set_apply_enabled(true);
+    chat_tv.update(&ro_transcript, false, false, true);
+    chat_tv.apply_transcript_focus(42, 0, 0, 0, 0, 0);
+    let mut rw_cards = Vec::new();
+    collect_descendants_of_class(&widget, "minga-agent-code-card", &mut rw_cards);
+    assert!(
+        find_descendant(rw_cards[0].upcast_ref(), |b: &gtk::Button| {
+            b.has_css_class("minga-agent-code-apply-btn")
+        })
+        .is_some(),
+        "writable conversation restores code-card header Apply button"
+    );
+    let rw_strip: gtk::Box = find_descendant(rw_cards[0].upcast_ref(), |b: &gtk::Box| {
+        b.has_css_class("minga-agent-focus-meta")
+    })
+    .expect("writable preview focused card has meta strip");
+    assert!(
+        find_descendant(rw_strip.upcast_ref(), |b: &gtk::Button| {
+            b.label().as_deref() == Some("ga apply")
+        })
+        .is_some(),
+        "writable conversation restores 'ga apply' strip button"
+    );
+    drop(ro_copy);
+    drop(ro_strip);
+    drop(ro_cards);
+    drop(rw_strip);
+    drop(rw_cards);
+
     window.destroy();
     drop(widget);
     drop(surface);

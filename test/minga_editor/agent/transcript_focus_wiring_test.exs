@@ -727,6 +727,116 @@ defmodule MingaEditor.Agent.TranscriptFocusWiringTest do
       refute File.exists?(Path.join(tmp_dir, remote_rel))
     end
 
+    test "refuses Apply in read-only Saved Sessions previews while keeping Copy available" do
+      tmp_dir =
+        Path.join(System.tmp_dir!(), "minga_6754_ro_#{System.unique_integer([:positive])}")
+
+      File.mkdir_p!(tmp_dir)
+      on_exit(fn -> File.rm_rf(tmp_dir) end)
+
+      put_chat_conv = fn state, conv ->
+        chat_win = Map.fetch!(state.workspace.windows.map, 2)
+
+        windows = %{
+          state.workspace.windows
+          | map:
+              Map.put(state.workspace.windows.map, 2, %{
+                chat_win
+                | content: {:agent_chat, conv.id}
+              })
+        }
+
+        state
+        |> MingaEditor.State.Conversations.open(conv)
+        |> MingaEditor.State.Conversations.remember(conv.id)
+        |> then(fn s -> %{s | workspace: %{s.workspace | windows: windows}} end)
+      end
+
+      rel_target = "lib/from_peek.ex"
+      abs_target = Path.join(tmp_dir, "abs_peek.ex")
+
+      state =
+        make_state(
+          messages: [
+            {:assistant,
+             "Relative `#{rel_target}`:\n```elixir\n:ro_rel\n```\nAbsolute `#{abs_target}`:\n```elixir\n:ro_abs\n```"}
+          ],
+          input_focused: false,
+          visible: true,
+          offset: 0
+        )
+
+      epoch = TranscriptProjection.presentation_epoch(state.workspace.agent_ui.panel.transcript)
+
+      [{reply_id, -1, :reply} | _] =
+        TranscriptNav.items(state.workspace.agent_ui.panel.transcript)
+
+      peek_conv =
+        MingaEditor.State.Conversation.new("conv-peek", state.workspace.agent_ui, tmp_dir)
+        |> MingaEditor.State.Conversation.set_working_folder({:project, tmp_dir})
+        |> MingaEditor.State.Conversation.set_read_only_peek("other-project")
+
+      peek_state = put_chat_conv.(state, peek_conv)
+
+      after_rel =
+        MingaEditor.Handlers.GuiActionHandler.dispatch(
+          peek_state,
+          {:execute_command, "agent_apply_code_block:#{epoch}:#{reply_id}:0"}
+        )
+
+      assert after_rel.shell_runtime.state.notice.message ==
+               "Cannot apply code blocks in a read-only preview."
+
+      refute File.exists?(Path.join(tmp_dir, rel_target))
+
+      after_abs =
+        MingaEditor.Handlers.GuiActionHandler.dispatch(
+          peek_state,
+          {:execute_command, "agent_apply_code_block:#{epoch}:#{reply_id}:1"}
+        )
+
+      assert after_abs.shell_runtime.state.notice.message ==
+               "Cannot apply code blocks in a read-only preview."
+
+      refute File.exists?(abs_target)
+
+      # Copy stays available in a read-only preview.
+      defmodule PeekClipboardPortStub do
+        use GenServer
+
+        @spec start_link(pid()) :: GenServer.on_start()
+        def start_link(test_pid), do: GenServer.start_link(__MODULE__, test_pid)
+
+        @impl true
+        def init(test_pid), do: {:ok, test_pid}
+
+        @impl true
+        def handle_call({:send_commands, cmds}, _from, test_pid) do
+          send(test_pid, {:peek_sent_commands, cmds})
+          {:reply, :accepted, test_pid}
+        end
+      end
+
+      {:ok, port} = PeekClipboardPortStub.start_link(self())
+      on_exit(fn -> if Process.alive?(port), do: GenServer.stop(port) end)
+
+      gui_peek = %{
+        peek_state
+        | frontend: %{peek_state.frontend | backend: :gtk, port_manager: port}
+      }
+
+      _after_copy =
+        MingaEditor.Handlers.GuiActionHandler.dispatch(
+          gui_peek,
+          {:execute_command, "agent_copy_code_block:#{epoch}:#{reply_id}:0"}
+        )
+
+      expected_copy =
+        MingaEditor.Frontend.Protocol.GUI.encode_clipboard_write(":ro_rel", :general)
+
+      assert_receive {:peek_sent_commands, [^expected_copy]}
+    end
+
     test "routes GUI and GTK code-block copies through Frontend.clipboard_write instead of OS clipboard" do
       defmodule ClipboardPortStub do
         use GenServer

@@ -963,6 +963,7 @@ struct ItemSnapshot {
     rail_folded: bool,
     unacknowledged_attention_id: Option<u32>,
     actions_enabled: bool,
+    apply_enabled: bool,
     peek_step: Option<(u16, SubagentPeekStep)>,
     theme_generation: u64,
     message_images_sig: Vec<(String, bool, bool)>,
@@ -976,6 +977,7 @@ impl ItemSnapshot {
             || self.rail_folded != other.rail_folded
             || self.unacknowledged_attention_id != other.unacknowledged_attention_id
             || self.actions_enabled != other.actions_enabled
+            || self.apply_enabled != other.apply_enabled
             || self.peek_step != other.peek_step
             || self.theme_generation != other.theme_generation
             || self.message_images_sig != other.message_images_sig
@@ -1384,6 +1386,8 @@ pub struct TranscriptView {
     last_turn_active: Cell<bool>,
     last_show_working_tail: Cell<bool>,
     last_actions_enabled: Cell<bool>,
+    apply_enabled: Cell<bool>,
+    last_apply_enabled: Cell<bool>,
     is_compact: Cell<bool>,
     kickoff_prompt: RefCell<Vec<u8>>,
     rendered_turns: RefCell<Vec<RenderedTurn>>,
@@ -1571,6 +1575,8 @@ impl TranscriptView {
             last_turn_active: Cell::new(false),
             last_show_working_tail: Cell::new(false),
             last_actions_enabled: Cell::new(true),
+            apply_enabled: Cell::new(true),
+            last_apply_enabled: Cell::new(true),
             is_compact: Cell::new(false),
             kickoff_prompt: RefCell::new(Vec::new()),
             rendered_turns: RefCell::new(Vec::new()),
@@ -1767,6 +1773,11 @@ impl TranscriptView {
 
     /// Updates the active send-error recovery offer (section 0x1D, v157, #6515).
     /// Leaves the transcript clean when unchanged so focused recovery buttons never lose focus during live updates.
+    /// Updates whether code-card Apply actions are allowed (false for read-only previews).
+    pub fn set_apply_enabled(&self, enabled: bool) {
+        self.apply_enabled.set(enabled);
+    }
+
     pub fn set_send_error_recovery(&self, recovery: Option<&GuiAgentChatSendErrorRecovery>) {
         let next = recovery.cloned();
         if *self.send_error_recovery.borrow() == next {
@@ -2462,6 +2473,7 @@ impl TranscriptView {
             self.update_follow_pill(false);
         }
 
+        let current_apply_enabled = self.apply_enabled.get();
         let current_theme_gen = self.theme_generation.get();
         let same = !epoch_changed
             && !self.peek_steps_dirty.get()
@@ -2471,6 +2483,7 @@ impl TranscriptView {
             && self.last_turn_active.get() == turn_active
             && self.last_show_working_tail.get() == show_working_tail
             && self.last_actions_enabled.get() == actions_enabled
+            && self.last_apply_enabled.get() == current_apply_enabled
             && self
                 .last_transcript
                 .borrow()
@@ -2495,6 +2508,7 @@ impl TranscriptView {
         self.last_turn_active.set(turn_active);
         self.last_show_working_tail.set(show_working_tail);
         self.last_actions_enabled.set(actions_enabled);
+        self.last_apply_enabled.set(current_apply_enabled);
 
         {
             let mut state = self.follow.borrow_mut();
@@ -2681,6 +2695,7 @@ impl TranscriptView {
                 rail_folded,
                 unacknowledged_attention_id,
                 actions_enabled,
+                apply_enabled: self.apply_enabled.get(),
                 peek_step,
                 theme_generation,
                 message_images_sig,
@@ -3182,48 +3197,48 @@ impl TranscriptView {
                                             turn.usage,
                                             &[],
                                         );
-                                        let apply_enabled = actions_enabled
-                                            && msg.id > 0
-                                            && find_descendant_with_class(
-                                                &card,
-                                                "minga-agent-code-streaming",
-                                            )
-                                            .is_none_or(|w| !w.is_visible());
-                                        let actions = vec![
-                                            markdown::FocusMetaAction {
-                                                label: "y copy code",
-                                                accessible_name: "Copy code block",
-                                                command: format!(
-                                                    "agent_copy_code_block:{epoch}:{}:{idx}",
-                                                    msg.id
-                                                ),
-                                                enabled: actions_enabled && msg.id > 0,
-                                            },
-                                            markdown::FocusMetaAction {
+                                        let mut actions = vec![markdown::FocusMetaAction {
+                                            label: "y copy code",
+                                            accessible_name: "Copy code block",
+                                            command: format!(
+                                                "agent_copy_code_block:{epoch}:{}:{idx}",
+                                                msg.id
+                                            ),
+                                            enabled: actions_enabled && msg.id > 0,
+                                        }];
+                                        if self.apply_enabled.get() {
+                                            let can_apply = actions_enabled
+                                                && msg.id > 0
+                                                && find_descendant_with_class(
+                                                    &card,
+                                                    "minga-agent-code-streaming",
+                                                )
+                                                .is_none_or(|w| !w.is_visible());
+                                            actions.push(markdown::FocusMetaAction {
                                                 label: "ga apply",
                                                 accessible_name: "Apply code block",
                                                 command: format!(
                                                     "agent_apply_code_block:{epoch}:{}:{idx}",
                                                     msg.id
                                                 ),
-                                                enabled: apply_enabled,
-                                            },
-                                            markdown::FocusMetaAction {
-                                                label: "Y copy reply",
-                                                accessible_name: "Copy reply",
-                                                command: format!(
-                                                    "agent_copy_message:{epoch}:{}",
-                                                    msg.id
-                                                ),
-                                                enabled: actions_enabled && msg.id > 0,
-                                            },
-                                            markdown::FocusMetaAction {
-                                                label: "i compose",
-                                                accessible_name: "Compose",
-                                                command: "agent_focus_input".to_string(),
-                                                enabled: actions_enabled,
-                                            },
-                                        ];
+                                                enabled: can_apply,
+                                            });
+                                        }
+                                        actions.push(markdown::FocusMetaAction {
+                                            label: "Y copy reply",
+                                            accessible_name: "Copy reply",
+                                            command: format!(
+                                                "agent_copy_message:{epoch}:{}",
+                                                msg.id
+                                            ),
+                                            enabled: actions_enabled && msg.id > 0,
+                                        });
+                                        actions.push(markdown::FocusMetaAction {
+                                            label: "i compose",
+                                            accessible_name: "Compose",
+                                            command: "agent_focus_input".to_string(),
+                                            enabled: actions_enabled,
+                                        });
                                         markdown::set_focus_meta_strip(
                                             &strip, &meta_text, &actions, &self.sink, None,
                                         );
@@ -3478,6 +3493,7 @@ impl TranscriptView {
         if old_snap.epoch != new_snap.epoch
             || old_snap.theme_generation != new_snap.theme_generation
             || old_snap.actions_enabled != new_snap.actions_enabled
+            || old_snap.apply_enabled != new_snap.apply_enabled
             || old_snap.peek_step != new_snap.peek_step
             || old_snap.error_recovery != new_snap.error_recovery
             || old_snap.message_images_sig != new_snap.message_images_sig
@@ -3581,6 +3597,7 @@ impl TranscriptView {
                     epoch: self.last_epoch.get(),
                     entry_id: new_msg.id,
                     actions_enabled: new_snap.actions_enabled,
+                    apply_enabled: new_snap.apply_enabled,
                     sink: self.sink.clone(),
                     pending_copy_btn: Some(Rc::clone(&self.pending_copy_btn)),
                 };
@@ -3920,6 +3937,7 @@ impl TranscriptView {
                     epoch: self.last_epoch.get(),
                     entry_id: msg.id,
                     actions_enabled,
+                    apply_enabled: self.apply_enabled.get(),
                     sink: self.sink.clone(),
                     pending_copy_btn: Some(Rc::clone(&self.pending_copy_btn)),
                 };

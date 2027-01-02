@@ -979,10 +979,17 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   @doc "Returns `{:read_only, notice}` when the active Chat is a cross-project read-only peek."
   @spec read_only_peek_notice(EditorState.t()) :: {:read_only, String.t()} | :writable
   def read_only_peek_notice(%EditorState{} = editor) do
-    sidebar = state(editor)
     id = Conversations.focused_id(editor) || editor.last_conversation
+    read_only_peek_notice_for(editor, id)
+  end
 
-    if is_binary(id) and cross_project_conversation?(editor, id) do
+  @doc "Returns `{:read_only, notice}` when the named conversation is a cross-project read-only peek."
+  @spec read_only_peek_notice_for(EditorState.t(), String.t() | nil) ::
+          {:read_only, String.t()} | :writable
+  def read_only_peek_notice_for(%EditorState{} = editor, id) when is_binary(id) do
+    sidebar = state(editor)
+
+    if cross_project_conversation?(editor, id) do
       case peeked_project(editor, sidebar, id) do
         {:peeked, name} when is_binary(name) and name != "" ->
           {:read_only, "Read-only peek · switch to #{name} to send prompts"}
@@ -997,6 +1004,8 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
       :writable
     end
   end
+
+  def read_only_peek_notice_for(%EditorState{}, _id), do: :writable
 
   @spec peeked_project(EditorState.t(), SessionsSidebar.t(), String.t()) ::
           {:peeked, String.t() | nil} | :not_peeked

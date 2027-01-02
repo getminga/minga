@@ -26,6 +26,7 @@ pub struct CodeBlockContext {
     pub epoch: u32,
     pub entry_id: u32,
     pub actions_enabled: bool,
+    pub apply_enabled: bool,
     pub sink: IntentSink,
     pub pending_copy_btn: Option<PendingCopyButton>,
 }
@@ -1570,7 +1571,8 @@ fn render_code_card(
     }
 
     let can_target = ctx.is_some_and(|c| c.actions_enabled && c.entry_id > 0);
-    if has_target_path {
+    let show_apply = has_target_path && ctx.is_none_or(|c| c.apply_enabled);
+    if show_apply {
         let apply_btn = gtk::Button::builder()
             .label("Apply")
             .focus_on_click(false)
