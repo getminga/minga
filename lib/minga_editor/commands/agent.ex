@@ -2616,7 +2616,7 @@ defmodule MingaEditor.Commands.Agent do
           String.t(),
           Markdown.code_block(),
           non_neg_integer(),
-          Conversation.t() | nil
+          Conversation.t()
         ) :: state()
   defp apply_code_block(state, message_text, block, block_index, conversation) do
     case apply_read_only_notice(state, conversation) do
@@ -2628,7 +2628,7 @@ defmodule MingaEditor.Commands.Agent do
     end
   end
 
-  @spec apply_read_only_notice(state(), Conversation.t() | nil) ::
+  @spec apply_read_only_notice(state(), Conversation.t()) ::
           {:read_only, String.t()} | :writable
   defp apply_read_only_notice(_state, %Conversation{read_only_peek: project})
        when is_binary(project),
@@ -2637,14 +2637,12 @@ defmodule MingaEditor.Commands.Agent do
   defp apply_read_only_notice(state, %Conversation{id: id}),
     do: MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.read_only_peek_notice_for(state, id)
 
-  defp apply_read_only_notice(_state, _conversation), do: :writable
-
   @spec do_apply_code_block(
           state(),
           String.t(),
           Markdown.code_block(),
           non_neg_integer(),
-          Conversation.t() | nil
+          Conversation.t()
         ) :: state()
   defp do_apply_code_block(state, message_text, block, block_index, conversation) do
     case Markdown.infer_target_path(message_text, block_index) do
@@ -2665,7 +2663,7 @@ defmodule MingaEditor.Commands.Agent do
     end
   end
 
-  @spec resolve_apply_path(String.t(), Conversation.t() | nil) ::
+  @spec resolve_apply_path(String.t(), Conversation.t()) ::
           {:ok, String.t()} | {:error, String.t()}
   defp resolve_apply_path(path, conversation) do
     if Path.type(path) == :absolute do
@@ -2678,7 +2676,7 @@ defmodule MingaEditor.Commands.Agent do
     end
   end
 
-  @spec apply_base_folder(Conversation.t() | nil) :: {:ok, String.t()} | {:error, String.t()}
+  @spec apply_base_folder(Conversation.t()) :: {:ok, String.t()} | {:error, String.t()}
   defp apply_base_folder(%Conversation{remote_session: %_{}}),
     do: {:error, "Cannot apply a relative file path in a remote conversation."}
 
