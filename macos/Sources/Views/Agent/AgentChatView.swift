@@ -176,10 +176,14 @@ enum AgentConversationTime {
     static func hoverMetadataParts(
         occurredAtUnixMs: UInt64,
         usage: AgentTurnUsage?,
+        turnNumber: UInt32 = 0,
         calendar: Calendar = .current,
         locale: Locale = .current
     ) -> [String] {
         var parts: [String] = []
+        if turnNumber > 0 {
+            parts.append("Turn \(turnNumber)")
+        }
         if occurredAtUnixMs > 0 {
             let date = Date(timeIntervalSince1970: Double(occurredAtUnixMs) / 1_000)
             parts.append(exactLocalTime(for: date, calendar: calendar, locale: locale))
@@ -969,7 +973,8 @@ struct AgentConversationList: View {
             let shape = RoundedRectangle(cornerRadius: ConversationMetrics.cardRadius)
             let hoverMetaText = AgentConversationTime.hoverMetadataParts(
                 occurredAtUnixMs: segment.occurredAtUnixMs,
-                usage: nil
+                usage: nil,
+                turnNumber: segment.turnNumber
             ).joined(separator: " · ")
             let isUserFocused: Bool = {
                 guard case .message(let offset) = segment.kind else { return false }
@@ -995,6 +1000,7 @@ struct AgentConversationList: View {
                     AgentFocusedMetaStrip(
                         occurredAtUnixMs: segment.occurredAtUnixMs,
                         usage: nil,
+                        turnNumber: segment.turnNumber,
                         actions: [
                             AgentMetaAction(
                                 id: "copy-message",
@@ -1041,8 +1047,13 @@ struct AgentConversationList: View {
                     .accessibilityHidden(true)
             }
             .overlay(alignment: .bottomTrailing) {
-                if !isUserFocused, hoveredUserID == segment.id, segment.occurredAtUnixMs > 0 {
-                    AgentHoverMetaPill(occurredAtUnixMs: segment.occurredAtUnixMs, usage: nil)
+                if !isUserFocused, hoveredUserID == segment.id,
+                   segment.turnNumber > 0 || segment.occurredAtUnixMs > 0 {
+                    AgentHoverMetaPill(
+                        occurredAtUnixMs: segment.occurredAtUnixMs,
+                        usage: nil,
+                        turnNumber: segment.turnNumber
+                    )
                         .padding(.trailing, Spacing.md)
                         .alignmentGuide(.bottom) { d in d[VerticalAlignment.center] }
                 }
@@ -2634,10 +2645,15 @@ private extension View {
 private struct AgentHoverMetaPill: View {
     let occurredAtUnixMs: UInt64
     let usage: AgentTurnUsage?
+    var turnNumber: UInt32 = 0
     @Environment(\.themeColors) private var theme
 
     var body: some View {
-        let parts = AgentConversationTime.hoverMetadataParts(occurredAtUnixMs: occurredAtUnixMs, usage: usage)
+        let parts = AgentConversationTime.hoverMetadataParts(
+            occurredAtUnixMs: occurredAtUnixMs,
+            usage: usage,
+            turnNumber: turnNumber
+        )
         if !parts.isEmpty {
             let label = parts.joined(separator: " · ")
             Text(label)
@@ -2891,11 +2907,16 @@ private struct AgentCodeCardView: View {
 private struct AgentFocusedMetaStrip: View {
     let occurredAtUnixMs: UInt64
     let usage: AgentTurnUsage?
+    var turnNumber: UInt32 = 0
     let actions: [AgentMetaAction]
     @Environment(\.themeColors) private var theme
 
     var body: some View {
-        let meta = AgentConversationTime.hoverMetadataParts(occurredAtUnixMs: occurredAtUnixMs, usage: usage)
+        let meta = AgentConversationTime.hoverMetadataParts(
+            occurredAtUnixMs: occurredAtUnixMs,
+            usage: usage,
+            turnNumber: turnNumber
+        )
         if !meta.isEmpty || !actions.isEmpty {
             VStack(alignment: .leading, spacing: Spacing.sm) {
                 Rectangle()
@@ -2949,7 +2970,11 @@ private struct AgentFocusedMetaStrip: View {
 
     @ViewBuilder
     private var metadataText: some View {
-        let meta = AgentConversationTime.hoverMetadataParts(occurredAtUnixMs: occurredAtUnixMs, usage: usage)
+        let meta = AgentConversationTime.hoverMetadataParts(
+            occurredAtUnixMs: occurredAtUnixMs,
+            usage: usage,
+            turnNumber: turnNumber
+        )
         if !meta.isEmpty {
             Text(meta.joined(separator: " · "))
                 .font(Typography.font(.caption, design: .monospaced).monospacedDigit())
@@ -3212,6 +3237,7 @@ struct AgentTranscriptSegment: Identifiable {
 
     let timestamp: String?
     let occurredAtUnixMs: UInt64
+    let turnNumber: UInt32
     let footer: Wire.AgentReplyFooter?
     let usage: AgentTurnUsage?
     let replyGroupID: ID?
@@ -3418,6 +3444,7 @@ enum AgentTranscriptSegmentation {
         let kind: AgentTranscriptSegment.Kind
         var timestamp: String? = nil
         var occurredAtUnixMs: UInt64 = 0
+        var turnNumber: UInt32 = 0
         var footer: Wire.AgentReplyFooter? = nil
         var usage: AgentTurnUsage? = nil
     }
@@ -3571,6 +3598,7 @@ enum AgentTranscriptSegmentation {
                         kind: .message(offset: offset),
                         timestamp: presentation?.timestamp,
                         occurredAtUnixMs: presentation?.occurredAtUnixMs ?? 0,
+                        turnNumber: speaker == .you ? (presentation?.turnNumber ?? 0) : 0,
                         footer: presentation?.footer
                     ))
                 }
@@ -3622,6 +3650,7 @@ enum AgentTranscriptSegmentation {
                     placement: AgentTurnPlacement(speaker: .system, opens: true, closes: true, gap: .betweenExchanges),
                     timestamp: nil,
                     occurredAtUnixMs: item.occurredAtUnixMs,
+                    turnNumber: 0,
                     footer: nil,
                     usage: nil,
                     replyGroupID: nil
@@ -3693,6 +3722,7 @@ enum AgentTranscriptSegmentation {
                 placement: placement,
                 timestamp: placement.opens ? item.timestamp : nil,
                 occurredAtUnixMs: resolvedOccurredAtMs,
+                turnNumber: item.speaker == .you ? item.turnNumber : 0,
                 footer: item.speaker == .minga && placement.closes ? replyFooter : nil,
                 usage: item.speaker == .minga && placement.closes ? replyUsage : nil,
                 replyGroupID: item.speaker == .minga ? activeReplyGroupID : nil

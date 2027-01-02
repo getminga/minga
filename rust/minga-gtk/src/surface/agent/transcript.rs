@@ -178,7 +178,20 @@ pub fn format_relative_time_label(occurred_at_unix_ms: u64, now_unix_ms: u64) ->
 /// Formats the hover-only metadata line for a prompt or closing Minga reply.
 #[must_use]
 pub fn format_hover_metadata(occurred_at_unix_ms: u64, usage: Option<Usage>) -> Option<String> {
+    format_hover_metadata_for_turn(0, occurred_at_unix_ms, usage)
+}
+
+/// Formats the hover-only metadata line, prepending `Turn N` when `turn_number > 0`.
+#[must_use]
+pub fn format_hover_metadata_for_turn(
+    turn_number: u32,
+    occurred_at_unix_ms: u64,
+    usage: Option<Usage>,
+) -> Option<String> {
     let mut parts = Vec::new();
+    if turn_number > 0 {
+        parts.push(format!("Turn {turn_number}"));
+    }
     if let Some(time) = format_exact_local_time(occurred_at_unix_ms) {
         parts.push(time);
     }
@@ -206,8 +219,19 @@ pub fn format_focus_metadata_line(
     usage: Option<Usage>,
     keys: &[&str],
 ) -> String {
+    format_focus_metadata_line_for_turn(0, occurred_at_unix_ms, usage, keys)
+}
+
+/// Formats the focus metadata and shortcut strip, prepending `Turn N` when `turn_number > 0`.
+#[must_use]
+pub fn format_focus_metadata_line_for_turn(
+    turn_number: u32,
+    occurred_at_unix_ms: u64,
+    usage: Option<Usage>,
+    keys: &[&str],
+) -> String {
     let mut parts = Vec::new();
-    if let Some(meta) = format_hover_metadata(occurred_at_unix_ms, usage) {
+    if let Some(meta) = format_hover_metadata_for_turn(turn_number, occurred_at_unix_ms, usage) {
         parts.push(meta);
     }
     for key in keys {
@@ -565,6 +589,7 @@ pub struct TurnGroup {
     pub speaker: Speaker,
     pub top_gap: i32,
     pub occurred_at_unix_ms: u64,
+    pub turn_number: u32,
     pub usage: Option<Usage>,
     pub footer: Option<ReplyFooter>,
     pub items: Vec<DisplayItem>,
@@ -663,6 +688,7 @@ fn segment_transcript_layout<'a>(
         speaker: Speaker,
         anchor_id: u32,
         occurred_at_unix_ms: u64,
+        turn_number: u32,
         usage: Option<Usage>,
         footer: Option<ReplyFooter>,
         item: DisplayItem,
@@ -697,6 +723,7 @@ fn segment_transcript_layout<'a>(
                 speaker: Speaker::Minga,
                 anchor_id: id,
                 occurred_at_unix_ms: occurred_at,
+                turn_number: 0,
                 usage: None,
                 item: DisplayItem::ActivityRail {
                     id,
@@ -725,6 +752,7 @@ fn segment_transcript_layout<'a>(
                 speaker: Speaker::System,
                 anchor_id: first_id,
                 occurred_at_unix_ms: 0,
+                turn_number: 0,
                 usage: None,
                 item: DisplayItem::MilestoneGroup {
                     first_id,
@@ -749,6 +777,7 @@ fn segment_transcript_layout<'a>(
         last_message = Some(msg);
         let entry_detail = details.get(idx).and_then(Option::as_ref);
         let entry_occurred_at_ms = entry_detail.map_or(0, |d| d.occurred_at_unix_ms);
+        let entry_turn_number = entry_detail.map_or(0, |d| d.turn_number);
         let entry_footer = reply_footer_of(entry_detail);
 
         if let MessageBody::User { text } = &msg.body {
@@ -835,6 +864,7 @@ fn segment_transcript_layout<'a>(
                             speaker: Speaker::System,
                             anchor_id: msg.id,
                             occurred_at_unix_ms: 0,
+                            turn_number: 0,
                             usage: None,
                             footer: None,
                             item: DisplayItem::Single {
@@ -860,6 +890,11 @@ fn segment_transcript_layout<'a>(
                         speaker,
                         anchor_id: msg.id,
                         occurred_at_unix_ms: entry_occurred_at_ms,
+                        turn_number: if speaker == Speaker::You {
+                            entry_turn_number
+                        } else {
+                            0
+                        },
                         usage: None,
                         footer: if speaker == Speaker::Minga {
                             entry_footer
@@ -899,6 +934,7 @@ fn segment_transcript_layout<'a>(
             speaker: Speaker::Minga,
             anchor_id: 0,
             occurred_at_unix_ms: 0,
+            turn_number: 0,
             usage: None,
             footer: None,
             item: DisplayItem::WorkingPlaceholder,
@@ -910,6 +946,7 @@ fn segment_transcript_layout<'a>(
         speaker: Speaker,
         anchor_id: u32,
         occurred_at_unix_ms: u64,
+        turn_number: u32,
         usage: Option<Usage>,
         footer: Option<ReplyFooter>,
         items: Vec<DisplayItem>,
@@ -936,6 +973,7 @@ fn segment_transcript_layout<'a>(
                 speaker: entry.speaker,
                 anchor_id: entry.anchor_id,
                 occurred_at_unix_ms: entry.occurred_at_unix_ms,
+                turn_number: entry.turn_number,
                 usage: entry.usage,
                 footer: entry.footer,
                 items: vec![entry.item],
@@ -966,6 +1004,7 @@ fn segment_transcript_layout<'a>(
                 speaker: Speaker::System,
                 top_gap: metrics::spacing::SECTION as i32,
                 occurred_at_unix_ms: turn.occurred_at_unix_ms,
+                turn_number: 0,
                 usage: None,
                 footer: None,
                 items: vec![DisplayItem::TimeDivider {
@@ -1009,6 +1048,11 @@ fn segment_transcript_layout<'a>(
             speaker: turn.speaker,
             top_gap,
             occurred_at_unix_ms: turn.occurred_at_unix_ms,
+            turn_number: if turn.speaker == Speaker::You {
+                turn.turn_number
+            } else {
+                0
+            },
             usage: turn.usage,
             footer: turn.footer,
             items: turn.items,
@@ -1400,6 +1444,7 @@ struct RenderedTurn {
     top_gap: i32,
     user_entry_id: Option<u32>,
     occurred_at_unix_ms: u64,
+    turn_number: u32,
     usage: Option<Usage>,
     footer: Option<ReplyFooter>,
     footer_review_key: String,
@@ -2864,6 +2909,7 @@ impl TranscriptView {
             top_gap: i32,
             user_entry_id: Option<u32>,
             occurred_at_unix_ms: u64,
+            turn_number: u32,
             usage: Option<Usage>,
             footer: Option<ReplyFooter>,
             items: Vec<ItemSnapshot>,
@@ -2886,6 +2932,7 @@ impl TranscriptView {
                     top_gap: t.top_gap,
                     user_entry_id,
                     occurred_at_unix_ms: t.occurred_at_unix_ms,
+                    turn_number: t.turn_number,
                     usage: t.usage,
                     footer: t.footer,
                     items: snaps,
@@ -2964,9 +3011,11 @@ impl TranscriptView {
                         turn.wrapper.set_margin_top(new_turn.top_gap);
                     }
                     if turn.occurred_at_unix_ms != new_turn.occurred_at_unix_ms
+                        || turn.turn_number != new_turn.turn_number
                         || turn.usage != new_turn.usage
                     {
                         turn.occurred_at_unix_ms = new_turn.occurred_at_unix_ms;
+                        turn.turn_number = new_turn.turn_number;
                         turn.usage = new_turn.usage;
                         if turn.speaker != Speaker::System {
                             let hover_usage = if turn.speaker == Speaker::Minga {
@@ -2974,9 +3023,16 @@ impl TranscriptView {
                             } else {
                                 None
                             };
-                            let next_text =
-                                format_hover_metadata(turn.occurred_at_unix_ms, hover_usage)
-                                    .unwrap_or_default();
+                            let next_text = format_hover_metadata_for_turn(
+                                if turn.speaker == Speaker::You {
+                                    turn.turn_number
+                                } else {
+                                    0
+                                },
+                                turn.occurred_at_unix_ms,
+                                hover_usage,
+                            )
+                            .unwrap_or_default();
                             *turn.hover_meta_text.borrow_mut() = next_text.clone();
                             if let Some(ref pill) = turn.hover_pill {
                                 pill.set_label(&next_text);
@@ -3026,6 +3082,7 @@ impl TranscriptView {
                     new_turn.top_gap,
                     new_turn.user_entry_id,
                     new_turn.occurred_at_unix_ms,
+                    new_turn.turn_number,
                     new_turn.usage,
                     new_turn.footer,
                     &active_review_key,
@@ -3293,8 +3350,12 @@ impl TranscriptView {
                 if user_focused {
                     let entry_id = turn.user_entry_id.unwrap_or(0);
                     turn_has_whole_focus = true;
-                    turn_focus_meta =
-                        format_focus_metadata_line(turn.occurred_at_unix_ms, None, &[]);
+                    turn_focus_meta = format_focus_metadata_line_for_turn(
+                        turn.turn_number,
+                        turn.occurred_at_unix_ms,
+                        None,
+                        &[],
+                    );
                     turn_focus_actions = vec![
                         markdown::FocusMetaAction {
                             label: "Y copy",
@@ -3813,6 +3874,7 @@ impl TranscriptView {
         top_gap: i32,
         user_entry_id: Option<u32>,
         occurred_at_unix_ms: u64,
+        turn_number: u32,
         usage: Option<Usage>,
         footer: Option<ReplyFooter>,
         review_key: &str,
@@ -3842,6 +3904,7 @@ impl TranscriptView {
                 top_gap,
                 user_entry_id: None,
                 occurred_at_unix_ms,
+                turn_number: 0,
                 usage: None,
                 footer: None,
                 footer_review_key: String::new(),
@@ -3900,7 +3963,16 @@ impl TranscriptView {
         } else {
             None
         };
-        let meta_text = format_hover_metadata(occurred_at_unix_ms, hover_usage).unwrap_or_default();
+        let meta_text = format_hover_metadata_for_turn(
+            if speaker == Speaker::You {
+                turn_number
+            } else {
+                0
+            },
+            occurred_at_unix_ms,
+            hover_usage,
+        )
+        .unwrap_or_default();
         container.update_property(&[
             gtk::accessible::Property::Label(a11y_label),
             gtk::accessible::Property::Description(&meta_text),
@@ -3950,6 +4022,11 @@ impl TranscriptView {
             top_gap,
             user_entry_id,
             occurred_at_unix_ms,
+            turn_number: if speaker == Speaker::You {
+                turn_number
+            } else {
+                0
+            },
             usage,
             footer: if speaker == Speaker::Minga {
                 footer
@@ -5478,6 +5555,80 @@ mod tests {
         };
         let meta = format_hover_metadata(0, Some(usage)).expect("usage metadata");
         assert_eq!(meta, "\u{2191} 571,654 \u{2193} 2,458 \u{00b7} $0.045");
+        assert_eq!(format_hover_metadata_for_turn(0, 0, None), None);
+        assert_eq!(
+            format_hover_metadata_for_turn(3, 0, None),
+            Some("Turn 3".to_string())
+        );
+        let with_time = format_hover_metadata_for_turn(2, 1_766_260_800_000, None)
+            .expect("turn and timestamp metadata");
+        assert!(with_time.starts_with("Turn 2 \u{00b7} "));
+        let focus_line = format_focus_metadata_line_for_turn(4, 0, None, &["Y copy", "i compose"]);
+        assert_eq!(focus_line, "Turn 4 \u{00b7} Y copy \u{00b7} i compose");
+    }
+
+    #[test]
+    fn segment_transcript_carries_turn_number_on_user_prompts_only() {
+        let user_one = Arc::new(TranscriptMessage {
+            id: 1,
+            body: MessageBody::User {
+                text: b"first".to_vec(),
+            },
+        });
+        let sent_now = Arc::new(TranscriptMessage {
+            id: 2,
+            body: MessageBody::UserSentNow {
+                text: b"queued".to_vec(),
+            },
+        });
+        let reply = Arc::new(TranscriptMessage {
+            id: 3,
+            body: MessageBody::Assistant {
+                text: b"done".to_vec(),
+            },
+        });
+        let user_two = Arc::new(TranscriptMessage {
+            id: 4,
+            body: MessageBody::User {
+                text: b"second".to_vec(),
+            },
+        });
+        let details = vec![
+            Some(Arc::new(AgentTranscriptEntryDetails {
+                id: 1,
+                turn_number: 1,
+                ..AgentTranscriptEntryDetails::default()
+            })),
+            Some(Arc::new(AgentTranscriptEntryDetails {
+                id: 2,
+                turn_number: 99,
+                ..AgentTranscriptEntryDetails::default()
+            })),
+            Some(Arc::new(AgentTranscriptEntryDetails {
+                id: 3,
+                turn_number: 88,
+                ..AgentTranscriptEntryDetails::default()
+            })),
+            Some(Arc::new(AgentTranscriptEntryDetails {
+                id: 4,
+                turn_number: 2,
+                ..AgentTranscriptEntryDetails::default()
+            })),
+        ];
+        let result = segment_transcript_with_details(
+            [&user_one, &sent_now, &reply, &user_two],
+            &details,
+            &HashSet::new(),
+            false,
+        );
+        let turns = result.turns;
+        assert_eq!(turns.len(), 3);
+        assert_eq!(turns[0].speaker, Speaker::You);
+        assert_eq!(turns[0].turn_number, 1);
+        assert_eq!(turns[1].speaker, Speaker::Minga);
+        assert_eq!(turns[1].turn_number, 0);
+        assert_eq!(turns[2].speaker, Speaker::You);
+        assert_eq!(turns[2].turn_number, 2);
     }
 
     #[test]

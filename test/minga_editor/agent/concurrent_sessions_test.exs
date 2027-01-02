@@ -266,7 +266,12 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
       tabs = [named_fixture(1, "A", a), named_fixture(2, "B", b)]
       state = tabs |> base_state(1) |> connect_arrivals([a, b]) |> arrive(2, b) |> arrive(1, a)
       baseline = Minga.Test.AgentWorkflowDriver.chat_model(state)
-      refute {1, {:user, "retained conversation B"}} in baseline.resident_messages
+
+      refute Enum.any?(baseline.resident_messages, fn
+               {1, {:user, "retained conversation B"}} -> true
+               {1, {:user, "retained conversation B"}, _presentation} -> true
+               _other -> false
+             end)
 
       state =
         AgentLifecycle.apply_session_snapshot(state, a, %{pending_approval: pa, error: "A only"})

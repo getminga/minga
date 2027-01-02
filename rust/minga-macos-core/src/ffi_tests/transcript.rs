@@ -195,6 +195,12 @@ fn transcript_cmd(
     out
 }
 
+fn user(id: u32, text: &[u8]) -> (u32, Vec<u8>) {
+    let mut body = vec![0x01];
+    s32(&mut body, text);
+    (id, body)
+}
+
 fn assistant(id: u32, text: &[u8]) -> (u32, Vec<u8>) {
     let mut body = vec![0x02];
     s32(&mut body, text);
@@ -1287,6 +1293,63 @@ fn markdown_table_block_reads_alignments_header_and_body_cells() {
         assert!(out_run.has_url);
         assert_eq!(text(out_run.url), b"https://example.com".to_vec());
 
+        minga_conversation_snapshot_free(snapshot);
+        minga_core_free(session.handle);
+    }
+}
+
+#[test]
+fn ffi_transcript_details_expose_turn_number() {
+    // SAFETY: every pointer is valid for this test, and reads finish before the snapshot is freed.
+    unsafe {
+        let session = Session {
+            handle: minga_core_new(),
+        };
+        let opcode = opcodes::GUI_AGENT_TRANSCRIPT;
+        let entries = vec![
+            AgentTranscriptEntryDetails {
+                id: 1,
+                turn_number: 1,
+                ..AgentTranscriptEntryDetails::default()
+            },
+            AgentTranscriptEntryDetails {
+                id: 2,
+                turn_number: 0,
+                ..AgentTranscriptEntryDetails::default()
+            },
+            AgentTranscriptEntryDetails {
+                id: 3,
+                turn_number: 2,
+                ..AgentTranscriptEntryDetails::default()
+            },
+        ];
+        let mut companion = Vec::new();
+        encode_command(
+            &Command::GuiAgentTranscriptDetails(GuiAgentTranscriptDetails { epoch: 5, entries }),
+            &mut companion,
+        )
+        .unwrap();
+        let messages = [
+            user(1, b"first"),
+            assistant(2, b"reply"),
+            user(3, b"second"),
+        ];
+        let frame = [companion, transcript_cmd(opcode, 5, None, &messages)].concat();
+        assert_eq!(session.feed(&keyframe_with(1, &frame)), (1, 0));
+        let snapshot = session.conversation();
+        let mut out = MingaTranscriptDetails::default();
+        assert!(minga_conversation_snapshot_message_details(
+            snapshot, MAIN, 0, &mut out
+        ));
+        assert_eq!(out.turn_number, 1);
+        assert!(minga_conversation_snapshot_message_details(
+            snapshot, MAIN, 1, &mut out
+        ));
+        assert_eq!(out.turn_number, 0);
+        assert!(minga_conversation_snapshot_message_details(
+            snapshot, MAIN, 2, &mut out
+        ));
+        assert_eq!(out.turn_number, 2);
         minga_conversation_snapshot_free(snapshot);
         minga_core_free(session.handle);
     }

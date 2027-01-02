@@ -3172,9 +3172,11 @@ fn build_section_row(title: &str, is_subgroup: bool, is_switcher: bool) -> gtk::
         .label(&display)
         .xalign(0.0)
         .single_line_mode(true)
-        .ellipsize(pango::EllipsizeMode::End)
         .accessible_role(gtk::AccessibleRole::Heading)
         .build();
+    if is_switcher || is_subgroup {
+        lbl.set_ellipsize(pango::EllipsizeMode::End);
+    }
     hbox.append(&lbl);
     if !is_switcher && !is_subgroup {
         let rule = gtk::Box::builder()

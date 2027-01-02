@@ -2302,6 +2302,16 @@ defmodule MingaAgent.Session do
   end
 
   @doc """
+  Resolves the exact 0-based `transcript.active` index of the completed branch boundary for the user turn starting at `{entry_index, entry_id}`.
+  """
+  @spec branch_point_for_turn(GenServer.server(), non_neg_integer(), pos_integer()) ::
+          {:ok, non_neg_integer()} | {:error, term()}
+  def branch_point_for_turn(session, entry_index, entry_id)
+      when is_integer(entry_index) and entry_index >= 0 and is_integer(entry_id) and entry_id > 0 do
+    GenServer.call(session, {:branch_point_for_turn, entry_index, entry_id})
+  end
+
+  @doc """
   How many messages of the branch being left a summary would cover when moving to `target`.
 
   0 means there is nothing to summarize, so the move needs no offer.
@@ -4770,6 +4780,12 @@ defmodule MingaAgent.Session do
       end
 
     {:reply, reply, state}
+  end
+
+  defp session_call({:branch_point_for_turn, entry_index, entry_id}, _from, state) do
+    entries = state.transcript |> Transcript.messages_with_ids() |> Enum.with_index()
+    boundaries = MapSet.new(state.continuation.boundaries, & &1.transcript_id)
+    {:reply, resolve_turn_branch_point(entries, boundaries, entry_index, entry_id), state}
   end
 
   defp session_call(:list_branches, _from, state) do
@@ -8055,6 +8071,43 @@ defmodule MingaAgent.Session do
     end
   end
 
+  @spec resolve_turn_branch_point(
+          [{{pos_integer(), Message.t()}, non_neg_integer()}],
+          MapSet.t(pos_integer()),
+          non_neg_integer(),
+          pos_integer()
+        ) :: {:ok, non_neg_integer()} | {:error, String.t()}
+  defp resolve_turn_branch_point(entries, boundaries, entry_index, entry_id) do
+    case Enum.drop(entries, entry_index) do
+      [{{^entry_id, _message}, ^entry_index} = head | rest] ->
+        turn_entries = [head | Enum.take_while(rest, &(not turn_start_message?(&1)))]
+        latest_boundary_index(turn_entries, boundaries)
+
+      _mismatch ->
+        {:error, "This conversation changed. Reopen /branch to pick a turn."}
+    end
+  end
+
+  @spec latest_boundary_index(
+          [{{pos_integer(), Message.t()}, non_neg_integer()}],
+          MapSet.t(pos_integer())
+        ) :: {:ok, non_neg_integer()} | {:error, String.t()}
+  defp latest_boundary_index(turn_entries, boundaries) do
+    result =
+      turn_entries
+      |> Enum.reverse()
+      |> Enum.find_value(fn {{id, _message}, idx} ->
+        if MapSet.member?(boundaries, id), do: {:ok, idx}
+      end)
+
+    result || {:error, "This turn has no completed branch point yet."}
+  end
+
+  @spec turn_start_message?({{pos_integer(), Message.t()}, non_neg_integer()}) :: boolean()
+  defp turn_start_message?({{_id, {:user, _text}}, _idx}), do: true
+  defp turn_start_message?({{_id, {:user, _text, _attachments}}, _idx}), do: true
+  defp turn_start_message?(_entry), do: false
+
   @spec target_messages(state(), branch_target()) ::
           {:ok, [ReqLLM.Message.t()]} | {:error, term()}
   defp target_messages(state, {:turn, turn_index}) do
@@ -8280,7 +8333,8 @@ defmodule MingaAgent.Session do
 
   @spec moved_line(branch_target()) :: String.t()
   defp moved_line({:turn, turn_index}),
-    do: "Branched at turn #{turn_index}. The conversation as it was is saved as a branch."
+    do:
+      "Branched at turn #{turn_index}. The conversation as it was is saved as a branch.\n#{Branch.history_only_notice()}"
 
   defp moved_line({:branch, branch_index}), do: "Switched to branch #{branch_index}."
 
@@ -8401,7 +8455,9 @@ defmodule MingaAgent.Session do
          {:ok, committed} <- commit_conversation_transition(state, candidate) do
       committed = announce_maintenance_transition(state, committed)
 
-      {:reply, {:ok, "Branched at turn #{turn_index}. Branch saved as '#{branch_name}'."},
+      {:reply,
+       {:ok,
+        "Branched at turn #{turn_index}. Branch saved as '#{branch_name}'.\n#{Branch.history_only_notice()}"},
        publish_checklist(committed)}
     else
       {:error, reason, failed} ->

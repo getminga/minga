@@ -1738,6 +1738,9 @@ struct AgentChatViewTests {
         let usage = AgentTurnUsage(input: 571_654, output: 2_458, cacheRead: 0, cacheWrite: 0, costMicros: 45_000)
         #expect(AgentConversationTime.hoverMetadataParts(occurredAtUnixMs: ms(try date(2026, 12, 20, 16, 12)), usage: usage, calendar: utc, locale: locale) == ["4:12 PM", "↑ 571,654 ↓ 2,458", "$0.045"])
         #expect(AgentConversationTime.hoverMetadataParts(occurredAtUnixMs: ms(try date(2026, 12, 20, 16, 12)), usage: nil, calendar: utc, locale: locale) == ["4:12 PM"])
+        #expect(AgentConversationTime.hoverMetadataParts(occurredAtUnixMs: ms(try date(2026, 12, 20, 16, 12)), usage: nil, turnNumber: 3, calendar: utc, locale: locale) == ["Turn 3", "4:12 PM"])
+        #expect(AgentConversationTime.hoverMetadataParts(occurredAtUnixMs: 0, usage: nil, turnNumber: 2, calendar: utc, locale: locale) == ["Turn 2"])
+        #expect(AgentConversationTime.hoverMetadataParts(occurredAtUnixMs: 0, usage: nil, turnNumber: 0, calendar: utc, locale: locale).isEmpty)
 
         // Segmentation inserts divider only at >15m gap and folds usage onto closing reply without standalone usage row.
         let state = chatState()
@@ -1745,12 +1748,12 @@ struct AgentChatViewTests {
         let t1 = t0 + 10 * 60 * 1_000
         let t2 = t1 + 18 * 60 * 1_000
         state.publishRows([
-            (.user(id: 1, text: "First"), .init(timestamp: nil, footer: nil, occurredAtUnixMs: t0)),
+            (.user(id: 1, text: "First"), .init(timestamp: nil, footer: nil, occurredAtUnixMs: t0, turnNumber: 1)),
             (.assistant(id: 2, text: "Reply 1"), .init(timestamp: nil, footer: nil, occurredAtUnixMs: t0 + 5_000)),
             (.usage(id: 3, input: 100, output: 20, cacheRead: 0, cacheWrite: 0, costMicros: 0), nil),
-            (.user(id: 4, text: "Second"), .init(timestamp: nil, footer: nil, occurredAtUnixMs: t1)),
+            (.user(id: 4, text: "Second"), .init(timestamp: nil, footer: nil, occurredAtUnixMs: t1, turnNumber: 2)),
             (.assistant(id: 5, text: "Reply 2"), .init(timestamp: nil, footer: nil, occurredAtUnixMs: t1 + 5_000)),
-            (.user(id: 6, text: "Third"), .init(timestamp: nil, footer: nil, occurredAtUnixMs: t2)),
+            (.user(id: 6, text: "Third"), .init(timestamp: nil, footer: nil, occurredAtUnixMs: t2, turnNumber: 3)),
             (.assistant(id: 7, text: "Reply 3"), .init(timestamp: nil, footer: nil, occurredAtUnixMs: t2 + 5_000)),
             (.usage(id: 8, input: 571_654, output: 2_458, cacheRead: 0, cacheWrite: 0, costMicros: 45_000), nil)
         ])
@@ -1776,12 +1779,14 @@ struct AgentChatViewTests {
         #expect(!strings.contains { $0.contains("571,654") })
         #expect(!strings.contains { $0.contains("2,458") })
         #expect(!strings.contains { $0.contains("$0.045") })
+        #expect(!strings.contains { $0.hasPrefix("Turn ") })
 
-        // Accessibility values expose exact local time on prompts and time + tokens + cost on closing replies even unhovered.
-        let expectedUserMeta = AgentConversationTime.hoverMetadataParts(occurredAtUnixMs: t0, usage: nil).joined(separator: " · ")
+        // Accessibility values expose turn number + exact local time on prompts and time + tokens + cost on closing replies even unhovered.
+        let expectedUserMeta = AgentConversationTime.hoverMetadataParts(occurredAtUnixMs: t0, usage: nil, turnNumber: 1).joined(separator: " · ")
         let expectedReplyMeta = AgentConversationTime.hoverMetadataParts(occurredAtUnixMs: t2 + 5_000, usage: usage).joined(separator: " · ")
         let cards = body.findAll(ViewType.VStack.self)
         #expect(cards.contains { (try? $0.accessibilityLabel().string()) == "You" && (try? $0.accessibilityValue().string()) == expectedUserMeta })
+        #expect(expectedUserMeta.hasPrefix("Turn 1 · "))
         #expect(cards.contains { (try? $0.accessibilityLabel().string()) == "Minga" && (try? $0.accessibilityValue().string()) == expectedReplyMeta })
         #expect(expectedReplyMeta.contains("↑ 571,654 ↓ 2,458"))
         #expect(expectedReplyMeta.contains("$0.045"))

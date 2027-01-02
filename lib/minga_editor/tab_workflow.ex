@@ -178,6 +178,7 @@ defmodule MingaEditor.TabWorkflow do
     |> MingaEditor.Agent.SubagentPeekWorkflow.resume_in_workspace()
     |> AgentHistorySource.dismiss_if_stale()
     |> AgentChecklistSource.dismiss_if_stale()
+    |> MingaEditor.UI.Picker.AgentBranchTurnSource.dismiss_if_stale()
     |> AgentDraftAttachmentSource.dismiss_if_stale()
     |> AgentRetainedOutputSource.dismiss_if_stale()
     |> MingaEditor.UI.Picker.DirectorySource.dismiss_if_stale()

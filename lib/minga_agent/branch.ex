@@ -34,6 +34,12 @@ defmodule MingaAgent.Branch do
   @spec entry_ids(t()) :: [pos_integer()]
   def entry_ids(%__MODULE__{} = branch), do: Enum.map(branch.entries, & &1.id)
 
+  @history_only_notice "Rewinds conversation history only; edits stay on disk. Review: SPC a r / SPC a u."
+
+  @doc "Warns that branching rewinds conversation history without reverting file edits on disk."
+  @spec history_only_notice() :: String.t()
+  def history_only_notice, do: @history_only_notice
+
   @doc "Lists branches with their names, message counts and creation times in the user's local time."
   @spec list([t()], Minga.Log.LocalTime.zone()) :: String.t()
   def list(branches, zone \\ Minga.Log.LocalTime.zone())
