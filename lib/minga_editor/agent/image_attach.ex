@@ -230,6 +230,14 @@ defmodule MingaEditor.Agent.ImageAttach do
     NoticeWorkflow.publish(state, notice)
   end
 
+  @doc "Refuses an image-only clipboard paste with the specific preflight dimension or memory reason."
+  @spec refuse_pasted_reason(State.t(), String.t()) :: State.t()
+  def refuse_pasted_reason(%State{} = state, reason) when is_binary(reason) do
+    notice = ImageInput.refusal_message("image", {:unreadable, reason})
+    Minga.Log.message(:warning, :agent, notice)
+    NoticeWorkflow.publish(state, notice)
+  end
+
   @spec start_data_drop(
           State.t(),
           String.t(),

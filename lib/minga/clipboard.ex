@@ -21,6 +21,7 @@ defmodule Minga.Clipboard do
           {:text, String.t()}
           | {:image, ImageInput.prepared_payload()}
           | {:image_too_large, non_neg_integer()}
+          | {:image_refused, String.t()}
           | :empty
 
   @typedoc "Result of a clipboard write."
@@ -197,6 +198,7 @@ defmodule Minga.Clipboard do
         case image_reader.() do
           {:ok, image} -> {:image, ImageInput.prepare_raw(image)}
           {:too_large, size} -> {:image_too_large, size}
+          {:refused, reason} -> {:image_refused, reason}
           _none -> :empty
         end
     end

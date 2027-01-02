@@ -1066,6 +1066,44 @@ fn parse_gif_repeat(bytes: &[u8]) -> Option<Repeat> {
     parse_gif_info(bytes).repeat
 }
 
+struct LimitedWriter {
+    buf: Vec<u8>,
+    limit: usize,
+    exceeded: bool,
+    attempted: u64,
+}
+
+impl LimitedWriter {
+    fn new(limit: usize) -> Self {
+        Self {
+            buf: Vec::new(),
+            limit,
+            exceeded: false,
+            attempted: 0,
+        }
+    }
+}
+
+impl Write for LimitedWriter {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let next = self.buf.len().saturating_add(data.len());
+        if next > self.limit {
+            self.exceeded = true;
+            self.attempted = next as u64;
+            return Err(io::Error::new(
+                io::ErrorKind::WriteZero,
+                "output limit exceeded",
+            ));
+        }
+        self.buf.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 fn prepare_gif(
     bytes: &[u8],
     orig_width: u32,
@@ -1172,6 +1210,8 @@ fn prepare_gif(
         }
         frames.push(frame);
     }
+    // Release GifFrameIterator's compositing canvas before single- or multi-frame resizing.
+    drop(frames_iter);
 
     if frames.is_empty() {
         return PrepareOutcome::Error("GIF contains no frames".to_string());
@@ -1208,60 +1248,69 @@ fn prepare_gif(
     }
 
     let (prep_width, prep_height) = target_dimensions(orig_width, orig_height, max_long_edge);
-    let mut out = Vec::new();
-    {
+    let mut out = LimitedWriter::new(max_output_bytes);
+    let encode_err = {
         let mut encoder = GifEncoder::new_with_speed(&mut out, 10);
+        let mut err_msg: Option<String> = None;
         if let Some(repeat) = repeat_setting
             && let Err(err) = encoder.set_repeat(repeat)
         {
-            return PrepareOutcome::Error(err.to_string());
+            err_msg = Some(err.to_string());
         }
-        for frame in frames {
-            let delay = frame.delay();
-            let buf = frame.into_buffer();
-            let resize_working = estimate_resize_working_bytes(
-                buf.width(),
-                buf.height(),
-                prep_width,
-                prep_height,
-                4,
-            );
-            let resize_peak = retained_bytes
-                .saturating_add(resize_working)
-                .saturating_add(max_output_bytes as u64)
-                .saturating_add(bytes.len() as u64);
-            if resize_working > 0 && resize_peak > MAX_DECODE_ALLOC_BYTES {
-                return PrepareOutcome::Bomb(
-                    "animated GIF resize exceeds safe memory budget".to_string(),
+        if err_msg.is_none() {
+            for frame in frames {
+                let delay = frame.delay();
+                let buf = frame.into_buffer();
+                let resize_working = estimate_resize_working_bytes(
+                    buf.width(),
+                    buf.height(),
+                    prep_width,
+                    prep_height,
+                    4,
                 );
-            }
-            let resized_buf = if (prep_width, prep_height) != (buf.width(), buf.height()) {
-                imageops::resize(&buf, prep_width, prep_height, FilterType::Lanczos3)
-            } else {
-                buf
-            };
-            let resized_frame = Frame::from_parts(resized_buf, 0, 0, delay);
-            if let Err(err) = encoder.encode_frame(resized_frame) {
-                return PrepareOutcome::Error(err.to_string());
+                let resize_peak = retained_bytes
+                    .saturating_add(resize_working)
+                    .saturating_add(max_output_bytes as u64)
+                    .saturating_add(bytes.len() as u64);
+                if resize_working > 0 && resize_peak > MAX_DECODE_ALLOC_BYTES {
+                    return PrepareOutcome::Bomb(
+                        "animated GIF resize exceeds safe memory budget".to_string(),
+                    );
+                }
+                let resized_buf = if (prep_width, prep_height) != (buf.width(), buf.height()) {
+                    imageops::resize(&buf, prep_width, prep_height, FilterType::Lanczos3)
+                } else {
+                    buf
+                };
+                let resized_frame = Frame::from_parts(resized_buf, 0, 0, delay);
+                if let Err(err) = encoder.encode_frame(resized_frame) {
+                    err_msg = Some(err.to_string());
+                    break;
+                }
             }
         }
-    }
+        err_msg
+    };
 
-    if out.len() <= max_output_bytes {
-        PrepareOutcome::Prepared {
-            orig_width,
-            orig_height,
-            prep_width,
-            prep_height,
-            media_type: "image/gif",
-            bytes: out,
-        }
-    } else {
-        PrepareOutcome::TooLarge {
-            actual_size: out.len() as u64,
+    if out.exceeded {
+        return PrepareOutcome::TooLarge {
+            actual_size: out.attempted.max(max_output_bytes as u64 + 1),
             limit_size: max_output_bytes as u64,
             stage: TooLargeStage::Prepared,
-        }
+        };
+    }
+
+    if let Some(err) = encode_err {
+        return PrepareOutcome::Error(err);
+    }
+
+    PrepareOutcome::Prepared {
+        orig_width,
+        orig_height,
+        prep_width,
+        prep_height,
+        media_type: "image/gif",
+        bytes: out.buf,
     }
 }
 
@@ -1772,6 +1821,32 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn gif_limited_writer_stops_buffering_past_output_cap() {
+        let mut writer = LimitedWriter::new(16);
+        assert!(writer.write_all(&[1u8; 10]).is_ok());
+        assert_eq!(writer.buf.len(), 10);
+        assert!(!writer.exceeded);
+
+        let err = writer
+            .write(&[2u8; 10])
+            .expect_err("must stop once past limit");
+        assert_eq!(err.kind(), io::ErrorKind::WriteZero);
+        assert!(writer.exceeded);
+        assert_eq!(writer.attempted, 20);
+        assert_eq!(writer.buf.len(), 10);
+
+        let anim = make_animated_gif_with_repeat(32, 32, 3, Some(Repeat::Infinite));
+        assert!(matches!(
+            prepare_image(&anim, DEFAULT_RAW_CAP, 16, 16),
+            PrepareOutcome::TooLarge {
+                stage: TooLargeStage::Prepared,
+                limit_size: 16,
+                ..
+            }
+        ));
     }
 
     fn crc32(data: &[u8]) -> u32 {

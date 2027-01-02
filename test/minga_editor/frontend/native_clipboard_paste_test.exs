@@ -550,6 +550,67 @@ defmodule MingaEditor.Frontend.NativeClipboardPasteTest do
     assert details =~ "(resized from 1600×1200,"
   end
 
+  @tag :tmp_dir
+  test "image-only clipboard paste refusal keeps preflight dimension reason in *Messages*",
+       %{tmp_dir: dir} do
+    Minga.Events.subscribe(:log_message)
+    on_exit(fn -> Minga.Events.unsubscribe(:log_message) end)
+
+    reason = "image dimensions (17000x64) exceed the 16384px limit"
+    stub(Minga.Clipboard.Mock, :read, fn -> nil end)
+
+    refused_clipboard =
+      start_supervised!(
+        Supervisor.child_spec(
+          {Minga.Clipboard, name: nil, image_reader: fn -> {:refused, reason} end},
+          id: make_ref()
+        )
+      )
+
+    Mox.allow(Minga.Clipboard.Mock, self(), refused_clipboard)
+    manager = MingaAgent.ArtifactRuntimeCase.start_session_manager()
+
+    ctx =
+      start_editor("document",
+        project_root: dir,
+        clipboard_server: refused_clipboard,
+        agent_provider_module: Minga.Test.SessionSlowMockProvider,
+        agent_session_manager: manager
+      )
+
+    send_keys_sync(ctx, "<SPC>av")
+
+    wait_until(ctx, fn state ->
+      session = MingaEditor.State.Conversations.session(state)
+
+      is_pid(session) and
+        match?(
+          %{
+            connection: %{provider_phase: :running, target: %{session: ^session}},
+            draft_save: %{target: {^session, _}, request: {:ready, _, _}}
+          },
+          state.workspace.agent_ui
+        )
+    end)
+
+    Minga.Test.AgentWorkflowDriver.focus_prompt(ctx)
+
+    paste(ctx)
+
+    expected = "[agent/warning] Not attached: image (#{reason})"
+
+    assert_receive {:minga_event, :log_message,
+                    %Minga.Events.LogMessageEvent{
+                      level: :warning,
+                      subsystem: :agent,
+                      text: ^expected,
+                      lifecycle?: true
+                    }}
+
+    assert MingaAgent.DraftImages.empty?(editor_state(ctx).workspace.agent_ui.panel.draft_images)
+    assert buffer_content(ctx) == "document"
+  end
+
   defp retina_noisy_png(width, height) do
     row_bytes = width * 3
 

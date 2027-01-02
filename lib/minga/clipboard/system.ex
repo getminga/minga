@@ -114,9 +114,14 @@ defmodule Minga.Clipboard.System do
         const th = Math.min(maxLongEdge, Math.max(1, Math.round(h * scale)));
         peakBytes = decodedBytes + (w * th * 16) + (tw * th * 4) + tiffLen;
       }
-      if (w > maxDim || h > maxDim || pixels > maxPixels || decodedBytes > maxAllocBytes || peakBytes > maxAllocBytes) {
-        const reported = Math.max(tiffLen, decodedBytes);
-        out.writeData($("TOO_LARGE:" + reported + "\\n").dataUsingEncoding($.NSUTF8StringEncoding));
+      if (w > maxDim || h > maxDim) {
+        const msg = "image dimensions (" + w + "x" + h + ") exceed the " + maxDim + "px limit";
+        out.writeData($("REFUSED:" + msg + "\\n").dataUsingEncoding($.NSUTF8StringEncoding));
+        return;
+      }
+      if (pixels > maxPixels || decodedBytes > maxAllocBytes || peakBytes > maxAllocBytes) {
+        const msg = "image decoded working memory (" + w + "x" + h + ") exceeds the 300 MiB safety limit";
+        out.writeData($("REFUSED:" + msg + "\\n").dataUsingEncoding($.NSUTF8StringEncoding));
         return;
       }
       const rep = $.NSBitmapImageRep.imageRepWithData(tiff);
@@ -156,7 +161,11 @@ defmodule Minga.Clipboard.System do
 
   @typedoc "Result of reading an image from the system clipboard."
   @type image_read_result ::
-          {:ok, image_payload()} | :none | {:too_large, non_neg_integer()} | {:error, term()}
+          {:ok, image_payload()}
+          | :none
+          | {:too_large, non_neg_integer()}
+          | {:refused, String.t()}
+          | {:error, term()}
 
   # Cached tool info stores the resolved paths for both the read and write
   # executables. The clipboard tool doesn't change during a session, so we
@@ -326,8 +335,9 @@ defmodule Minga.Clipboard.System do
     ArgumentError -> :none
   end
 
+  @doc "Parses stdout from the macOS image pasteboard helper script."
   @spec parse_macos_image_output(binary()) :: image_read_result()
-  defp parse_macos_image_output("TOO_LARGE:" <> len_str) do
+  def parse_macos_image_output("TOO_LARGE:" <> len_str) do
     len_line = len_str |> :binary.split("\n") |> hd() |> String.trim()
 
     case Integer.parse(len_line) do
@@ -336,7 +346,12 @@ defmodule Minga.Clipboard.System do
     end
   end
 
-  defp parse_macos_image_output(output) do
+  def parse_macos_image_output("REFUSED:" <> reason_str) do
+    reason = reason_str |> :binary.split("\n") |> hd() |> String.trim()
+    if reason == "", do: :none, else: {:refused, reason}
+  end
+
+  def parse_macos_image_output(output) do
     with [media_type, rest] <- :binary.split(output, "\n"),
          [suggested_name, data] when byte_size(data) > 0 <- :binary.split(rest, "\n") do
       {:ok,

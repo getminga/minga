@@ -105,6 +105,13 @@ defmodule MingaEditor.Input.ClipboardPaste do
     end)
   end
 
+  defp resolve(state, %__MODULE__{ref: ref, target: source}, {:image_refused, reason}) do
+    Ordered.complete(state, {:clipboard, ref}, fn state ->
+      state = put(state, nil)
+      {:resume, apply_image_refused(state, source, reason)}
+    end)
+  end
+
   defp resolve(state, %__MODULE__{ref: ref}, :empty) do
     Ordered.complete(state, {:clipboard, ref}, fn state ->
       {:resume, put(state, nil)}
@@ -144,6 +151,14 @@ defmodule MingaEditor.Input.ClipboardPaste do
     if source != :unavailable and source == target(state) and
          FocusOwner.buffer_edit_target(state) == :composer,
        do: ImageAttach.refuse_pasted_too_large(state, size),
+       else: state
+  end
+
+  @spec apply_image_refused(State.t(), tuple() | :unavailable, String.t()) :: State.t()
+  defp apply_image_refused(state, source, reason) do
+    if source != :unavailable and source == target(state) and
+         FocusOwner.buffer_edit_target(state) == :composer,
+       do: ImageAttach.refuse_pasted_reason(state, reason),
        else: state
   end
 

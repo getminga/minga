@@ -119,6 +119,27 @@ defmodule Minga.ClipboardTest do
     refute Map.has_key?(payload, :data)
   end
 
+  test "request_read_with_image preserves preflight refusal reasons and parses REFUSED macOS output" do
+    reason = "image dimensions (17000x64) exceed the 16384px limit"
+
+    assert Minga.Clipboard.System.parse_macos_image_output("REFUSED:#{reason}\n") ==
+             {:refused, reason}
+
+    stub(Minga.Clipboard.Mock, :read, fn -> nil end)
+
+    refused_clipboard =
+      start_supervised!(
+        {Clipboard, name: nil, image_reader: fn -> {:refused, reason} end},
+        id: :refused_image_clipboard
+      )
+
+    Mox.allow(Minga.Clipboard.Mock, self(), refused_clipboard)
+    request = Clipboard.request_read_with_image(refused_clipboard)
+
+    assert_receive msg
+    assert {:reply, {:image_refused, ^reason}} = :gen_server.check_response(msg, request)
+  end
+
   test "format_status redacts clipboard image payloads from task and alias replies" do
     task_msg = {make_ref(), {:image, %{result: {:ok, %{bytes: "SECRET-PNG-BYTES"}}}}}
     alias_msg = {[:alias | make_ref()], {:image, %{result: {:ok, %{bytes: "SECRET-PNG-BYTES"}}}}}
