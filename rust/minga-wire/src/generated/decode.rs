@@ -7697,6 +7697,17 @@ pub fn decode_gui_agent_chat_send_error_recovery(cursor: &mut Cursor<'_>) -> Res
     })
 }
 
+/// Decodes one `GuiAgentChatStopping`.
+pub fn decode_gui_agent_chat_stopping(cursor: &mut Cursor<'_>) -> Result<GuiAgentChatStopping, ErrorKind> {
+    let f_pending = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(GuiAgentChatStopping {
+        pending: f_pending,
+    })
+}
+
 /// Decodes one `GuiThemePrefix`.
 pub fn decode_gui_theme_prefix(cursor: &mut Cursor<'_>) -> Result<GuiThemePrefix, ErrorKind> {
     let f_color_count = match cursor.read_u8() {

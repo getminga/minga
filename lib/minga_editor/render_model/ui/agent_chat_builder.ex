@@ -243,6 +243,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       pending_question: pending_question_model,
       stop_target: stop_target,
       stop_key_hint: if(stop_target, do: ctx.intent.frame.agent_stop_key_hint),
+      stopping?: not preview? and stop_target != nil and ctx.intent.frame.agent_stopping?,
       transcript_focus: transcript_focus,
       continue_target: continue_target,
       send_error_recovery: if(preview?, do: nil, else: send_error_recovery),

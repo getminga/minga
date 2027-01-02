@@ -183,16 +183,35 @@ defmodule MingaEditor.Agent.TurnRequest do
         "Wait for the earlier message to be sent. The draft was kept."
       )
 
-  @doc "Asks `session` to stop the turn `target` and returns at once."
+  @doc "Returns true when a stop request for `session` and `target` is already awaiting reply."
+  @spec stopping?(EditorState.t(), pid() | nil, {String.t(), String.t()} | nil) :: boolean()
+  def stopping?(
+        %EditorState{agent_connection: %{turn_requests: requests}},
+        session,
+        {_, _} = target
+      )
+      when is_pid(session) do
+    Enum.any?(requests, fn {_token, request} ->
+      request.session == session and request.work == {:stop, target}
+    end)
+  end
+
+  def stopping?(%EditorState{}, _session, _target), do: false
+
+  @doc "Asks `session` to stop the turn `target` and returns at once. Deduplicates repeated stops while `{:stop, target}` is already in flight."
   @spec stop(EditorState.t(), pid(), {String.t(), String.t()}) :: EditorState.t()
   def stop(%EditorState{} = state, session, {_, _} = target) when is_pid(session) do
-    ask(state, %__MODULE__{
-      token: make_ref(),
-      transport: :unsent,
-      conversation: DraftWorkflow.front_owner(state),
-      session: session,
-      work: {:stop, target}
-    })
+    if stopping?(state, session, target) do
+      state
+    else
+      ask(state, %__MODULE__{
+        token: make_ref(),
+        transport: :unsent,
+        conversation: DraftWorkflow.front_owner(state),
+        session: session,
+        work: {:stop, target}
+      })
+    end
   end
 
   @doc "Asks `session` to continue the stopped turn `target` and returns at once."

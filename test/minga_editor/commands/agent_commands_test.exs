@@ -1162,38 +1162,68 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
     test "a stop returns while the Session is busy and is quiet once the Session stops the turn" do
       {session, state} = stoppable(:ok)
       :ok = :sys.suspend(session)
+      refute TurnRequest.stopping?(state, session, {"record", "request"})
       asked = AgentCommands.abort_agent(state)
 
-      assert [%TurnRequest{session: ^session, work: {:stop, {"record", "request"}}}] =
+      assert [%TurnRequest{token: token, session: ^session, work: {:stop, {"record", "request"}}}] =
                Map.values(asked.agent_connection.turn_requests)
+
+      assert TurnRequest.stopping?(asked, session, {"record", "request"})
+      refute TurnRequest.stopping?(asked, session, {"record", "other-request"})
+      assert MingaEditor.RenderPipeline.FrameIntent.from_editor_state(asked).agent_stopping?
+
+      # Repeated keyboard/button Stop while {:stop, target} is in flight is deduplicated.
+      again_abort = AgentCommands.abort_agent(asked)
+      again_button = AgentCommands.stop_displayed_turn(asked, {"record", "request"})
+      again_direct = TurnRequest.stop(asked, session, {"record", "request"})
+
+      assert Map.keys(again_abort.agent_connection.turn_requests) == [token]
+      assert Map.keys(again_button.agent_connection.turn_requests) == [token]
+      assert Map.keys(again_direct.agent_connection.turn_requests) == [token]
 
       :ok = :sys.resume(session)
       stopped = Minga.Test.TurnRequestDriver.settle(asked)
       assert stopped.shell_runtime.state.notice.message == nil
       assert stopped.agent_connection.turn_requests == %{}
+      refute TurnRequest.stopping?(stopped, session, {"record", "request"})
+      refute MingaEditor.RenderPipeline.FrameIntent.from_editor_state(stopped).agent_stopping?
     end
 
-    test "a stop for a turn that already ended says so" do
-      {_session, state} = stoppable({:error, :stale_turn})
-      stopped = state |> AgentCommands.abort_agent() |> Minga.Test.TurnRequestDriver.settle()
+    test "a stop for a turn that already ended clears pending state and says so" do
+      {session, state} = stoppable({:error, :stale_turn})
+      :ok = :sys.suspend(session)
+      asked = AgentCommands.stop_displayed_turn(state, {"record", "request"})
+      assert TurnRequest.stopping?(asked, session, {"record", "request"})
+      :ok = :sys.resume(session)
+      stopped = Minga.Test.TurnRequestDriver.settle(asked)
+      refute TurnRequest.stopping?(stopped, session, {"record", "request"})
+      assert stopped.agent_connection.turn_requests == %{}
       assert stopped.shell_runtime.state.notice.message =~ "That Agent turn is no longer active."
     end
 
-    test "an Agent stop that cannot reconcile tool effects asks for reload" do
-      {_session, state} = stoppable({:error, :effect_reconciliation_failed})
-      stopped = state |> AgentCommands.abort_agent() |> Minga.Test.TurnRequestDriver.settle()
+    test "an Agent stop that cannot reconcile tool effects clears pending state and asks for reload" do
+      {session, state} = stoppable({:error, :effect_reconciliation_failed})
+      :ok = :sys.suspend(session)
+      asked = AgentCommands.abort_agent(state)
+      assert TurnRequest.stopping?(asked, session, {"record", "request"})
+      :ok = :sys.resume(session)
+      stopped = Minga.Test.TurnRequestDriver.settle(asked)
+      refute TurnRequest.stopping?(stopped, session, {"record", "request"})
 
       assert stopped.shell_runtime.state.notice.message =~
                "Reload the conversation to continue safely."
     end
 
-    test "a Session that exits before it answers a stop says the stop was not confirmed" do
+    test "a Session that exits before it answers a stop clears pending state and says the stop was not confirmed" do
       {session, state} = stoppable(:ok)
       :ok = :sys.suspend(session)
       asked = AgentCommands.abort_agent(state)
+      assert TurnRequest.stopping?(asked, session, {"record", "request"})
       Process.exit(session, :kill)
 
       stopped = Minga.Test.TurnRequestDriver.settle(asked)
+      refute TurnRequest.stopping?(stopped, session, {"record", "request"})
+      assert stopped.agent_connection.turn_requests == %{}
 
       assert stopped.shell_runtime.state.notice.message =~
                "Could not confirm the Agent stop request."

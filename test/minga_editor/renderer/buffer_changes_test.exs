@@ -245,6 +245,7 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
                :active_left_sidebar,
                :active_remote_driver,
                :agent_stop_key_hint,
+               :agent_stopping?,
                :backend,
                :capabilities,
                :chat_enter_sends,
