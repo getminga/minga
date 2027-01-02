@@ -557,34 +557,31 @@ struct DisplayColumnMappingTests {
         #expect(try unfocused.find(viewWithAccessibilityIdentifier: "pane.header.hairline").fixedHeight() == PaneHeaderMetrics.hairlineHeight)
     }
 
-    @Test("Split session header uses StateMark when active, cpu icon when idle, and Session prefix")
+    @Test("Split session header uses a CPU icon and Session prefix")
     @MainActor func splitAgentHeaderIconSizing() throws {
         #expect(PaneHeaderMetrics.iconSize == 14)
         #expect(PaneHeaderMetrics.focusUnderlineHeight == 2)
-        let working = try SplitPaneHeaderView(
-            kind: .agent(status: .thinking, title: "Show the plan limit"),
+        let titled = try SplitPaneHeaderView(
+            kind: .agent(title: "Show the plan limit"),
             focused: true,
             accessibilityID: "minga.agent-pane-header"
         ).environment(\.themeColors, ThemeColors()).inspect()
-        let mark = try working.find(StateMark.self)
-        let size = try mark.fixedFrame()
-        #expect(size.width == PaneHeaderMetrics.iconSize)
-        #expect(size.height == PaneHeaderMetrics.iconSize)
-        let workingTexts = working.findAll(ViewType.Text.self).compactMap { try? $0.string() }
-        #expect(workingTexts.contains("Session"))
-        #expect(workingTexts.contains("Show the plan limit"))
-        #expect(try working.find(viewWithAccessibilityIdentifier: "minga.agent-pane-header").accessibilityLabel().string() == "Session, Show the plan limit")
+        #expect(try titled.find(ViewType.Image.self).actualImage().name() == "cpu")
+        let titledTexts = titled.findAll(ViewType.Text.self).compactMap { try? $0.string() }
+        #expect(titledTexts.contains("Session"))
+        #expect(titledTexts.contains("Show the plan limit"))
+        #expect(try titled.find(viewWithAccessibilityIdentifier: "minga.agent-pane-header").accessibilityLabel().string() == "Session, Show the plan limit")
 
-        let idle = try SplitPaneHeaderView(
-            kind: .agent(status: .idle, title: ""),
+        let untitled = try SplitPaneHeaderView(
+            kind: .agent(title: ""),
             focused: false,
             accessibilityID: "minga.agent-pane-header"
         ).environment(\.themeColors, ThemeColors()).inspect()
-        let cpuIcon = try idle.find(ViewType.Image.self)
+        let cpuIcon = try untitled.find(ViewType.Image.self)
         #expect(try cpuIcon.actualImage().name() == "cpu")
-        let idleTexts = idle.findAll(ViewType.Text.self).compactMap { try? $0.string() }
-        #expect(idleTexts == ["Session"])
-        #expect(try idle.find(viewWithAccessibilityIdentifier: "minga.agent-pane-header").accessibilityLabel().string() == "Session")
+        let untitledTexts = untitled.findAll(ViewType.Text.self).compactMap { try? $0.string() }
+        #expect(untitledTexts == ["Session"])
+        #expect(try untitled.find(viewWithAccessibilityIdentifier: "minga.agent-pane-header").accessibilityLabel().string() == "Session")
     }
 
     @Test("Atlas slot demand ignores retained rows outside the visible pane")

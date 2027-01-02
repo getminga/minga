@@ -10,7 +10,7 @@ import SwiftUI
 public struct SplitPaneHeaderView: View {
     public enum Kind: Sendable {
         case file(GUIFileIdentity, icon: GUIFileIcon?, reviewSource: GUIReviewSource?)
-        case agent(status: AgentStatus, title: String, startedAtUnixMs: UInt64? = nil)
+        case agent(title: String, startedAtUnixMs: UInt64? = nil)
     }
 
     public let kind: Kind
@@ -33,7 +33,7 @@ public struct SplitPaneHeaderView: View {
     }
 
     public var body: some View {
-        if case let .agent(_, _, startedAtUnixMs?) = kind {
+        if case let .agent(_, startedAtUnixMs?) = kind {
             let startedAt = Date(timeIntervalSince1970: Double(startedAtUnixMs) / 1_000)
             TimelineView(.periodic(from: startedAt, by: Self.secondsPerMinute)) { context in
                 header(elapsed: Self.sessionElapsedLabel(startedAt: startedAt, now: context.date))
@@ -117,8 +117,8 @@ public struct SplitPaneHeaderView: View {
         switch kind {
         case let .file(identity, icon, reviewSource):
             fileContent(identity: identity, icon: icon, reviewSource: reviewSource)
-        case let .agent(status, title, _):
-            agentContent(status: status, title: title, elapsed: elapsed)
+        case let .agent(title, _):
+            agentContent(title: title, elapsed: elapsed)
         }
     }
 
@@ -291,21 +291,13 @@ public struct SplitPaneHeaderView: View {
     // MARK: - Session Header
 
     @ViewBuilder
-    private func agentContent(status: AgentStatus, title: String, elapsed: String?) -> some View {
-        let spineState = status.spineState
+    private func agentContent(title: String, elapsed: String?) -> some View {
         HStack(spacing: PaneHeaderMetrics.iconToTitleGap) {
-            Group {
-                if let spineState {
-                    StateMark(state: spineState)
-                        .frame(width: Typography.Step.caption.rawValue, height: Typography.Step.caption.rawValue)
-                } else {
-                    Image(systemName: "cpu")
-                        .font(.system(size: PaneHeaderMetrics.iconSize, weight: .regular))
-                        .foregroundStyle(focused ? theme.roleColor(.minga) : theme.roleColor(.textMuted))
-                }
-            }
-            .frame(width: PaneHeaderMetrics.iconSize, height: PaneHeaderMetrics.iconSize)
-            .anatomyPart("pane.header.icon")
+            Image(systemName: "cpu")
+                .font(.system(size: PaneHeaderMetrics.iconSize, weight: .regular))
+                .foregroundStyle(focused ? theme.roleColor(.minga) : theme.roleColor(.textMuted))
+                .frame(width: PaneHeaderMetrics.iconSize, height: PaneHeaderMetrics.iconSize)
+                .anatomyPart("pane.header.icon")
 
             if title.isEmpty {
                 leafTitleText("Session", truncate: true, truncationMode: .tail)
@@ -365,7 +357,7 @@ public struct SplitPaneHeaderView: View {
                 parts.append("change \(reviewSource.ordinal) of \(reviewSource.total)")
             }
             return parts.joined(separator: ", ")
-        case let .agent(_, title, _):
+        case let .agent(title, _):
             return title.isEmpty ? "Session" : "Session, \(title)"
         }
     }
