@@ -959,6 +959,7 @@ pub fn build_turns<'a>(
 #[derive(Clone, PartialEq, Eq)]
 struct ItemSnapshot {
     item: DisplayItem,
+    epoch: u32,
     rail_folded: bool,
     unacknowledged_attention_id: Option<u32>,
     actions_enabled: bool,
@@ -971,7 +972,8 @@ struct ItemSnapshot {
 
 impl ItemSnapshot {
     fn same_content(&self, other: &ItemSnapshot) -> bool {
-        if self.rail_folded != other.rail_folded
+        if self.epoch != other.epoch
+            || self.rail_folded != other.rail_folded
             || self.unacknowledged_attention_id != other.unacknowledged_attention_id
             || self.actions_enabled != other.actions_enabled
             || self.peek_step != other.peek_step
@@ -2547,6 +2549,7 @@ impl TranscriptView {
         }
 
         let theme_generation = self.theme_generation.get();
+        let epoch = transcript.epoch();
         let cache_for_sig = self.asset_cache.borrow().as_ref().map(|(c, _)| c.clone());
         let mut rail_states = self.rail_states.borrow_mut();
         let mut rail_scroll_states = self.rail_scroll_states.borrow_mut();
@@ -2657,6 +2660,7 @@ impl TranscriptView {
             };
             ItemSnapshot {
                 item,
+                epoch,
                 rail_folded,
                 unacknowledged_attention_id,
                 actions_enabled,
@@ -3454,7 +3458,8 @@ impl TranscriptView {
         old_snap: &ItemSnapshot,
         new_snap: &ItemSnapshot,
     ) -> bool {
-        if old_snap.theme_generation != new_snap.theme_generation
+        if old_snap.epoch != new_snap.epoch
+            || old_snap.theme_generation != new_snap.theme_generation
             || old_snap.actions_enabled != new_snap.actions_enabled
             || old_snap.peek_step != new_snap.peek_step
             || old_snap.error_recovery != new_snap.error_recovery

@@ -912,6 +912,7 @@ pub fn reconcile_markdown_blocks_box_with_actions(
             })
             .collect::<Vec<_>>()
     };
+    let old_code_indices = code_indices(&old_visible);
     let new_code_indices = code_indices(&new_visible);
 
     if children.len() != old_visible.len() {
@@ -940,17 +941,21 @@ pub fn reconcile_markdown_blocks_box_with_actions(
         let code_idx = new_code_indices[idx];
         if idx < children.len() {
             let (old_block, old_spacing) = old_visible[idx];
-            if old_block == *new_block && old_spacing == *new_spacing {
+            let code_idx_changed = matches!(&new_block.content, MarkdownContent::CodeBlock { .. })
+                && old_code_indices[idx] != code_idx;
+            if !code_idx_changed && old_block == *new_block && old_spacing == *new_spacing {
                 continue;
             }
-            if try_update_markdown_block_widget(
-                &children[idx],
-                old_block,
-                new_block,
-                *new_spacing,
-                code_bg,
-                ctx,
-            ) {
+            if !code_idx_changed
+                && try_update_markdown_block_widget(
+                    &children[idx],
+                    old_block,
+                    new_block,
+                    *new_spacing,
+                    code_bg,
+                    ctx,
+                )
+            {
                 continue;
             }
             let replacement =
@@ -1556,22 +1561,20 @@ fn render_code_card(
             let sink = ctx.sink.clone();
             let epoch = ctx.epoch;
             let entry_id = ctx.entry_id;
-            let btn_cb = apply_btn.clone();
-            apply_btn.connect_clicked(move |_| {
+            apply_btn.connect_clicked(move |btn| {
                 sink.action(GuiAction::ExecuteCommand {
                     name: format!("agent_apply_code_block:{epoch}:{entry_id}:{code_idx}")
                         .into_bytes(),
                 });
                 trigger_button_confirmation(
-                    &btn_cb,
+                    btn,
                     "Apply",
                     "Apply code block",
                     "Sent",
                     "Apply requested",
                 );
             });
-            let btn_destroy = apply_btn.clone();
-            apply_btn.connect_destroy(move |_| clear_button_confirm_timer(&btn_destroy));
+            apply_btn.connect_destroy(clear_button_confirm_timer);
         }
         header.append(&apply_btn);
     }
@@ -1588,21 +1591,19 @@ fn render_code_card(
         let sink = ctx.sink.clone();
         let epoch = ctx.epoch;
         let entry_id = ctx.entry_id;
-        let btn_cb = copy_btn.clone();
-        copy_btn.connect_clicked(move |_| {
+        copy_btn.connect_clicked(move |btn| {
             sink.action(GuiAction::ExecuteCommand {
                 name: format!("agent_copy_code_block:{epoch}:{entry_id}:{code_idx}").into_bytes(),
             });
             trigger_button_confirmation(
-                &btn_cb,
+                btn,
                 "Copy",
                 "Copy code block",
                 "Copied",
                 "Copied code block",
             );
         });
-        let btn_destroy = copy_btn.clone();
-        copy_btn.connect_destroy(move |_| clear_button_confirm_timer(&btn_destroy));
+        copy_btn.connect_destroy(clear_button_confirm_timer);
     }
     header.append(&copy_btn);
 
