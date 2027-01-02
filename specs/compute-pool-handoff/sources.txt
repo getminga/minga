@@ -1,0 +1,16 @@
+# Compute-pool planned /leave and /join session ownership handoff and result reconciliation (#5945, #6811).
+lib/minga/distribution/connection_manager.ex
+lib/minga/distribution/work.ex
+lib/minga_agent/remote_api.ex
+lib/minga_agent/session.ex
+lib/minga_agent/session/continuation_codec.ex
+lib/minga_agent/session/job_ledger.ex
+lib/minga_agent/session/portable_history.ex
+lib/minga_agent/session/prefix_store.ex
+lib/minga_agent/session_manager.ex
+lib/minga_agent/session_store.ex
+lib/minga_agent/subagent/runner.ex
+lib/minga_editor/agent/slash_command.ex
+lib/minga_editor/remote/session_client.ex
+docs/REMOTE_AGENTS.md
+docs/SESSION-RECOVERY.md
