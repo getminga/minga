@@ -607,7 +607,7 @@ You are here after `SPC a l`. The left sidebar lists live and saved sessions, Ne
 | `esc` | Clear the filter, then close the sidebar |
 | `q` | Close the sidebar |
 
-Click a row to preview it (or open its project group chevron to expand or collapse it), click **Open in split…** to choose **Open side by side** or **Open below** for the selected session, or click an offered action button on a selected Needs you row. Cross-project rows show a read-only peek banner with a button to switch to that project and continue the session. An answer in the sidebar and an answer in the session view are the same answer: whichever comes second says "Already answered in Minga".
+Click a row to preview it (or open its project group chevron to expand or collapse it), right-click a row (or press `⌃.` / `g.`) to open its actions menu with **Open side by side** and **Open below**, or click an offered action button on a selected Needs you row. Cross-project rows show a read-only peek banner with a button to switch to that project and continue the session. An answer in the sidebar and an answer in the session view are the same answer: whichever comes second says "Already answered in Minga".
 
 The filter keeps matching subagents beneath their parent agent. Press `esc` or click Clear filter to restore the full tree, or open Filter again to edit the query. While the prompt is open, letters type into it, not into the drawer's actions.
 

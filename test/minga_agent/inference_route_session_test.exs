@@ -530,7 +530,7 @@ defmodule MingaAgent.InferenceRouteSessionTest do
       {:ok, _script} =
         FixtureInferenceRoute.script(model_id, [
           text("First reply."),
-          {:events, [{:finish, {:error, :timeout}}]},
+          {:mailbox, []},
           text("Recovered second reply."),
           text("Queued follow-up reply.")
         ])
@@ -553,8 +553,13 @@ defmodule MingaAgent.InferenceRouteSessionTest do
       await_turn_complete()
 
       assert :ok = Session.send_prompt(session, "Second turn that stalls")
+      assert_receive {:fixture_mailbox_owner, ^model_id, route_owner}
       second_request = assert_request(model_id)
+      assert_receive {:fixture_mailbox_waiting, ^model_id, ^route_owner}
       assert {:queued, :follow_up} = Session.queue_follow_up(session, "Queued after stall")
+      send(route_owner, {:fixture_mailbox_event, route_owner, {:finish, {:error, :timeout}}})
+      assert_receive {:fixture_mailbox_waiting, ^model_id, ^route_owner}
+      send(route_owner, {:fixture_mailbox_done, route_owner})
 
       assert_receive {:agent_event, ^session,
                       {:send_error_recovery_changed,

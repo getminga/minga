@@ -5292,7 +5292,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
                {:command, :split_horizontal, "Horizontal split"}
     end
 
-    test "renders Open in split… footer control, compact single-Return Act Menu lead, and v/s actions",
+    test "omits the footer button and dropdown, keeps compact single-Return Act Menu lead and v/s actions",
          ctx do
       now = 1_700_000_000_000
       saved = [%{id: "split-1", title: "Split target", last_message_at: now, archived?: false}]
@@ -5310,15 +5310,15 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
           now: now
         )
 
+      assert empty_list.footer_caption == ""
+      refute Enum.any?(empty_list.controls, &(&1.kind == :footer))
       refute Enum.any?(empty_list.controls, &(&1.action_id == "open_split_menu"))
 
       opened = SessionsSidebarWorkflow.open(base, opts)
       list = SessionsSidebarBuilder.build_for_editor(opened, true, opts)
-      split_btn = Enum.find(list.controls, &(&1.action_id == "open_split_menu"))
-      assert split_btn != nil
-      assert split_btn.kind == :footer
-      assert split_btn.label == "Open in split…"
-      assert band(split_btn.flags, StructuredList.control_disabled()) == 0
+      assert list.footer_caption == ""
+      refute Enum.any?(list.controls, &(&1.kind == :footer))
+      refute Enum.any?(list.controls, &(&1.action_id == "open_split_menu"))
 
       # Row Act Menu has one Return hint on lead, v/s split rows, and descriptive Delete….
       menu_state = SessionsSidebarWorkflow.open_act_menu(opened, "session:split-1", opts)
@@ -5340,7 +5340,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
       assert {%{key: "D", detail: "Removes saved transcript", destructive?: true},
               {:sessions_sidebar, :delete}} = row_map["Delete…"]
 
-      # Clicking Open in split… opens a neutral orientation menu for the selected row.
+      # The removed footer action no longer opens a split dropdown.
       split_menu_state =
         SessionsSidebarWorkflow.handle_surface_action(
           opened,
@@ -5351,13 +5351,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
         )
 
       %TraditionalState{act_menu: split_menu} = Runtime.state(split_menu_state.shell_runtime)
-      assert split_menu.role == :neutral
-      assert split_menu.lead == []
-
-      assert Enum.map(split_menu.rows, fn {row, action} -> {row.key, row.label, action} end) == [
-               {"v", "Open side by side", {:sessions_sidebar, :open_split_vertical}},
-               {"s", "Open below", {:sessions_sidebar, :open_split_horizontal}}
-             ]
+      assert split_menu == nil
     end
 
     test "opens vertical and horizontal splits without replacing the original pane, preserves cross-project read-only, and refuses a second chat pane",
@@ -5679,9 +5673,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
       list = SessionsSidebarBuilder.build_for_editor(stale_state, true, opts)
       selected_row = Enum.find(list.rows, &(&1.id == list.selected_id))
       assert selected_row.title == "First session"
-
-      split_btn = Enum.find(list.controls, &(&1.action_id == "open_split_menu"))
-      assert band(split_btn.flags, StructuredList.control_disabled()) == 0
+      refute Enum.any?(list.controls, &(&1.kind == :footer))
 
       unarmed_ms = System.monotonic_time(:millisecond) + 1_000
 

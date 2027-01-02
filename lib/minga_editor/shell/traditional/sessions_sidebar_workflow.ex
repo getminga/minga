@@ -1632,12 +1632,6 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   defp dispatch_surface_action(editor, _sidebar, "act_menu", %{} = entry, _idx, opts),
     do: open_act_menu(editor, entry.key, opts)
 
-  defp dispatch_surface_action(editor, _sidebar, "open_split_menu", %{} = entry, _idx, opts),
-    do: open_split_menu(editor, entry.key, opts)
-
-  defp dispatch_surface_action(editor, sidebar, "open_split_menu", nil, idx, opts),
-    do: open_split_menu(editor, resolved_selected_key(sidebar, idx), opts)
-
   defp dispatch_surface_action(editor, _sidebar, "open_split_vertical", %{} = entry, _idx, opts),
     do: open_in_split(editor, entry, :vertical, opts)
 
@@ -2432,45 +2426,6 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     end
   catch
     :exit, _ -> editor
-  end
-
-  @spec open_split_menu(EditorState.t(), String.t() | nil, keyword()) :: EditorState.t()
-  defp open_split_menu(editor, nil, _opts),
-    do: NoticeWorkflow.publish(editor, "Select a session to open it in a split.")
-
-  defp open_split_menu(editor, target_key, opts) do
-    idx = current_index(editor, opts)
-
-    case Map.get(idx.by_key, target_key) do
-      %{} = entry ->
-        case validate_split_target(entry) do
-          :ok ->
-            choices = [
-              {"Open in split", "v", "Open side by side", "", "", false,
-               {:sessions_sidebar, :open_split_vertical}},
-              {"Open in split", "s", "Open below", "", "", false,
-               {:sessions_sidebar, :open_split_horizontal}}
-            ]
-
-            menu =
-              ActMenu.new(
-                entry.title,
-                :neutral,
-                nil,
-                {:sessions_sidebar, entry.key, entry_meta(entry)},
-                [],
-                choices
-              )
-
-            ActMenuWorkflow.replace(editor, menu)
-
-          {:error, message} ->
-            NoticeWorkflow.publish(editor, message)
-        end
-
-      nil ->
-        NoticeWorkflow.publish(editor, "Select a session to open it in a split.")
-    end
   end
 
   @doc "Opens the given session in a vertical or horizontal split without replacing the original pane or creating a new conversation."
