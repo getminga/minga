@@ -137,18 +137,41 @@ private extension MingaAccessibilityWorkflowTests {
         try openProjectPicker(app: app, client: client)
         app.typeText("target")
 
+        let alphaChoiceQuery = client.elements(
+            ofType: .button,
+            identifierPrefix: "picker-choice-",
+            label: "alpha_target.ex"
+        )
         let betaChoiceQuery = client.elements(
             ofType: .button,
             identifierPrefix: "picker-choice-",
             label: "beta_target.ex"
         )
         let betaChoice = try timed("picker-filter") {
-            try client.waitForNode(
-                "the beta_target.ex picker choice",
+            let choices = try client.waitForNodes(
+                "both fixture picker choices after filtering target",
+                timeout: timeout,
+                query: client.elements(ofType: .button, identifierPrefix: "picker-choice-")
+            ) { items in
+                items.contains { $0.label == "alpha_target.ex" }
+                    && items.contains { $0.label == "beta_target.ex" }
+            }
+            if choices.first(where: { $0.label == "beta_target.ex" })?.value?.hasPrefix("selected") == true {
+                app.typeKey(.downArrow, modifierFlags: [])
+                _ = try client.waitForNode(
+                    "alpha_target.ex selected so beta_target.ex is nonselected",
+                    timeout: timeout,
+                    query: alphaChoiceQuery
+                ) {
+                    $0.value?.hasPrefix("selected") == true
+                }
+            }
+            return try client.waitForNode(
+                "a nonselected beta_target.ex picker choice",
                 timeout: timeout,
                 query: betaChoiceQuery
             ) {
-                $0.value?.hasPrefix("available") == true || $0.value?.hasPrefix("selected") == true
+                $0.value?.hasPrefix("available") == true
             }
         }
         try require(betaChoice.identifier?.isEmpty == false, "The beta picker choice lacks semantic identity")
