@@ -2798,6 +2798,57 @@ defmodule MingaAgent.Providers.NativeTest do
   end
 
   describe "terminal handoff" do
+    test "yielded AgentEnd preserves accumulated usage from completed tool rounds", %{
+      tmp_dir: dir
+    } do
+      owner = self()
+      subscriber = start_effect_barrier_subscriber(owner, {:ok, "checkpoint"}, {:ok, nil})
+
+      client = fn _model, _messages, _opts ->
+        [
+          StreamChunk.tool_call("probe", %{}, %{id: "tc_yield", index: 0}),
+          StreamChunk.meta(%{finish_reason: :tool_use})
+        ]
+        |> build_stream_response(%{
+          input_tokens: 5,
+          output_tokens: 2,
+          provider_cost: %{cost: 0.001, byok: false, upstream_cost: nil},
+          usage_reported: %{input: true, output: true}
+        })
+      end
+
+      {:ok, provider} =
+        start_provider(
+          tmp_dir: dir,
+          subscriber: subscriber,
+          llm_client: client,
+          tools: [inline_probe_tool()]
+        )
+
+      assert {:ok, prefix} = admitted_prefix(provider)
+      request = Request.new("yield-usage", 1, 0, [Context.user("First")], prefix)
+
+      assert :ok =
+               Call.call(
+                 subscriber,
+                 {:terminal_handoff, request.request_id, true, fn _outcome -> :ok end}
+               )
+
+      assert :ok = dispatch_registered(provider, request, &Native.send_prompt/2)
+
+      assert_receive {:agent_provider_event,
+                      %Event.AgentEnd{
+                        usage: %TurnUsage{
+                          input: 5,
+                          output: 2,
+                          cost: 0.001,
+                          tokens_provenance: :reported,
+                          cost_provenance: :reported
+                        },
+                        outcome: %Outcome{yielded?: true}
+                      }}
+    end
+
     for yielded? <- [false, true] do
       @tag yielded?: yielded?
       test "a subscriber can dispatch from AgentEnd (yielded: #{yielded?})", %{

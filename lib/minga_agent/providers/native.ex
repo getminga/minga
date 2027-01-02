@@ -1887,11 +1887,11 @@ defmodule MingaAgent.Providers.Native do
       {:turn_limit, message} ->
         emit(lctx, %Event.TextDelta{delta: "\n\n⚠️ #{message}"})
         emit(lctx, %Event.TurnLimitReached{current: lctx.turn_count, limit: lctx.max_turns})
-        {:interrupted, %Event.AgentEnd{usage: nil}}
+        {:interrupted, %Event.AgentEnd{usage: lctx.accumulated_usage}}
 
       {:cost_limit, message} ->
         emit(lctx, %Event.TextDelta{delta: "\n\n⚠️ #{message}"})
-        {:complete, %Event.AgentEnd{usage: nil}}
+        {:complete, %Event.AgentEnd{usage: lctx.accumulated_usage}}
     end
   end
 
@@ -2547,7 +2547,11 @@ defmodule MingaAgent.Providers.Native do
   # the conversation or switch its model and resume it. The outcome is exactly the round's dispatch source.
   @spec yield_round(loop_ctx(), [ReqLLM.Message.t()]) :: turn_result()
   defp yield_round(lctx, messages) do
-    {:complete, %Event.AgentEnd{usage: nil, outcome: Outcome.yielded(lctx.request, messages)}}
+    {:complete,
+     %Event.AgentEnd{
+       usage: lctx.accumulated_usage,
+       outcome: Outcome.yielded(lctx.request, messages)
+     }}
   end
 
   # Consumes a stream response inside the retry boundary so transient failures before any answer
@@ -2675,7 +2679,7 @@ defmodule MingaAgent.Providers.Native do
           "No assistant turn was added. Send a follow-up to try again."
     })
 
-    {:interrupted, %Event.AgentEnd{usage: nil}}
+    {:interrupted, %Event.AgentEnd{usage: lctx.accumulated_usage}}
   end
 
   defp handle_stream_error(
@@ -2704,7 +2708,7 @@ defmodule MingaAgent.Providers.Native do
               "Partial response preserved. Send a follow-up to try again."
         })
 
-        {:interrupted, %Event.AgentEnd{usage: nil}}
+        {:interrupted, %Event.AgentEnd{usage: lctx.accumulated_usage}}
 
       true ->
         report_classified_error(event, reason)
