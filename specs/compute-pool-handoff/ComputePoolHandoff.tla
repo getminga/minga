@@ -80,7 +80,8 @@ ASSUME Defect \in {
     "non_idempotent_commit",
     "ignore_unknown_unadmitted",
     "silent_drop_pull",
-    "discard_fence_while_preparing"
+    "discard_fence_while_preparing",
+    "no_refence_on_crash"
 }
 
 HostOS(h) == IF h = "devbox" THEN "linux" ELSE "macos"
@@ -108,6 +109,7 @@ VARIABLES
     maxCommittedRev, \* Highest sessionRev committed by any active owner (state-loss oracle)
     committedJobs,   \* Set of jobs committed as "done" by any active owner
     destDirty,       \* Whether a non-owner has uncommitted local edits blocking clean checkout
+    dirtyMarked,     \* Bounded flag allowing at most one dynamic dirty edit on a non-active host
     consumedCount,   \* Total times each job result has been committed to session continuation
     worker,          \* Remote worker executing jobs with epoch fence, idempotency ledger, mailbox
     runsCount,       \* Total actual executions started on worker per job
@@ -115,8 +117,8 @@ VARIABLES
     client,          \* Waking client observed owner (updated via async owner_announce)
     crashed          \* Bounded crash counter (at most 1 crash per run)
 
-vars == <<ownerRec, pull, maxCommittedRev, committedJobs, destDirty, consumedCount,
-          worker, runsCount, net, client, crashed>>
+vars == <<ownerRec, pull, maxCommittedRev, committedJobs, destDirty, dirtyMarked,
+          consumedCount, worker, runsCount, net, client, crashed>>
 
 Init ==
     /\ ownerRec = [h \in Owners |->
@@ -132,6 +134,7 @@ Init ==
     /\ committedJobs = {}
     /\ destDirty \in {d \in [Owners -> BOOLEAN] :
             ~d[InitialOwner] /\ (AllowDirtyDest \/ \A h \in Owners : ~d[h])}
+    /\ dirtyMarked = FALSE
     /\ consumedCount = [j \in Jobs |-> 0]
     /\ worker = [online |-> TRUE,
                  disconnects |-> 0,
@@ -152,12 +155,24 @@ HasUnreconciledInheritedJob(h) ==
         ownerRec[h].ledger[j].status \in {"running", "unknown"}
         /\ ownerRec[h].ledger[j].epoch < ownerRec[h].epoch
 
+\* Bounded dynamic uncommitted edit on a non-active host (for example, local edits made on
+\* laptop while devbox owns epoch 2), allowing a return handoff to hit a dirty checkout refusal.
+MarkDestDirty(h) ==
+    /\ AllowDirtyDest
+    /\ ~dirtyMarked
+    /\ ~destDirty[h]
+    /\ ownerRec[h].state \notin {"active", "preparing", "staged"}
+    /\ destDirty' = [destDirty EXCEPT ![h] = TRUE]
+    /\ dirtyMarked' = TRUE
+    /\ UNCHANGED <<ownerRec, pull, maxCommittedRev, committedJobs, consumedCount,
+                   worker, runsCount, net, client, crashed>>
+
 \* Clear dirty state on a non-active host (user commits/stashes or accepts fresh worktree).
 ClearDestDirty(h) ==
     /\ destDirty[h]
     /\ ownerRec[h].state \notin {"active", "preparing", "staged"}
     /\ destDirty' = [destDirty EXCEPT ![h] = FALSE]
-    /\ UNCHANGED <<ownerRec, pull, maxCommittedRev, committedJobs, consumedCount,
+    /\ UNCHANGED <<ownerRec, pull, maxCommittedRev, committedJobs, dirtyMarked, consumedCount,
                    worker, runsCount, net, client, crashed>>
 
 \* Bounded active turn on owner (at most one busy turn per ownership epoch).
@@ -168,7 +183,7 @@ OwnerBeginTurn(h) ==
     /\ ownerRec[h].turnState = "idle"
     /\ ownerRec[h].handoffPending = "none"
     /\ ownerRec' = [ownerRec EXCEPT ![h].turnState = "busy"]
-    /\ UNCHANGED <<pull, maxCommittedRev, committedJobs, destDirty, consumedCount,
+    /\ UNCHANGED <<pull, maxCommittedRev, committedJobs, destDirty, dirtyMarked, consumedCount,
                    worker, runsCount, net, client, crashed>>
 
 OwnerFinishTurn(h) ==
@@ -177,7 +192,7 @@ OwnerFinishTurn(h) ==
     /\ LET nextRev == ownerRec[h].sessionRev + 1
        IN /\ ownerRec' = [ownerRec EXCEPT ![h].turnState = "done", ![h].sessionRev = nextRev]
           /\ maxCommittedRev' = IF nextRev > maxCommittedRev THEN nextRev ELSE maxCommittedRev
-    /\ UNCHANGED <<pull, committedJobs, destDirty, consumedCount, worker, runsCount, net, client, crashed>>
+    /\ UNCHANGED <<pull, committedJobs, destDirty, dirtyMarked, consumedCount, worker, runsCount, net, client, crashed>>
 
 \* /join (requester-initiated pull): targets the requester's observed owner (client.attached at
 \* client.seenEpoch) without peeking at global ownerRec[src]. An orphaned "staged" host from a
@@ -200,11 +215,11 @@ RequestPull(req) ==
                         ledger |-> ownerRec[src].ledger,
                         turnState |-> "idle", handoffPending |-> "none"]]
                /\ pull' = [status |-> "completed", req |-> req]
-               /\ UNCHANGED <<maxCommittedRev, committedJobs, destDirty, consumedCount,
+               /\ UNCHANGED <<maxCommittedRev, committedJobs, destDirty, dirtyMarked, consumedCount,
                               worker, runsCount, net, client, crashed>>
           ELSE /\ pull' = [status |-> "pending", req |-> req]
                /\ net' = net \cup {msg}
-               /\ UNCHANGED <<ownerRec, maxCommittedRev, committedJobs, destDirty, consumedCount,
+               /\ UNCHANGED <<ownerRec, maxCommittedRev, committedJobs, destDirty, dirtyMarked, consumedCount,
                               worker, runsCount, client, crashed>>
 
 \* /leave (owner-initiated push): parks if turn is busy, otherwise increments monotonic outStageSeq
@@ -230,7 +245,7 @@ OwnerInitiateHandoff(src, dst) ==
                                     prefix |-> ownerRec[src].prefix,
                                     sessionRev |-> ownerRec[src].sessionRev,
                                     ledger |-> ownerRec[src].ledger]}
-    /\ UNCHANGED <<pull, maxCommittedRev, committedJobs, destDirty, consumedCount,
+    /\ UNCHANGED <<pull, maxCommittedRev, committedJobs, destDirty, dirtyMarked, consumedCount,
                    worker, runsCount, client, crashed>>
 
 CanAcceptPull(msg) ==
@@ -261,7 +276,7 @@ OwnerAcceptPull(msg) ==
                              prefix |-> ownerRec[msg.src].prefix,
                              sessionRev |-> ownerRec[msg.src].sessionRev,
                              ledger |-> ownerRec[msg.src].ledger]}
-    /\ UNCHANGED <<pull, maxCommittedRev, committedJobs, destDirty, consumedCount,
+    /\ UNCHANGED <<pull, maxCommittedRev, committedJobs, destDirty, dirtyMarked, consumedCount,
                    worker, runsCount, client, crashed>>
 
 \* When a pull_req can no longer proceed (stale owner/epoch, busy with another handoff, or at epoch
@@ -275,7 +290,7 @@ OwnerRefusePull(msg) ==
        ELSE net' = (net \ {msg}) \cup
                      {[kind |-> "pull_refused", req |-> msg.req, src |-> msg.src,
                        knownEpoch |-> msg.knownEpoch]}
-    /\ UNCHANGED <<ownerRec, pull, maxCommittedRev, committedJobs, destDirty, consumedCount,
+    /\ UNCHANGED <<ownerRec, pull, maxCommittedRev, committedJobs, destDirty, dirtyMarked, consumedCount,
                    worker, runsCount, client, crashed>>
 
 RequesterHandlePullRefused(msg) ==
@@ -285,7 +300,7 @@ RequesterHandlePullRefused(msg) ==
     /\ IF pull.status = "pending" /\ pull.req = msg.req
        THEN pull' = [pull EXCEPT !.status = "refused"]
        ELSE UNCHANGED pull
-    /\ UNCHANGED <<ownerRec, maxCommittedRev, committedJobs, destDirty, consumedCount,
+    /\ UNCHANGED <<ownerRec, maxCommittedRev, committedJobs, destDirty, dirtyMarked, consumedCount,
                    worker, runsCount, client, crashed>>
 
 OwnerStartParkedHandoff(src) ==
@@ -307,7 +322,7 @@ OwnerStartParkedHandoff(src) ==
                                prefix |-> ownerRec[src].prefix,
                                sessionRev |-> ownerRec[src].sessionRev,
                                ledger |-> ownerRec[src].ledger]}
-    /\ UNCHANGED <<pull, maxCommittedRev, committedJobs, destDirty, consumedCount,
+    /\ UNCHANGED <<pull, maxCommittedRev, committedJobs, destDirty, dirtyMarked, consumedCount,
                    worker, runsCount, client, crashed>>
 
 \* Phase 1 on destination: verify clean checkout and strictly newer (nextEpoch, stagedSeq).
@@ -353,7 +368,7 @@ DestHandleStage(msg) ==
                     /\ net' = (net \ {msg}) \cup
                                 {[kind |-> "stage_ack", dst |-> dst, src |-> src,
                                   nextEpoch |-> msg.nextEpoch, stageSeq |-> msg.stageSeq, ok |-> TRUE]}
-    /\ UNCHANGED <<pull, maxCommittedRev, committedJobs, destDirty, consumedCount,
+    /\ UNCHANGED <<pull, maxCommittedRev, committedJobs, destDirty, dirtyMarked, consumedCount,
                    worker, runsCount, client, crashed>>
 
 \* Phase 2 on source: validate exact (peer, nextEpoch, outStageSeq); abort cleanly on refusal
@@ -388,7 +403,7 @@ SourceHandleStageAck(msg) ==
                                   nextEpoch |-> msg.nextEpoch, stageSeq |-> ownerRec[src].outStageSeq]}
           ELSE /\ net' = net \ {msg}
                /\ UNCHANGED ownerRec
-    /\ UNCHANGED <<pull, maxCommittedRev, committedJobs, destDirty, consumedCount,
+    /\ UNCHANGED <<pull, maxCommittedRev, committedJobs, destDirty, dirtyMarked, consumedCount,
                    worker, runsCount, client, crashed>>
 
 \* Source crash before relinquish recovers active while preserving its monotonic outStageSeq.
@@ -411,14 +426,14 @@ SourceCrashBeforeRelinquish(src) ==
                      /\ m.owner = src
                      /\ m.epoch = ownerRec[src].epoch)}
            refence ==
-               IF HasUnreconciledInheritedJob(src) /\ Defect # "discard_fence_while_preparing"
+               IF HasUnreconciledInheritedJob(src) /\ Defect # "no_refence_on_crash"
                THEN {[kind |-> "fence_req", owner |-> src, epoch |-> ownerRec[src].epoch]}
                ELSE {}
        IN /\ ownerRec' = [ownerRec EXCEPT ![src].state = "active",
                                           ![src].peer = "none",
                                           ![src].pullRequester = "none"]
           /\ net' = survivingNet \cup refusal \cup refence
-    /\ UNCHANGED <<pull, maxCommittedRev, committedJobs, destDirty, consumedCount,
+    /\ UNCHANGED <<pull, maxCommittedRev, committedJobs, destDirty, dirtyMarked, consumedCount,
                    worker, runsCount, client>>
 
 \* Source crash after durable relinquish may drop in-flight commit_req AND commit_ack to src;
@@ -432,7 +447,7 @@ SourceCrashAfterRelinquish(src) ==
                 ~(m.kind \in {"commit_req", "commit_ack"}
                   /\ m.src = src
                   /\ m.nextEpoch = ownerRec[src].epoch + 1)}
-    /\ UNCHANGED <<ownerRec, pull, maxCommittedRev, committedJobs, destDirty, consumedCount,
+    /\ UNCHANGED <<ownerRec, pull, maxCommittedRev, committedJobs, destDirty, dirtyMarked, consumedCount,
                    worker, runsCount, client>>
 
 SourceRetryCommit(src) ==
@@ -444,7 +459,7 @@ SourceRetryCommit(src) ==
        IN /\ reqMsg \notin net
           /\ ~(\E m \in net : m.kind = "commit_ack" /\ m.src = src /\ m.nextEpoch = nextEpoch)
           /\ net' = net \cup {reqMsg}
-    /\ UNCHANGED <<ownerRec, pull, maxCommittedRev, committedJobs, destDirty, consumedCount,
+    /\ UNCHANGED <<ownerRec, pull, maxCommittedRev, committedJobs, destDirty, dirtyMarked, consumedCount,
                    worker, runsCount, client, crashed>>
 
 \* Phase 3 on destination: promote staged -> active durably when stagedSeq matches, emit CommitAck,
@@ -482,7 +497,7 @@ DestHandleCommit(msg) ==
                     /\ UNCHANGED <<ownerRec, pull>>
                ELSE /\ net' = net \ {msg}
                     /\ UNCHANGED <<ownerRec, pull>>
-    /\ UNCHANGED <<maxCommittedRev, committedJobs, destDirty, consumedCount,
+    /\ UNCHANGED <<maxCommittedRev, committedJobs, destDirty, dirtyMarked, consumedCount,
                    worker, runsCount, client, crashed>>
 
 SourceHandleCommitAck(msg) ==
@@ -498,7 +513,7 @@ SourceHandleCommitAck(msg) ==
                /\ net' = net \ {msg}
           ELSE /\ net' = net \ {msg}
                /\ UNCHANGED ownerRec
-    /\ UNCHANGED <<pull, maxCommittedRev, committedJobs, destDirty, consumedCount,
+    /\ UNCHANGED <<pull, maxCommittedRev, committedJobs, destDirty, dirtyMarked, consumedCount,
                    worker, runsCount, client, crashed>>
 
 \* ── Async job dispatch, worker fencing, retained results, and at-most-once consumption ──
@@ -512,7 +527,7 @@ OwnerDispatchJob(h, j) ==
                 [@ EXCEPT ![j] = [status |-> "running", attempt |-> nextAttempt, epoch |-> e]]]
           /\ net' = net \cup {[kind |-> "dispatch", owner |-> h, epoch |-> e,
                                job |-> j, attempt |-> nextAttempt]}
-    /\ UNCHANGED <<pull, maxCommittedRev, committedJobs, destDirty, consumedCount,
+    /\ UNCHANGED <<pull, maxCommittedRev, committedJobs, destDirty, dirtyMarked, consumedCount,
                    worker, runsCount, client, crashed>>
 
 \* Worker receives async fence_req ONLY when online; advances highestEpoch and replies with
@@ -529,7 +544,7 @@ WorkerHandleFence(msg) ==
           /\ net' = (net \ {msg}) \cup
                       {[kind |-> "fence_reply", owner |-> msg.owner, epoch |-> msg.epoch,
                         workerEpoch |-> nextEpoch, admitted |-> worker.admitted]}
-    /\ UNCHANGED <<ownerRec, pull, maxCommittedRev, committedJobs, destDirty, consumedCount,
+    /\ UNCHANGED <<ownerRec, pull, maxCommittedRev, committedJobs, destDirty, dirtyMarked, consumedCount,
                    runsCount, client, crashed>>
 
 WorkerStartJob(msg) ==
@@ -552,7 +567,7 @@ WorkerStartJob(msg) ==
                                !.admitted = [@ EXCEPT ![j] = @ \cup {msg.attempt}],
                                !.staleExecuted = (@ \/ stale)]
                /\ runsCount' = [runsCount EXCEPT ![j] = @ + 1]
-    /\ UNCHANGED <<ownerRec, pull, maxCommittedRev, committedJobs, destDirty, consumedCount,
+    /\ UNCHANGED <<ownerRec, pull, maxCommittedRev, committedJobs, destDirty, dirtyMarked, consumedCount,
                    client, crashed>>
 
 \* Worker finishes running attempt EVEN IF disconnected from owner (network partition);
@@ -563,7 +578,7 @@ WorkerFinishJob(j) ==
        IN worker' = [worker EXCEPT
                        !.running = [@ EXCEPT ![j] = [active |-> FALSE, attempt |-> 0, epoch |-> 0]],
                        !.retained = [@ EXCEPT ![j] = [present |-> TRUE, attempt |-> r.attempt, epoch |-> r.epoch]]]
-    /\ UNCHANGED <<ownerRec, pull, maxCommittedRev, committedJobs, destDirty, consumedCount,
+    /\ UNCHANGED <<ownerRec, pull, maxCommittedRev, committedJobs, destDirty, dirtyMarked, consumedCount,
                    runsCount, net, client, crashed>>
 
 \* Worker sends (or re-sends) a retained result over net while online until acked.
@@ -574,7 +589,7 @@ WorkerSendResult(j) ==
            msg == [kind |-> "result_msg", job |-> j, attempt |-> ret.attempt, epoch |-> ret.epoch]
        IN /\ msg \notin net
           /\ net' = net \cup {msg}
-    /\ UNCHANGED <<ownerRec, pull, maxCommittedRev, committedJobs, destDirty, consumedCount,
+    /\ UNCHANGED <<ownerRec, pull, maxCommittedRev, committedJobs, destDirty, dirtyMarked, consumedCount,
                    worker, runsCount, client, crashed>>
 
 \* Active owner commits result into its own ledger ONCE, then emits async ack_result over net.
@@ -600,7 +615,7 @@ OwnerCommitResult(h, msg) ==
                   /\ consumedCount' = [consumedCount EXCEPT ![j] = @ + 1]
              ELSE UNCHANGED <<ownerRec, maxCommittedRev, committedJobs, consumedCount>>
           /\ net' = (net \ {msg}) \cup {ackMsg}
-    /\ UNCHANGED <<pull, destDirty, worker, runsCount, client, crashed>>
+    /\ UNCHANGED <<pull, destDirty, dirtyMarked, worker, runsCount, client, crashed>>
 
 WorkerHandleAck(msg) ==
     /\ msg \in net
@@ -614,7 +629,7 @@ WorkerHandleAck(msg) ==
                                !.retained = [@ EXCEPT ![j] = [present |-> FALSE, attempt |-> 0, epoch |-> 0]]]
              ELSE UNCHANGED worker
           /\ net' = net \ {msg}
-    /\ UNCHANGED <<ownerRec, pull, maxCommittedRev, committedJobs, destDirty, consumedCount,
+    /\ UNCHANGED <<ownerRec, pull, maxCommittedRev, committedJobs, destDirty, dirtyMarked, consumedCount,
                    runsCount, client, crashed>>
 
 \* Worker network partition / disconnect (bounded to 1 partition for liveness checks): active owner
@@ -633,13 +648,13 @@ WorkerDisconnect ==
                     THEN [ownerRec[h].ledger[j] EXCEPT !.status = "unknown"]
                     ELSE ownerRec[h].ledger[j]]]
             ELSE ownerRec[h]]
-    /\ UNCHANGED <<pull, maxCommittedRev, committedJobs, destDirty, consumedCount,
+    /\ UNCHANGED <<pull, maxCommittedRev, committedJobs, destDirty, dirtyMarked, consumedCount,
                    runsCount, net, client, crashed>>
 
 WorkerReconnect ==
     /\ ~worker.online
     /\ worker' = [worker EXCEPT !.online = TRUE]
-    /\ UNCHANGED <<ownerRec, pull, maxCommittedRev, committedJobs, destDirty, consumedCount,
+    /\ UNCHANGED <<ownerRec, pull, maxCommittedRev, committedJobs, destDirty, dirtyMarked, consumedCount,
                    runsCount, net, client, crashed>>
 
 \* Pure check jobs may retry under a fresh attempt_id after disconnect; side-effecting jobs MUST NOT.
@@ -654,7 +669,7 @@ OwnerRetryUnknown(h, j) ==
                 [@ EXCEPT ![j] = [status |-> "running", attempt |-> nextAttempt, epoch |-> e]]]
           /\ net' = net \cup {[kind |-> "dispatch", owner |-> h, epoch |-> e,
                                job |-> j, attempt |-> nextAttempt]}
-    /\ UNCHANGED <<pull, maxCommittedRev, committedJobs, destDirty, consumedCount,
+    /\ UNCHANGED <<pull, maxCommittedRev, committedJobs, destDirty, dirtyMarked, consumedCount,
                    worker, runsCount, client, crashed>>
 
 \* Active owner processes async fence_reply: when workerEpoch >= ownerRec[h].epoch, any
@@ -690,7 +705,7 @@ OwnerReconcileFenceReply(msg) ==
                      /\ net' = (net \ {msg}) \cup reDispatches
              ELSE /\ net' = net \ {msg}
                   /\ UNCHANGED ownerRec
-    /\ UNCHANGED <<pull, maxCommittedRev, committedJobs, destDirty, consumedCount,
+    /\ UNCHANGED <<pull, maxCommittedRev, committedJobs, destDirty, dirtyMarked, consumedCount,
                    worker, runsCount, client, crashed>>
 
 \* Waking client processes owner_announce messages over net, adopting strictly higher epochs
@@ -702,10 +717,11 @@ ClientDiscoverOwner(msg) ==
     /\ IF msg.epoch > client.seenEpoch
        THEN client' = [attached |-> msg.host, seenEpoch |-> msg.epoch]
        ELSE UNCHANGED client
-    /\ UNCHANGED <<ownerRec, pull, maxCommittedRev, committedJobs, destDirty, consumedCount,
+    /\ UNCHANGED <<ownerRec, pull, maxCommittedRev, committedJobs, destDirty, dirtyMarked, consumedCount,
                    worker, runsCount, crashed>>
 
 Next ==
+    \/ \E h \in Owners : MarkDestDirty(h)
     \/ \E h \in Owners : ClearDestDirty(h)
     \/ \E h \in Owners : OwnerBeginTurn(h)
     \/ \E h \in Owners : OwnerFinishTurn(h)
@@ -767,6 +783,7 @@ TypeOK ==
         /\ ownerRec[h].epoch \in 0..MaxEpoch
         /\ ownerRec[h].safeToRestart \in BOOLEAN
         /\ ownerRec[h].sessionRev \in Nat
+    /\ dirtyMarked \in BOOLEAN
     /\ pull.status \in {"idle", "pending", "completed", "refused"}
     /\ pull.req \in Owners \cup {"none"}
     /\ \A j \in Jobs :
