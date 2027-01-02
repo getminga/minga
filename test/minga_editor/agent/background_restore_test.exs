@@ -216,6 +216,98 @@ defmodule MingaEditor.Agent.BackgroundRestoreTest do
   end
 
   @tag :tmp_dir
+  test "background restore with connection_changed delivered before the effect result binds composer and draft on return",
+       %{tmp_dir: dir} do
+    store_dir = Path.join(dir, "sessions")
+    File.mkdir_p!(store_dir)
+
+    id_b = "bg-early-conn-b-#{System.unique_integer([:positive])}"
+
+    save_session_record(
+      store_dir,
+      id_b,
+      [
+        {:user, "early connection prompt"},
+        {:assistant, "early connection reply"}
+      ],
+      "early conn draft on B",
+      {0, 6}
+    )
+
+    {base_state, manager, scheduler} = setup_editor_env(dir, store_dir, "early-conn")
+
+    id_a = "early-conn-a-#{System.unique_integer([:positive])}"
+
+    {:ok, ^id_a, session_a} =
+      SessionManager.start_session(manager,
+        session_id: id_a,
+        provider: Minga.Test.SessionMockProvider,
+        persist?: true,
+        session_store_dir: store_dir,
+        hooks_enabled?: false,
+        start_job_owner?: false
+      )
+
+    {ui_a, draft_buf_a} =
+      build_bound_ui(session_a, id_a, "unsent on A", ["prompt a"], "/tmp/early_a.ex")
+
+    state =
+      base_state
+      |> Conversations.open(Conversation.new(id_a, ui_a) |> Conversation.attach(session_a))
+      |> ConversationWorkflow.open(id_a)
+      |> MingaEditor.Shell.Traditional.Workflow.project_agent_ui(ui_a)
+
+    {tab_bar, tab2} =
+      TabBar.insert(Runtime.traditional_tab_bar(state.shell_runtime), :file, "File")
+
+    tab1_id = tab_bar.active_id
+    shell = TraditionalState.install_tab_bar(Runtime.state(state.shell_runtime), tab_bar)
+
+    state = %{
+      state
+      | shell_runtime: Runtime.install_traditional_state(state.shell_runtime, shell)
+    }
+
+    restoring = ConversationRestore.schedule_reload(state, id_b, session_store_dir: store_dir)
+    on_tab2 = TabWorkflow.switch(restoring, tab2.id)
+
+    # Session emits connection_changed while still unregistered, before EffectScheduler delivers restore_msg.
+    assert_receive {:agent_event, early_session_b, {:connection_changed, _}} = early_conn
+    {:noreply, after_early_conn} = MingaEditor.handle_info(early_conn, on_tab2)
+
+    assert_receive {:effect_result, ^scheduler,
+                    %Outcome{request: %{effect: %ConversationRestore{key: {^id_b, nil}}}}} =
+                     restore_msg
+
+    {:noreply, after_bg_reply} = MingaEditor.handle_info(restore_msg, after_early_conn)
+
+    assert {:ok, %Conversation{session: ^early_session_b, ui: bg_ui, arrival_pending?: true}} =
+             Conversations.fetch(after_bg_reply, id_b)
+
+    assert bg_ui.draft_save == nil
+
+    returned =
+      after_bg_reply
+      |> TabWorkflow.switch(tab1_id)
+      |> settle_arrival(early_session_b)
+      |> settle_pending_draft(id_b)
+
+    assert Conversations.focused_id(returned) == id_b
+    assert TraditionalState.agent(returned.shell_runtime.state).session == early_session_b
+    b_ui = returned.workspace.agent_ui
+    assert b_ui.chat_lifecycle == {:conversation, early_session_b}
+    assert b_ui.panel.transcript.index != nil
+    assert is_pid(b_ui.panel.prompt_buffer) and b_ui.panel.prompt_buffer != draft_buf_a
+    assert PromptBuffer.input_text(b_ui) == "early conn draft on B"
+    assert PromptBuffer.input_cursor(b_ui) == {0, 6}
+    assert %DraftSave{target: {^early_session_b, ^id_b}, buffer: b_buf} = b_ui.draft_save
+    assert b_buf == b_ui.panel.prompt_buffer
+    assert b_ui.panel.prompt_history == ["early connection prompt"]
+    refute EditTimeline.has_entries?(b_ui.edit_timeline, "/tmp/early_a.ex")
+    assert b_ui.edit_timeline.entries == %{}
+  end
+
+  @tag :tmp_dir
   test "reloading an existing conversation ID while switched to a file-only tab replaces its stale prompt buffer, DraftSave, and edit timeline cleanly on return",
        %{tmp_dir: dir} do
     store_dir = Path.join(dir, "sessions")

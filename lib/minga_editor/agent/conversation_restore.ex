@@ -1039,6 +1039,7 @@ defmodule MingaEditor.Agent.ConversationRestore do
         state
         |> flush_replaced_background_origin(intent.origin, id)
         |> register(attach, command_help_origin(intent))
+        |> Conversations.update(id, &Conversation.mark_arrival_pending(&1, true))
         |> DraftWorkflow.ensure_background_composer(id)
         |> DraftWorkflow.bind(id)
         |> arm_background_provenance_jump(id, intent.tool_call, intent.source)
