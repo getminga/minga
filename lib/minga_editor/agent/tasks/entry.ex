@@ -102,6 +102,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
           turns: non_neg_integer(),
           completed_turns_unknown?: boolean(),
           observed_turn_done?: boolean(),
+          turns_from_session?: boolean(),
           worked?: boolean(),
           outputs: [output()],
           output_commands: %{term() => String.t()},
@@ -148,6 +149,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
     turns: 0,
     completed_turns_unknown?: false,
     observed_turn_done?: false,
+    turns_from_session?: false,
     worked?: false,
     outputs: [],
     output_commands: %{},
@@ -303,7 +305,8 @@ defmodule MingaEditor.Agent.Tasks.Entry do
         interrupted?: false,
         turns: 0,
         completed_turns_unknown?: false,
-        observed_turn_done?: false
+        observed_turn_done?: false,
+        turns_from_session?: false
     }
   end
 
@@ -359,11 +362,11 @@ defmodule MingaEditor.Agent.Tasks.Entry do
     failure = Map.get(snapshot, :error)
     jobs = if Map.has_key?(snapshot, :jobs), do: Map.get(snapshot, :jobs) || [], else: entry.jobs
 
-    {turns, turns_unknown?} =
+    {turns, turns_unknown?, turns_from_session?} =
       case Map.fetch(snapshot, :completed_turns) do
-        {:ok, count} when is_integer(count) and count >= 0 -> {count, false}
-        {:ok, nil} -> {0, true}
-        _absent -> {entry.turns, entry.completed_turns_unknown?}
+        {:ok, count} when is_integer(count) and count >= 0 -> {count, false, true}
+        {:ok, nil} -> {0, true, true}
+        _absent -> {entry.turns, entry.completed_turns_unknown?, entry.turns_from_session?}
       end
 
     interrupted? =
@@ -376,6 +379,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
         jobs: jobs,
         turns: turns,
         completed_turns_unknown?: turns_unknown?,
+        turns_from_session?: turns_from_session?,
         interrupted?: interrupted?,
         failure: failure,
         output_refs: if(failure == entry.failure, do: entry.output_refs, else: nil),
@@ -385,9 +389,10 @@ defmodule MingaEditor.Agent.Tasks.Entry do
   end
 
   defp apply_event(%__MODULE__{completed_turns_unknown?: true} = entry, :turn_completed, _now),
-    do: %{entry | observed_turn_done?: true}
+    do: %{entry | observed_turn_done?: true, turns_from_session?: true}
 
-  defp apply_event(entry, :turn_completed, _now), do: entry
+  defp apply_event(entry, :turn_completed, _now),
+    do: %{entry | turns: entry.turns + 1, turns_from_session?: true}
 
   defp apply_event(entry, {:status_changed, status}, _now), do: change_status(entry, status)
 
@@ -642,7 +647,10 @@ defmodule MingaEditor.Agent.Tasks.Entry do
 
   @spec change_status(t(), term()) :: t()
   defp change_status(%__MODULE__{status: old} = entry, :idle) when old in @working do
-    next_turns = if entry.completed_turns_unknown?, do: entry.turns, else: entry.turns + 1
+    next_turns =
+      if entry.completed_turns_unknown? or entry.turns_from_session?,
+        do: entry.turns,
+        else: entry.turns + 1
 
     %{
       entry

@@ -1384,6 +1384,32 @@ defmodule MingaAgent.SessionQueueTest do
       assert Session.metadata(session).title == "Fix retry backoff in session manager"
       SessionSlowMockProvider.proceed(Session.get_provider(session))
     end
+
+    test "auto-sent queued follow-up after a greeting announces title_changed when admitted",
+         %{tmp_dir: dir} do
+      session =
+        start_test_session(
+          provider: SessionSlowMockProvider,
+          persist?: true,
+          session_store_dir: dir
+        )
+
+      Session.subscribe(session)
+      assert :ok = Session.send_prompt(session, "hey")
+      assert_receive {:agent_event, ^session, {:status_changed, :thinking}}
+      refute_receive {:agent_event, ^session, {:title_changed, _title}}, 50
+
+      assert {:queued, :follow_up} =
+               Session.queue_follow_up(session, "Fix retry backoff in session manager")
+
+      SessionSlowMockProvider.proceed(Session.get_provider(session))
+
+      assert_receive {:agent_event, ^session,
+                      {:title_changed, "Fix retry backoff in session manager"}}
+
+      assert Session.metadata(session).title == "Fix retry backoff in session manager"
+      SessionSlowMockProvider.proceed(Session.get_provider(session))
+    end
   end
 
   @spec restore_queue(Path.t(), MingaAgent.ArtifactStores.Runtime.t(), [String.t()]) ::

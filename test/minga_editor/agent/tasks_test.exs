@@ -815,6 +815,47 @@ defmodule MingaEditor.Agent.TasksTest do
       assert Entry.outcome(resumed) == :done
     end
 
+    test "known restored completed_turns tracks consecutive :turn_completed events without double-counting :idle",
+         %{pid: pid} do
+      hydrated =
+        %{Entry.new(pid, 0, 0) | task_id: "known-follow-up"}
+        |> Entry.observe(
+          {:editor_snapshot, "known-follow-up",
+           %{
+             status: :idle,
+             checklist: MingaAgent.Checklist.new(),
+             pending_approval: nil,
+             pending_question: nil,
+             completed_turns: 2
+           }},
+          1
+        )
+
+      assert hydrated.turns == 2
+      assert hydrated.turns_from_session?
+
+      # Two consecutive completions (e.g. turn 3 immediately followed by auto-sent follow-up turn 4)
+      # with a single final :idle transition must yield exactly 4 turns.
+      after_both =
+        hydrated
+        |> Entry.observe({:status_changed, :thinking}, 2)
+        |> Entry.observe(:turn_completed, 3)
+        |> Entry.observe(:turn_completed, 4)
+        |> Entry.observe({:status_changed, :idle}, 5)
+
+      assert after_both.turns == 4
+      assert Entry.state(after_both) == :done
+      assert Entry.outcome(after_both) == :done
+
+      # A stopped turn that emits :idle without :turn_completed must NOT increment known turns.
+      after_stop =
+        after_both
+        |> Entry.observe({:status_changed, :thinking}, 6)
+        |> Entry.observe({:status_changed, :idle}, 7)
+
+      assert after_stop.turns == 4
+    end
+
     test "check_failed? persists across Entry.restart/3 and clears on conversation switch or new turn",
          %{
            pid: pid,

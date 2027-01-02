@@ -11301,6 +11301,7 @@ defmodule MingaAgent.Session do
 
     with :ok <- images_accepted(state, resolved_image_count(send_content)),
          {:ok, prepared} <- prepare_provider_request(state),
+         first_goal = first_goal(prepared, user_message),
          candidate = append_msg(%{prepared | turn_execution: execution}, user_message),
          {:ok, request, admitted} <-
            admit_fresh_prompt(prepared, candidate, {send_content, authored_text}) do
@@ -11311,6 +11312,7 @@ defmodule MingaAgent.Session do
         %{admitted | last_turn_origin: origin, round_retry_origin: nil}
         |> clear_send_error_recovery()
         |> record_user_message_event(user_message)
+        |> announce_first_goal(first_goal)
         |> notify_messages_changed()
         |> broadcast(:queues_recalled)
 
