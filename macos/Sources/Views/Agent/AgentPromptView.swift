@@ -111,6 +111,18 @@ public struct AgentPromptView: View {
         return "Ask Minga"
     }
 
+    /// Persistent default shortcuts omitted below the macOS composer.
+    /// `state.composerHints` keeps the full BEAM payload because drop focus recovery still inspects it.
+    private static let hiddenDefaultHints: [AgentComposerHint] = [
+        AgentComposerHint(keys: "↩", action: "send"),
+        AgentComposerHint(keys: "⌥↩", action: "new line"),
+        AgentComposerHint(keys: "esc", action: "normal")
+    ]
+
+    private var visibleComposerHints: [AgentComposerHint] {
+        state.composerHints.filter { !Self.hiddenDefaultHints.contains($0) }
+    }
+
     @ViewBuilder
     private var promptArea: some View {
         VStack(alignment: .leading, spacing: Spacing.xs) {
@@ -125,8 +137,9 @@ public struct AgentPromptView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityLabel(note)
             }
-            if !state.composerHints.isEmpty {
-                AgentComposerHints(hints: state.composerHints)
+            let hints = visibleComposerHints
+            if !hints.isEmpty {
+                AgentComposerHints(hints: hints)
             }
         }
         .conversationColumn()
@@ -249,7 +262,7 @@ public struct AgentPromptView: View {
     }
 }
 
-/// The focused composer's key hints, exactly as the BEAM sends them: the keys, then what they do ("⌘↩ send  ⌥↩ queue  esc normal"). They show only while the composer has focus.
+/// The focused composer's visible key hints: the keys, then what they do. They show only while the composer has focus.
 struct AgentComposerHints: View {
     let hints: [AgentComposerHint]
     @Environment(\.themeColors) private var theme
