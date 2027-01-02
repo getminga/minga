@@ -1,0 +1,11 @@
+# Compute-pool routing, worker capability snapshots, local admission, and prefix isolation (#5945, #6811).
+lib/minga/distribution/connection_manager.ex
+lib/minga/distribution/work.ex
+lib/minga/distribution/worker_capabilities.ex
+lib/minga_agent/providers/native.ex
+lib/minga_agent/session/prefix_store.ex
+lib/minga_agent/subagent/router.ex
+lib/minga_agent/subagent/runner.ex
+lib/minga_agent/tools/child_agents.ex
+lib/minga_agent/tools/introspection.ex
+docs/REMOTE_AGENTS.md
