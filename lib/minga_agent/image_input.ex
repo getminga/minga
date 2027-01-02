@@ -68,8 +68,18 @@ defmodule MingaAgent.ImageInput do
           required(:result) => {:ok, image()} | {:error, refusal()}
         }
 
-  @typedoc "Either a prepared image result or a raw image payload."
-  @type drop_or_paste_payload :: raw_payload() | prepared_payload()
+  @typedoc "Metadata delivered immediately on raw image drop while preparation runs off-Editor."
+  @type pending_payload :: %{
+          required(:ref) => reference(),
+          required(:display_name) => String.t(),
+          required(:suggested_name) => String.t(),
+          required(:media_type) => String.t(),
+          required(:source_label) => String.t(),
+          required(:pending) => true
+        }
+
+  @typedoc "Either a pending drop metadata payload, a prepared result, or a raw image payload."
+  @type drop_or_paste_payload :: raw_payload() | pending_payload() | prepared_payload()
 
   @doc "Returns the largest prepared image an agent message can carry, in bytes (3.5 MB)."
   @spec max_bytes() :: pos_integer()
@@ -181,6 +191,31 @@ defmodule MingaAgent.ImageInput do
       name ->
         name
     end
+  end
+
+  @doc """
+  Extracts lightweight metadata from a raw image payload without retaining image bytes.
+
+  Delivered immediately to the Editor so drop targets and buffer marks can be reserved
+  while `prepare_raw/1` runs asynchronously.
+  """
+  @spec pending_metadata(reference(), raw_payload()) :: pending_payload()
+  def pending_metadata(ref, %{
+        media_type: media_type,
+        suggested_name: suggested_name,
+        source_label: source_label,
+        data: data
+      })
+      when is_reference(ref) and is_binary(media_type) and is_binary(suggested_name) and
+             is_binary(source_label) and is_binary(data) do
+    %{
+      ref: ref,
+      display_name: raw_display_name(suggested_name, media_type, data),
+      suggested_name: suggested_name,
+      media_type: media_type,
+      source_label: source_label,
+      pending: true
+    }
   end
 
   @doc """

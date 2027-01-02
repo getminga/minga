@@ -8,7 +8,7 @@ use image::codecs::jpeg::{JpegDecoder, JpegEncoder};
 use image::codecs::png::{CompressionType, FilterType as PngFilterType, PngDecoder, PngEncoder};
 use image::codecs::webp::{WebPDecoder, WebPEncoder};
 use image::imageops::{self, FilterType};
-use image::metadata::{LoopCount, Orientation};
+use image::metadata::Orientation;
 use image::{
     AnimationDecoder, DynamicImage, ExtendedColorType, Frame, ImageDecoder, ImageEncoder,
     ImageError, ImageFormat, Limits, RgbImage,
@@ -602,6 +602,84 @@ fn encode_jpeg(rgb: &RgbImage, quality: u8) -> Result<Vec<u8>, ImageError> {
     Ok(out)
 }
 
+fn skip_gif_sub_blocks(bytes: &[u8], pos: &mut usize) -> Option<()> {
+    loop {
+        let len = usize::from(*bytes.get(*pos)?);
+        *pos += 1;
+        if len == 0 {
+            return Some(());
+        }
+        *pos = pos.checked_add(len)?;
+        if *pos > bytes.len() {
+            return None;
+        }
+    }
+}
+
+fn parse_gif_repeat(bytes: &[u8]) -> Option<Repeat> {
+    if bytes.len() < 13 || (&bytes[..6] != b"GIF87a" && &bytes[..6] != b"GIF89a") {
+        return None;
+    }
+    let packed = bytes[10];
+    let mut pos = 13usize;
+    if packed & 0x80 != 0 {
+        let gct_len = 3usize * (1usize << ((packed & 0x07) + 1));
+        pos = pos.checked_add(gct_len)?;
+    }
+
+    while pos < bytes.len() {
+        let intro = *bytes.get(pos)?;
+        pos += 1;
+        match intro {
+            0x3B => return None,
+            0x2C => {
+                let lct_packed = *bytes.get(pos.checked_add(8)?)?;
+                pos = pos.checked_add(9)?;
+                if lct_packed & 0x80 != 0 {
+                    let lct_len = 3usize * (1usize << ((lct_packed & 0x07) + 1));
+                    pos = pos.checked_add(lct_len)?;
+                }
+                // LZW minimum code size + image data sub-blocks.
+                pos = pos.checked_add(1)?;
+                skip_gif_sub_blocks(bytes, &mut pos)?;
+            }
+            0x21 => {
+                let label = *bytes.get(pos)?;
+                pos += 1;
+                if label == 0xFF {
+                    let app_len = usize::from(*bytes.get(pos)?);
+                    pos += 1;
+                    let app_id = bytes.get(pos..pos.checked_add(app_len)?)?;
+                    pos += app_len;
+                    if app_id == b"NETSCAPE2.0" || app_id == b"ANIMEXTS1.0" {
+                        let sub_len = usize::from(*bytes.get(pos)?);
+                        pos += 1;
+                        if sub_len >= 3 {
+                            let sub = bytes.get(pos..pos.checked_add(sub_len)?)?;
+                            if sub[0] == 0x01 {
+                                let count = u16::from_le_bytes([sub[1], sub[2]]);
+                                return Some(if count == 0 {
+                                    Repeat::Infinite
+                                } else {
+                                    Repeat::Finite(count)
+                                });
+                            }
+                        }
+                        pos = pos.checked_add(sub_len)?;
+                        skip_gif_sub_blocks(bytes, &mut pos)?;
+                    } else {
+                        skip_gif_sub_blocks(bytes, &mut pos)?;
+                    }
+                } else {
+                    skip_gif_sub_blocks(bytes, &mut pos)?;
+                }
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
 fn prepare_gif(
     bytes: &[u8],
     orig_width: u32,
@@ -609,6 +687,7 @@ fn prepare_gif(
     max_output_bytes: usize,
     max_long_edge: u32,
 ) -> PrepareOutcome {
+    let repeat_setting = parse_gif_repeat(bytes);
     let mut limits = strict_limits();
     let mut decoder = match GifDecoder::new(Cursor::new(bytes)) {
         Ok(dec) => dec,
@@ -617,13 +696,14 @@ fn prepare_gif(
     if let Err(outcome) = validate_dimensions_from_decoder(&decoder, &mut limits) {
         return outcome;
     }
-    let loop_count = decoder.loop_count();
+    let decoder_alloc_bytes = decoder.total_bytes();
     if let Err(err) = decoder.set_limits(limits) {
         return map_image_error(err);
     }
 
     let mut frames = Vec::new();
     let mut total_pixels: u64 = 0;
+    let mut retained_bytes: u64 = decoder_alloc_bytes;
     for frame_res in decoder.into_frames() {
         let frame = match frame_res {
             Ok(f) => f,
@@ -635,10 +715,13 @@ fn prepare_gif(
             ));
         }
         let buf = frame.buffer();
-        total_pixels = total_pixels
-            .saturating_add(u64::from(buf.width()).saturating_mul(u64::from(buf.height())));
-        if total_pixels > MAX_ANIMATION_TOTAL_PIXELS {
-            return PrepareOutcome::Bomb("animated GIF exceeds safe pixel work limit".to_string());
+        let frame_pixels = u64::from(buf.width()).saturating_mul(u64::from(buf.height()));
+        total_pixels = total_pixels.saturating_add(frame_pixels);
+        retained_bytes = retained_bytes.saturating_add(frame_pixels.saturating_mul(4));
+        if total_pixels > MAX_ANIMATION_TOTAL_PIXELS || retained_bytes > MAX_DECODE_ALLOC_BYTES {
+            return PrepareOutcome::Bomb(
+                "animated GIF exceeds safe pixel or memory budget".to_string(),
+            );
         }
         frames.push(frame);
     }
@@ -670,11 +753,9 @@ fn prepare_gif(
     let mut out = Vec::new();
     {
         let mut encoder = GifEncoder::new_with_speed(&mut out, 10);
-        let repeat = match loop_count {
-            LoopCount::Infinite => Repeat::Infinite,
-            LoopCount::Finite(n) => Repeat::Finite(u16::try_from(n.get()).unwrap_or(u16::MAX)),
-        };
-        if let Err(err) = encoder.set_repeat(repeat) {
+        if let Some(repeat) = repeat_setting
+            && let Err(err) = encoder.set_repeat(repeat)
+        {
             return PrepareOutcome::Error(err.to_string());
         }
         for frame in frames {
@@ -954,6 +1035,81 @@ mod tests {
             }
             other => panic!("expected animated Prepared GIF, got {other:?}"),
         }
+    }
+
+    fn make_animated_gif_with_repeat(
+        width: u32,
+        height: u32,
+        frame_count: usize,
+        repeat: Option<Repeat>,
+    ) -> Vec<u8> {
+        let mut out = Vec::new();
+        {
+            let mut encoder = GifEncoder::new_with_speed(&mut out, 10);
+            if let Some(r) = repeat {
+                encoder.set_repeat(r).expect("set repeat");
+            }
+            for i in 0..frame_count {
+                let color = Rgba([((i * 70) % 255) as u8, 120, 200, 255]);
+                let buf = RgbaImage::from_pixel(width, height, color);
+                encoder
+                    .encode_frame(Frame::from_parts(
+                        buf,
+                        0,
+                        0,
+                        Delay::from_numer_denom_ms(100, 1),
+                    ))
+                    .expect("encode frame");
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn animated_gif_preserves_play_once_infinite_and_finite_loop_counts() {
+        // Play-once GIF (no NETSCAPE2.0 extension) must remain play-once after resize.
+        let play_once = make_animated_gif_with_repeat(200, 100, 3, None);
+        assert!(parse_gif_repeat(&play_once).is_none());
+        match prepare_image(&play_once, DEFAULT_RAW_CAP, DEFAULT_OUT_CAP, 100) {
+            PrepareOutcome::Prepared { bytes, .. } => {
+                assert!(parse_gif_repeat(&bytes).is_none());
+            }
+            other => panic!("expected Prepared play-once GIF, got {other:?}"),
+        }
+
+        // Infinite repeat GIF stays infinite.
+        let infinite = make_animated_gif_with_repeat(200, 100, 3, Some(Repeat::Infinite));
+        assert!(matches!(
+            parse_gif_repeat(&infinite),
+            Some(Repeat::Infinite)
+        ));
+        match prepare_image(&infinite, DEFAULT_RAW_CAP, DEFAULT_OUT_CAP, 100) {
+            PrepareOutcome::Prepared { bytes, .. } => {
+                assert!(matches!(parse_gif_repeat(&bytes), Some(Repeat::Infinite)));
+            }
+            other => panic!("expected Prepared infinite GIF, got {other:?}"),
+        }
+
+        // Finite repeat count stays finite with the same count.
+        let finite = make_animated_gif_with_repeat(200, 100, 3, Some(Repeat::Finite(4)));
+        assert!(matches!(parse_gif_repeat(&finite), Some(Repeat::Finite(4))));
+        match prepare_image(&finite, DEFAULT_RAW_CAP, DEFAULT_OUT_CAP, 100) {
+            PrepareOutcome::Prepared { bytes, .. } => {
+                assert!(matches!(parse_gif_repeat(&bytes), Some(Repeat::Finite(4))));
+            }
+            other => panic!("expected Prepared finite GIF, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn animated_gif_counts_retained_rgba_frames_against_allocation_budget() {
+        // 85 frames of 1000x1000 = 85M pixels (< 200M pixel limit), but ~340 MiB RGBA (> 300 MiB allocation budget).
+        // Pass max_long_edge=500 so prepare_image enters prepare_gif instead of pass-through Unchanged.
+        let big_anim = make_animated_gif_with_repeat(1000, 1000, 85, None);
+        assert!(matches!(
+            prepare_image(&big_anim, DEFAULT_RAW_CAP, DEFAULT_OUT_CAP, 500),
+            PrepareOutcome::Bomb(_)
+        ));
     }
 
     #[test]

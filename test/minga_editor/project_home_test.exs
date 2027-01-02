@@ -870,6 +870,21 @@ defmodule MingaEditor.ProjectHomeTest do
            ]
 
     assert [_, _] = editor_state(editor).workspace.launchpad.composer_images
+
+    # Rejected file drop on Home (e.g. >25 MB) also writes a *Messages* warning.
+    huge_file = Path.join(ctx.root, "huge-home.png")
+
+    File.write!(
+      huge_file,
+      <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A, :binary.copy(<<0>>, 25 * 1024 * 1024)::binary>>
+    )
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:drop_files, 14, {:home, offer}, [huge_file]}}}
+    )
+
+    assert_home_logged(:warning, "Not attached: the dropped file is")
   end
 
   test "Home refuses an oversized PNG file drop with a *Messages* warning while preserving typed prompt",

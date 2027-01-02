@@ -723,6 +723,9 @@ defmodule MingaEditor do
   defp private_attachment_message?({:minga_input, {:gui_action, {:drop_image_data, _, _, _}}}),
     do: true
 
+  defp private_attachment_message?({:drop_image_prepared, _, _}), do: true
+  defp private_attachment_message?({:minga_input, {:drop_image_prepared, _, _}}), do: true
+
   defp private_attachment_message?({:composer_images_read, _, _}), do: true
 
   defp private_attachment_message?(_message), do: false
@@ -2838,6 +2841,10 @@ defmodule MingaEditor do
 
   def handle_info({:composer_images_read, attempt, result}, state) do
     {:noreply, MingaEditor.Agent.ImageAttach.read(state, attempt, result)}
+  end
+
+  def handle_info({:drop_image_prepared, ref, prepared_payload}, state) do
+    {:noreply, MingaEditor.Agent.ImageAttach.data_prepared(state, ref, prepared_payload)}
   end
 
   def handle_info({:composer_image_opened, number, result}, state) do

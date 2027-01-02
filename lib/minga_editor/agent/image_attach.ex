@@ -184,7 +184,8 @@ defmodule MingaEditor.Agent.ImageAttach do
       )
       when is_integer(drop_id) and is_binary(media_type) and is_binary(suggested_name) and
              is_binary(source_label) and
-             (is_map_key(image_data, :result) or is_map_key(image_data, :data)) do
+             (is_map_key(image_data, :pending) or is_map_key(image_data, :result) or
+                is_map_key(image_data, :data)) do
     display_name = ImageInput.raw_display_name(image_data)
     drop = %{id: drop_id, skipped: [], source: {:data, source_label}}
 
@@ -255,6 +256,9 @@ defmodule MingaEditor.Agent.ImageAttach do
       }
 
       case image_data do
+        %{ref: ref, pending: true} when is_reference(ref) ->
+          State.put_pending_data_drop(state, ref, attempt)
+
         %{result: result} ->
           read(state, attempt, [{display_name, result}])
 
@@ -440,6 +444,27 @@ defmodule MingaEditor.Agent.ImageAttach do
     [{display_name, result}]
   rescue
     _error -> :unread
+  end
+
+  @doc """
+  Settles a raw image drop whose buffer mark was reserved before off-Editor preparation ran.
+
+  Delegates unknown `ref` values to `Launchpad.data_prepared/3` in case the drop targeted Home.
+  """
+  @spec data_prepared(State.t(), reference(), ImageInput.prepared_payload()) :: State.t()
+  def data_prepared(
+        %State{} = state,
+        ref,
+        %{display_name: display_name, result: result} = payload
+      )
+      when is_reference(ref) do
+    case State.take_pending_data_drop(state, ref) do
+      {:ok, attempt, next_state} ->
+        read(next_state, attempt, [{display_name, result}])
+
+      :none ->
+        MingaEditor.Commands.Launchpad.data_prepared(state, ref, payload)
+    end
   end
 
   @doc "Takes the worker's answer for a paste or drop and attaches, refuses, or pastes the text as typed."

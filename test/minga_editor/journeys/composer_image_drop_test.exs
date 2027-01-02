@@ -753,6 +753,49 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       assert paste_line =~ "(resized from 1600×1200,"
     end
 
+    test "typing in the draft while a native raw screenshot prepares still attaches at the original mark",
+         %{editor_ctx: ctx} do
+      send_keys_sync(ctx, "hello")
+      model = install_composer_reader(ctx, 1)
+      target = composer_position(model, "hello", 2)
+
+      drop_ref = make_ref()
+
+      drop_data(ctx, 101, target, %{
+        ref: drop_ref,
+        display_name: "retina-in-flight.png",
+        suggested_name: "retina-in-flight.png",
+        media_type: "image/png",
+        source_label: "Preview",
+        pending: true
+      })
+
+      # Type at the cursor and advance presentation_id while preparation is still in flight.
+      send_keys_sync(ctx, " world")
+      _ = install_composer_reader(ctx, 2)
+
+      retina_bytes = retina_noisy_png(1600, 1200)
+
+      prepared_payload =
+        MingaAgent.ImageInput.prepare_raw(%{
+          media_type: "image/png",
+          suggested_name: "retina-in-flight.png",
+          source_label: "Preview",
+          data: retina_bytes
+        })
+
+      send(ctx.editor, {:drop_image_prepared, drop_ref, prepared_payload})
+
+      wait_until(ctx, fn _state ->
+        Enum.any?(drop_results(ctx), &match?({101, :attached, _}, &1))
+      end)
+
+      assert_logged(:info, "Attached retina-in-flight.png from Preview as Image 1")
+      text = prompt(ctx)
+      assert [oid] = MingaAgent.DraftImages.live_ids(draft_images(ctx), text)
+      assert text == "he" <> MingaAgent.DraftImages.marker(oid) <> " llo world"
+    end
+
     test "refuses unsupported magic bytes with and without source_label", %{editor_ctx: ctx} do
       drop_data(ctx, 25, :transcript, %{
         media_type: "image/bmp",

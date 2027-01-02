@@ -400,8 +400,15 @@ defmodule MingaEditor.Frontend.ManagerTest do
 
       send_port_data(pid, nil, packet)
 
-      assert_receive {:minga_input, {:gui_action, {:drop_image_data, 55, :transcript, payload}}}
+      assert_receive {:minga_input, {:gui_action, {:drop_image_data, 55, :transcript, meta}}}
 
+      assert %{ref: ref, pending: true, display_name: "retina.png", source_label: "Preview"} =
+               meta
+
+      assert is_reference(ref)
+      refute Map.has_key?(meta, :data)
+
+      assert_receive {:drop_image_prepared, ^ref, payload}
       assert payload.display_name == "retina.png"
       assert payload.source_label == "Preview"
       assert {:ok, prepared} = payload.result
@@ -419,9 +426,12 @@ defmodule MingaEditor.Frontend.ManagerTest do
 
       send_port_data(pid, nil, bad_packet)
 
-      assert_receive {:minga_input,
-                      {:gui_action, {:drop_image_data, 56, :transcript, bad_payload}}}
+      assert_receive {:minga_input, {:gui_action, {:drop_image_data, 56, :transcript, bad_meta}}}
 
+      assert %{ref: bad_ref, pending: true, display_name: "notes.bmp"} = bad_meta
+      refute Map.has_key?(bad_meta, :data)
+
+      assert_receive {:drop_image_prepared, ^bad_ref, bad_payload}
       assert bad_payload.display_name == "notes.bmp"
       assert bad_payload.result == {:error, :unsupported}
       refute Map.has_key?(bad_payload, :data)

@@ -253,6 +253,38 @@ defmodule MingaEditor.Commands.Launchpad do
           non_neg_integer(),
           ImageInput.drop_or_paste_payload()
         ) :: state()
+  def drop_composer_image_data(
+        state,
+        offer,
+        drop_id,
+        %{ref: ref, pending: true} = image_data
+      )
+      when is_reference(ref) do
+    display_name = ImageInput.raw_display_name(image_data)
+    provenance = {:data, display_name, image_data.source_label}
+
+    if EmptyStateBuilder.home_actionable?(state) do
+      home = state.workspace.launchpad
+
+      case Launchpad.begin_composer_image_drop(home, offer, 1, drop_id) do
+        {:ok, pending} ->
+          state
+          |> put_home(pending)
+          |> MingaEditor.State.put_pending_home_drop(ref, {offer, drop_id, provenance})
+
+        {:error, message} when is_binary(message) ->
+          notice = home_drop_notice(message, provenance)
+          log_home_data_refusal(provenance, notice)
+
+          state
+          |> cancel_composer_image(offer, drop_id)
+          |> answer_image_drop(drop_id, :refused, notice)
+      end
+    else
+      state |> cancel_composer_image(offer, drop_id) |> refuse_stale_drop(drop_id, provenance)
+    end
+  end
+
   def drop_composer_image_data(state, offer, drop_id, image_data) do
     display_name = ImageInput.raw_display_name(image_data)
 
@@ -266,6 +298,24 @@ defmodule MingaEditor.Commands.Launchpad do
       HomeImageDrop.request_data(offer, drop_id, image_data),
       provenance
     )
+  end
+
+  @doc "Settles a pending Home composer raw image drop once off-Editor preparation completes."
+  @spec data_prepared(state(), reference(), ImageInput.prepared_payload()) :: state()
+  def data_prepared(state, ref, %{result: result}) when is_reference(ref) do
+    case MingaEditor.State.take_pending_home_drop(state, ref) do
+      {:ok, {offer, drop_id, provenance}, next_state} ->
+        home_result =
+          case result do
+            {:ok, image} -> {:ok, [image]}
+            {:error, reason} -> {:error, {:refusal, reason}}
+          end
+
+        composer_images_read(next_state, offer, drop_id, home_result, provenance)
+
+      :none ->
+        state
+    end
   end
 
   @spec schedule_composer_image_drop(

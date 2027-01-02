@@ -251,6 +251,41 @@ defmodule MingaEditor.Frontend.DropProtocolTest do
       assert read_status.queue == [:redacted, :other]
       assert read_status.reason == :redacted
 
+      prepared_msg =
+        {:drop_image_prepared, make_ref(),
+         %{
+           display_name: "shot.png",
+           suggested_name: "shot.png",
+           media_type: "image/png",
+           source_label: "Preview",
+           result: {:ok, %{bytes: @png}}
+         }}
+
+      mgr_prepared =
+        MingaEditor.Frontend.Manager.format_status(%{
+          message: prepared_msg,
+          queue: [prepared_msg, :other],
+          reason: :boom,
+          log: [:secret]
+        })
+
+      assert mgr_prepared.message == :redacted_image_data_drop_frame
+      assert mgr_prepared.queue == [:redacted_image_data_drop_frame, :other]
+      assert mgr_prepared.reason == :redacted
+
+      editor_prepared =
+        MingaEditor.format_status(%{
+          state: :editor_state,
+          message: prepared_msg,
+          queue: [prepared_msg, :other],
+          reason: :boom
+        })
+
+      assert editor_prepared.state == :redacted
+      assert editor_prepared.message == :attachment_picker
+      assert editor_prepared.queue == [:redacted, :other]
+      assert editor_prepared.reason == :redacted
+
       secret_bytes = "SUPER-SECRET-IMAGE-PIXELS"
       held = {%{paths: ["shot.png"]}, [{"shot.png", {:ok, %{bytes: secret_bytes}}}]}
       panel = %MingaEditor.Agent.UIState.Panel{held_image_attaches: [held]}

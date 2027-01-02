@@ -469,6 +469,12 @@ defmodule MingaEditor.Frontend.Manager do
   defp port_redaction({:minga_input, {:gui_action, {:drop_image_data, _, _, _}}}),
     do: :redacted_image_data_drop_frame
 
+  defp port_redaction({:drop_image_prepared, _, _}),
+    do: :redacted_image_data_drop_frame
+
+  defp port_redaction({:minga_input, {:drop_image_prepared, _, _}}),
+    do: :redacted_image_data_drop_frame
+
   defp port_redaction(message) do
     if sensitive_port_message?(message), do: :redacted_credential_frame
   end
@@ -576,12 +582,8 @@ defmodule MingaEditor.Frontend.Manager do
     {:noreply, OutputHandler.write_due_reset_probe(state, epoch, generation, frame_seq)}
   end
 
-  def handle_info({:drop_image_prepared, drop_id, target, prepared_payload}, state) do
-    broadcast(
-      state.subscribers,
-      {:minga_input, {:gui_action, {:drop_image_data, drop_id, target, prepared_payload}}}
-    )
-
+  def handle_info({:drop_image_prepared, ref, prepared_payload}, state) do
+    broadcast(state.subscribers, {:drop_image_prepared, ref, prepared_payload})
     {:noreply, state}
   end
 
@@ -1191,7 +1193,15 @@ defmodule MingaEditor.Frontend.Manager do
          {:gui_action, {:drop_image_data, drop_id, target, image_data}},
          state
        ) do
-    start_drop_image_preparer(self(), drop_id, target, image_data)
+    ref = make_ref()
+    metadata = ImageInput.pending_metadata(ref, image_data)
+
+    broadcast(
+      state.subscribers,
+      {:minga_input, {:gui_action, {:drop_image_data, drop_id, target, metadata}}}
+    )
+
+    start_drop_image_preparer(self(), ref, image_data)
     {:noreply, state}
   end
 
@@ -1200,16 +1210,11 @@ defmodule MingaEditor.Frontend.Manager do
     {:noreply, state}
   end
 
-  @spec start_drop_image_preparer(
-          pid(),
-          non_neg_integer(),
-          MingaEditor.Frontend.Protocol.GUI.drop_target(),
-          ImageInput.raw_payload()
-        ) :: :ok
-  defp start_drop_image_preparer(manager, drop_id, target, image_data) do
+  @spec start_drop_image_preparer(pid(), reference(), ImageInput.raw_payload()) :: :ok
+  defp start_drop_image_preparer(manager, ref, image_data) do
     preparer = fn ->
       prepared = ImageInput.prepare_raw(image_data)
-      send(manager, {:drop_image_prepared, drop_id, target, prepared})
+      send(manager, {:drop_image_prepared, ref, prepared})
     end
 
     case Process.whereis(Minga.Eval.TaskSupervisor) do
@@ -1230,7 +1235,7 @@ defmodule MingaEditor.Frontend.Manager do
               result: {:error, {:unreadable, "image preparation could not start"}}
             }
 
-            send(manager, {:drop_image_prepared, drop_id, target, fallback})
+            send(manager, {:drop_image_prepared, ref, fallback})
         end
     end
 
