@@ -28,6 +28,9 @@ pub(crate) const NOT_ENCODED_YET: &[&str] = &[
     // BEGIN NOT_ENCODED_YET
     "sidebar_capacity.no_room",
     "sidebar_capacity.both_edges",
+    "ready.caps_v4_header_bar",
+    "ready.caps_v4_no_header_bar",
+    "capabilities_updated.caps_v4_header_bar",
     // END NOT_ENCODED_YET
 ];
 
@@ -100,6 +103,7 @@ pub(crate) fn hand_golden(command: &Command) -> Option<GoldenValue> {
         Command::GuiSubagentPeek(m) => Some(golden::golden_gui_subagent_peek(m)),
         Command::GuiSubagentPeekDetails(m) => Some(golden::golden_gui_subagent_peek_details(m)),
         Command::GuiSidebarLayoutContext(m) => Some(golden::golden_gui_sidebar_layout_context(m)),
+        Command::GuiHeaderBar(m) => Some(golden::golden_gui_header_bar(m)),
         Command::GuiActMenu(m) => Some(golden::golden_gui_act_menu(m)),
         Command::GuiStructuredList(m) => Some(golden::golden_gui_structured_list(m)),
         Command::GuiPopoverCard(m) => Some(golden::golden_gui_popover_card(m)),
@@ -120,6 +124,17 @@ pub(crate) fn hand_golden(command: &Command) -> Option<GoldenValue> {
 
 /// The bytes the crate's encoder writes for one `frontend_to_beam.json` fixture's expected values, or `None` while that encoder is not written. The ticket that writes an encoder adds an arm here, keyed by the fixture's `message` (and `action` for a `gui_action`), that calls a conversion it writes beside the encoder to build its value from `expected`, then encodes it.
 pub(crate) fn encode_outbound(fixture: &Json) -> Option<Vec<u8>> {
+    // Capabilities v4 fixtures wait on the Rust encoder ticket; `outbound/golden.rs` panics on CapsVersion 4 today.
+    if let Some(name) = fixture.get("name").and_then(Json::as_str)
+        && matches!(
+            name,
+            "ready.caps_v4_header_bar"
+                | "ready.caps_v4_no_header_bar"
+                | "capabilities_updated.caps_v4_header_bar"
+        )
+    {
+        return None;
+    }
     crate::outbound::golden::encode_fixture(fixture)
 }
 

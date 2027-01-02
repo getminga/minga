@@ -9,9 +9,13 @@ defmodule MingaEditor.Frontend.Capabilities do
 
   """
 
+  import Bitwise, only: [band: 2]
+
   alias Minga.Core.WidthOracle
   alias Minga.Core.WidthOracle.Monospace
   alias MingaEditor.Frontend.ResourcePolicy
+
+  @chrome_flag_has_header_bar 0x01
 
   defstruct frontend_type: :tui,
             color_depth: :rgb,
@@ -23,7 +27,8 @@ defmodule MingaEditor.Frontend.Capabilities do
             resource_policy: ResourcePolicy.unadvertised(),
             platform: :tui,
             presentation_boundary: :none,
-            focus_evidence: :none
+            focus_evidence: :none,
+            has_header_bar: false
 
   @type frontend_type :: :tui | :native_gui | :web
   @type color_depth :: :mono | :color_256 | :rgb
@@ -46,7 +51,8 @@ defmodule MingaEditor.Frontend.Capabilities do
           resource_policy: ResourcePolicy.t(),
           platform: platform(),
           presentation_boundary: presentation_boundary(),
-          focus_evidence: focus_evidence()
+          focus_evidence: focus_evidence(),
+          has_header_bar: boolean()
         }
 
   @doc "Returns the default capabilities (TUI with full RGB, monospace)."
@@ -116,12 +122,46 @@ defmodule MingaEditor.Frontend.Capabilities do
 
   def with_backend(%__MODULE__{} = caps, _backend), do: caps
 
-  @doc "Decodes capability fields, including the capability-format-2 resource-policy tail and optional format-3 platform tail."
+  @doc "Decodes capability fields, including the capability-format-2 resource-policy tail, format-3 platform tail, and format-4 chrome flags tail."
   @spec from_binary(binary()) :: t()
   def from_binary(data), do: from_binary(data, inferred_version(data))
 
   @doc "Decodes capability fields under the explicitly reported capability format version."
   @spec from_binary(binary(), non_neg_integer()) :: t()
+  def from_binary(
+        <<frontend_type::8, color_depth::8, unicode_width::8, image_support::8, float_support::8,
+          text_rendering::8, semantic_ui::8, policy_version::8, max_frame_bytes::32,
+          max_frame_commands::32, max_window_rows::32, platform::8, presentation_boundary::8,
+          focus_evidence::8, chrome_flags::8>>,
+        version
+      )
+      when version >= 4 do
+    caps =
+      from_fields(
+        frontend_type,
+        color_depth,
+        unicode_width,
+        image_support,
+        float_support,
+        text_rendering,
+        semantic_ui,
+        ResourcePolicy.new(
+          policy_version,
+          max_frame_bytes,
+          max_frame_commands,
+          max_window_rows
+        )
+      )
+
+    %{
+      caps
+      | platform: decode_platform(platform),
+        presentation_boundary: decode_presentation_boundary(presentation_boundary),
+        focus_evidence: decode_focus_evidence(focus_evidence),
+        has_header_bar: band(chrome_flags, @chrome_flag_has_header_bar) != 0
+    }
+  end
+
   def from_binary(
         <<frontend_type::8, color_depth::8, unicode_width::8, image_support::8, float_support::8,
           text_rendering::8, semantic_ui::8, policy_version::8, max_frame_bytes::32,
@@ -285,6 +325,11 @@ defmodule MingaEditor.Frontend.Capabilities do
 
   def supports_file_location_actions?(%__MODULE__{}), do: false
 
+  @doc "Returns true when the frontend advertises an app header bar (`chrome_flags` bit `0x01`)."
+  @spec has_header_bar?(t()) :: boolean()
+  def has_header_bar?(%__MODULE__{has_header_bar: true}), do: true
+  def has_header_bar?(%__MODULE__{}), do: false
+
   @doc "Returns the safe production width oracle, monospace for now."
   @spec width_oracle(t()) :: WidthOracle.t()
   def width_oracle(%__MODULE__{}), do: %Monospace{}
@@ -303,13 +348,15 @@ defmodule MingaEditor.Frontend.Capabilities do
       "unicode_width" => Atom.to_string(caps.unicode_width),
       "image_support" => Atom.to_string(caps.image_support),
       "float_support" => Atom.to_string(caps.float_support),
-      "text_rendering" => Atom.to_string(caps.text_rendering)
+      "text_rendering" => Atom.to_string(caps.text_rendering),
+      "has_header_bar" => caps.has_header_bar
     }
   end
 
   # ── Decoders ──
 
   @spec inferred_version(binary()) :: non_neg_integer()
+  defp inferred_version(data) when byte_size(data) == 24, do: 4
   defp inferred_version(data) when byte_size(data) == 23, do: 3
   defp inferred_version(data) when byte_size(data) == 20, do: 2
   defp inferred_version(_data), do: 1

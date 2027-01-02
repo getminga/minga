@@ -13,7 +13,9 @@ defmodule Minga.RenderModel.UI.StructuredList do
           | :observatory
           | :edit_timeline
           | :extension_sidebar
-  @type placement :: :drawer | :sidebar | :strip
+          | :remote_nodes_popover
+  @type placement :: :drawer | :sidebar | :strip | :sidebar_right | :popover
+  @type chrome_anchor :: :none | :modeline_mcp | :header_nodes | :modeline_nodes
   @type status :: :ready | :loading | :empty | :error | :waiting | :working
   @type control_kind :: :toolbar | :filter | :footer | :row_action
   @type tone :: :none | :accent | :error | :warning | :info | :hint | :success | :muted
@@ -299,6 +301,7 @@ defmodule Minga.RenderModel.UI.StructuredList do
             empty: nil,
             first_retained_id: 0,
             rows: [],
+            chrome_anchor: :none,
             dep_key: nil,
             native_binding: nil
 
@@ -327,6 +330,7 @@ defmodule Minga.RenderModel.UI.StructuredList do
           empty: EmptyList.t() | nil,
           first_retained_id: non_neg_integer(),
           rows: rows_source(),
+          chrome_anchor: chrome_anchor(),
           dep_key: term(),
           native_binding: term()
         }

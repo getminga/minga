@@ -103,7 +103,8 @@ defmodule Minga.Frontend.Adapter.GUI.PopoverCardEncoder do
           subtitle: "",
           badge: "",
           actions: [],
-          blocks: []
+          blocks: [],
+          chrome_anchor: :none
         }
       else
         %{
@@ -124,6 +125,7 @@ defmodule Minga.Frontend.Adapter.GUI.PopoverCardEncoder do
           badge: card.badge,
           actions: Enum.map(card.actions, &action/1),
           blocks: Enum.map(card.blocks, &block/1),
+          chrome_anchor: card.chrome_anchor,
           payload_actions: payload_actions
         }
       end
