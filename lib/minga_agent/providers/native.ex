@@ -2038,14 +2038,14 @@ defmodule MingaAgent.Providers.Native do
   defp verify_project_mcp_trust(_state, _non_project), do: :ok
 
   @spec executable_matches_digest?(String.t(), binary() | nil) :: boolean()
-  defp executable_matches_digest?(_command, nil), do: true
+  defp executable_matches_digest?(command, nil), do: not String.contains?(command, "/")
 
   defp executable_matches_digest?(command, approved_digest) when is_binary(approved_digest) do
     Minga.Project.Sources.executable_digest(
       command,
       Minga.Project.Trust.current_user_id(),
       []
-    ) == approved_digest
+    ) == {:ok, approved_digest}
   end
 
   @spec remove_mcp_server_tools(map(), String.t()) :: map()

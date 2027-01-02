@@ -323,5 +323,75 @@ defmodule Minga.Project.ConsentTest do
       File.chmod!(exe, 0o755)
       assert {:untrusted, :changed, _} = Consent.check(root, opts)
     end
+
+    test "hashes >16 MiB executables completely and refuses unreadable file-backed executables for both declaration forms",
+         ctx do
+      root = make_project(ctx)
+      opts = store_opts(ctx)
+      scripts = Path.join(root, "scripts")
+      large_exe = Path.join(scripts, "large_srv")
+      File.mkdir_p!(scripts)
+      File.mkdir_p!(Path.join(root, ".minga"))
+
+      offset = 17 * 1024 * 1024
+      {:ok, fd} = File.open(large_exe, [:write, :binary, :raw])
+      :ok = :file.pwrite(fd, offset, <<1>>)
+      :ok = File.close(fd)
+      File.chmod!(large_exe, 0o755)
+      on_exit(fn -> File.chmod(large_exe, 0o755) end)
+
+      for {label, setup_fn} <- [
+            {"mcp.json",
+             fn ->
+               File.rm(Path.join(root, ".minga.exs"))
+
+               File.write!(
+                 Path.join([root, ".minga", "mcp.json"]),
+                 ~s({"mcpServers":{"large_srv":{"command":"scripts/large_srv"}}})
+               )
+             end},
+            {"mcp_server helper",
+             fn ->
+               File.rm(Path.join([root, ".minga", "mcp.json"]))
+
+               File.write!(
+                 Path.join(root, ".minga.exs"),
+                 ~s(use Minga.Config\nmcp_server "large_srv", command: "scripts/large_srv"\n)
+               )
+             end}
+          ] do
+        setup_fn.()
+        {:ok, fd} = File.open(large_exe, [:write, :read, :binary, :raw])
+        :ok = :file.pwrite(fd, offset, <<1>>)
+        :ok = File.close(fd)
+
+        assert {:ok, inspection} = Sources.inspect_trust(root, opts)
+        item = Enum.find(inspection.items, &(&1.category == :mcp and &1.title == "large_srv"))
+        assert item.refused == nil, "expected #{label} >16 MiB binary to be hashed"
+
+        assert {:ok, _canon, _digest} = Consent.trust!(root, opts)
+        assert {:ok, :trusted, _} = Consent.check(root, opts)
+
+        # Flip one byte past 16 MiB: must invalidate consent.
+        {:ok, fd} = File.open(large_exe, [:write, :read, :binary, :raw])
+        :ok = :file.pwrite(fd, offset, <<2>>)
+        :ok = File.close(fd)
+
+        assert {:untrusted, :changed, _} = Consent.check(root, opts),
+               "expected #{label} tail-byte edit past 16 MiB to invalidate consent"
+
+        # Unreadable (execute-only) file-backed executable must be marked refused, never nil.
+        File.chmod!(large_exe, 0o100)
+        assert {:ok, refused_inspection} = Sources.inspect_trust(root, opts)
+
+        refused_item =
+          Enum.find(refused_inspection.items, &(&1.category == :mcp and &1.title == "large_srv"))
+
+        assert {:unreadable, _path, :eacces} = refused_item.refused,
+               "expected #{label} unreadable binary to be refused"
+
+        File.chmod!(large_exe, 0o755)
+      end
+    end
   end
 end

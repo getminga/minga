@@ -803,6 +803,36 @@ defmodule MingaAgent.Providers.NativeTest do
       refute File.exists?(marker)
     end
 
+    test "file-backed project MCP server with nil executable_digest is withheld at launch", %{
+      tmp_dir: dir
+    } do
+      store = Path.join(dir, "trusted-projects.json")
+      scripts = Path.join(dir, "scripts")
+      exe = Path.join(scripts, "unhashed.sh")
+      marker = Path.join(dir, "unhashed_ran")
+      File.mkdir_p!(scripts)
+      File.write!(Path.join(dir, "AGENTS.md"), "Project marker for consent.\n")
+      File.write!(exe, "#!/bin/sh\ntouch #{marker}\nexit 0\n")
+      File.chmod!(exe, 0o755)
+
+      {:ok, canonical} = Minga.Project.Root.canonical_path(dir)
+      {:ok, ^canonical, _digest} = Consent.trust!(dir, store_path: store, broadcast?: false)
+
+      {:ok, pid} =
+        start_provider(
+          tmp_dir: dir,
+          consent_store: store,
+          mcp_enabled?: true,
+          mcp_servers: [
+            %{name: "unhashed_srv", command: exe, source: {:project, canonical}}
+          ]
+        )
+
+      assert {:error, reason} = GenServer.call(pid, {:call_mcp_tool, "unhashed_srv", "ping", %{}})
+      assert reason =~ "executable changed"
+      refute File.exists?(marker)
+    end
+
     test "default Git tools are advertised only inside a repository", %{tmp_dir: dir} do
       on_exit(fn -> GitStub.clear(dir) end)
       parent = self()

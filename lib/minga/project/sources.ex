@@ -563,20 +563,18 @@ defmodule Minga.Project.Sources do
           [trust_item()]
         ) :: {term(), [trust_item()]}
   defp build_mcp_server_entry(name, command, args, env, mcp_path, sources, opts, items) do
-    case process(sources, command, args, Map.new(env), opts) do
-      {:ok, proc} ->
-        exe_hash = executable_digest(proc.executable, sources.user_id, opts)
+    with {:ok, proc} <- process(sources, command, args, Map.new(env), opts),
+         {:ok, exe_hash} <- executable_digest(proc.executable, sources.user_id, opts) do
+      item = %{
+        category: :mcp,
+        title: name,
+        detail: mcp_server_detail(proc, env),
+        path: mcp_path,
+        refused: nil
+      }
 
-        item = %{
-          category: :mcp,
-          title: name,
-          detail: mcp_server_detail(proc, env),
-          path: mcp_path,
-          refused: nil
-        }
-
-        {{name, proc.executable, proc.args, env, proc.cwd, exe_hash}, [item | items]}
-
+      {{name, proc.executable, proc.args, env, proc.cwd, exe_hash}, [item | items]}
+    else
       {:error, reason} ->
         item = %{
           category: :mcp,
@@ -619,16 +617,19 @@ defmodule Minga.Project.Sources do
 
   defp normalize_env_pairs(_other), do: []
 
-  @doc "Returns the SHA-256 digest of a file-backed executable path, or `nil` for bare/unreadable commands."
-  @spec executable_digest(String.t(), Trust.user_id() | nil, [Trust.option()]) :: binary() | nil
+  @doc """
+  Returns `{:ok, sha256}` for a file-backed executable (hashed in bounded 64 KiB chunks), `{:ok, nil}` only for bare command names without `/`, or `{:error, reason}` when a file-backed path cannot be verified.
+  """
+  @spec executable_digest(String.t(), Trust.user_id() | nil, [Trust.option()]) ::
+          {:ok, binary() | nil} | {:error, Trust.code_refusal()}
   def executable_digest(executable, user_id, opts \\ []) when is_binary(executable) do
     if String.contains?(executable, "/") do
-      case Trust.read_config_file(executable, user_id, opts) do
-        {:ok, bytes, _canon} -> :crypto.hash(:sha256, bytes)
-        {:error, _reason} -> nil
+      case Trust.hash_executable_file(executable, user_id, opts) do
+        {:ok, digest, _canon} -> {:ok, digest}
+        {:error, reason} -> {:error, reason}
       end
     else
-      nil
+      {:ok, nil}
     end
   end
 

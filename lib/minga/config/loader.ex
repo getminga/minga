@@ -2538,15 +2538,13 @@ defmodule Minga.Config.Loader do
   @spec project_server(MingaAgent.MCP.ServerConfig.t(), Sources.t()) ::
           {:ok, MingaAgent.MCP.ServerConfig.t()} | {:error, String.t()}
   defp project_server(%MingaAgent.MCP.ServerConfig{} = server, %Sources{} = sources) do
-    case Sources.process(sources, server.command, server.args, server.env) do
-      {:ok, process} ->
-        digest = Sources.executable_digest(process.executable, sources.user_id, [])
-
-        {:ok,
-         server
-         |> MingaAgent.MCP.ServerConfig.started_from(process.executable, process.cwd)
-         |> MingaAgent.MCP.ServerConfig.with_executable_digest(digest)}
-
+    with {:ok, process} <- Sources.process(sources, server.command, server.args, server.env),
+         {:ok, digest} <- Sources.executable_digest(process.executable, sources.user_id, []) do
+      {:ok,
+       server
+       |> MingaAgent.MCP.ServerConfig.started_from(process.executable, process.cwd)
+       |> MingaAgent.MCP.ServerConfig.with_executable_digest(digest)}
+    else
       {:error, reason} ->
         {:error, "MCP server #{server.name} not loaded: #{Trust.explain(reason)}"}
     end

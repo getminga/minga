@@ -4545,6 +4545,55 @@ defmodule Minga.Config.LoaderTest do
       assert Loader.project_config_error(pid) =~
                "could not be matched to approved project trust inspection"
     end
+
+    test "Loader withholds unreadable file-backed MCP executables for both mcp.json and mcp_server" do
+      {_dir, config_home, cleanup} = make_config_dir("use Minga.Config\nset :tab_width, 2\n")
+      on_exit(cleanup)
+
+      root =
+        Path.join(
+          System.tmp_dir!(),
+          "minga_unreadable_mcp_#{System.unique_integer([:positive])}"
+        )
+
+      scripts = Path.join(root, "scripts")
+      exe = Path.join(scripts, "locked_srv.sh")
+      File.mkdir_p!(scripts)
+      File.mkdir_p!(Path.join(root, ".minga"))
+      File.write!(exe, "#!/bin/sh\nexit 0\n")
+      File.chmod!(exe, 0o100)
+
+      on_exit(fn ->
+        File.chmod(exe, 0o755)
+        File.rm_rf!(root)
+      end)
+
+      store = test_consent_store(config_home)
+
+      # 1. .minga/mcp.json
+      File.write!(
+        Path.join([root, ".minga", "mcp.json"]),
+        ~s({"mcpServers":{"locked_srv":{"command":"scripts/locked_srv.sh"}}})
+      )
+
+      {:ok, _canon, _digest} = Consent.trust!(root, store_path: store, broadcast?: false)
+      pid_json = start_loader(config_home, root, consent_store: store, trust?: false)
+      assert Options.get(test_options_server(), :agent_mcp_servers) == []
+      assert Loader.load_error(pid_json) =~ "locked_srv not loaded"
+
+      # 2. .minga.exs mcp_server helper
+      File.rm!(Path.join([root, ".minga", "mcp.json"]))
+
+      File.write!(
+        Path.join(root, ".minga.exs"),
+        ~s(use Minga.Config\nmcp_server "locked_srv", command: "scripts/locked_srv.sh"\n)
+      )
+
+      {:ok, _canon, _digest} = Consent.trust!(root, store_path: store, broadcast?: false)
+      pid_dsl = start_loader(config_home, root, consent_store: store, trust?: false)
+      assert Options.get(test_options_server(), :agent_mcp_servers) == []
+      assert Loader.project_config_error(pid_dsl) =~ "locked_srv not loaded"
+    end
   end
 
   # ── Helpers ─────────────────────────────────────────────────────────────────
