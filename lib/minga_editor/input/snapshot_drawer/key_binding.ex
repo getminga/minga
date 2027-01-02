@@ -90,8 +90,17 @@ defmodule MingaEditor.Input.SnapshotDrawer.KeyBinding do
   @spec owns_key?(t(), non_neg_integer(), non_neg_integer()) :: boolean()
   def owns_key?(binding, cp, mods) do
     binding.scoped_key not in [nil, :not_found] or active_filter?(binding.controls) or
-      ambiguous?(cp, mods, binding.mode)
+      drawer_key?(cp, mods)
   end
+
+  @spec drawer_key?(non_neg_integer(), non_neg_integer()) :: boolean()
+  defp drawer_key?(cp, 0)
+       when cp in [9, 13, 27, 57_352, 57_353, 0xF700, 0xF701] or cp in ?1..?4 or
+              cp in ~c"/aAcdefgijkmopqrRsuxU.",
+       do: true
+
+  defp drawer_key?(cp, 0x02) when cp in [?j, ?k, ?n, ?p], do: true
+  defp drawer_key?(_cp, _mods), do: false
 
   @doc "Allows ordered filter completion only with the archived field's own offer."
   @spec filter_key(t(), non_neg_integer(), non_neg_integer()) :: executable_intent()

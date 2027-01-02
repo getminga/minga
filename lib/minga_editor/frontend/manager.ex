@@ -1137,6 +1137,18 @@ defmodule MingaEditor.Frontend.Manager do
   end
 
   defp handle_decoded_event(
+         {:gui_action, {:text_commit, {:document, window_id, presentation_id}, text}},
+         %{input_drawer: displayed} = state
+       )
+       when displayed != :legacy do
+    {:noreply,
+     deliver_or_queue_input(
+       state,
+       {:gui_action, {:text_commit, {:document, window_id, presentation_id, displayed}, text}}
+     )}
+  end
+
+  defp handle_decoded_event(
          {:gui_action, action},
          %{input_drawer: displayed} = state
        )
@@ -1319,6 +1331,12 @@ defmodule MingaEditor.Frontend.Manager do
          {:minga_input, {:gui_action, {:text_commit, {:ordered, :unowned}, text}}}
        ) do
     {:minga_input, {:gui_action, {:text_commit, {:ordered, :unknown}, text}}}
+  end
+
+  defp sanitize_replayed_input(
+         {:minga_input, {:gui_action, {:text_commit, {:document, w, p, :unowned}, text}}}
+       ) do
+    {:minga_input, {:gui_action, {:text_commit, {:document, w, p, :unknown}, text}}}
   end
 
   defp sanitize_replayed_input({:minga_input, {:gui_action, {:witnessed, :unowned, action}}}) do

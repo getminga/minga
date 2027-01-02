@@ -22,6 +22,7 @@ defmodule MingaEditor.Input.TextCommit do
           :ordered
           | {:ordered, KeyBinding.displayed()}
           | {:document, pos_integer(), pos_integer()}
+          | {:document, pos_integer(), pos_integer(), KeyBinding.displayed()}
 
   @doc "Routes a complete text commit without splitting a CUA document replacement into separate edits."
   @spec handle(State.t(), origin(), String.t()) :: State.t()
@@ -47,7 +48,11 @@ defmodule MingaEditor.Input.TextCommit do
     end
   end
 
-  def handle(state, {:document, window_id, presentation_id}, text) do
+  def handle(state, {:document, window_id, presentation_id}, text),
+    do: handle(state, {:document, window_id, presentation_id, :legacy}, text)
+
+  def handle(state, {:document, window_id, presentation_id, witness}, text)
+      when witness in [:legacy, :unowned] do
     state = ShellWorkflow.ensure_available(state)
     buffer = state.workspace.buffers.active
     reader = state.render.text_interaction_reader
@@ -64,6 +69,12 @@ defmodule MingaEditor.Input.TextCommit do
     else
       state
     end
+  end
+
+  def handle(state, {:document, _window_id, _presentation_id, witness}, _text) do
+    state
+    |> ShellWorkflow.ensure_available()
+    |> refuse_unverified_commit(witness)
   end
 
   @spec refuse_unverified_commit(State.t(), KeyBinding.displayed()) :: State.t()

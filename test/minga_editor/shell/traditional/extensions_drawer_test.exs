@@ -79,6 +79,29 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerTest do
     end)
   end
 
+  @tag :tmp_dir
+  test "focused Extensions drawer does not swallow global Ctrl+S Save", %{tmp_dir: dir} do
+    path = Path.join(dir, "ext_save.txt")
+    File.write!(path, "original")
+
+    RecoveryDriver.with_driver([], fn driver ->
+      initial = open_native_extensions(driver, 20)
+      {:ok, buf} = Minga.Buffer.start_link(file_path: path)
+
+      Call.replace_state(driver.editor, fn state ->
+        MingaEditor.Handlers.BufferRegistry.add_buffer(state, buf)
+      end)
+
+      assert :ok = Buffer.insert_text(buf, "edited ")
+      assert Buffer.dirty?(buf)
+
+      _saved = native_key(driver, ?s, 1, 0x02)
+      refute Buffer.dirty?(buf)
+      assert File.read!(path) == "edited original"
+      assert ExtensionsDrawerWorkflow.shown(initial) != nil
+    end)
+  end
+
   test "a native Extensions key parked behind Ordered keeps its admitted command across unbind" do
     RecoveryDriver.with_driver([], fn driver ->
       initial = open_native_extensions(driver, 20)

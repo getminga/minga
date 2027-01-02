@@ -2941,6 +2941,98 @@ defmodule MingaEditor.Frontend.ManagerTest do
       assert Minga.Buffer.content(buffer2) == "okfresh"
     end
 
+    test "surviving Manager fences document IME commits until replacement keyframe ACK" do
+      manager_name = unique_name()
+      {manager, port} = start_connected(manager_name)
+      mark_ready(manager, manager, port)
+
+      keymap = start_supervised!({Active, name: nil}, id: make_ref())
+      buffer1 = start_supervised!({Minga.Buffer.Process, content: "base"}, id: make_ref())
+      gen1_id = make_ref()
+
+      gen1 =
+        start_supervised!(
+          {MingaEditor,
+           name: nil,
+           backend: :gui,
+           port_manager: manager,
+           keymap_server: keymap,
+           buffer: buffer1,
+           editing_model: :cua,
+           rendering: :disabled,
+           redirect_console: false},
+          id: gen1_id
+        )
+
+      assert {:ok, _editor1} = GenerationSupervisor.editor_owner(gen1)
+
+      assert :accepted =
+               Manager.send_render_commands(manager, frame_commands(30, 0, 1), nil, :unowned)
+
+      send_port_data(manager, port, <<0x0A, 1::32, 30::32>>)
+      _ = Call.state(manager)
+      assert Call.state(manager).input_drawer == :unowned
+
+      stop_supervised!(gen1_id)
+      _ = Call.state(manager)
+      assert Call.state(manager).subscribers == []
+      assert Call.state(manager).input_drawer == :unknown
+
+      doc_commit_packet = fn window_id, presentation_id, text ->
+        <<Minga.Protocol.Opcodes.gui_action(), Minga.Protocol.Opcodes.gui_action_text_commit(), 1,
+          window_id::16, presentation_id::64, byte_size(text)::16, text::binary>>
+      end
+
+      # Queue a document IME commit while the Editor is down; it must not disappear silently.
+      send_port_data(manager, port, doc_commit_packet.(1, 1, "日本語"))
+      assert [_queued] = Call.state(manager).pending_inputs
+
+      buffer2 = start_supervised!({Minga.Buffer.Process, content: "fresh"}, id: make_ref())
+
+      gen2 =
+        start_supervised!(
+          {MingaEditor,
+           name: nil,
+           backend: :gui,
+           port_manager: manager,
+           keymap_server: keymap,
+           buffer: buffer2,
+           editing_model: :cua,
+           rendering: :disabled,
+           redirect_console: false},
+          id: make_ref()
+        )
+
+      assert {:ok, editor2} = GenerationSupervisor.editor_owner(gen2)
+      ctx2 = %{editor: editor2}
+
+      send_port_data(manager, port, <<Minga.Protocol.Opcodes.input_barrier(), 1::32>>)
+      state2 = await_card_key(ctx2, 1)
+      assert NoticeWorkflow.message(state2) =~ "waiting for display focus after restart"
+      assert Minga.Buffer.content(buffer1) == "base"
+      assert Minga.Buffer.content(buffer2) == "fresh"
+
+      # Pre-ack document IME commit after subscribe is also refused with an explicit notice.
+      send_port_data(manager, port, doc_commit_packet.(1, 1, "日本語"))
+      send_port_data(manager, port, <<Minga.Protocol.Opcodes.input_barrier(), 2::32>>)
+      state2 = await_card_key(ctx2, 2)
+      assert NoticeWorkflow.message(state2) =~ "waiting for display focus after restart"
+      assert Minga.Buffer.content(buffer2) == "fresh"
+
+      # Once the replacement Editor acknowledges its first frame, stale document commits drop safely.
+      assert :accepted =
+               Manager.send_render_commands(manager, frame_commands(31, 0, 2), nil, :unowned)
+
+      send_port_data(manager, port, <<0x0A, 2::32, 31::32>>)
+      _ = Call.state(manager)
+      assert Call.state(manager).input_drawer == :unowned
+
+      send_port_data(manager, port, doc_commit_packet.(1, 1, "日本語"))
+      send_port_data(manager, port, <<Minga.Protocol.Opcodes.input_barrier(), 3::32>>)
+      _state2 = await_card_key(ctx2, 3)
+      assert Minga.Buffer.content(buffer2) == "fresh"
+    end
+
     test "surviving Manager refuses queued and pre-ack Edit menu actions while keeping pointer actions out of queue" do
       manager_name = unique_name()
       {manager, port} = start_connected(manager_name)
