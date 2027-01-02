@@ -314,6 +314,7 @@ defmodule MingaAgent.Session do
           reply_facts: reply_facts() | nil,
           live_request_id: String.t() | nil,
           stopped_request_id: String.t() | nil,
+          settled_usage_request_ids: MapSet.t(String.t()),
           last_turn_origin: map() | nil,
           round_retry_origin: map() | nil,
           round_recovery: map() | nil,
@@ -2973,6 +2974,7 @@ defmodule MingaAgent.Session do
       reply_facts: nil,
       live_request_id: nil,
       stopped_request_id: nil,
+      settled_usage_request_ids: MapSet.new(),
       last_turn_origin: nil,
       round_retry_origin: nil,
       round_recovery: nil,
@@ -8590,6 +8592,7 @@ defmodule MingaAgent.Session do
         connection: Connection.provider_recovered(state.connection),
         live_request_id: nil,
         stopped_request_id: nil,
+        settled_usage_request_ids: MapSet.new(),
         last_turn_origin: nil,
         round_retry_origin: nil,
         round_recovery: nil,
@@ -8676,6 +8679,7 @@ defmodule MingaAgent.Session do
         continuation: Continuation.reset(state.continuation),
         live_request_id: nil,
         stopped_request_id: nil,
+        settled_usage_request_ids: MapSet.new(),
         last_turn_origin: nil,
         round_retry_origin: nil,
         round_recovery: nil,
@@ -9137,6 +9141,11 @@ defmodule MingaAgent.Session do
   def handle_info({:agent_provider_lifecycle_event, %Event.Error{} = event}, state) do
     state = retain_connection_error(state, event)
     {:noreply, report_turn_error(state, humanize_error(event, state))}
+  end
+
+  def handle_info({:agent_aborted_usage, request_id, usage}, state)
+      when is_binary(request_id) do
+    {:noreply, apply_aborted_request_usage(state, request_id, usage)}
   end
 
   def handle_info({:agent_provider_event, %Event.SystemMessage{} = event}, state) do
@@ -9861,7 +9870,7 @@ defmodule MingaAgent.Session do
       {:ok, completing, state} ->
         state
         |> collapse_transcript_thinking()
-        |> apply_turn_usage(usage)
+        |> apply_request_usage_once(request_id_of(source_request), usage)
         |> finish_external_turn(completing, source_request)
 
       {:error, state} ->
@@ -9877,7 +9886,7 @@ defmodule MingaAgent.Session do
         state =
           state
           |> collapse_transcript_thinking()
-          |> apply_turn_usage(usage)
+          |> apply_request_usage_once(request_id_of(source_request), usage)
 
         {state, outcome_result} = apply_provider_outcome(state, outcome)
 
@@ -10046,7 +10055,7 @@ defmodule MingaAgent.Session do
     state =
       state
       |> collapse_transcript_thinking()
-      |> apply_turn_usage(usage)
+      |> apply_request_usage_once(request_id_of(source_request), usage)
 
     {state, outcome_result} = apply_provider_outcome(state, nil)
     {state, _boundary_result} = persist_completed_boundary(state)
@@ -11277,7 +11286,7 @@ defmodule MingaAgent.Session do
     case ProviderLifecycle.pid(state.provider) do
       pid when is_pid(pid) ->
         case invoke_provider_turn(state, :abort, request_id) do
-          :ok -> state
+          :ok -> consume_aborted_usage(state, request_id)
           :unconfirmed -> fence_unconfirmed_provider(state, request_id)
         end
 
@@ -11324,9 +11333,49 @@ defmodule MingaAgent.Session do
   defp interrupt_tool_call(tool_call, :stopped), do: ToolCall.stop(tool_call)
   defp interrupt_tool_call(tool_call, :aborted), do: ToolCall.abort(tool_call)
 
-  @spec apply_turn_usage(state(), Event.token_usage() | nil) :: state()
-  defp apply_turn_usage(state, nil), do: notify_messages_changed(state)
+  @spec consume_aborted_usage(state(), String.t()) :: state()
+  defp consume_aborted_usage(state, request_id) do
+    receive do
+      {:agent_aborted_usage, ^request_id, usage} ->
+        apply_aborted_request_usage(state, request_id, usage)
+    after
+      0 -> state
+    end
+  end
 
+  @spec apply_aborted_request_usage(state(), String.t(), Event.token_usage() | nil) :: state()
+  defp apply_aborted_request_usage(state, _request_id, nil), do: state
+
+  defp apply_aborted_request_usage(state, request_id, usage) do
+    if MapSet.member?(state.settled_usage_request_ids, request_id) do
+      state
+    else
+      state
+      |> Map.update!(:settled_usage_request_ids, &MapSet.put(&1, request_id))
+      |> apply_turn_usage(usage)
+    end
+  end
+
+  @spec request_id_of(Request.t() | nil) :: String.t() | nil
+  defp request_id_of(%Request{request_id: request_id}), do: request_id
+  defp request_id_of(nil), do: nil
+
+  @spec apply_request_usage_once(state(), String.t() | nil, Event.token_usage() | nil) :: state()
+  defp apply_request_usage_once(state, _request_id, nil), do: notify_messages_changed(state)
+
+  defp apply_request_usage_once(state, nil, usage), do: apply_turn_usage(state, usage)
+
+  defp apply_request_usage_once(state, request_id, usage) do
+    if MapSet.member?(state.settled_usage_request_ids, request_id) do
+      notify_messages_changed(state)
+    else
+      state
+      |> Map.update!(:settled_usage_request_ids, &MapSet.put(&1, request_id))
+      |> apply_turn_usage(usage)
+    end
+  end
+
+  @spec apply_turn_usage(state(), Event.token_usage()) :: state()
   defp apply_turn_usage(state, usage) do
     log_turn_usage(usage, state)
 
@@ -21385,6 +21434,7 @@ defmodule MingaAgent.Session do
               tool_worktree: nil,
               live_request_id: nil,
               stopped_request_id: nil,
+              settled_usage_request_ids: MapSet.new(),
               tool_authority: %{
                 state.tool_authority
                 | revision: make_ref(),
@@ -21696,6 +21746,7 @@ defmodule MingaAgent.Session do
         turn_execution: execution,
         live_request_id: nil,
         stopped_request_id: nil,
+        settled_usage_request_ids: MapSet.new(),
         tool_authority: %{
           state.tool_authority
           | revision: make_ref(),
@@ -22295,6 +22346,7 @@ defmodule MingaAgent.Session do
         },
         live_request_id: nil,
         stopped_request_id: nil,
+        settled_usage_request_ids: MapSet.new(),
         last_turn_origin: nil,
         round_retry_origin: nil,
         round_recovery: nil,

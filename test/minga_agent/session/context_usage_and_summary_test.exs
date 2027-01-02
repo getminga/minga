@@ -110,6 +110,89 @@ defmodule MingaAgent.Session.ContextUsageAndSummaryTest do
     end
   end
 
+  test "stopping during a follow-up provider call preserves completed tool-round usage once",
+       context do
+    install_write_tool(context)
+    test_pid = self()
+    call_count = :counters.new(1, [:atomics])
+
+    client = fn model, messages, options ->
+      n = :counters.get(call_count, 1)
+      :counters.add(call_count, 1, 1)
+
+      with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, options) do
+        if n == 0 do
+          stream = [
+            ReqLLM.StreamChunk.tool_call("prefix_write", %{"path" => "note.txt"}, %{
+              id: "tc_1",
+              index: 0
+            }),
+            ReqLLM.StreamChunk.meta(%{finish_reason: :tool_use})
+          ]
+
+          {:ok, handle} =
+            ReqLLM.StreamResponse.MetadataHandle.start_link(fn ->
+              %{
+                finish_reason: :stop,
+                usage: %{
+                  input_tokens: 5,
+                  output_tokens: 2,
+                  provider_cost: %{cost: 0.001, byok: false, upstream_cost: nil},
+                  usage_reported: %{input: true, output: true}
+                }
+              }
+            end)
+
+          {:ok,
+           %ReqLLM.StreamResponse{
+             stream: stream,
+             metadata_handle: handle,
+             cancel: fn -> :ok end,
+             model: model,
+             context: %ReqLLM.Context{messages: []}
+           }}
+        else
+          send(test_pid, :round_two_started)
+
+          receive do
+            :never -> {:error, :unreachable}
+          end
+        end
+      end
+    end
+
+    session = start_session(context, provider_opts: [llm_client: client])
+
+    assert :ok = Session.send_prompt(session, "Write then stop")
+    assert_receive :round_two_started, 5_000
+
+    provider = Session.get_provider(session)
+
+    request_id =
+      :sys.get_state(provider).execution
+      |> MingaAgent.Providers.Native.ExecutionState.request()
+      |> Map.fetch!(:request_id)
+
+    assert :ok = Session.abort(session)
+
+    summary = Session.usage_summary(session)
+
+    assert %TurnUsage{
+             input: 5,
+             output: 2,
+             cost: 0.001,
+             tokens_provenance: :reported,
+             cost_provenance: :reported
+           } = summary.usage
+
+    assert {:ok, %{session_cost: 0.001}} = Minga.Test.Call.call(provider, :get_budget)
+
+    # Re-delivering aborted usage for the same request ID must not double-count.
+    assert MapSet.member?(:sys.get_state(session).settled_usage_request_ids, request_id)
+    send(session, {:agent_aborted_usage, request_id, summary.usage})
+    assert Session.usage_summary(session).usage == summary.usage
+  end
+
   defp await_finished(session) do
     assert_receive {:agent_event, ^session, {:resumable_boundary, _boundary}}
 

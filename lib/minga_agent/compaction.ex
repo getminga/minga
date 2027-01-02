@@ -317,8 +317,31 @@ defmodule MingaAgent.Compaction do
 
   @spec schema_chars(term()) :: non_neg_integer()
   defp schema_chars(schema) when is_binary(schema), do: String.length(schema)
-  defp schema_chars(schema) when is_map(schema), do: String.length(JSON.encode!(schema))
+
+  defp schema_chars(schema) when is_map(schema) do
+    schema
+    |> sanitize_for_json()
+    |> JSON.encode!()
+    |> String.length()
+  end
+
   defp schema_chars(_other), do: 0
+
+  @spec sanitize_for_json(term()) :: term()
+  defp sanitize_for_json(value) when is_struct(value), do: inspect(value)
+
+  defp sanitize_for_json(value) when is_map(value) do
+    Map.new(value, fn {key, entry} -> {to_string(key), sanitize_for_json(entry)} end)
+  end
+
+  defp sanitize_for_json(value) when is_list(value), do: Enum.map(value, &sanitize_for_json/1)
+
+  defp sanitize_for_json(value)
+       when is_binary(value) or is_number(value) or is_boolean(value) or is_nil(value),
+       do: value
+
+  defp sanitize_for_json(value) when is_atom(value), do: Atom.to_string(value)
+  defp sanitize_for_json(value), do: inspect(value)
 
   @spec estimate_draft_tokens(map() | keyword()) :: non_neg_integer()
   defp estimate_draft_tokens(draft) when is_list(draft),

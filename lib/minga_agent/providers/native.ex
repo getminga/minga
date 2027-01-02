@@ -166,6 +166,7 @@ defmodule MingaAgent.Providers.Native do
           max_turns: pos_integer(),
           max_cost: float() | nil,
           session_cost: float(),
+          active_request_usage: {String.t(), Event.token_usage()} | nil,
           base_tools: [term()],
           mcp_tools: [term()],
           tool_metadata: map(),
@@ -464,6 +465,7 @@ defmodule MingaAgent.Providers.Native do
       max_turns: max_turns,
       max_cost: max_cost,
       session_cost: 0.0,
+      active_request_usage: nil,
       project_view: project_view,
       worktree_views: Keyword.get(opts, :worktree_views),
       worktree_scope?:
@@ -937,8 +939,21 @@ defmodule MingaAgent.Providers.Native do
 
         # A short timeout instead of :brutal_kill lets the StreamServer (which traps exits) run terminate/2.
         Task.shutdown(task, 150)
+
+        prior_usage =
+          case state.active_request_usage do
+            {^request_id, usage} -> usage
+            _other -> nil
+          end
+
+        aborted_usage = drain_request_usage(request_id, prior_usage)
+
+        if aborted_usage != nil do
+          send(state.subscriber, {:agent_aborted_usage, request_id, aborted_usage})
+        end
+
         Log.info(:agent, "[Agent.Native] aborted request #{request_id}")
-        {:reply, :ok, %{state | execution: execution}}
+        {:reply, :ok, %{state | execution: execution, active_request_usage: nil}}
 
       :stale ->
         Log.debug(:agent, "[Agent.Native] ignored abort for inactive request #{request_id}")
@@ -1093,6 +1108,7 @@ defmodule MingaAgent.Providers.Native do
       state
       | execution: execution,
         session_cost: 0.0,
+        active_request_usage: nil,
         prefix_preview: nil,
         worktree_views: nil
     }
@@ -1358,7 +1374,7 @@ defmodule MingaAgent.Providers.Native do
 
     task = Task.async(fn -> run_agent_loop(%{loop_context | turn_pid: self()}, :initial) end)
     execution = ExecutionState.start(state.execution, task, request)
-    %{state | execution: execution, worktree_views: nil}
+    %{state | execution: execution, active_request_usage: nil, worktree_views: nil}
   end
 
   @spec load_worktree_scope(state()) :: state()
@@ -1439,6 +1455,18 @@ defmodule MingaAgent.Providers.Native do
 
   def handle_info({:agent_turn_cost, cost}, state) when is_number(cost) do
     {:noreply, %{state | session_cost: state.session_cost + cost}}
+  end
+
+  def handle_info({:agent_request_usage, request_id, %MingaAgent.TurnUsage{} = usage}, state)
+      when is_binary(request_id) do
+    case ExecutionState.request(state.execution) do
+      %Request{request_id: ^request_id} ->
+        merged = merge_request_usage(state.active_request_usage, request_id, usage)
+        {:noreply, %{state | active_request_usage: merged}}
+
+      _inactive_or_other ->
+        {:noreply, state}
+    end
   end
 
   def handle_info({:unregister_tool_workers, worker_pids}, state) when is_list(worker_pids) do
@@ -1570,7 +1598,7 @@ defmodule MingaAgent.Providers.Native do
     # may dispatch its next request as soon as it receives AgentEnd.
     if error, do: notify(state.subscriber, request_id, error)
     notify(state.subscriber, request_id, event)
-    %{state | execution: execution}
+    %{state | execution: execution, active_request_usage: nil}
   end
 
   @spec handle_non_task_down(state(), pid(), term()) :: {:noreply, state()}
@@ -2740,6 +2768,7 @@ defmodule MingaAgent.Providers.Native do
     updated_context = Context.append(context, recorded_response(lctx, assistant_message, usage))
     normalized = normalize_usage(usage, lctx.selection)
     report_turn_cost(lctx, normalized)
+    report_turn_usage(lctx, normalized)
     total_usage = accumulate_usage(lctx.accumulated_usage, normalized)
     outcome = Outcome.new(lctx.request, updated_context.messages)
     {:complete, %Event.AgentEnd{usage: total_usage, outcome: outcome}}
@@ -2758,6 +2787,7 @@ defmodule MingaAgent.Providers.Native do
     normalized = normalize_usage(usage, lctx.selection)
     turn_cost = turn_cost_from_usage(normalized)
     report_turn_cost(lctx, normalized)
+    report_turn_usage(lctx, normalized)
     accumulated = accumulate_usage(lctx.accumulated_usage, normalized)
 
     with {:ok, checkpoint_id} <-
@@ -5060,6 +5090,35 @@ defmodule MingaAgent.Providers.Native do
   end
 
   defp report_turn_cost(_lctx, _usage), do: :ok
+
+  @spec report_turn_usage(loop_ctx(), Event.token_usage() | nil) :: :ok
+  defp report_turn_usage(_lctx, nil), do: :ok
+
+  defp report_turn_usage(lctx, %MingaAgent.TurnUsage{} = usage) do
+    send(lctx.provider_pid, {:agent_request_usage, lctx.request.request_id, usage})
+    :ok
+  end
+
+  @spec merge_request_usage(
+          {String.t(), Event.token_usage()} | nil,
+          String.t(),
+          Event.token_usage()
+        ) :: {String.t(), Event.token_usage()}
+  defp merge_request_usage({request_id, existing}, request_id, usage),
+    do: {request_id, accumulate_usage(existing, usage)}
+
+  defp merge_request_usage(_other, request_id, usage),
+    do: {request_id, usage}
+
+  @spec drain_request_usage(String.t(), Event.token_usage() | nil) :: Event.token_usage() | nil
+  defp drain_request_usage(request_id, acc) do
+    receive do
+      {:agent_request_usage, ^request_id, %MingaAgent.TurnUsage{} = usage} ->
+        drain_request_usage(request_id, accumulate_usage(acc, usage))
+    after
+      0 -> acc
+    end
+  end
 
   @spec detect_project_root() :: String.t() | nil
   defdelegate detect_project_root, to: Minga.Project, as: :resolve_root

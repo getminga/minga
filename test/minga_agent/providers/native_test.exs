@@ -1103,6 +1103,70 @@ defmodule MingaAgent.Providers.NativeTest do
 
       assert {:ok, %{session_cost: 0.001}} = Call.call(pid, :get_budget)
     end
+
+    test "emits completed tool-round usage when aborted during the next provider call", %{
+      tmp_dir: dir
+    } do
+      File.write!(Path.join(dir, "note.txt"), "hello")
+      test_pid = self()
+      call_count = :counters.new(1, [:atomics])
+
+      client = fn _model, _messages, _opts ->
+        n = :counters.get(call_count, 1)
+        :counters.add(call_count, 1, 1)
+
+        if n == 0 do
+          [
+            StreamChunk.tool_call("read_file", %{"path" => "note.txt"}, %{id: "tc_1", index: 0}),
+            StreamChunk.meta(%{finish_reason: :tool_use})
+          ]
+          |> build_stream_response(%{
+            input_tokens: 5,
+            output_tokens: 2,
+            provider_cost: %{cost: 0.001, byok: false, upstream_cost: nil},
+            usage_reported: %{input: true, output: true}
+          })
+        else
+          send(test_pid, :round_two_started)
+
+          receive do
+            :never -> {:error, :unreachable}
+          end
+        end
+      end
+
+      {:ok, pid} =
+        start_provider(
+          tmp_dir: dir,
+          retain_artifacts?: true,
+          tools: Tools.all(project_root: dir),
+          llm_client: client
+        )
+
+      assert :ok = send_prompt(pid, "Run tool then abort")
+      assert_receive :round_two_started, 5_000
+
+      request_id =
+        :sys.get_state(pid).execution
+        |> MingaAgent.Providers.Native.ExecutionState.request()
+        |> Map.fetch!(:request_id)
+
+      assert :ok = Native.abort(pid, request_id)
+
+      assert_received {:agent_aborted_usage, ^request_id,
+                       %TurnUsage{
+                         input: 5,
+                         output: 2,
+                         cost: 0.001,
+                         tokens_provenance: :reported,
+                         cost_provenance: :reported
+                       }}
+
+      assert :ok = Native.abort(pid, request_id)
+      refute_receive {:agent_aborted_usage, ^request_id, _}, 50
+
+      assert {:ok, %{session_cost: 0.001}} = Call.call(pid, :get_budget)
+    end
   end
 
   test "a native turn counts the full context once whether cache usage is separate, included, or contributed",
