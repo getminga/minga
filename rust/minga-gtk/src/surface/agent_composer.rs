@@ -24,7 +24,8 @@ use minga_wire::generated::messages::{
 use minga_wire::hand::gui_theme::{GuiTheme, ThemeSlot};
 use minga_wire::hand::set_cursor_shape::CursorShape;
 use minga_wire::outbound::{
-    GuiAction, InlineObjectOperation, PresentationLifetime, QueueKind, TextPosition,
+    GuiAction, InlineObjectOperation, PresentationLifetime, PromptProportionalMetrics, QueueKind,
+    TextPosition,
 };
 
 use super::agent::image_preview::{
@@ -842,6 +843,55 @@ struct ChangesSignature {
     rows: Vec<StructuredListRow>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FitKey {
+    generation: u64,
+    columns: u16,
+    max_rows: u16,
+    proportional: Option<Box<PromptProportionalMetrics>>,
+}
+
+#[derive(Clone, Debug)]
+struct CachedProportionalTable {
+    family: String,
+    size_hundredths: i64,
+    fallback_narrow_dpt: u16,
+    fallback_wide_dpt: u16,
+    ascii_advances: [u16; 95],
+}
+
+/// Resolves the desktop proportional interface font family used by GTK conversation prose.
+/// Follows `gtk-font-name` without bundling or hardcoding a font family, with `sans-serif` fallback.
+pub fn resolve_interface_font_family(context: &pango::Context) -> String {
+    let raw = gtk::Settings::default()
+        .and_then(|settings| settings.gtk_font_name())
+        .and_then(|name| {
+            let desc = pango::FontDescription::from_string(name.as_str());
+            desc.family().map(|f| f.to_string())
+        })
+        .filter(|f| !f.trim().is_empty())
+        .or_else(|| {
+            context
+                .font_description()
+                .and_then(|desc| desc.family().map(|f| f.to_string()))
+                .filter(|f| !f.trim().is_empty())
+        });
+    match raw {
+        Some(family) => {
+            let trimmed = family.trim();
+            if trimmed
+                .split(',')
+                .any(|part| part.trim().eq_ignore_ascii_case("sans-serif"))
+            {
+                trimmed.to_string()
+            } else {
+                format!("{trimmed}, sans-serif")
+            }
+        }
+        None => "sans-serif".to_string(),
+    }
+}
+
 struct SharedState {
     prompt_source: Option<Rc<ModelSource>>,
     pointer_remainder: ScrollRemainder,
@@ -849,8 +899,10 @@ struct SharedState {
     prompt_presentation: u64,
     window_presentation: Option<u64>,
     last_grid: Option<GridSize>,
-    last_fit: Option<(u64, u16, u16)>,
+    last_width_px: f64,
+    last_fit: Option<FitKey>,
     last_visible_rows: u8,
+    proportional_cache: Option<CachedProportionalTable>,
     primary_action: Option<PrimaryAction>,
     stop_target: Option<(Vec<u8>, Vec<u8>)>,
     stopping: bool,
@@ -912,6 +964,7 @@ pub struct AgentComposer {
     sink: IntentSink,
     state: Rc<RefCell<SharedState>>,
     showing_continue: Cell<Option<bool>>,
+    font_name_handler: Cell<Option<gtk::glib::SignalHandlerId>>,
 }
 
 impl Drop for AgentComposer {
@@ -919,6 +972,11 @@ impl Drop for AgentComposer {
         // Both popovers were parented manually. Detach them while the editor and model button are still alive.
         if let Some(timer) = self.state.borrow_mut().hover_timer.take() {
             timer.remove();
+        }
+        if let (Some(handler), Some(settings)) =
+            (self.font_name_handler.take(), gtk::Settings::default())
+        {
+            settings.disconnect(handler);
         }
         self.preview_popover.dismiss();
         self.preview_popover.popover().unparent();
@@ -929,11 +987,6 @@ impl Drop for AgentComposer {
 impl AgentComposer {
     pub fn new(sink: IntentSink) -> AgentComposer {
         let default_role_colors = default_roles();
-        let initial_font = FontSpec {
-            size_px: f64::from(metrics::TypeStep::Title.px()),
-            ..FontSpec::default()
-        };
-
         let root = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(metrics::spacing::XS as i32)
@@ -954,6 +1007,12 @@ impl AgentComposer {
         let editor_view = EditorView::new();
         editor_view.set_vexpand(false);
         editor_view.set_hexpand(true);
+        editor_view.set_proportional(true);
+        let initial_font = FontSpec {
+            family: resolve_interface_font_family(&editor_view.pango_context()),
+            size_px: f64::from(metrics::TypeStep::Title.px()),
+            ..FontSpec::default()
+        };
         editor_view.set_font(initial_font.clone());
         editor_view.set_theme(EditorTheme::from_roles(&default_role_colors));
         let preview_popover = ImagePreviewPopover::new(&editor_view);
@@ -967,7 +1026,7 @@ impl AgentComposer {
             .can_target(false)
             .single_line_mode(true)
             .ellipsize(pango::EllipsizeMode::End)
-            .css_classes(["minga-composer-placeholder", "monospace"])
+            .css_classes(["minga-composer-placeholder"])
             .build();
 
         let prompt_overlay = gtk::Overlay::builder()
@@ -1422,8 +1481,10 @@ impl AgentComposer {
             prompt_presentation: 0,
             window_presentation: None,
             last_grid: None,
+            last_width_px: 0.0,
             last_fit: None,
             last_visible_rows: 1,
+            proportional_cache: None,
             primary_action: None,
             stop_target: None,
             stopping: false,
@@ -1534,16 +1595,75 @@ impl AgentComposer {
             });
         }
 
-        // Wire EditorView grid fit -> AgentPromptFit
+        // Wire EditorView grid/width fit -> AgentPromptFit
         {
             let sink = sink.clone();
             let shared = Rc::clone(&state);
+            let view_weak = editor_view.downgrade();
             editor_view.connect_grid_size(move |grid| {
+                let Some(view) = view_weak.upgrade() else {
+                    return;
+                };
                 let mut s = shared.borrow_mut();
                 s.last_grid = Some(grid);
-                maybe_report_fit(&mut s, &sink);
+                let w = f64::from(view.width());
+                if w > 0.0 {
+                    s.last_width_px = w;
+                }
+                maybe_report_fit(&mut s, &view.pango_context(), &sink);
             });
         }
+        {
+            let sink = sink.clone();
+            let shared = Rc::clone(&state);
+            let view_weak = editor_view.downgrade();
+            editor_view.connect_width_changed(move |width_px| {
+                let Some(view) = view_weak.upgrade() else {
+                    return;
+                };
+                let mut s = shared.borrow_mut();
+                s.last_width_px = width_px;
+                maybe_report_fit(&mut s, &view.pango_context(), &sink);
+            });
+        }
+
+        // Watch desktop interface font (`gtk-font-name`) so composer draft and metrics follow live changes.
+        let font_name_handler = gtk::Settings::default().map(|settings| {
+            let sink = sink.clone();
+            let shared = Rc::clone(&state);
+            let view_weak = editor_view.downgrade();
+            let root_weak = root.downgrade();
+            settings.connect_gtk_font_name_notify(move |_| {
+                let Some(view) = view_weak.upgrade() else {
+                    return;
+                };
+                let context = view.pango_context();
+                let family = resolve_interface_font_family(&context);
+                let (next_font, visible_rows) = {
+                    let mut s = shared.borrow_mut();
+                    if s.font.family == family {
+                        return;
+                    }
+                    s.font.family = family;
+                    s.proportional_cache = None;
+                    (s.font.clone(), s.last_visible_rows)
+                };
+                view.set_font(next_font.clone());
+                if root_weak.upgrade().is_some_and(|r| r.is_visible()) {
+                    let cell_metrics = CellMetrics::measure(&context, &next_font);
+                    let height_px = (f64::from(visible_rows) * cell_metrics.pitch)
+                        .ceil()
+                        .max(1.0) as i32;
+                    view.set_height_request(height_px);
+                }
+                let mut s = shared.borrow_mut();
+                let w = f64::from(view.width());
+                if w > 0.0 {
+                    s.last_width_px = w;
+                }
+                maybe_report_fit(&mut s, &context, &sink);
+            })
+        });
 
         // Wire EditorView inline object capsule clicks, drags, menus, and hover previews (#5300).
         {
@@ -1770,6 +1890,7 @@ impl AgentComposer {
             sink,
             state,
             showing_continue: Cell::new(None),
+            font_name_handler: Cell::new(font_name_handler),
         };
         composer.rebuild_overflow_menu(&[], b"");
         composer
@@ -1901,8 +2022,10 @@ impl AgentComposer {
         });
     }
 
-    /// Sets the monospace font used inside the composer buffer, keeping the `14 pt` `#5576` prose size.
+    /// Sets the composer font metrics while keeping the desktop proportional interface family and `14 pt` `#5576` prose size.
     pub fn set_font(&self, mut font: FontSpec) {
+        let context = self.editor_view.pango_context();
+        font.family = resolve_interface_font_family(&context);
         font.size_px = f64::from(metrics::TypeStep::Title.px());
         let visible_rows = {
             let mut state = self.state.borrow_mut();
@@ -1910,16 +2033,23 @@ impl AgentComposer {
                 return;
             }
             state.font = font.clone();
+            state.proportional_cache = None;
             state.last_visible_rows
         };
         self.editor_view.set_font(font.clone());
         if self.root.is_visible() {
-            let cell_metrics = CellMetrics::measure(&self.editor_view.pango_context(), &font);
+            let cell_metrics = CellMetrics::measure(&context, &font);
             let height_px = (f64::from(visible_rows) * cell_metrics.pitch)
                 .ceil()
                 .max(1.0) as i32;
             self.editor_view.set_height_request(height_px);
         }
+        let mut state = self.state.borrow_mut();
+        let w = f64::from(self.editor_view.width());
+        if w > 0.0 {
+            state.last_width_px = w;
+        }
+        maybe_report_fit(&mut state, &context, &self.sink);
     }
 
     /// Returns the live, visible, sensitive working-folder badge when present (including in disconnected chats).
@@ -2099,8 +2229,9 @@ impl AgentComposer {
 
         // Prompt height & source
         let visible_rows = resolve_visible_rows(chat, prompt_source.as_deref());
+        let context = self.editor_view.pango_context();
         let font = self.state.borrow().font.clone();
-        let cell_metrics = CellMetrics::measure(&self.editor_view.pango_context(), &font);
+        let cell_metrics = CellMetrics::measure(&context, &font);
         let height_px = (f64::from(visible_rows) * cell_metrics.pitch)
             .ceil()
             .max(1.0) as i32;
@@ -2115,7 +2246,11 @@ impl AgentComposer {
             state.prompt_presentation = chat.prompt_presentation;
             state.last_visible_rows = visible_rows;
             state.prompt_source = prompt_source.clone();
-            maybe_report_fit(&mut state, &self.sink);
+            let w = f64::from(self.editor_view.width());
+            if w > 0.0 {
+                state.last_width_px = w;
+            }
+            maybe_report_fit(&mut state, &context, &self.sink);
 
             let mut leases = Vec::new();
             if next_pres != state.window_presentation {
@@ -2921,7 +3056,86 @@ fn apply_pill_attrs(label: &gtk::Label, text: &str, roles: &RoleColors, is_backd
     label.set_attributes(Some(&attrs));
 }
 
-fn maybe_report_fit(state: &mut SharedState, sink: &IntentSink) {
+/// Measures exact decipoint (`0.1 px`) advances for printable ASCII plus narrow/wide fallbacks using the composer's proportional font (`PromptProportionalMetrics.measure` in `EditorPresentation.swift`).
+pub fn measure_proportional_metrics(
+    context: &pango::Context,
+    font: &FontSpec,
+    rect_width: f64,
+) -> Option<PromptProportionalMetrics> {
+    if !rect_width.is_finite() || rect_width < 2.0 {
+        return None;
+    }
+    let table = build_proportional_table(context, font);
+    let width_dpt = ((rect_width - 2.0).max(1.0) * 10.0)
+        .floor()
+        .clamp(1.0, f64::from(u16::MAX)) as u16;
+    Some(PromptProportionalMetrics {
+        width_dpt,
+        fallback_narrow_dpt: table.fallback_narrow_dpt,
+        fallback_wide_dpt: table.fallback_wide_dpt,
+        ascii_advances: table.ascii_advances,
+    })
+}
+
+fn build_proportional_table(context: &pango::Context, font: &FontSpec) -> CachedProportionalTable {
+    let measure_dpt = |text: &str| -> u16 {
+        let advance = crate::editor::text::measure_proportional_advance_px(context, font, text);
+        (advance.max(0.0) * 10.0)
+            .ceil()
+            .clamp(1.0, f64::from(u16::MAX)) as u16
+    };
+    let mut ascii_advances = [1u16; 95];
+    let mut fallback_narrow: u16 = 1;
+    let mut buf = [0u8; 1];
+    for (i, slot) in ascii_advances.iter_mut().enumerate() {
+        buf[0] = 0x20 + i as u8;
+        let s = std::str::from_utf8(&buf).expect("printable ASCII is valid UTF-8");
+        let w = measure_dpt(s);
+        *slot = w;
+        fallback_narrow = fallback_narrow.max(w);
+    }
+    let fallback_wide = fallback_narrow
+        .max(measure_dpt("\u{6f22}"))
+        .max(measure_dpt("\u{1f600}"));
+    CachedProportionalTable {
+        family: font.family.clone(),
+        size_hundredths: (font.size_px * 100.0).round() as i64,
+        fallback_narrow_dpt: fallback_narrow,
+        fallback_wide_dpt: fallback_wide,
+        ascii_advances,
+    }
+}
+
+fn cached_proportional_metrics(
+    state: &mut SharedState,
+    context: &pango::Context,
+) -> Option<Box<PromptProportionalMetrics>> {
+    let rect_width = state.last_width_px;
+    if !rect_width.is_finite() || rect_width < 2.0 {
+        return None;
+    }
+    let size_hundredths = (state.font.size_px * 100.0).round() as i64;
+    let cache_valid = state
+        .proportional_cache
+        .as_ref()
+        .is_some_and(|c| c.family == state.font.family && c.size_hundredths == size_hundredths);
+    if !cache_valid {
+        state.proportional_cache = Some(build_proportional_table(context, &state.font));
+    }
+    let table = state.proportional_cache.as_ref()?;
+    // Leave a 2 pt safety margin so subpixel rounding never clips the last glyph or caret.
+    let width_dpt = ((rect_width - 2.0).max(1.0) * 10.0)
+        .floor()
+        .clamp(1.0, f64::from(u16::MAX)) as u16;
+    Some(Box::new(PromptProportionalMetrics {
+        width_dpt,
+        fallback_narrow_dpt: table.fallback_narrow_dpt,
+        fallback_wide_dpt: table.fallback_wide_dpt,
+        ascii_advances: table.ascii_advances,
+    }))
+}
+
+fn maybe_report_fit(state: &mut SharedState, context: &pango::Context, sink: &IntentSink) {
     let generation = state.prompt_presentation;
     let Some(grid) = state.last_grid else {
         return;
@@ -2929,8 +3143,14 @@ fn maybe_report_fit(state: &mut SharedState, sink: &IntentSink) {
     if generation == 0 || grid.cols == 0 {
         return;
     }
-    let next_fit = (generation, grid.cols, u16::from(MAX_VISIBLE_ROWS));
-    if state.last_fit == Some(next_fit) {
+    let proportional = cached_proportional_metrics(state, context);
+    let next_fit = FitKey {
+        generation,
+        columns: grid.cols,
+        max_rows: u16::from(MAX_VISIBLE_ROWS),
+        proportional: proportional.clone(),
+    };
+    if state.last_fit.as_ref() == Some(&next_fit) {
         return;
     }
     state.last_fit = Some(next_fit);
@@ -2939,7 +3159,7 @@ fn maybe_report_fit(state: &mut SharedState, sink: &IntentSink) {
         generation,
         columns: grid.cols,
         max_rows: u16::from(MAX_VISIBLE_ROWS),
-        proportional: None,
+        proportional,
     });
 }
 

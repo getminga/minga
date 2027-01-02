@@ -417,8 +417,8 @@ fn child() {
     assert!(composer.widget().is_visible());
     assert!(!completion.is_open());
 
-    // Transition 0 -> 42 at unchanged GridSize reports AgentPromptFit immediately.
-    let fit_cols_42 = {
+    // Transition 0 -> 42 at unchanged GridSize reports AgentPromptFit with proportional metrics immediately.
+    let (fit_cols_42, fit_metrics_42) = {
         let messages = sent.borrow();
         assert_eq!(messages.len(), 1);
         match &messages[0] {
@@ -427,15 +427,31 @@ fn child() {
                 generation,
                 columns,
                 max_rows,
-                proportional: None,
+                proportional: Some(metrics),
             }) => {
                 assert_eq!(*window_id, PROMPT_WINDOW_ID);
                 assert_eq!(*generation, 42);
                 assert!(*columns > 0);
                 assert_eq!(*max_rows, u16::from(MAX_VISIBLE_ROWS));
-                *columns
+                let expected_width_dpt =
+                    ((f64::from(composer.editor_view().width()) - 2.0).max(1.0) * 10.0).floor()
+                        as u16;
+                assert_eq!(metrics.width_dpt, expected_width_dpt);
+                assert!(metrics.fallback_narrow_dpt > 0);
+                assert!(metrics.fallback_wide_dpt >= metrics.fallback_narrow_dpt);
+                assert!(metrics.ascii_advances.iter().all(|&a| a > 0));
+                assert!(
+                    metrics.ascii_advances[(b'i' - 0x20) as usize]
+                        < metrics.ascii_advances[(b'W' - 0x20) as usize],
+                    "composer metrics must be proportional (i < W), got {:?}",
+                    (
+                        metrics.ascii_advances[(b'i' - 0x20) as usize],
+                        metrics.ascii_advances[(b'W' - 0x20) as usize]
+                    )
+                );
+                (*columns, (**metrics).clone())
             }
-            other => panic!("expected AgentPromptFit for 0 -> 42, got {other:?}"),
+            other => panic!("expected proportional AgentPromptFit for 0 -> 42, got {other:?}"),
         }
     };
     sent.borrow_mut().clear();
@@ -453,24 +469,97 @@ fn child() {
                 generation,
                 columns,
                 max_rows,
-                proportional: None,
+                proportional: Some(metrics),
             }) => {
                 assert_eq!(*window_id, PROMPT_WINDOW_ID);
                 assert_eq!(*generation, 43);
                 assert_eq!(*columns, fit_cols_42);
                 assert_eq!(*max_rows, u16::from(MAX_VISIBLE_ROWS));
+                assert_eq!(**metrics, fit_metrics_42);
             }
-            other => panic!("expected AgentPromptFit for 42 -> 43, got {other:?}"),
+            other => panic!("expected proportional AgentPromptFit for 42 -> 43, got {other:?}"),
         }
     }
     sent.borrow_mut().clear();
 
-    // Restore generation 42 and confirm duplicate frame with same (generation, cols, max_rows) is suppressed.
+    // Restore generation 42 and confirm duplicate frame with same (generation, cols, max_rows, metrics) is suppressed.
     composer.present_chat(&empty_chat, None, Some(frappe.roles.clone()), false);
     assert_eq!(sent.borrow().len(), 1);
     sent.borrow_mut().clear();
     composer.present_chat(&empty_chat, None, Some(frappe.roles.clone()), false);
     assert!(sent.borrow().is_empty());
+
+    // Calling set_font with the editor's monospaced family must keep the composer proportional.
+    composer.set_font(minga_gtk::editor::FontSpec {
+        family: "monospace".into(),
+        size_px: 13.0,
+        line_spacing: 1.0,
+        registered: Vec::new(),
+    });
+    assert!(composer.editor_view().is_proportional());
+    {
+        let ctx = composer.editor_view().pango_context();
+        let family = minga_gtk::surface::agent_composer::resolve_interface_font_family(&ctx);
+        let spec = minga_gtk::editor::FontSpec {
+            family,
+            size_px: f64::from(style::metrics::TypeStep::Title.px()),
+            ..minga_gtk::editor::FontSpec::default()
+        };
+        let measured = minga_gtk::surface::agent_composer::measure_proportional_metrics(
+            &ctx,
+            &spec,
+            f64::from(composer.editor_view().width()),
+        )
+        .expect("measured proportional metrics");
+        assert!(
+            measured.ascii_advances[(b'i' - 0x20) as usize]
+                < measured.ascii_advances[(b'W' - 0x20) as usize]
+        );
+    }
+    sent.borrow_mut().clear();
+
+    // Small width change must re-report AgentPromptFit with updated width_dpt even when columns may match.
+    let orig_width = window.width();
+    window.set_default_size(orig_width - 6, 460);
+    column.set_size_request(orig_width - 6, -1);
+    settle(&window);
+    {
+        let messages = sent.borrow();
+        let last_fit = messages.iter().rev().find_map(|m| match m {
+            Outbound::GuiAction(GuiAction::AgentPromptFit {
+                proportional: Some(metrics),
+                ..
+            }) => Some(metrics.width_dpt),
+            _ => None,
+        });
+        assert!(
+            last_fit.is_some_and(|w| w < fit_metrics_42.width_dpt),
+            "shrinking composer width must re-report smaller width_dpt (was {}), got {last_fit:?}",
+            fit_metrics_42.width_dpt
+        );
+    }
+    column.set_size_request(-1, -1);
+    window.set_default_size(420, 460);
+    settle(&window);
+    sent.borrow_mut().clear();
+
+    // Changing the desktop interface font (`gtk-font-name`) updates the composer metrics and reports fit again.
+    let orig_font_name = settings.gtk_font_name();
+    settings.set_gtk_font_name(Some("Serif 12"));
+    settle(&window);
+    assert!(
+        sent.borrow().iter().any(|m| matches!(
+            m,
+            Outbound::GuiAction(GuiAction::AgentPromptFit {
+                proportional: Some(_),
+                ..
+            })
+        )),
+        "changing gtk-font-name must re-report AgentPromptFit"
+    );
+    settings.set_gtk_font_name(orig_font_name.as_deref());
+    settle(&window);
+    sent.borrow_mut().clear();
 
     let capsule: gtk::Box = find_descendant(&composer.widget(), |b: &gtk::Box| {
         b.has_css_class("minga-composer-capsule")
@@ -485,6 +574,10 @@ fn child() {
     .expect("placeholder exists");
     assert!(placeholder_lbl.is_visible());
     assert_eq!(placeholder_lbl.text(), "Ask Minga");
+    assert!(
+        !placeholder_lbl.has_css_class("monospace"),
+        "Ask Minga placeholder must use the proportional interface font, not monospace"
+    );
 
     let primary_btn: gtk::Button = find_descendant(&composer.widget(), |b: &gtk::Button| {
         b.has_css_class("minga-composer-primary")
@@ -1112,6 +1205,725 @@ fn child() {
             &format!("composer-file-completion-{}.png", theme.id),
             &file_png,
         );
+    }
+
+    // 7b. Proportional shaping round-trip across narrow, wide, SCREAMING_CASE, accented, CJK, emoji, underlines, and capsules.
+    {
+        use minga_gtk::editor::columns::RowColumns;
+        use minga_gtk::editor::source::{
+            InlineObject as SourceInlineObject, Row, SpanStyle, attrs,
+        };
+        use minga_gtk::editor::text::{CellMetrics, FontSpec, shape_row_proportional};
+        use minga_gtk::surface::agent_composer::resolve_interface_font_family;
+
+        let ctx = composer.editor_view().pango_context();
+        let font = FontSpec {
+            family: resolve_interface_font_family(&ctx),
+            size_px: f64::from(style::metrics::TypeStep::Title.px()),
+            ..FontSpec::default()
+        };
+        let metrics = CellMetrics::measure(&ctx, &font);
+
+        let shape_plain = |text: &str| {
+            let row = Row {
+                row_id: 1,
+                content_hash: 1,
+                row_type: 0,
+                text: std::borrow::Cow::Borrowed(text),
+                spans: Vec::new(),
+                inline_objects: Vec::new(),
+            };
+            shape_row_proportional(&ctx, &font, &metrics, &row)
+        };
+
+        let narrow = shape_plain("iiii");
+        let wide = shape_plain("WWWW");
+        assert!(
+            narrow.width_px < wide.width_px,
+            "iiii ({}) must be narrower than WWWW ({})",
+            narrow.width_px,
+            wide.width_px
+        );
+
+        for sample in [
+            "iiii",
+            "WWWW",
+            "SCREAMING_CASE",
+            "caf\u{00e9} na\u{00ef}ve e\u{0301}",
+            "\u{6f22}\u{5b57}\u{30c6}\u{30b9}\u{30c8}",
+            "\u{1f600}\u{1f469}\u{200d}\u{1f4bb}\u{1f44d}",
+        ] {
+            let cols = RowColumns::new(sample);
+            let shaped = shape_plain(sample);
+            assert!(
+                shaped.is_proportional(),
+                "sample {sample:?} must be proportional"
+            );
+            assert_eq!(shaped.width_cols, cols.width());
+            assert!(
+                shaped.width_px > 0.0,
+                "sample {sample:?} must have positive width"
+            );
+
+            // Round-trip every grapheme boundary col -> x -> col.
+            for vc in &shaped.visual_clusters {
+                let x = shaped.x_at_col(vc.start_col, metrics.cell_w);
+                assert_eq!(
+                    shaped.col_at_x(x + 0.1, metrics.cell_w),
+                    vc.start_col,
+                    "col -> x -> col round-trip failed for {sample:?} at col {} (x={x})",
+                    vc.start_col
+                );
+                assert_eq!(
+                    shaped.snap_col_at_x(x + 0.01, metrics.cell_w),
+                    vc.start_col,
+                    "snap_col_at_x failed for {sample:?} at col {} (x={x})",
+                    vc.start_col
+                );
+            }
+            // Wide glyphs must never split mid-glyph.
+            for cluster in cols.clusters() {
+                if cluster.width == 2 {
+                    let (x0, w) = shaped.caret_span_at_col(cluster.col, metrics.cell_w);
+                    let x1 = x0 + w;
+                    assert_eq!(shaped.x_at_col(cluster.col + 1, metrics.cell_w), x0);
+                    let left_hit = shaped.snap_col_at_x((x0 + x1) * 0.5 - 0.1, metrics.cell_w);
+                    let right_hit = shaped.snap_col_at_x((x0 + x1) * 0.5 + 0.1, metrics.cell_w);
+                    assert_eq!(left_hit, cluster.col);
+                    assert_eq!(right_hit, cluster.col + 2);
+                }
+            }
+        }
+
+        // Underlines (/slash and @file) align exactly with shaped run bounds.
+        let slash_row = Row {
+            row_id: 2,
+            content_hash: 2,
+            row_type: 0,
+            text: std::borrow::Cow::Borrowed("iiii /slash and @file end"),
+            spans: vec![
+                SpanStyle {
+                    start_col: 5,
+                    end_col: 11,
+                    fg: Some(frappe.roles.get(ColorRole::Focus)),
+                    bg: None,
+                    attrs: attrs::UNDERLINE,
+                    font_weight: 0,
+                    font_id: 0,
+                },
+                SpanStyle {
+                    start_col: 16,
+                    end_col: 21,
+                    fg: Some(frappe.roles.get(ColorRole::Focus)),
+                    bg: None,
+                    attrs: attrs::UNDERLINE,
+                    font_weight: 0,
+                    font_id: 0,
+                },
+            ],
+            inline_objects: Vec::new(),
+        };
+        let shaped_slash = shape_row_proportional(&ctx, &font, &metrics, &slash_row);
+        assert_eq!(shaped_slash.decorations.len(), 2);
+        let d0 = shaped_slash.decorations[0];
+        let d1 = shaped_slash.decorations[1];
+        assert!(
+            (d0.x - shaped_slash.x_at_col(5, metrics.cell_w)).abs() < 0.01
+                && ((d0.x + d0.width) - shaped_slash.x_at_col(11, metrics.cell_w)).abs() < 0.01,
+            "/slash underline must match shaped column bounds"
+        );
+        assert!(
+            (d1.x - shaped_slash.x_at_col(16, metrics.cell_w)).abs() < 0.01
+                && ((d1.x + d1.width) - shaped_slash.x_at_col(21, metrics.cell_w)).abs() < 0.01,
+            "@file underline must match shaped column bounds"
+        );
+
+        // Proportional capsule sits at exact shaped column bounds and following text begins at its right edge.
+        let cap_text = "hi \u{F02E9} [Image 1] ok";
+        let cap_row = Row {
+            row_id: 3,
+            content_hash: 3,
+            row_type: 0,
+            text: std::borrow::Cow::Borrowed(cap_text),
+            spans: Vec::new(),
+            inline_objects: vec![SourceInlineObject {
+                start_col: 3,
+                end_col: 14,
+                kind: INLINE_OBJECT_IMAGE,
+                object_id: 9,
+                label: "\u{F02E9} [Image 1]".to_string(),
+                accessibility_label: "Image 1".to_string(),
+            }],
+        };
+        let shaped_cap = shape_row_proportional(&ctx, &font, &metrics, &cap_row);
+        assert_eq!(shaped_cap.capsules.len(), 1);
+        let cap = &shaped_cap.capsules[0];
+        assert!(
+            (cap.x - shaped_cap.x_at_col(3, metrics.cell_w)).abs() < 0.01,
+            "capsule start x must match col 3"
+        );
+        assert!(
+            ((cap.x + cap.width) - shaped_cap.x_at_col(14, metrics.cell_w)).abs() < 0.01,
+            "capsule end x must match col 14"
+        );
+        assert!(
+            shaped_cap.width_px > cap.x + cap.width,
+            "trailing text after capsule must advance past capsule right edge"
+        );
+
+        // Click hit-testing inside the live proportional EditorView targets the glyph under the pointer (not next char).
+        let mut hit_chat = base_chat();
+        hit_chat.prompt.prompt = b"iiiiWWWW".to_vec();
+        hit_chat.prompt.cursor_line = 0;
+        hit_chat.prompt.cursor_col = 4;
+        hit_chat.prompt.visible_rows = 1;
+        composer.present_chat(&hit_chat, None, Some(frappe.roles.clone()), false);
+        settle(&window);
+        let hit_shaped = shape_plain("iiiiWWWW");
+        let (w_x, w_width) = hit_shaped.caret_span_at_col(4, metrics.cell_w);
+        let w_three_quarters = w_x + w_width * 0.75;
+        let clicked_w = composer
+            .editor_view()
+            .cell_at(w_three_quarters, metrics.pitch * 0.5);
+        assert_eq!(clicked_w.row, 0);
+        assert_eq!(
+            clicked_w.col, 4,
+            "clicking 3/4 across first 'W' in 'iiiiWWWW' must hit col 4, not col 5"
+        );
+        // Insertion/drop-caret snapping still uses the nearest boundary.
+        let (snapped_w, _) = composer
+            .editor_view()
+            .snapped_cell_at(w_three_quarters, metrics.pitch * 0.5);
+        assert_eq!(
+            snapped_w.col, 5,
+            "snapped_cell_at 3/4 across first 'W' must snap to insertion boundary col 5"
+        );
+
+        // Right-to-left Hebrew draft preserves distinct visual cluster positions for caret and hit-testing.
+        let rtl_text = "\u{05e9}\u{05dc}\u{05d5}\u{05dd}"; // שלום
+        let mut rtl_chat = base_chat();
+        rtl_chat.prompt.prompt = rtl_text.as_bytes().to_vec();
+        rtl_chat.prompt.cursor_line = 0;
+        rtl_chat.prompt.cursor_col = 0;
+        rtl_chat.prompt.visible_rows = 1;
+        composer.present_chat(&rtl_chat, None, Some(frappe.roles.clone()), false);
+        settle(&window);
+        let rtl_shaped = shape_plain(rtl_text);
+        let xs: Vec<f64> = (0..4)
+            .map(|c| rtl_shaped.x_at_col(c, metrics.cell_w))
+            .collect();
+        for i in 0..xs.len() {
+            for j in (i + 1)..xs.len() {
+                assert!(
+                    (xs[i] - xs[j]).abs() > 0.5,
+                    "RTL logical cols {i} and {j} in {rtl_text:?} collapsed to same x: {xs:?}"
+                );
+            }
+            let (gx, gw) = rtl_shaped.caret_span_at_col(i as u32, metrics.cell_w);
+            assert!(gw > 0.5, "RTL glyph {i} must have positive width");
+            let hit = composer
+                .editor_view()
+                .cell_at(gx + gw * 0.5, metrics.pitch * 0.5);
+            assert_eq!(
+                hit.col,
+                i as u32,
+                "clicking RTL glyph {i} at x={} must hit logical col {i}, got {}",
+                gx + gw * 0.5,
+                hit.col
+            );
+        }
+        let rtl_sel = rtl_shaped.x_ranges_for_cols(0, 2, metrics.cell_w);
+        assert!(
+            !rtl_sel.is_empty() && rtl_sel.iter().all(|&(_, w)| w > 0.5),
+            "RTL selection range 0..2 must produce positive-width visual span, got {rtl_sel:?}"
+        );
+        // Mounted RTL Insert beam at logical end (col 4) sits at the visual left edge (x = 0),
+        // and Insert beam at logical start (col 0) sits at the visual right edge (width_px).
+        let mut rtl_insert_end = rtl_chat.clone();
+        rtl_insert_end.prompt.cursor_col = 4;
+        rtl_insert_end.prompt.vim_mode = 1; // INSERT (Beam)
+        composer.present_chat(&rtl_insert_end, None, Some(frappe.roles.clone()), false);
+        settle(&window);
+        let end_beam = composer
+            .editor_view()
+            .caret_rect()
+            .expect("RTL end Insert beam has caret_rect");
+        assert_eq!(
+            end_beam.x(),
+            0,
+            "RTL Insert beam at logical end (col 4) must sit at visual left edge x=0, got {}",
+            end_beam.x()
+        );
+        // Dropping at the visual left edge (x=0) snaps to logical end (col 4) at x=0.
+        let (drop_end_cell, drop_end_caret) = composer
+            .editor_view()
+            .snapped_cell_at(0.0, metrics.pitch * 0.5);
+        assert_eq!(
+            drop_end_cell.col, 4,
+            "dropping at visual left edge of RTL draft must snap to col 4 (after final letter)"
+        );
+        assert!(
+            drop_end_caret.is_some_and(|(cx, _, _)| cx.abs() < 0.01),
+            "drop caret at logical end of RTL draft must sit at x=0, got {drop_end_caret:?}"
+        );
+        // Dropping at the visual right edge snaps to logical start (col 0) at width_px.
+        let (drop_start_cell, drop_start_caret) = composer
+            .editor_view()
+            .snapped_cell_at(rtl_shaped.width_px, metrics.pitch * 0.5);
+        assert_eq!(
+            drop_start_cell.col, 0,
+            "dropping at visual right edge of RTL draft must snap to col 0 (before first letter)"
+        );
+        assert!(
+            drop_start_caret.is_some_and(|(cx, _, _)| (cx - rtl_shaped.width_px).abs() < 0.5),
+            "drop caret at logical start of RTL draft must sit at width_px ({}), got {drop_start_caret:?}",
+            rtl_shaped.width_px
+        );
+        // Insert beam at logical start (col 0) sits at visual right edge (width_px).
+        let mut rtl_insert_start = rtl_chat.clone();
+        rtl_insert_start.prompt.cursor_col = 0;
+        rtl_insert_start.prompt.vim_mode = 1; // INSERT (Beam)
+        composer.present_chat(&rtl_insert_start, None, Some(frappe.roles.clone()), false);
+        settle(&window);
+        let start_beam = composer
+            .editor_view()
+            .caret_rect()
+            .expect("RTL start Insert beam has caret_rect");
+        assert!(
+            (f64::from(start_beam.x()) - rtl_shaped.width_px).abs() <= 1.0,
+            "RTL Insert beam at logical start (col 0) must sit at visual right edge ({}), got {}",
+            rtl_shaped.width_px,
+            start_beam.x()
+        );
+
+        // Committed capsule after RTL draft (logical col 4) must draw on the visual LEFT (x=0),
+        // matching the drop marker at x=0, while a capsule before RTL draft (col 0) draws on the visual RIGHT.
+        struct RtlCapsuleSource {
+            row: Row<'static>,
+        }
+        impl minga_gtk::editor::EditorSource for RtlCapsuleSource {
+            fn row_count(&self) -> usize {
+                1
+            }
+            fn row(&self, index: usize) -> Option<Row<'_>> {
+                (index == 0).then(|| self.row.clone())
+            }
+            fn row_identity(&self, index: usize) -> Option<(u64, u32)> {
+                (index == 0).then_some((self.row.row_id, self.row.content_hash))
+            }
+            fn top_row(&self) -> usize {
+                0
+            }
+            fn caret(&self) -> Option<minga_gtk::editor::source::Caret> {
+                None
+            }
+            fn content_epoch(&self) -> u32 {
+                123
+            }
+        }
+        let rtl_after_text = "\u{05e9}\u{05dc}\u{05d5}\u{05dd}\u{F02E9} [Image 1]";
+        let rtl_after_row = Row {
+            row_id: 21,
+            content_hash: 21,
+            row_type: 0,
+            text: std::borrow::Cow::Borrowed(rtl_after_text),
+            spans: Vec::new(),
+            inline_objects: vec![SourceInlineObject {
+                start_col: 4,
+                end_col: 15,
+                kind: INLINE_OBJECT_IMAGE,
+                object_id: 21,
+                label: "\u{F02E9} [Image 1]".to_string(),
+                accessibility_label: "Image 1".to_string(),
+            }],
+        };
+        let shaped_after = shape_row_proportional(&ctx, &font, &metrics, &rtl_after_row);
+        composer.editor_view().set_source(Rc::new(RtlCapsuleSource {
+            row: rtl_after_row.clone(),
+        }));
+        settle(&window);
+        let after_bounds = composer
+            .editor_view()
+            .capsule_bounds(21)
+            .expect("committed RTL-end capsule has drawn bounds");
+        assert_eq!(
+            after_bounds.x(),
+            0,
+            "capsule dropped at logical end (col 4) of RTL draft must draw on visual left (x=0), got {}",
+            after_bounds.x()
+        );
+        assert!(
+            shaped_after.x_at_col(0, metrics.cell_w) >= f64::from(after_bounds.width()) - 1.0,
+            "RTL text must sit to the right of the visual-left capsule: text_x={}, cap_w={}",
+            shaped_after.x_at_col(0, metrics.cell_w),
+            after_bounds.width()
+        );
+
+        let rtl_before_text = "\u{F02E9} [Image 1]\u{05e9}\u{05dc}\u{05d5}\u{05dd}";
+        let rtl_before_row = Row {
+            row_id: 22,
+            content_hash: 22,
+            row_type: 0,
+            text: std::borrow::Cow::Borrowed(rtl_before_text),
+            spans: Vec::new(),
+            inline_objects: vec![SourceInlineObject {
+                start_col: 0,
+                end_col: 11,
+                kind: INLINE_OBJECT_IMAGE,
+                object_id: 22,
+                label: "\u{F02E9} [Image 1]".to_string(),
+                accessibility_label: "Image 1".to_string(),
+            }],
+        };
+        composer.editor_view().set_source(Rc::new(RtlCapsuleSource {
+            row: rtl_before_row,
+        }));
+        settle(&window);
+        let before_bounds = composer
+            .editor_view()
+            .capsule_bounds(22)
+            .expect("committed RTL-start capsule has drawn bounds");
+        assert!(
+            f64::from(before_bounds.x()) >= rtl_shaped.width_px - 1.0,
+            "capsule dropped at logical start (col 0) of RTL draft must draw on visual right (>= {}), got {}",
+            rtl_shaped.width_px,
+            before_bounds.x()
+        );
+
+        // Mixed LTR+RTL draft ("abc שלום"): preview marker and committed capsule must agree
+        // both at the bidi seam (col 4, left edge of Hebrew word) and at paragraph end (col 8, visual right).
+        let mixed_text = "abc \u{05e9}\u{05dc}\u{05d5}\u{05dd}";
+        let mixed_row = Row {
+            row_id: 23,
+            content_hash: 23,
+            row_type: 0,
+            text: std::borrow::Cow::Borrowed(mixed_text),
+            spans: Vec::new(),
+            inline_objects: Vec::new(),
+        };
+        let shaped_mixed = shape_row_proportional(&ctx, &font, &metrics, &mixed_row);
+        composer
+            .editor_view()
+            .set_source(Rc::new(RtlCapsuleSource { row: mixed_row }));
+        settle(&window);
+        let seam_x = shaped_mixed.insertion_x_at_col(4, metrics.cell_w);
+        let (seam_cell, seam_caret) = composer
+            .editor_view()
+            .snapped_cell_at(seam_x, metrics.pitch * 0.5);
+        assert_eq!(seam_cell.col, 4);
+        let seam_marker_x = seam_caret.expect("seam drop caret").0;
+        assert!((seam_marker_x - seam_x).abs() < 0.5);
+
+        let mixed_seam_text = "abc \u{F02E9} [Image 1]\u{05e9}\u{05dc}\u{05d5}\u{05dd}";
+        let mixed_seam_row = Row {
+            row_id: 24,
+            content_hash: 24,
+            row_type: 0,
+            text: std::borrow::Cow::Borrowed(mixed_seam_text),
+            spans: Vec::new(),
+            inline_objects: vec![SourceInlineObject {
+                start_col: 4,
+                end_col: 15,
+                kind: INLINE_OBJECT_IMAGE,
+                object_id: 24,
+                label: "\u{F02E9} [Image 1]".to_string(),
+                accessibility_label: "Image 1".to_string(),
+            }],
+        };
+        composer.editor_view().set_source(Rc::new(RtlCapsuleSource {
+            row: mixed_seam_row,
+        }));
+        settle(&window);
+        let mixed_seam_bounds = composer
+            .editor_view()
+            .capsule_bounds(24)
+            .expect("committed mixed-seam capsule has drawn bounds");
+        assert!(
+            (f64::from(mixed_seam_bounds.x()) - seam_marker_x).abs() <= 1.0,
+            "committed capsule at bidi seam (col 4) must match preview marker ({seam_marker_x}), got {}",
+            mixed_seam_bounds.x()
+        );
+
+        let mixed_end_row = Row {
+            row_id: 25,
+            content_hash: 25,
+            row_type: 0,
+            text: std::borrow::Cow::Borrowed(mixed_text),
+            spans: Vec::new(),
+            inline_objects: Vec::new(),
+        };
+        composer
+            .editor_view()
+            .set_source(Rc::new(RtlCapsuleSource { row: mixed_end_row }));
+        settle(&window);
+        let (end_cell, end_caret) = composer
+            .editor_view()
+            .snapped_cell_at(shaped_mixed.width_px, metrics.pitch * 0.5);
+        assert_eq!(end_cell.col, 8);
+        let end_marker_x = end_caret.expect("mixed end drop caret").0;
+        assert!((end_marker_x - shaped_mixed.width_px).abs() < 0.5);
+
+        let mixed_end_cap_text = "abc \u{05e9}\u{05dc}\u{05d5}\u{05dd}\u{F02E9} [Image 1]";
+        let mixed_end_cap_row = Row {
+            row_id: 26,
+            content_hash: 26,
+            row_type: 0,
+            text: std::borrow::Cow::Borrowed(mixed_end_cap_text),
+            spans: Vec::new(),
+            inline_objects: vec![SourceInlineObject {
+                start_col: 8,
+                end_col: 19,
+                kind: INLINE_OBJECT_IMAGE,
+                object_id: 26,
+                label: "\u{F02E9} [Image 1]".to_string(),
+                accessibility_label: "Image 1".to_string(),
+            }],
+        };
+        composer.editor_view().set_source(Rc::new(RtlCapsuleSource {
+            row: mixed_end_cap_row,
+        }));
+        settle(&window);
+        let mixed_end_bounds = composer
+            .editor_view()
+            .capsule_bounds(26)
+            .expect("committed mixed-end capsule has drawn bounds");
+        assert!(
+            (f64::from(mixed_end_bounds.x()) - end_marker_x).abs() <= 1.0,
+            "committed capsule at mixed paragraph end (col 8) must match preview marker ({end_marker_x}), got {}",
+            mixed_end_bounds.x()
+        );
+
+        // Mixed LTR+RTL+LTR draft ("abc שלום xyz"): both boundaries around the Hebrew run
+        // (col 4 on the left, col 8 between Hebrew and " xyz") must be distinct, reachable, and match committed capsules.
+        let tri_text = "abc \u{05e9}\u{05dc}\u{05d5}\u{05dd} xyz";
+        let tri_row = Row {
+            row_id: 27,
+            content_hash: 27,
+            row_type: 0,
+            text: std::borrow::Cow::Borrowed(tri_text),
+            spans: Vec::new(),
+            inline_objects: Vec::new(),
+        };
+        let shaped_tri = shape_row_proportional(&ctx, &font, &metrics, &tri_row);
+        composer
+            .editor_view()
+            .set_source(Rc::new(RtlCapsuleSource { row: tri_row }));
+        settle(&window);
+        let tri_left_seam_x = shaped_tri.insertion_x_at_col(4, metrics.cell_w);
+        let tri_right_seam_x = shaped_tri.insertion_x_at_col(8, metrics.cell_w);
+        assert!(
+            (tri_right_seam_x - tri_left_seam_x) > 10.0,
+            "both seams around Hebrew run in {tri_text:?} must be distinct: left={tri_left_seam_x}, right={tri_right_seam_x}"
+        );
+        let (tri_left_cell, _) = composer
+            .editor_view()
+            .snapped_cell_at(tri_left_seam_x, metrics.pitch * 0.5);
+        assert_eq!(tri_left_cell.col, 4);
+        let (tri_right_cell, tri_right_caret) = composer
+            .editor_view()
+            .snapped_cell_at(tri_right_seam_x, metrics.pitch * 0.5);
+        assert_eq!(
+            tri_right_cell.col, 8,
+            "dropping between Hebrew word and following English phrase must select col 8, got {}",
+            tri_right_cell.col
+        );
+        let tri_right_marker_x = tri_right_caret.expect("tri right seam drop caret").0;
+        let tri_cap_text = "abc \u{05e9}\u{05dc}\u{05d5}\u{05dd}\u{F02E9} [Image 1] xyz";
+        let tri_cap_row = Row {
+            row_id: 28,
+            content_hash: 28,
+            row_type: 0,
+            text: std::borrow::Cow::Borrowed(tri_cap_text),
+            spans: Vec::new(),
+            inline_objects: vec![SourceInlineObject {
+                start_col: 8,
+                end_col: 19,
+                kind: INLINE_OBJECT_IMAGE,
+                object_id: 28,
+                label: "\u{F02E9} [Image 1]".to_string(),
+                accessibility_label: "Image 1".to_string(),
+            }],
+        };
+        composer
+            .editor_view()
+            .set_source(Rc::new(RtlCapsuleSource { row: tri_cap_row }));
+        settle(&window);
+        let tri_cap_bounds = composer
+            .editor_view()
+            .capsule_bounds(28)
+            .expect("committed tri seam capsule has drawn bounds");
+        assert!(
+            (f64::from(tri_cap_bounds.x()) - tri_right_marker_x).abs() <= 1.0,
+            "committed capsule at col 8 in {tri_text:?} must match preview marker ({tri_right_marker_x}), got {}",
+            tri_cap_bounds.x()
+        );
+
+        // Fixed-grid shape_row must stay non-proportional so code editor line annotations anchor past the text (not at 0 px).
+        let mono_font = FontSpec {
+            family: "monospace".into(),
+            size_px: 13.0,
+            ..FontSpec::default()
+        };
+        let mono_metrics = CellMetrics::measure(&ctx, &mono_font);
+        let code_row = Row {
+            row_id: 10,
+            content_hash: 10,
+            row_type: 0,
+            text: std::borrow::Cow::Borrowed("let total = 42;"),
+            spans: Vec::new(),
+            inline_objects: Vec::new(),
+        };
+        let shaped_code =
+            minga_gtk::editor::text::shape_row(&ctx, &mono_font, &mono_metrics, &code_row);
+        assert!(
+            !shaped_code.is_proportional(),
+            "fixed-grid shape_row must keep proportional == false"
+        );
+        let expected_end = f64::from(shaped_code.width_cols) * mono_metrics.cell_w;
+        assert!(
+            expected_end > 0.0
+                && (shaped_code.end_x(mono_metrics.cell_w) - expected_end).abs() < 0.001,
+            "fixed-grid line annotation anchor must be {expected_end} px, got {}",
+            shaped_code.end_x(mono_metrics.cell_w)
+        );
+
+        // Wrap metrics must never underestimate the drawn width of full-run shaped drafts with the desktop font.
+        let wrap_metrics = minga_gtk::surface::agent_composer::measure_proportional_metrics(
+            &ctx,
+            &font,
+            f64::from(composer.editor_view().width().max(425)),
+        )
+        .expect("desktop wrap metrics");
+        for sample in [
+            "A".repeat(48),
+            "V".repeat(48),
+            "W".repeat(48),
+            "AVAWATOY".repeat(6),
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJKLMNOPQRSTUV".to_string(),
+        ] {
+            let oracle_px: f64 = sample
+                .bytes()
+                .map(|b| f64::from(wrap_metrics.ascii_advances[(b - 0x20) as usize]) / 10.0)
+                .sum();
+            let drawn = shape_plain(&sample);
+            assert!(
+                oracle_px + 0.001 >= drawn.width_px,
+                "wrap estimate ({oracle_px} px) underestimated drawn width ({} px) for {sample:?}",
+                drawn.width_px
+            );
+        }
+    }
+
+    // 7c. Render proportional specimen (including real underlined /slash and @file spans, selection, and wide/narrow block cursor) across all three bundled themes for side-by-side visual inspection.
+    {
+        use minga_gtk::editor::source::{Row, SpanStyle, attrs};
+        struct SpecimenSource {
+            rows: Vec<(String, Vec<SpanStyle>)>,
+            caret: Option<minga_gtk::editor::source::Caret>,
+            selection: Option<minga_gtk::editor::source::Selection>,
+        }
+        impl minga_gtk::editor::EditorSource for SpecimenSource {
+            fn row_count(&self) -> usize {
+                self.rows.len()
+            }
+            fn row(&self, index: usize) -> Option<Row<'_>> {
+                let (text, spans) = self.rows.get(index)?;
+                Some(Row {
+                    row_id: (index + 1) as u64,
+                    content_hash: (index + 1) as u32,
+                    row_type: 0,
+                    text: std::borrow::Cow::Borrowed(text),
+                    spans: spans.clone(),
+                    inline_objects: Vec::new(),
+                })
+            }
+            fn row_identity(&self, index: usize) -> Option<(u64, u32)> {
+                (index < self.rows.len()).then_some(((index + 1) as u64, (index + 1) as u32))
+            }
+            fn top_row(&self) -> usize {
+                0
+            }
+            fn caret(&self) -> Option<minga_gtk::editor::source::Caret> {
+                self.caret
+            }
+            fn selection(&self) -> Option<minga_gtk::editor::source::Selection> {
+                self.selection
+            }
+            fn content_epoch(&self) -> u32 {
+                99
+            }
+        }
+        let mut specimen_chat = base_chat();
+        specimen_chat.prompt = ChatPrompt {
+            prompt: "iiiiWWWW SCREAMING_CASE caf\u{00e9} e\u{0301} \u{6f22}\u{5b57} \u{1f600}\nUse /compact on @agent_composer.rs for prose.\nNormal cursor & selection check line."
+                .as_bytes()
+                .to_vec(),
+            line_count: 3,
+            cursor_line: 1,
+            cursor_col: 4,
+            vim_mode: 0, // NORMAL
+            visible_rows: 3,
+        };
+        completion.present_completion(None, None);
+        for theme in [astrodark, frappe, latte] {
+            let focus = theme.roles.get(ColorRole::Focus);
+            let source =
+                Rc::new(SpecimenSource {
+                    rows: vec![
+                    (
+                        "iiiiWWWW SCREAMING_CASE caf\u{00e9} e\u{0301} \u{6f22}\u{5b57} \u{1f600}"
+                            .to_string(),
+                        Vec::new(),
+                    ),
+                    (
+                        "Use /compact on @agent_composer.rs for prose.".to_string(),
+                        vec![
+                            SpanStyle {
+                                start_col: 4,
+                                end_col: 12,
+                                fg: Some(focus),
+                                bg: None,
+                                attrs: attrs::UNDERLINE,
+                                font_weight: 0,
+                                font_id: 0,
+                            },
+                            SpanStyle {
+                                start_col: 16,
+                                end_col: 34,
+                                fg: Some(focus),
+                                bg: None,
+                                attrs: attrs::UNDERLINE,
+                                font_weight: 0,
+                                font_id: 0,
+                            },
+                        ],
+                    ),
+                    ("Normal cursor & selection check line.".to_string(), Vec::new()),
+                ],
+                    caret: Some(minga_gtk::editor::source::Caret {
+                        row: 1,
+                        col: 4,
+                        shape: minga_wire::hand::set_cursor_shape::CursorShape::Block,
+                    }),
+                    selection: Some(minga_gtk::editor::source::Selection {
+                        kind: minga_gtk::editor::source::SelectionKind::Char,
+                        start_row: 2,
+                        start_col: 7,
+                        end_row: 2,
+                        end_col: 25,
+                    }),
+                });
+            sheet.set_roles(&theme.roles);
+            composer.present_chat(&specimen_chat, None, Some(theme.roles.clone()), false);
+            composer.editor_view().set_source(source);
+            let specimen_png = render_png(&window, column.upcast_ref(), 420, 460);
+            maybe_save(
+                capture_dir.as_deref(),
+                &format!("composer-proportional-specimen-{}.png", theme.id),
+                &specimen_png,
+            );
+        }
+        sheet.set_roles(&frappe.roles);
     }
 
     window.destroy();
