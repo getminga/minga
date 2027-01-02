@@ -51,7 +51,12 @@ defmodule MingaEditor.Input.SkillArgumentCompletionTest do
   test "typing /skill: loads repo skills asynchronously and narrows on /skill:minga-t", %{
     tmp_dir: dir
   } do
-    repo_root = File.cwd!()
+    repo_root = Path.join(dir, "repo")
+    skill_src = Path.join([File.cwd!(), ".agents", "skills", "minga-ticket-runner", "SKILL.md"])
+    skill_dst = Path.join([repo_root, ".agents", "skills", "minga-ticket-runner", "SKILL.md"])
+    File.mkdir_p!(Path.dirname(skill_dst))
+    File.cp!(skill_src, skill_dst)
+
     session = start_native_session(dir, repo_root)
     {state, scheduler} = composer(session)
 
