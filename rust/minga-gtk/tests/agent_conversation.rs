@@ -2085,20 +2085,27 @@ fn child() {
             "focusing user prompt must reuse the live turn widget"
         );
         assert!(you_turn_after.has_css_class("minga-agent-item-focused"));
-        let you_focus_meta: gtk::Label =
-            find_descendant(you_turn_after.upcast_ref(), |l: &gtk::Label| {
-                l.css_classes()
+        let you_focus_meta: gtk::Box =
+            find_descendant(you_turn_after.upcast_ref(), |b: &gtk::Box| {
+                b.css_classes()
                     .iter()
                     .any(|c| c == "minga-agent-focus-meta")
             })
-            .expect("you focus metadata label exists");
+            .expect("you focus metadata strip exists");
         assert!(you_focus_meta.is_visible());
-        assert_eq!(
-            you_focus_meta.accessible_role(),
-            gtk::AccessibleRole::Presentation
-        );
-        assert!(you_focus_meta.label().as_str().contains("Y copy"));
-        assert!(you_focus_meta.label().as_str().contains("i compose"));
+        assert_eq!(you_focus_meta.accessible_role(), gtk::AccessibleRole::Group);
+        let you_copy_btn: gtk::Button =
+            find_descendant(you_focus_meta.upcast_ref(), |b: &gtk::Button| {
+                b.label().as_deref() == Some("Y copy")
+            })
+            .expect("you focus strip has clickable Y copy button");
+        assert!(!you_copy_btn.gets_focus_on_click());
+        let you_compose_btn: gtk::Button =
+            find_descendant(you_focus_meta.upcast_ref(), |b: &gtk::Button| {
+                b.label().as_deref() == Some("i compose")
+            })
+            .expect("you focus strip has clickable i compose button");
+        assert!(!you_compose_btn.gets_focus_on_click());
 
         // Move focus to Minga reply 502.
         publish_frame(
@@ -2146,21 +2153,31 @@ fn child() {
             .expect("first item still exists");
         assert_eq!(first_item_before, first_item_after);
         assert!(first_item_after.has_css_class("minga-agent-reply-focused"));
-        let minga_focus_meta: gtk::Label =
-            find_descendant(minga_turn_after.upcast_ref(), |l: &gtk::Label| {
-                l.css_classes()
+        let minga_focus_meta: gtk::Box =
+            find_descendant(minga_turn_after.upcast_ref(), |b: &gtk::Box| {
+                b.css_classes()
                     .iter()
                     .any(|c| c == "minga-agent-focus-meta")
             })
-            .expect("minga focus metadata label exists");
+            .expect("minga focus metadata strip exists");
         assert!(minga_focus_meta.is_visible());
+        let minga_meta_text: gtk::Label =
+            find_descendant(minga_focus_meta.upcast_ref(), |l: &gtk::Label| {
+                l.has_css_class("minga-agent-focus-meta-text")
+            })
+            .expect("minga focus metadata text label exists");
         assert!(
-            minga_focus_meta
+            minga_meta_text
                 .label()
                 .as_str()
                 .contains("\u{2191} 571,654 \u{2193} 2,458 \u{00b7} $0.045")
         );
-        assert!(minga_focus_meta.label().as_str().contains("Y copy"));
+        assert!(
+            find_descendant(minga_focus_meta.upcast_ref(), |b: &gtk::Button| {
+                b.label().as_deref() == Some("Y copy")
+            })
+            .is_some()
+        );
 
         // Clear focus (back to composer).
         publish_frame(
@@ -3094,9 +3111,11 @@ fn child() {
         });
         settle(&window);
 
-        let code_line_before: gtk::Label =
-            find_descendant(&widget, |l: &gtk::Label| l.text() == "defmodule Demo do")
-                .expect("streaming code block line 0 exists");
+        let code_line_before: gtk::Label = find_descendant(&widget, |l: &gtk::Label| {
+            l.has_css_class("minga-agent-code-body")
+                && l.text() == "defmodule Demo do\n  def ok, do: :ok"
+        })
+        .expect("streaming code block renders as a single selectable multi-line label");
         code_line_before.select_region(0, 9);
         assert_eq!(code_line_before.selection_bounds(), Some((0, 9)));
         let streaming_badge: gtk::Label = find_descendant(&widget, |l: &gtk::Label| {
@@ -3132,9 +3151,11 @@ fn child() {
         });
         settle(&window);
 
-        let code_line_mid: gtk::Label =
-            find_descendant(&widget, |l: &gtk::Label| l.text() == "defmodule Demo do")
-                .expect("streaming code line 0 still exists");
+        let code_line_mid: gtk::Label = find_descendant(&widget, |l: &gtk::Label| {
+            l.has_css_class("minga-agent-code-body")
+                && l.text() == "defmodule Demo do\n  def ok, do: :ok\nend"
+        })
+        .expect("streaming code block updated in place with appended line");
         assert_eq!(code_line_before, code_line_mid);
         assert_eq!(code_line_mid.selection_bounds(), Some((0, 9)));
         assert!(streaming_badge.is_visible());
@@ -3166,9 +3187,11 @@ fn child() {
         });
         settle(&window);
 
-        let code_line_after: gtk::Label =
-            find_descendant(&widget, |l: &gtk::Label| l.text() == "defmodule Demo do")
-                .expect("completed code line 0 exists");
+        let code_line_after: gtk::Label = find_descendant(&widget, |l: &gtk::Label| {
+            l.has_css_class("minga-agent-code-body")
+                && l.text() == "defmodule Demo do\n  def ok, do: :ok\nend"
+        })
+        .expect("completed code block label exists");
         assert_eq!(code_line_before, code_line_after);
         assert_eq!(code_line_after.selection_bounds(), Some((0, 9)));
         assert!(!streaming_badge.is_visible());
@@ -3450,6 +3473,7 @@ fn child() {
     expanded_live_thinking_keeps_last_three_lines_on_append(&frappe.roles);
     expanded_rail_leading_trim_preserves_inner_reading_position(&frappe.roles);
     streaming_bullet_list_item_preserves_selection(&frappe.roles);
+    verify_multiline_selection_and_code_actions(&display);
 }
 
 fn streaming_bullet_list_item_preserves_selection(frappe_roles: &RoleColors) {
@@ -4336,7 +4360,7 @@ fn transcript_search_focus_highlights_code_block_and_system_notice_and_scrolls_i
 
     let latest_code_window = gtk::Window::new();
     latest_code_window.set_decorated(false);
-    latest_code_window.set_default_size(640, 180);
+    latest_code_window.set_default_size(640, 240);
     let latest_code_surface = AgentSurface::new(SurfaceKind::AgentChat, IntentSink::new(|_| true));
     latest_code_window.set_child(Some(&latest_code_surface.widget()));
     latest_code_window.present();
@@ -4459,4 +4483,618 @@ fn transcript_search_focus_highlights_code_block_and_system_notice_and_scrolls_i
     );
 
     latest_code_window.destroy();
+}
+
+fn verify_multiline_selection_and_code_actions(display: &gdk::Display) {
+    let themes = bundled_themes().expect("bundled themes");
+    let widths = [780, 320];
+    let run = |text: &str| StyledRun {
+        text: text.as_bytes().to_vec(),
+        fg: 0,
+        bg: 0,
+        flags: 0,
+        url: None,
+    };
+    let line = |text: &str| StyledLine {
+        runs: vec![run(text)],
+    };
+
+    for theme in &themes {
+        let theme_name = &theme.id;
+        let roles = &theme.roles;
+        let _active_sheet = Stylesheet::install(display, roles);
+        for width in widths {
+            let recorded: Rc<RefCell<Vec<Outbound>>> = Rc::new(RefCell::new(Vec::new()));
+            let recorded_cb = Rc::clone(&recorded);
+            let sink = IntentSink::new(move |msg| {
+                recorded_cb.borrow_mut().push(msg.clone());
+                true
+            });
+            let window = gtk::Window::builder()
+                .default_width(width)
+                .default_height(520)
+                .build();
+            let surface = AgentSurface::new(SurfaceKind::AgentChat, sink);
+            let widget = surface.widget();
+            window.set_child(Some(&widget));
+            window.present();
+
+            let mut model = Model::new();
+            let mut chrome = Chrome::default();
+            let target_roles = roles;
+            publish_frame(
+                &mut model,
+                &mut chrome,
+                1,
+                target_roles,
+                vec![
+                    Command::GuiAgentChat(GuiAgentChat {
+                        sections: vec![
+                            AgentChatSection::Header(GuiAgentChatHeader {
+                                visible: 1,
+                                status: 0,
+                            }),
+                            AgentChatSection::TranscriptFocus(GuiAgentChatTranscriptFocus {
+                                focused_entry_id: 42,
+                                focused_block_index: 1,
+                                rail_toggle_entry_id: 0,
+                                rail_toggle_gen: 0,
+                                scroll_cmd: 0,
+                                scroll_gen: 0,
+                            }),
+                        ],
+                    }),
+                    Command::GuiAgentTranscript(Transcript {
+                        epoch: 7,
+                        truncated: false,
+                        update: TranscriptUpdate::FullReplace,
+                        messages: vec![TranscriptMessage {
+                            id: 42,
+                            body: MessageBody::AssistantMarkdown {
+                                blocks: vec![
+                                    MarkdownBlock {
+                                        block_id: 1,
+                                        flags: 1,
+                                        content: MarkdownContent::Paragraph {
+                                            lines: vec![
+                                                line("First prose line"),
+                                                line("Second prose line"),
+                                            ],
+                                        },
+                                    },
+                                    MarkdownBlock {
+                                        block_id: 2,
+                                        flags: 1,
+                                        content: MarkdownContent::CodeBlock {
+                                            language: b"elixir".to_vec(),
+                                            label: b"Elixir".to_vec(),
+                                            target_path: Vec::new(),
+                                            capability_flags: 1,
+                                            lines: vec![
+                                                line("IO.puts(:one)"),
+                                                line("IO.puts(:two)"),
+                                            ],
+                                        },
+                                    },
+                                    MarkdownBlock {
+                                        block_id: 3,
+                                        flags: 1,
+                                        content: MarkdownContent::CodeBlock {
+                                            language: b"elixir".to_vec(),
+                                            label: b"Elixir".to_vec(),
+                                            target_path: b"lib/demo.ex".to_vec(),
+                                            capability_flags: 1,
+                                            lines: vec![
+                                                line("defmodule Demo do"),
+                                                line("  def run, do: :ok"),
+                                                line("end"),
+                                            ],
+                                        },
+                                    },
+                                ],
+                            },
+                        }],
+                    }),
+                ],
+            );
+            let _ = target_roles;
+            surface.present(Presented {
+                committed: model.committed(),
+                chrome: &chrome,
+            });
+            settle(&window);
+
+            // Multi-line prose is one selectable label spanning both lines.
+            let prose_lbl: gtk::Label = find_descendant(&widget, |l: &gtk::Label| {
+                l.text() == "First prose line\nSecond prose line"
+            })
+            .expect("multi-line prose renders as a single selectable label");
+            assert!(prose_lbl.is_selectable());
+            prose_lbl.select_region(0, 24);
+            assert_eq!(prose_lbl.selection_bounds(), Some((0, 24)));
+
+            // Collect both code cards.
+            let mut cards = Vec::new();
+            collect_descendants_of_class(&widget, "minga-agent-code-card", &mut cards);
+            assert_eq!(cards.len(), 2);
+
+            // Card 0 has no target_path: Copy button present, Apply button absent.
+            let copy0: gtk::Button = find_descendant(cards[0].upcast_ref(), |b: &gtk::Button| {
+                b.has_css_class("minga-agent-code-copy-btn")
+            })
+            .expect("card 0 has Copy button");
+            assert!(!copy0.gets_focus_on_click());
+            assert!(
+                find_descendant(cards[0].upcast_ref(), |b: &gtk::Button| {
+                    b.has_css_class("minga-agent-code-apply-btn")
+                })
+                .is_none(),
+                "card without target_path must omit Apply button"
+            );
+
+            // Card 1 has target_path: single multi-line selectable code body + Copy + Apply buttons.
+            let code1: gtk::Label = find_descendant(cards[1].upcast_ref(), |l: &gtk::Label| {
+                l.has_css_class("minga-agent-code-body")
+            })
+            .expect("card 1 has single code body label");
+            assert_eq!(code1.text(), "defmodule Demo do\n  def run, do: :ok\nend");
+            assert!(code1.is_selectable());
+            code1.select_region(0, code1.text().chars().count() as i32);
+            assert!(code1.selection_bounds().is_some());
+
+            let copy1: gtk::Button = find_descendant(cards[1].upcast_ref(), |b: &gtk::Button| {
+                b.has_css_class("minga-agent-code-copy-btn")
+            })
+            .expect("card 1 has Copy button");
+            let apply1: gtk::Button = find_descendant(cards[1].upcast_ref(), |b: &gtk::Button| {
+                b.has_css_class("minga-agent-code-apply-btn")
+            })
+            .expect("card 1 has Apply button");
+            assert!(!copy1.gets_focus_on_click());
+            assert!(!apply1.gets_focus_on_click());
+
+            let surface_w = widget.width() as f32;
+            for (name, btn) in [("copy0", &copy0), ("copy1", &copy1), ("apply1", &apply1)] {
+                let bounds = btn.compute_bounds(&widget).expect("button bounds");
+                assert!(
+                    bounds.x() + bounds.width() <= surface_w + 1.0,
+                    "{name} overflows right edge at width {width} ({theme_name}): x={}, w={}, surface_w={surface_w}",
+                    bounds.x(),
+                    bounds.width()
+                );
+            }
+
+            if let Some(dir) = std::env::var_os(CAPTURE_ENV) {
+                let png = render_png(&window, &widget, width, 520);
+                let out_dir = PathBuf::from(dir);
+                std::fs::create_dir_all(&out_dir).expect("create capture dir");
+                std::fs::write(
+                    out_dir.join(format!("6754_code_actions_{theme_name}_{width}.png")),
+                    &png,
+                )
+                .expect("write capture png");
+            }
+
+            copy0.emit_clicked();
+            copy1.emit_clicked();
+            assert_eq!(copy0.label().as_deref(), Some("Copy"));
+            assert_eq!(copy1.label().as_deref(), Some("Copy"));
+            assert!(!copy1.has_css_class("minga-agent-code-action-confirmed"));
+            let tv = surface.as_chat().expect("agent chat").transcript_view();
+            assert!(tv.confirm_pending_copy());
+            assert!(!tv.confirm_pending_copy());
+            assert_eq!(copy0.label().as_deref(), Some("Copy"));
+            assert_eq!(copy1.label().as_deref(), Some("Copied"));
+            assert!(copy1.has_css_class("minga-agent-code-action-confirmed"));
+            apply1.emit_clicked();
+            assert_eq!(apply1.label().as_deref(), Some("Sent"));
+            assert!(apply1.has_css_class("minga-agent-code-action-confirmed"));
+
+            // Focused metadata strip on card 1 exposes clickable action buttons.
+            let strip: gtk::Box = find_descendant(cards[1].upcast_ref(), |b: &gtk::Box| {
+                b.has_css_class("minga-agent-focus-meta")
+            })
+            .expect("card 1 focus metadata strip exists");
+            assert!(strip.is_visible());
+            let click_strip = |label: &str| {
+                let btn: gtk::Button = find_descendant(strip.upcast_ref(), |b: &gtk::Button| {
+                    b.label().as_deref() == Some(label)
+                })
+                .unwrap_or_else(|| panic!("strip button {label:?} exists"));
+                assert!(!btn.gets_focus_on_click());
+                btn.emit_clicked();
+            };
+            click_strip("y copy code");
+            click_strip("ga apply");
+            click_strip("Y copy reply");
+            click_strip("i compose");
+
+            let commands: Vec<String> = recorded
+                .borrow()
+                .iter()
+                .filter_map(|out| match out {
+                    Outbound::GuiAction(GuiAction::ExecuteCommand { name }) => {
+                        Some(String::from_utf8_lossy(name).into_owned())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                commands,
+                vec![
+                    "agent_copy_code_block:7:42:0",
+                    "agent_copy_code_block:7:42:1",
+                    "agent_apply_code_block:7:42:1",
+                    "agent_copy_code_block:7:42:1",
+                    "agent_apply_code_block:7:42:1",
+                    "agent_copy_message:7:42",
+                    "agent_focus_input",
+                ],
+                "unexpected commands for {theme_name} at width {width}"
+            );
+
+            window.destroy();
+        }
+    }
+
+    // Regression checks for #6754 review blockers:
+    // 1. No button reference cycle (weak refs drop when surface + window are destroyed).
+    // 2. Bumping `epoch` for the same `entry_id` refreshes header Copy/Apply closures.
+    // 3. Changing an earlier CodeBlock into a Paragraph shifts the surviving card's code_idx to 0.
+    let frappe_roles = &themes
+        .iter()
+        .find(|t| t.id == "catppuccin_frappe")
+        .expect("catppuccin_frappe")
+        .roles;
+    let _sheet = Stylesheet::install(display, frappe_roles);
+    let recorded: Rc<RefCell<Vec<Outbound>>> = Rc::new(RefCell::new(Vec::new()));
+    let recorded_cb = Rc::clone(&recorded);
+    let sink = IntentSink::new(move |msg| {
+        recorded_cb.borrow_mut().push(msg.clone());
+        true
+    });
+    let window = gtk::Window::builder()
+        .default_width(640)
+        .default_height(480)
+        .build();
+    let surface = AgentSurface::new(SurfaceKind::AgentChat, sink);
+    let widget = surface.widget();
+    window.set_child(Some(&widget));
+    window.present();
+
+    let mut model = Model::new();
+    let mut chrome = Chrome::default();
+    let make_blocks = |first_is_code: bool| {
+        let first = if first_is_code {
+            MarkdownBlock {
+                block_id: 10,
+                flags: 1,
+                content: MarkdownContent::CodeBlock {
+                    language: b"elixir".to_vec(),
+                    label: b"Elixir".to_vec(),
+                    target_path: Vec::new(),
+                    capability_flags: 1,
+                    lines: vec![line("IO.puts(:first)")],
+                },
+            }
+        } else {
+            MarkdownBlock {
+                block_id: 10,
+                flags: 1,
+                content: MarkdownContent::Paragraph {
+                    lines: vec![line("Now prose")],
+                },
+            }
+        };
+        vec![
+            first,
+            MarkdownBlock {
+                block_id: 11,
+                flags: 1,
+                content: MarkdownContent::Paragraph {
+                    lines: vec![line("Middle prose")],
+                },
+            },
+            MarkdownBlock {
+                block_id: 12,
+                flags: 1,
+                content: MarkdownContent::CodeBlock {
+                    language: b"elixir".to_vec(),
+                    label: b"Elixir".to_vec(),
+                    target_path: b"lib/demo.ex".to_vec(),
+                    capability_flags: 1,
+                    lines: vec![line("defmodule Demo do"), line("end")],
+                },
+            },
+        ]
+    };
+
+    let present_epoch =
+        |model: &mut Model, chrome: &mut Chrome, seq: u32, epoch: u32, first_is_code: bool| {
+            publish_frame(
+                model,
+                chrome,
+                seq,
+                frappe_roles,
+                vec![
+                    Command::GuiAgentChat(GuiAgentChat {
+                        sections: vec![AgentChatSection::Header(GuiAgentChatHeader {
+                            visible: 1,
+                            status: 0,
+                        })],
+                    }),
+                    Command::GuiAgentTranscript(Transcript {
+                        epoch,
+                        truncated: false,
+                        update: TranscriptUpdate::FullReplace,
+                        messages: vec![TranscriptMessage {
+                            id: 42,
+                            body: MessageBody::AssistantMarkdown {
+                                blocks: make_blocks(first_is_code),
+                            },
+                        }],
+                    }),
+                ],
+            );
+            surface.present(Presented {
+                committed: model.committed(),
+                chrome,
+            });
+            settle(&window);
+        };
+    let collect_cmds = |recorded: &Rc<RefCell<Vec<Outbound>>>| -> Vec<String> {
+        recorded
+            .borrow_mut()
+            .drain(..)
+            .filter_map(|out| match out {
+                Outbound::GuiAction(GuiAction::ExecuteCommand { name }) => {
+                    Some(String::from_utf8_lossy(&name).into_owned())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+
+    // Initial render: epoch 7, [CodeBlock(0), Paragraph, CodeBlock(1)].
+    present_epoch(&mut model, &mut chrome, 1, 7, true);
+    let mut cards = Vec::new();
+    collect_descendants_of_class(&widget, "minga-agent-code-card", &mut cards);
+    assert_eq!(cards.len(), 2);
+    let copy_btn_e7: gtk::Button = find_descendant(cards[1].upcast_ref(), |b: &gtk::Button| {
+        b.has_css_class("minga-agent-code-copy-btn")
+    })
+    .expect("card 1 copy button");
+    let apply_btn_e7: gtk::Button = find_descendant(cards[1].upcast_ref(), |b: &gtk::Button| {
+        b.has_css_class("minga-agent-code-apply-btn")
+    })
+    .expect("card 1 apply button");
+    let copy_weak = copy_btn_e7.downgrade();
+    let apply_weak = apply_btn_e7.downgrade();
+    copy_btn_e7.emit_clicked();
+    apply_btn_e7.emit_clicked();
+    assert_eq!(
+        collect_cmds(&recorded),
+        vec![
+            "agent_copy_code_block:7:42:1",
+            "agent_apply_code_block:7:42:1"
+        ]
+    );
+    drop(copy_btn_e7);
+    drop(apply_btn_e7);
+    drop(cards);
+
+    // Bump epoch to 8 with the exact same entry_id and block layout; buttons must emit epoch 8.
+    present_epoch(&mut model, &mut chrome, 2, 8, true);
+    let mut cards = Vec::new();
+    collect_descendants_of_class(&widget, "minga-agent-code-card", &mut cards);
+    assert_eq!(cards.len(), 2);
+    let copy_btn_e8: gtk::Button = find_descendant(cards[1].upcast_ref(), |b: &gtk::Button| {
+        b.has_css_class("minga-agent-code-copy-btn")
+    })
+    .expect("epoch 8 card 1 copy button");
+    let apply_btn_e8: gtk::Button = find_descendant(cards[1].upcast_ref(), |b: &gtk::Button| {
+        b.has_css_class("minga-agent-code-apply-btn")
+    })
+    .expect("epoch 8 card 1 apply button");
+    copy_btn_e8.emit_clicked();
+    apply_btn_e8.emit_clicked();
+    assert_eq!(
+        collect_cmds(&recorded),
+        vec![
+            "agent_copy_code_block:8:42:1",
+            "agent_apply_code_block:8:42:1"
+        ]
+    );
+    // Destroyed epoch-7 buttons must not be leaked by signal closure self-cycles.
+    let ctx = glib::MainContext::default();
+    while ctx.iteration(false) {}
+    assert!(
+        copy_weak.upgrade().is_none(),
+        "copy button leaked via strong closure cycle"
+    );
+    assert!(
+        apply_weak.upgrade().is_none(),
+        "apply button leaked via strong closure cycle"
+    );
+    drop(copy_btn_e8);
+    drop(apply_btn_e8);
+    drop(cards);
+
+    // Replace [CodeBlock(0), Paragraph, CodeBlock(1)] with [Paragraph, Paragraph, CodeBlock(0)].
+    present_epoch(&mut model, &mut chrome, 3, 8, false);
+    let mut cards = Vec::new();
+    collect_descendants_of_class(&widget, "minga-agent-code-card", &mut cards);
+    assert_eq!(cards.len(), 1);
+    let copy_shifted: gtk::Button = find_descendant(cards[0].upcast_ref(), |b: &gtk::Button| {
+        b.has_css_class("minga-agent-code-copy-btn")
+    })
+    .expect("shifted card 0 copy button");
+    let apply_shifted: gtk::Button = find_descendant(cards[0].upcast_ref(), |b: &gtk::Button| {
+        b.has_css_class("minga-agent-code-apply-btn")
+    })
+    .expect("shifted card 0 apply button");
+    copy_shifted.emit_clicked();
+    apply_shifted.emit_clicked();
+    assert_eq!(
+        collect_cmds(&recorded),
+        vec![
+            "agent_copy_code_block:8:42:0",
+            "agent_apply_code_block:8:42:0"
+        ]
+    );
+
+    // Regression check for PR #6823 review: Ctrl+Shift+C (KeyRoute::Copy) copies highlighted
+    // multi-line transcript text to the clipboard natively instead of routing CmdCopy to BEAM,
+    // while leaving non-transcript focus on the BEAM CmdCopy path.
+    let code_lbl: gtk::Label = find_descendant(cards[0].upcast_ref(), |l: &gtk::Label| {
+        l.has_css_class("minga-agent-code-body")
+    })
+    .expect("shifted card 0 code body label");
+    assert!(code_lbl.grab_focus());
+    let expected_code = "defmodule Demo do\nend";
+    assert_eq!(code_lbl.text(), expected_code);
+    code_lbl.select_region(0, expected_code.chars().count() as i32);
+    assert_eq!(
+        minga_gtk::shell::keys::route(
+            gdk::Key::C,
+            Some(gdk::Key::c),
+            gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK,
+        ),
+        minga_gtk::shell::keys::KeyRoute::Copy
+    );
+    let chat_tv = surface
+        .as_chat()
+        .expect("AgentChat has chat surface")
+        .transcript_view();
+    let clipboard = window.clipboard();
+    clipboard.set_text("STALE-CLIPBOARD-SEED");
+    assert!(
+        minga_gtk::surface::agent::transcript::copy_selected_transcript_text(
+            &[chat_tv],
+            GtkWindowExt::focus(&window).as_ref(),
+            &clipboard,
+        )
+    );
+    let copied_text: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+    let copied_slot = Rc::clone(&copied_text);
+    clipboard.read_text_async(None::<&gtk::gio::Cancellable>, move |res| {
+        *copied_slot.borrow_mut() = res.ok().flatten().map(|s| s.to_string());
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while copied_text.borrow().is_none() && Instant::now() < deadline {
+        ctx.iteration(true);
+    }
+    assert_eq!(
+        copied_text.borrow().as_deref(),
+        Some(expected_code),
+        "Ctrl+Shift+C must place the exact multi-line transcript selection on the clipboard"
+    );
+
+    // Focusing a non-transcript control (or clearing selection) yields back to BEAM CmdCopy.
+    assert!(copy_shifted.grab_focus());
+    assert!(
+        !minga_gtk::surface::agent::transcript::copy_selected_transcript_text(
+            &[chat_tv],
+            GtkWindowExt::focus(&window).as_ref(),
+            &clipboard,
+        )
+    );
+    assert!(code_lbl.grab_focus());
+    code_lbl.select_region(0, 0);
+    assert!(
+        !minga_gtk::surface::agent::transcript::copy_selected_transcript_text(
+            &[chat_tv],
+            GtkWindowExt::focus(&window).as_ref(),
+            &clipboard,
+        )
+    );
+
+    drop(code_lbl);
+    drop(copy_shifted);
+    drop(apply_shifted);
+    drop(cards);
+
+    // Regression check for PR #6823 review #3: read-only previews suppress Apply buttons
+    // (both card header Apply and focused strip "ga apply") while keeping Copy available.
+    chat_tv.set_apply_enabled(false);
+    let ro_transcript = model.committed().conversation().transcript().clone();
+    chat_tv.update(&ro_transcript, false, false, true);
+    chat_tv.apply_transcript_focus(42, 0, 0, 0, 0, 0);
+    let mut ro_cards = Vec::new();
+    collect_descendants_of_class(&widget, "minga-agent-code-card", &mut ro_cards);
+    assert_eq!(ro_cards.len(), 1);
+    assert!(
+        find_descendant(ro_cards[0].upcast_ref(), |b: &gtk::Button| {
+            b.has_css_class("minga-agent-code-apply-btn")
+        })
+        .is_none(),
+        "read-only preview must hide code-card header Apply button"
+    );
+    let ro_copy: gtk::Button = find_descendant(ro_cards[0].upcast_ref(), |b: &gtk::Button| {
+        b.has_css_class("minga-agent-code-copy-btn")
+    })
+    .expect("read-only preview keeps Copy button");
+    assert!(ro_copy.is_sensitive());
+    let ro_strip: gtk::Box = find_descendant(ro_cards[0].upcast_ref(), |b: &gtk::Box| {
+        b.has_css_class("minga-agent-focus-meta")
+    })
+    .expect("read-only preview focused card has meta strip");
+    assert!(
+        find_descendant(ro_strip.upcast_ref(), |b: &gtk::Button| {
+            b.label().as_deref() == Some("ga apply")
+        })
+        .is_none(),
+        "read-only preview must suppress 'ga apply' strip button"
+    );
+    assert!(
+        find_descendant(ro_strip.upcast_ref(), |b: &gtk::Button| {
+            b.label().as_deref() == Some("y copy code")
+        })
+        .is_some(),
+        "read-only preview must keep 'y copy code' strip button"
+    );
+    chat_tv.set_apply_enabled(true);
+    chat_tv.update(&ro_transcript, false, false, true);
+    chat_tv.apply_transcript_focus(42, 0, 0, 0, 0, 0);
+    let mut rw_cards = Vec::new();
+    collect_descendants_of_class(&widget, "minga-agent-code-card", &mut rw_cards);
+    assert!(
+        find_descendant(rw_cards[0].upcast_ref(), |b: &gtk::Button| {
+            b.has_css_class("minga-agent-code-apply-btn")
+        })
+        .is_some(),
+        "writable conversation restores code-card header Apply button"
+    );
+    let rw_strip: gtk::Box = find_descendant(rw_cards[0].upcast_ref(), |b: &gtk::Box| {
+        b.has_css_class("minga-agent-focus-meta")
+    })
+    .expect("writable preview focused card has meta strip");
+    assert!(
+        find_descendant(rw_strip.upcast_ref(), |b: &gtk::Button| {
+            b.label().as_deref() == Some("ga apply")
+        })
+        .is_some(),
+        "writable conversation restores 'ga apply' strip button"
+    );
+    drop(ro_copy);
+    drop(ro_strip);
+    drop(ro_cards);
+    drop(rw_strip);
+    drop(rw_cards);
+
+    window.destroy();
+    drop(widget);
+    drop(surface);
+    while ctx.iteration(false) {}
+}
+
+fn collect_descendants_of_class(root: &gtk::Widget, class_name: &str, out: &mut Vec<gtk::Widget>) {
+    if root.has_css_class(class_name) {
+        out.push(root.clone());
+    }
+    let mut child = root.first_child();
+    while let Some(c) = child {
+        child = c.next_sibling();
+        collect_descendants_of_class(&c, class_name, out);
+    }
 }

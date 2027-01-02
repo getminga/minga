@@ -2344,6 +2344,21 @@ defmodule MingaEditor.Commands.Agent do
     end
   end
 
+  @doc "Copies the exact code block identified by transcript `epoch`, `entry_id`, and 0-based `block_index`."
+  @spec copy_code_block_at(state(), non_neg_integer(), pos_integer(), non_neg_integer()) ::
+          state()
+  def copy_code_block_at(state, epoch, entry_id, block_index)
+      when is_integer(epoch) and epoch >= 0 and is_integer(entry_id) and entry_id > 0 and
+             is_integer(block_index) and block_index >= 0 do
+    with {:ok, panel} <- displayed_or_active_panel(state),
+         ^epoch <- TranscriptProjection.presentation_epoch(panel.transcript),
+         {:ok, _msg, _text, block, _idx} <- focused_code_block(panel, entry_id, block_index) do
+      copy_to_clipboard(state, block.content, "code block")
+    else
+      _stale -> state
+    end
+  end
+
   @spec copy_code_block_at_scroll(state()) :: state()
   defp copy_code_block_at_scroll(state) do
     case scroll_context(state) do
@@ -2378,6 +2393,19 @@ defmodule MingaEditor.Commands.Agent do
           {^entry_id, msg} -> copy_to_clipboard(state, Message.text(msg), "message")
           nil -> state
         end
+    end
+  end
+
+  @doc "Copies the exact transcript message identified by transcript `epoch` and `entry_id`."
+  @spec copy_message_at(state(), non_neg_integer(), pos_integer()) :: state()
+  def copy_message_at(state, epoch, entry_id)
+      when is_integer(epoch) and epoch >= 0 and is_integer(entry_id) and entry_id > 0 do
+    with {:ok, panel} <- displayed_or_active_panel(state),
+         ^epoch <- TranscriptProjection.presentation_epoch(panel.transcript),
+         {^entry_id, msg} <- TranscriptNav.resolve_entry(panel.transcript, entry_id) do
+      copy_to_clipboard(state, Message.text(msg), "message")
+    else
+      _stale -> state
     end
   end
 
@@ -2471,23 +2499,69 @@ defmodule MingaEditor.Commands.Agent do
   @spec scope_apply_code_block(state()) :: state()
   def scope_apply_code_block(state) do
     with id when is_binary(id) <- Conversations.focused_id(state),
-         {:ok, %{ui: %{panel: panel}}} <- Conversations.fetch(state, id) do
-      apply_code_block_for_panel(state, panel)
+         {:ok, %Conversation{ui: %{panel: panel}} = conversation} <-
+           Conversations.fetch(state, id) do
+      apply_code_block_for_panel(state, panel, conversation)
     else
       _unavailable -> state
     end
   end
 
-  @spec apply_code_block_for_panel(state(), Panel.t()) :: state()
-  defp apply_code_block_for_panel(state, %Panel{focused_transcript_item: nil} = panel),
-    do: apply_selected_code_block(state, scroll_context(panel))
+  @doc "Compares the exact code block identified by transcript `epoch`, `entry_id`, and 0-based `block_index` with its target file, or creates an absent target."
+  @spec apply_code_block_at(state(), non_neg_integer(), pos_integer(), non_neg_integer()) ::
+          state()
+  def apply_code_block_at(state, epoch, entry_id, block_index)
+      when is_integer(epoch) and epoch >= 0 and is_integer(entry_id) and entry_id > 0 and
+             is_integer(block_index) and block_index >= 0 do
+    with id when is_binary(id) <- displayed_conversation_id(state),
+         {:ok, %Conversation{ui: %{panel: panel}} = conversation} <-
+           Conversations.fetch(state, id),
+         ^epoch <- TranscriptProjection.presentation_epoch(panel.transcript),
+         {:ok, _msg, text, block, idx} <- focused_code_block(panel, entry_id, block_index) do
+      apply_code_block(state, text, block, idx, conversation)
+    else
+      _stale -> state
+    end
+  end
+
+  @spec displayed_conversation_id(state()) :: Conversation.id() | nil
+  defp displayed_conversation_id(state) do
+    Conversations.focused_id(state) ||
+      Enum.find_value(state.workspace.windows.map, fn
+        {_id, %MingaEditor.Window{content: {:agent_chat, id}}} when is_binary(id) -> id
+        _other -> nil
+      end)
+  end
+
+  @spec displayed_or_active_panel(state()) :: {:ok, Panel.t()} | :error
+  defp displayed_or_active_panel(state) do
+    case displayed_conversation_id(state) do
+      id when is_binary(id) ->
+        case Conversations.fetch(state, id) do
+          {:ok, %{ui: %{panel: panel}}} -> {:ok, panel}
+          :error -> :error
+        end
+
+      nil ->
+        {:ok, state.workspace.agent_ui.panel}
+    end
+  end
+
+  @spec apply_code_block_for_panel(state(), Panel.t(), Conversation.t()) :: state()
+  defp apply_code_block_for_panel(
+         state,
+         %Panel{focused_transcript_item: nil} = panel,
+         conversation
+       ),
+       do: apply_selected_code_block(state, scroll_context(panel), conversation)
 
   defp apply_code_block_for_panel(
          state,
-         %Panel{focused_transcript_item: {entry_id, block_index}} = panel
+         %Panel{focused_transcript_item: {entry_id, block_index}} = panel,
+         conversation
        ) do
     case focused_code_block(panel, entry_id, block_index) do
-      {:ok, _msg, text, block, idx} -> apply_code_block(state, text, block, idx)
+      {:ok, _msg, text, block, idx} -> apply_code_block(state, text, block, idx, conversation)
       :none -> state
     end
   end
@@ -2510,8 +2584,12 @@ defmodule MingaEditor.Commands.Agent do
     end
   end
 
-  @spec apply_selected_code_block(state(), TranscriptProjection.Index.position() | nil) :: state()
-  defp apply_selected_code_block(state, position) do
+  @spec apply_selected_code_block(
+          state(),
+          TranscriptProjection.Index.position() | nil,
+          Conversation.t()
+        ) :: state()
+  defp apply_selected_code_block(state, position, conversation) do
     case position do
       nil ->
         state
@@ -2523,7 +2601,7 @@ defmodule MingaEditor.Commands.Agent do
         block = Enum.at(blocks, block_index)
 
         if block do
-          apply_code_block(state, text, block, block_index)
+          apply_code_block(state, text, block, block_index, conversation)
         else
           state
         end
@@ -2533,8 +2611,40 @@ defmodule MingaEditor.Commands.Agent do
     end
   end
 
-  @spec apply_code_block(state(), String.t(), Markdown.code_block(), non_neg_integer()) :: state()
-  defp apply_code_block(state, message_text, block, block_index) do
+  @spec apply_code_block(
+          state(),
+          String.t(),
+          Markdown.code_block(),
+          non_neg_integer(),
+          Conversation.t()
+        ) :: state()
+  defp apply_code_block(state, message_text, block, block_index, conversation) do
+    case apply_read_only_notice(state, conversation) do
+      {:read_only, message} ->
+        NoticeWorkflow.publish(state, message)
+
+      :writable ->
+        do_apply_code_block(state, message_text, block, block_index, conversation)
+    end
+  end
+
+  @spec apply_read_only_notice(state(), Conversation.t()) ::
+          {:read_only, String.t()} | :writable
+  defp apply_read_only_notice(_state, %Conversation{read_only_peek: project})
+       when is_binary(project),
+       do: {:read_only, "Cannot apply code blocks in a read-only preview."}
+
+  defp apply_read_only_notice(state, %Conversation{id: id}),
+    do: MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.read_only_peek_notice_for(state, id)
+
+  @spec do_apply_code_block(
+          state(),
+          String.t(),
+          Markdown.code_block(),
+          non_neg_integer(),
+          Conversation.t()
+        ) :: state()
+  defp do_apply_code_block(state, message_text, block, block_index, conversation) do
     case Markdown.infer_target_path(message_text, block_index) do
       nil ->
         NoticeWorkflow.publish(
@@ -2543,17 +2653,47 @@ defmodule MingaEditor.Commands.Agent do
         )
 
       path ->
-        full_path = resolve_apply_path(path)
-        apply_code_block_to_path(state, full_path, block.content, path)
+        case resolve_apply_path(path, conversation) do
+          {:ok, full_path} ->
+            apply_code_block_to_path(state, full_path, block.content, path)
+
+          {:error, message} ->
+            NoticeWorkflow.publish(state, message)
+        end
     end
   end
 
-  @spec resolve_apply_path(String.t()) :: String.t()
-  defp resolve_apply_path(path) do
+  @spec resolve_apply_path(String.t(), Conversation.t()) ::
+          {:ok, String.t()} | {:error, String.t()}
+  defp resolve_apply_path(path, conversation) do
     if Path.type(path) == :absolute do
-      path
+      {:ok, path}
     else
-      Path.join(project_root(), path)
+      case apply_base_folder(conversation) do
+        {:ok, root} -> {:ok, Path.join(root, path)}
+        {:error, message} -> {:error, message}
+      end
+    end
+  end
+
+  @spec apply_base_folder(Conversation.t()) :: {:ok, String.t()} | {:error, String.t()}
+  defp apply_base_folder(%Conversation{remote_session: %_{}}),
+    do: {:error, "Cannot apply a relative file path in a remote conversation."}
+
+  defp apply_base_folder(%Conversation{working_folder: {kind, root}})
+       when kind in [:project, :folder, :scratch] and is_binary(root) and root != "",
+       do: {:ok, root}
+
+  defp apply_base_folder(%Conversation{working_folder: {:unavailable, _reason}}),
+    do: {:error, "No local working folder is available to apply this code block."}
+
+  defp apply_base_folder(%Conversation{project_root: root}) when is_binary(root) and root != "",
+    do: {:ok, root}
+
+  defp apply_base_folder(_conversation) do
+    case project_root() do
+      root when is_binary(root) and root != "" -> {:ok, root}
+      _missing -> {:error, "No local working folder is available to apply this code block."}
     end
   end
 
@@ -3178,7 +3318,7 @@ defmodule MingaEditor.Commands.Agent do
   defp copy_to_clipboard(state, text, label) do
     session = Conversations.session(state)
 
-    case Clipboard.write(text) do
+    case write_clipboard(state, text) do
       :ok ->
         if session, do: Session.add_system_message(session, "Copied #{label} to clipboard")
 
@@ -3192,6 +3332,25 @@ defmodule MingaEditor.Commands.Agent do
 
     state
   end
+
+  @spec write_clipboard(state(), String.t()) :: Clipboard.write_result()
+  defp write_clipboard(
+         %{frontend: %{backend: backend, capabilities: caps, port_manager: port}} = state,
+         text
+       )
+       when port != nil do
+    if backend in [:gui, :gtk, :native_gui] or MingaEditor.Frontend.gui?(caps) do
+      case MingaEditor.Frontend.clipboard_write(port, text, :general) do
+        :accepted -> :ok
+        :unwritable -> {:error, :unwritable}
+      end
+    else
+      Clipboard.write(text, state.interaction.clipboard_server)
+    end
+  end
+
+  defp write_clipboard(state, text),
+    do: Clipboard.write(text, state.interaction.clipboard_server)
 
   @spec code_block_for_scroll(Message.t(), non_neg_integer(), [Markdown.code_block()]) ::
           String.t()

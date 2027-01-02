@@ -321,6 +321,109 @@ struct AgentTranscriptCopyTests {
         #expect(encoderActions.withLock { $0.isEmpty })
     }
 
+    @Test("Multi-line drag selection across a fenced code block copies continuous lines with newlines")
+    func multilineCodeBlockSelectionCopiesNewlines() async throws {
+        let scope = try await FocusTestApplicationScope("multiline_code_copy")
+        defer { scope.close() }
+
+        let pasteboard = NSPasteboard.general
+        let savedClipboard = PasteboardSnapshot(capturing: pasteboard)
+        defer { savedClipboard.restore(to: pasteboard) }
+
+        let state = AgentChatState()
+        state.visible = true
+        state.model = "claude-sonnet-4"
+        state.status = .idle
+        let codeBlock = Wire.AgentMarkdownBlock(
+            id: 2,
+            kind: .codeBlock,
+            flags: 0x01,
+            lines: [
+                [Wire.StyledTextRun(text: "defmodule Demo do", fgR: 0, fgG: 0, fgB: 0, bgR: 0, bgG: 0, bgB: 0, bold: false, italic: false, underline: false, code: false, linkURL: nil)],
+                [Wire.StyledTextRun(text: "  def ok, do: :ok", fgR: 0, fgG: 0, fgB: 0, bgR: 0, bgG: 0, bgB: 0, bold: false, italic: false, underline: false, code: false, linkURL: nil)],
+                [Wire.StyledTextRun(text: "end", fgR: 0, fgG: 0, fgB: 0, bgR: 0, bgG: 0, bgB: 0, bold: false, italic: false, underline: false, code: false, linkURL: nil)],
+            ],
+            level: 0,
+            indent: 0,
+            ordered: false,
+            ordinal: 0,
+            height: 1,
+            language: "elixir",
+            label: "Elixir",
+            targetPath: "lib/demo.ex",
+            capabilityFlags: 1
+        )
+        state.publishTranscript(AgentTranscriptMessages(entries: [.assistantMarkdown(id: 42, blocks: [codeBlock])]), epoch: 7, truncated: false)
+        state.setTranscriptFocus(entryID: 42, blockIndex: 0, railToggleEntryID: 0, railToggleGen: 0)
+
+        let recorder = AnatomyPartRecorder()
+        let root = AgentConversationList(state: state) { _ in }
+            .environment(\.themeColors, ThemeColors())
+            .environment(\.anatomyPartRecorder, recorder)
+            .frame(width: 520, height: 320, alignment: .topLeading)
+        let hosting = FirstMouseHostingView(rootView: root)
+        hosting.frame = NSRect(x: 0, y: 0, width: 520, height: 320)
+        let editor = DummyEditorView(frame: NSRect(x: 0, y: 0, width: 10, height: 10))
+        let focusState = FocusOwnerState()
+        let policy = EditorFocusPolicy(editorView: editor, focusOwnerState: focusState)
+        let window = NSWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 520, height: 320),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 520, height: 320))
+        container.addSubview(editor)
+        container.addSubview(hosting)
+        window.contentView = container
+        policy.attach(to: window)
+        policy.focusOwnerDidChange(Wire.FocusOwner(responder: 0, surface: 2, windowID: 1, generation: 1))
+        window.makeKeyAndOrderFront(nil)
+        try await scope.waitUntilPresented(window)
+        defer {
+            policy.detach()
+            window.orderOut(nil)
+            window.contentView = nil
+            window.close()
+        }
+
+        for _ in 0..<15 {
+            hosting.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        // Verify code-card action buttons expose anatomy parts and text.
+        let copyPart = try #require(recorder.frames.first { $0.name == "agentCodeCard.copyButton" })
+        let applyPart = try #require(recorder.frames.first { $0.name == "agentCodeCard.applyButton" })
+        #expect(copyPart.text == "Copy")
+        #expect(applyPart.text == "Apply")
+
+        // Drag from top line to bottom line of the single multi-line code text view and verify Cmd+C copies all 3 lines.
+        let codeTextView = try #require(collectViews(in: hosting).first {
+            let rect = $0.convert($0.bounds, to: nil)
+            return $0.responds(to: #selector(NSText.copy(_:))) && rect.width > 80 && rect.height > 30
+        })
+        let rect = codeTextView.convert(codeTextView.bounds, to: nil)
+        let start = NSPoint(x: rect.minX + 2, y: rect.maxY - 6)
+        let end = NSPoint(x: rect.maxX - 2, y: rect.minY + 6)
+        let downTime = ProcessInfo.processInfo.systemUptime
+        window.sendEvent(try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: start, modifierFlags: [], timestamp: downTime, windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)))
+        window.sendEvent(try #require(NSEvent.mouseEvent(with: .leftMouseDragged, location: end, modifierFlags: [], timestamp: downTime + 0.02, windowNumber: window.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 1)))
+        window.sendEvent(try #require(NSEvent.mouseEvent(with: .leftMouseUp, location: end, modifierFlags: [], timestamp: downTime + 0.04, windowNumber: window.windowNumber, context: nil, eventNumber: 3, clickCount: 1, pressure: 0)))
+        try await Task.sleep(for: .milliseconds(50))
+
+        pasteboard.clearContents()
+        pasteboard.setString("MULTILINE-SEED", forType: .string)
+        let ok = NSApp.sendAction(#selector(NSText.copy(_:)), to: codeTextView, from: nil)
+        #expect(ok)
+        let copied = try #require(pasteboard.string(forType: .string))
+        #expect(copied.contains("defmodule Demo do"), "got: \(String(reflecting: copied))")
+        #expect(copied.contains("\n"), "multi-line drag must copy newline-separated lines, got: \(String(reflecting: copied))")
+        #expect(copied.contains("end"), "got: \(String(reflecting: copied))")
+    }
+
     private func makeFixture(scenario: Scenario, scope: FocusTestApplicationScope) async throws -> Fixture {
         let state = AgentChatState()
         state.visible = true
@@ -443,6 +546,10 @@ struct AgentTranscriptCopyTests {
             window.contentView = nil
             window.close()
         }
+    }
+
+    private final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     }
 
     private final class DummyEditorView: NSView {

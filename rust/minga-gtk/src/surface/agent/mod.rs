@@ -1133,7 +1133,9 @@ impl AgentChatSurface {
             self.question.set_theme(&roles);
         }
         let conv = model.committed.conversation();
+        let peek_banner = conversation_banner(model);
         self.transcript.set_peek_steps(model.chrome.subagent_peek());
+        self.transcript.set_apply_enabled(peek_banner.is_none());
         self.transcript
             .set_send_error_recovery(conv.chat().send_error_recovery.as_ref());
         let placement = model.chrome.surface_rect(SURFACE_ID_AGENT_CHAT_CONTENT);
@@ -1157,7 +1159,6 @@ impl AgentChatSurface {
             self.queue_slot.set_visible(false);
         }
 
-        let peek_banner = conversation_banner(model);
         self.footer_banner.present(peek_banner);
         let composer_visible = peek_banner.is_none()
             && (is_composer_visible(conv.chat())
