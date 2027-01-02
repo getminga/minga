@@ -408,6 +408,34 @@ defmodule MingaEditor.Commands.AgentTranscriptSearchTest do
       MingaEditor.Commands.Agent.scope_apply_code_block(register_conv.(focused_fenced))
       assert File.read!(second_path) == "def second, do: :needle"
       refute File.exists?(third_path)
+
+      # Without explicit focus, scrolling to the fenced block still applies its code to second_path.
+      File.rm!(first_path)
+      File.rm!(second_path)
+
+      fenced_line =
+        state.workspace.agent_ui.panel.transcript
+        |> MingaEditor.Agent.UIState.TranscriptProjection.start_line(2)
+        |> Kernel.+(6)
+
+      unfocused_at_fenced =
+        state
+        |> Workflow.install_agent_ui(
+          state.workspace.agent_ui
+          |> UIState.focus_transcript_item(nil)
+          |> UIState.set_scroll(fenced_line)
+        )
+        |> register_conv.()
+
+      opened_unfocused = MingaEditor.Commands.Agent.scope_open_code_block(unfocused_at_fenced)
+
+      assert Buffer.content(opened_unfocused.workspace.buffers.active) ==
+               "def second, do: :needle"
+
+      MingaEditor.Commands.Agent.scope_apply_code_block(unfocused_at_fenced)
+      assert File.read!(second_path) == "def second, do: :needle"
+      refute File.exists?(first_path)
+      refute File.exists?(third_path)
     end
   end
 

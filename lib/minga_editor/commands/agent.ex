@@ -2354,7 +2354,7 @@ defmodule MingaEditor.Commands.Agent do
         text = Message.text(msg)
 
         if line_type == :code do
-          blocks = Markdown.extract_code_blocks(text)
+          blocks = Markdown.extract_rendered_code_blocks(text)
           content = code_block_for_scroll(msg, offset, blocks)
           copy_to_clipboard(state, content, "code block")
         else
@@ -2409,7 +2409,7 @@ defmodule MingaEditor.Commands.Agent do
 
       {_id, msg, offset, :code} ->
         text = Message.text(msg)
-        blocks = Markdown.extract_code_blocks(text)
+        blocks = Markdown.extract_rendered_code_blocks(text)
         block = Enum.at(blocks, code_block_index_for_scroll(msg, offset, blocks))
 
         if block,
@@ -2502,7 +2502,7 @@ defmodule MingaEditor.Commands.Agent do
 
       {_id, msg, offset, :code} ->
         text = Message.text(msg)
-        blocks = Markdown.extract_code_blocks(text)
+        blocks = Markdown.extract_rendered_code_blocks(text)
         block_index = code_block_index_for_scroll(msg, offset, blocks)
         block = Enum.at(blocks, block_index)
 
@@ -3190,7 +3190,20 @@ defmodule MingaEditor.Commands.Agent do
           non_neg_integer()
   defp code_block_index_for_scroll(_message, _offset, []), do: 0
 
-  defp code_block_index_for_scroll(message, offset, blocks) do
+  defp code_block_index_for_scroll({:assistant, text} = message, offset, blocks)
+       when is_binary(text) do
+    case Markdown.code_block_index_at_line(text, offset) do
+      idx when idx >= 0 -> min(idx, length(blocks) - 1)
+      -1 -> code_block_index_from_profile(message, offset, blocks)
+    end
+  end
+
+  defp code_block_index_for_scroll(message, offset, blocks),
+    do: code_block_index_from_profile(message, offset, blocks)
+
+  @spec code_block_index_from_profile(Message.t(), non_neg_integer(), [Markdown.code_block()]) ::
+          non_neg_integer()
+  defp code_block_index_from_profile(message, offset, blocks) do
     profile = Transcript.line_profile(message)
 
     {block, _in_code?} =
