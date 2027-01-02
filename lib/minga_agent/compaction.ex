@@ -325,34 +325,63 @@ defmodule MingaAgent.Compaction do
     do: draft |> Map.new() |> estimate_draft_tokens()
 
   defp estimate_draft_tokens(draft) when is_map(draft) do
-    text = Map.get(draft, :text) || Map.get(draft, "text") || ""
-    image_count = Map.get(draft, :image_count) || Map.get(draft, "image_count") || 0
+    normalized = normalize_draft_keys(draft)
+    text_tokens = draft_text_tokens(Map.get(normalized, :text))
+    image_tokens = draft_image_tokens(Map.get(normalized, :image_count))
+    attachment_tokens = draft_attachment_tokens(normalized)
 
-    attachment_chars =
-      Map.get(draft, :attachment_chars) || Map.get(draft, "attachment_chars") || 0
-
-    attachments = Map.get(draft, :attachments) || Map.get(draft, "attachments") || []
-
-    text_tokens = if is_binary(text), do: chars_tokens(String.length(text)), else: 0
-
-    image_tokens =
-      if is_integer(image_count) and image_count > 0,
-        do: image_count * chars_tokens(@image_chars),
-        else: 0
-
-    extra_chars =
-      if(is_integer(attachment_chars) and attachment_chars > 0, do: attachment_chars, else: 0) +
-        Enum.reduce(attachments, 0, fn
-          item, acc when is_integer(item) and item > 0 -> acc + item
-          item, acc when is_binary(item) -> acc + String.length(item)
-          %{bytes: bytes}, acc when is_integer(bytes) and bytes > 0 -> acc + bytes
-          _other, acc -> acc
-        end)
-
-    text_tokens + image_tokens + chars_tokens(extra_chars)
+    text_tokens + image_tokens + attachment_tokens
   end
 
   defp estimate_draft_tokens(_other), do: 0
+
+  @spec normalize_draft_keys(map()) :: map()
+  defp normalize_draft_keys(draft) do
+    Map.new(draft, fn
+      {"text", v} -> {:text, v}
+      {"image_count", v} -> {:image_count, v}
+      {"attachment_chars", v} -> {:attachment_chars, v}
+      {"attachments", v} -> {:attachments, v}
+      pair -> pair
+    end)
+  end
+
+  @spec draft_text_tokens(term()) :: non_neg_integer()
+  defp draft_text_tokens(text) when is_binary(text), do: chars_tokens(String.length(text))
+  defp draft_text_tokens(_other), do: 0
+
+  @spec draft_image_tokens(term()) :: non_neg_integer()
+  defp draft_image_tokens(count) when is_integer(count) and count > 0,
+    do: count * chars_tokens(@image_chars)
+
+  defp draft_image_tokens(_other), do: 0
+
+  @spec draft_attachment_tokens(map()) :: non_neg_integer()
+  defp draft_attachment_tokens(normalized) do
+    base =
+      case Map.get(normalized, :attachment_chars) do
+        chars when is_integer(chars) and chars > 0 -> chars
+        _other -> 0
+      end
+
+    items =
+      case Map.get(normalized, :attachments) do
+        list when is_list(list) -> list
+        _other -> []
+      end
+
+    chars_tokens(base + sum_attachment_chars(items))
+  end
+
+  @spec sum_attachment_chars([term()]) :: non_neg_integer()
+  defp sum_attachment_chars(attachments) do
+    Enum.reduce(attachments, 0, fn
+      item, acc when is_integer(item) and item > 0 -> acc + item
+      item, acc when is_binary(item) -> acc + String.length(item)
+      %{bytes: bytes}, acc when is_integer(bytes) and bytes > 0 -> acc + bytes
+      _other, acc -> acc
+    end)
+  end
 
   # The last assistant response with usage, unless a later compaction or a prefix change makes it stale.
   @spec trusted_usage([Message.t()], String.t() | :unknown | :any) ::

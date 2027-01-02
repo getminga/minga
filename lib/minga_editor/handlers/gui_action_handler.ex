@@ -1977,26 +1977,25 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
       end
 
     case inspection do
-      %{visible: true} = insp ->
-        Map.get(insp, :offer_id) || 1
+      %{visible: true} = insp -> Map.get(insp, :offer_id) || 1
+      _hidden -> session_details_or_float_popup_offer(state)
+    end
+  end
 
-      _hidden ->
-        case state do
-          %{
-            workspace: %{
-              agent_ui: %{
-                panel: %{session_details: %MingaEditor.Agent.SessionDetails{offer_id: id}}
-              }
-            }
-          } ->
-            id
+  @spec session_details_or_float_popup_offer(state()) :: pos_integer() | nil
+  defp session_details_or_float_popup_offer(%{
+         workspace: %{
+           agent_ui: %{
+             panel: %{session_details: %MingaEditor.Agent.SessionDetails{offer_id: id}}
+           }
+         }
+       }),
+       do: id
 
-          _other ->
-            case find_float_popup_window_meta(state) do
-              nil -> nil
-              meta -> Map.get(meta, :offer_id) || 1
-            end
-        end
+  defp session_details_or_float_popup_offer(state) do
+    case find_float_popup_window_meta(state) do
+      nil -> nil
+      meta -> Map.get(meta, :offer_id) || 1
     end
   end
 

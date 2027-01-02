@@ -24393,20 +24393,14 @@ defmodule MingaAgent.Session do
   end
 
   defp model_routing_info(%{provider: provider}) do
+    native? = provider.id == "native"
+
     %{
-      model_name: provider.model_label || provider.model_name || "Unknown",
-      provider_name: provider.provider_name || provider.id || "Unknown",
+      model_name: provider.model_label || provider.model_name,
+      provider_name: provider.provider_name,
       thinking_level: ProviderLifecycle.thinking_level(provider),
-      route_label:
-        if(provider.id in [nil, "native"],
-          do: "Unresolved",
-          else: "Extension (#{provider.id})"
-        ),
-      credential_profile:
-        if(provider.id in [nil, "native"],
-          do: "Unavailable",
-          else: "Extension-managed"
-        ),
+      route_label: if(native?, do: "Unresolved", else: "Extension (#{provider.id})"),
+      credential_profile: if(native?, do: "Unavailable", else: "Extension-managed"),
       capabilities_label:
         if(ProviderLifecycle.images?(provider),
           do: "Tools · Vision/Images",

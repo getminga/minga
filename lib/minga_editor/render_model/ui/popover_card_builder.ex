@@ -460,94 +460,11 @@ defmodule MingaEditor.RenderModel.UI.PopoverCardBuilder do
 
   @spec session_details_card(SessionDetails.t()) :: PopoverCard.t()
   defp session_details_card(%SessionDetails{offer_id: offer_id, summary: summary}) do
-    %TurnUsage{} = usage = summary.usage
-    context = summary.context
-    routing = summary.model_routing
-
-    total_tokens =
-      usage.input + usage.output + usage.cache_read + usage.cache_write
-
-    tokens_value =
-      case usage.tokens_provenance do
-        :unknown ->
-          "Unknown (no usage reported)"
-
-        prov when prov in [:reported, :estimated] ->
-          base = TurnUsage.format_tokens(total_tokens, prov)
-
-          "#{base} (in #{delimit(usage.input)} · out #{delimit(usage.output)} · cache r #{delimit(usage.cache_read)} / w #{delimit(usage.cache_write)})"
-      end
-
-    cost_value = TurnUsage.format_cost(usage)
-
-    model_label =
-      case routing.thinking_level do
-        level when is_binary(level) and level != "" ->
-          "#{routing.provider_name} / #{routing.model_name} (thinking: #{level})"
-
-        _none ->
-          "#{routing.provider_name} / #{routing.model_name}"
-      end
-
-    headroom_value =
-      case context.headroom_tokens do
-        tokens when is_integer(tokens) -> "#{delimit(tokens)} tokens"
-        nil -> "Unknown (context limit unknown)"
-      end
-
-    progress_blocks =
-      case {context.context_window, context.pressure_percent} do
-        {window, pct} when is_integer(window) and window > 0 and is_integer(pct) ->
-          basis_points = min(div(context.total_estimated_tokens * 10_000, window), 10_000)
-
-          [
-            %Block{
-              kind: :progress,
-              label: "Context window",
-              value: basis_points,
-              text: "#{delimit(context.total_estimated_tokens)} / #{delimit(window)} (#{pct}%)"
-            }
-          ]
-
-        _unknown ->
-          []
-      end
-
     blocks =
-      [
-        section_heading("Session"),
-        kv_block("Session", summary.session_id),
-        kv_block("Turns", Integer.to_string(summary.turn_count)),
-        kv_block(
-          "Tools",
-          "#{summary.tool_call_count} calls · #{summary.tool_error_count} errors"
-        ),
-        kv_block("Elapsed", format_elapsed_ms(summary.elapsed_ms)),
-        %Block{kind: :rule},
-        section_heading("Model & Routing"),
-        kv_block("Model", model_label),
-        kv_block("Route", routing.route_label),
-        kv_block("Credential", routing.credential_profile),
-        kv_block("Capabilities", routing.capabilities_label),
-        %Block{kind: :rule},
-        section_heading("Usage & Cost"),
-        kv_block("Tokens", tokens_value),
-        kv_block("Cost", cost_value),
-        %Block{kind: :rule},
-        section_heading("Context Budget (Pre-Send)")
-      ] ++
-        progress_blocks ++
-        [
-          kv_block(
-            "System instructions",
-            "#{delimit(context.instructions_tokens)} tokens (est.)"
-          ),
-          kv_block("Tool declarations", "#{delimit(context.tool_schemas_tokens)} tokens (est.)"),
-          kv_block("Conversation history", "#{delimit(context.history_tokens)} tokens (est.)"),
-          kv_block("Unsent draft", "#{delimit(context.draft_tokens)} tokens (est.)"),
-          kv_block("Output reserve", "#{delimit(context.reserve_tokens)} tokens"),
-          kv_block("Remaining headroom", headroom_value)
-        ]
+      session_section_blocks(summary) ++
+        routing_section_blocks(summary.model_routing) ++
+        usage_section_blocks(summary.usage) ++
+        context_section_blocks(summary.context)
 
     %PopoverCard{
       surface_id: :float_popup,
@@ -557,7 +474,7 @@ defmodule MingaEditor.RenderModel.UI.PopoverCardBuilder do
       placement: :floating,
       size_hint: :large,
       extent_kind: :lines,
-      extent_value: length(blocks) + 2,
+      extent_value: length(blocks) + div(length(blocks) + 1, 2) + 6,
       flags: @float_flags,
       title: "Session Details",
       subtitle: summary.title || "Active agent session",
@@ -573,6 +490,96 @@ defmodule MingaEditor.RenderModel.UI.PopoverCardBuilder do
       blocks: blocks
     }
   end
+
+  @spec session_section_blocks(map()) :: [Block.t()]
+  defp session_section_blocks(summary) do
+    [
+      section_heading("Session"),
+      kv_block("Session", summary.session_id),
+      kv_block("Turns", Integer.to_string(summary.turn_count)),
+      kv_block("Tools", "#{summary.tool_call_count} calls · #{summary.tool_error_count} errors"),
+      kv_block("Elapsed", format_elapsed_ms(summary.elapsed_ms)),
+      %Block{kind: :rule}
+    ]
+  end
+
+  @spec routing_section_blocks(map()) :: [Block.t()]
+  defp routing_section_blocks(routing) do
+    [
+      section_heading("Model & Routing"),
+      kv_block("Model", format_model_label(routing)),
+      kv_block("Route", routing.route_label),
+      kv_block("Credential", routing.credential_profile),
+      kv_block("Capabilities", routing.capabilities_label),
+      %Block{kind: :rule}
+    ]
+  end
+
+  @spec usage_section_blocks(TurnUsage.t()) :: [Block.t()]
+  defp usage_section_blocks(%TurnUsage{} = usage) do
+    [
+      section_heading("Usage & Cost"),
+      kv_block("Tokens", format_tokens_summary(usage)),
+      kv_block("Cost", TurnUsage.format_cost(usage)),
+      %Block{kind: :rule}
+    ]
+  end
+
+  @spec context_section_blocks(map()) :: [Block.t()]
+  defp context_section_blocks(context) do
+    headroom_value =
+      case context.headroom_tokens do
+        tokens when is_integer(tokens) -> "#{delimit(tokens)} tokens"
+        nil -> "Unknown (context limit unknown)"
+      end
+
+    [section_heading("Context Budget (Pre-Send)")] ++
+      context_progress_blocks(context) ++
+      [
+        kv_block("System instructions", "#{delimit(context.instructions_tokens)} tokens (est.)"),
+        kv_block("Tool declarations", "#{delimit(context.tool_schemas_tokens)} tokens (est.)"),
+        kv_block("Conversation history", "#{delimit(context.history_tokens)} tokens (est.)"),
+        kv_block("Unsent draft", "#{delimit(context.draft_tokens)} tokens (est.)"),
+        kv_block("Output reserve", "#{delimit(context.reserve_tokens)} tokens"),
+        kv_block("Remaining headroom", headroom_value)
+      ]
+  end
+
+  @spec format_model_label(map()) :: String.t()
+  defp format_model_label(%{thinking_level: level} = routing)
+       when is_binary(level) and level != "" do
+    "#{routing.provider_name} / #{routing.model_name} (thinking: #{level})"
+  end
+
+  defp format_model_label(routing), do: "#{routing.provider_name} / #{routing.model_name}"
+
+  @spec format_tokens_summary(TurnUsage.t()) :: String.t()
+  defp format_tokens_summary(%TurnUsage{tokens_provenance: :unknown}),
+    do: "Unknown (no usage reported)"
+
+  defp format_tokens_summary(%TurnUsage{tokens_provenance: prov} = usage) do
+    total_tokens = usage.input + usage.output + usage.cache_read + usage.cache_write
+    base = TurnUsage.format_tokens(total_tokens, prov)
+
+    "#{base} (in #{delimit(usage.input)} · out #{delimit(usage.output)} · cache r #{delimit(usage.cache_read)} / w #{delimit(usage.cache_write)})"
+  end
+
+  @spec context_progress_blocks(map()) :: [Block.t()]
+  defp context_progress_blocks(%{context_window: window, pressure_percent: pct} = context)
+       when is_integer(window) and window > 0 and is_integer(pct) do
+    basis_points = min(div(context.total_estimated_tokens * 10_000, window), 10_000)
+
+    [
+      %Block{
+        kind: :progress,
+        label: "Context window",
+        value: basis_points,
+        text: "#{delimit(context.total_estimated_tokens)} / #{delimit(window)} (#{pct}%)"
+      }
+    ]
+  end
+
+  defp context_progress_blocks(_context), do: []
 
   @spec section_heading(String.t()) :: Block.t()
   defp section_heading(title) do

@@ -159,10 +159,7 @@ defmodule MingaEditor.Agent.SessionDetailsTest do
       assert float.title == "Session Details"
       assert Enum.any?(float.actions, &(&1.action_id == "close"))
 
-      text_dump =
-        float.blocks
-        |> Enum.map(fn b -> "#{b.label} #{b.text}" end)
-        |> Enum.join("\n")
+      text_dump = Enum.map_join(float.blocks, "\n", fn b -> "#{b.label} #{b.text}" end)
 
       assert text_dump =~ "Unknown (no usage reported)"
       assert text_dump =~ "Cost Unknown"
@@ -254,7 +251,7 @@ defmodule MingaEditor.Agent.SessionDetailsTest do
 
     cards = PopoverCardBuilder.build(Context.from_editor_state(state))
     float = Enum.find(cards, &(&1.surface_id == :float_popup))
-    text_dump = float.blocks |> Enum.map(&"#{&1.label} #{&1.text}") |> Enum.join("\n")
+    text_dump = Enum.map_join(float.blocks, "\n", &"#{&1.label} #{&1.text}")
     assert text_dump =~ "1,750"
     assert text_dump =~ "~$0.01"
     assert text_dump =~ "Anthropic Direct"

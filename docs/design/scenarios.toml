@@ -2163,7 +2163,8 @@ title = "Session Details popover showing routing, usage provenance, and pre-send
 surfaces = ["editor", "split:conversation", "composer", "float_popup", "modeline"]
 states = ["working"]
 frontends = ["macos"]
-status = "existing-only"
+status = "designed"
+boards = { macos = "Chrome_Chat.dc.html" }
 transient = true
 reached_by = "pressing SPC m u, running /usage or /session, opening Session Details in the composer overflow menu, or clicking the high-pressure context cue"
 exits = [

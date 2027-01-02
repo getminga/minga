@@ -458,11 +458,10 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
 
   defp context_pressure_percent(_panel), do: nil
 
-  @spec readiness_label(term()) :: String.t()
+  @spec readiness_label(MingaAgent.Credentials.readiness()) :: String.t()
   defp readiness_label(:configured), do: "Configured"
   defp readiness_label(:checking), do: "Checking credentials"
   defp readiness_label(:unconfigured), do: "Unconfigured"
-  defp readiness_label(_other), do: "Unavailable"
 
   # How full the context is: the short label the chat shows and the detail that separates the
   # provider-reported tokens from the estimated ones. An unknown window stays unknown.

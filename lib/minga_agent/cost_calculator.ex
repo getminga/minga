@@ -101,23 +101,25 @@ defmodule MingaAgent.CostCalculator do
     if tokens_unavailable?(usage) do
       {:unknown, 0.0}
     else
-      case find_model_pricing(model_id, provider, snapshot) do
-        nil ->
-          {:unknown, 0.0}
+      estimate_with_pricing(usage, find_model_pricing(model_id, provider, snapshot))
+    end
+  end
 
-        rates when is_map(rates) ->
-          input = usage.input * rate(rates, :input)
-          output = usage.output * rate(rates, :output)
-          cache_read = usage.cache_read * rate(rates, :cache_read)
-          cache_write = usage.cache_write * rate(rates, :cache_write)
-          total = Float.round(input + output + cache_read + cache_write, 6)
+  @spec estimate_with_pricing(MingaAgent.TurnUsage.t(), map() | nil) ::
+          {:estimated | :unknown, float()}
+  defp estimate_with_pricing(_usage, nil), do: {:unknown, 0.0}
 
-          if complete_rates?(usage, rates) do
-            {:estimated, total}
-          else
-            {:unknown, total}
-          end
-      end
+  defp estimate_with_pricing(usage, rates) when is_map(rates) do
+    input = usage.input * rate(rates, :input)
+    output = usage.output * rate(rates, :output)
+    cache_read = usage.cache_read * rate(rates, :cache_read)
+    cache_write = usage.cache_write * rate(rates, :cache_write)
+    total = Float.round(input + output + cache_read + cache_write, 6)
+
+    if complete_rates?(usage, rates) do
+      {:estimated, total}
+    else
+      {:unknown, total}
     end
   end
 
