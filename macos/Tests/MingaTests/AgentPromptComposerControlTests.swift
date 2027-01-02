@@ -193,4 +193,73 @@ extension AgentPromptPresentationTests {
         #expect(try activeButtons.map { try $0.accessibilityLabel().string() } == ["Stop"])
         #expect(try activeButtons.map { try $0.isDisabled() } == [false])
     }
+
+    @Test("Default Send, Newline, and Normal hints are hidden below the prompt while state retains them")
+    func hidesPersistentDefaultComposerHints() throws {
+        let defaultHints = [
+            AgentComposerHint(keys: "↩", action: "send"),
+            AgentComposerHint(keys: "⌥↩", action: "new line"),
+            AgentComposerHint(keys: "esc", action: "normal")
+        ]
+        let state = AgentChatState(prompt: "", promptMode: .insert, promptVisibleRows: 1)
+        state.update(
+            visible: true,
+            status: .idle,
+            model: "",
+            thinkingLevel: "",
+            prompt: "",
+            promptLineCount: 1,
+            promptCursorLine: 0,
+            promptCursorCol: 0,
+            promptMode: .insert,
+            promptVisibleRows: 1,
+            promptCompletion: nil,
+            composerHints: defaultHints,
+            promptFocused: true
+        )
+
+        let view = AgentPromptView(state: state, isInsertMode: true, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+        #expect(try view.inspect().findAll(AgentComposerHints.self).isEmpty)
+        #expect(state.composerHints == defaultHints)
+        #expect(state.lastFocusedComposerIsVim == true)
+    }
+
+    @Test("Contextual active-turn hints stay visible when default hints are filtered out")
+    func keepsContextualComposerHints() throws {
+        let hints = [
+            AgentComposerHint(keys: "⌘.", action: "stop"),
+            AgentComposerHint(keys: "↩", action: "queue"),
+            AgentComposerHint(keys: "⌃↩", action: "send now"),
+            AgentComposerHint(keys: "⌥↩", action: "new line"),
+            AgentComposerHint(keys: "esc", action: "normal")
+        ]
+        let state = AgentChatState(prompt: "", promptMode: .insert, promptVisibleRows: 1)
+        state.update(
+            visible: true,
+            status: .thinking,
+            model: "",
+            thinkingLevel: "",
+            prompt: "",
+            promptLineCount: 1,
+            promptCursorLine: 0,
+            promptCursorCol: 0,
+            promptMode: .insert,
+            promptVisibleRows: 1,
+            promptCompletion: nil,
+            composerHints: hints,
+            promptFocused: true
+        )
+
+        let view = AgentPromptView(state: state, isInsertMode: true, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+        let rendered = try #require(try view.inspect().findAll(AgentComposerHints.self).first)
+        let renderedHints = try rendered.actualView().hints
+        #expect(renderedHints == [
+            AgentComposerHint(keys: "⌘.", action: "stop"),
+            AgentComposerHint(keys: "↩", action: "queue"),
+            AgentComposerHint(keys: "⌃↩", action: "send now")
+        ])
+    }
+
 }
