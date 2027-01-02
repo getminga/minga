@@ -1140,22 +1140,6 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
               true -> ""
             end
 
-          job_rows =
-            Enum.map(entry.jobs, fn %JobRecord{} = job ->
-              job_entry_row(
-                job,
-                key,
-                session_id,
-                entry.pid,
-                entry_project_name,
-                entry_project_path,
-                cross?,
-                ro?,
-                parent_archived?,
-                now
-              )
-            end)
-
           parent_row = %{
             key: key,
             kind: :session,
@@ -1172,8 +1156,8 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
             approval: entry.approval,
             approval_offer: approval_offer(entry.approval),
             unreviewed?: entry.worked? and state_kind in [:done, :needs_review],
-            child_count: length(subagents) + length(job_rows),
-            has_jobs?: job_rows != [],
+            child_count: length(subagents) + length(entry.jobs),
+            has_jobs?: entry.jobs != [],
             has_subagents?: subagents != [],
             parent_key: nil,
             depth: 0,
@@ -1198,6 +1182,8 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
             bucket: time_bucket(state_kind, sort_at, now),
             sort_at: sort_at
           }
+
+          job_rows = Enum.map(entry.jobs, &job_entry_row(&1, parent_row, now))
 
           child_rows =
             Enum.map(subagents, fn %{item: %Entry{} = child} ->
@@ -1284,55 +1270,33 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
     end
   end
 
-  @spec job_entry_row(
-          JobRecord.t(),
-          String.t(),
-          String.t() | nil,
-          pid(),
-          String.t(),
-          String.t() | nil,
-          boolean(),
-          boolean(),
-          boolean(),
-          integer()
-        ) :: row_entry()
-  defp job_entry_row(
-         %JobRecord{} = job,
-         parent_key,
-         session_id,
-         pid,
-         project_name,
-         project_path,
-         cross?,
-         ro?,
-         parent_archived?,
-         now
-       ) do
+  @spec job_entry_row(JobRecord.t(), row_entry(), integer()) :: row_entry()
+  defp job_entry_row(%JobRecord{} = job, parent, now) do
     running? = JobRecord.running?(job)
     service? = JobRecord.service?(job)
     sort_at = DateTime.to_unix(job.finished_at || job.started_at, :millisecond)
     title = if is_binary(job.name), do: job.name, else: job_first_line(job.command)
 
     %{
-      key: "job:#{parent_key}:#{job.id}:#{job.epoch}",
+      key: "job:#{parent.key}:#{job.id}:#{job.epoch}",
       kind: :job,
       row_id: 1,
       title: title,
-      project: project_name,
-      project_path: project_path,
-      cross_project?: cross?,
-      read_only?: ro?,
+      project: parent.project,
+      project_path: parent.project_path,
+      cross_project?: parent.cross_project?,
+      read_only?: parent.read_only?,
       archived?: false,
-      parent_archived?: parent_archived?,
+      parent_archived?: parent.archived?,
       search_text: "#{job.id} #{job.name} #{job.command}",
       state: job_state_kind(job),
-      session_id: session_id,
-      pid: pid,
+      session_id: parent.session_id,
+      pid: parent.pid,
       approval: nil,
       approval_offer: 0,
       unreviewed?: false,
       child_count: 0,
-      parent_key: parent_key,
+      parent_key: parent.key,
       depth: 1,
       subtitle: TasksDrawerBuilder.job_words(job),
       detail: "",
@@ -1599,35 +1563,18 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
 
     legacy_import? = Map.get(meta, :continuation_kind) == :legacy_import_required
     draft_only? = Map.get(meta, :draft_only?, false)
-
-    state =
-      case Map.get(meta, :saved_outcome) do
-        :interrupted -> :interrupted
-        :blocked -> :blocked
-        :unknown -> :unknown
-        _other -> :idle
-      end
+    state = saved_entry_state(meta)
 
     subtitle =
-      cond do
-        legacy_import? ->
-          saved_subtitle(cross?, entry_project, "Legacy import", turns)
-
-        draft_only? ->
-          saved_subtitle(cross?, entry_project, "Unsent draft", turns)
-
-        state == :interrupted ->
-          saved_subtitle_with_state(state, cross?, entry_project, model, turns)
-
-        state == :blocked ->
-          saved_subtitle_with_state(state, cross?, entry_project, model, turns)
-
-        state == :unknown ->
-          saved_subtitle_with_state(state, cross?, entry_project, model, turns)
-
-        true ->
-          saved_subtitle(cross?, entry_project, model, turns)
-      end
+      saved_entry_subtitle(
+        state,
+        legacy_import?,
+        draft_only?,
+        cross?,
+        entry_project,
+        model,
+        turns
+      )
 
     search_text =
       [Map.get(meta, :preview), Map.get(meta, :recent_messages)]
@@ -1664,6 +1611,34 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
       sort_at: sort_at
     }
   end
+
+  @spec saved_entry_state(map()) :: state_kind()
+  defp saved_entry_state(%{saved_outcome: :interrupted}), do: :interrupted
+  defp saved_entry_state(%{saved_outcome: :blocked}), do: :blocked
+  defp saved_entry_state(%{saved_outcome: :unknown}), do: :unknown
+  defp saved_entry_state(_meta), do: :idle
+
+  @spec saved_entry_subtitle(
+          state_kind(),
+          boolean(),
+          boolean(),
+          boolean(),
+          String.t(),
+          String.t(),
+          non_neg_integer()
+        ) :: String.t()
+  defp saved_entry_subtitle(_state, true, _draft_only?, cross?, project, _model, turns),
+    do: saved_subtitle(cross?, project, "Legacy import", turns)
+
+  defp saved_entry_subtitle(_state, false, true, cross?, project, _model, turns),
+    do: saved_subtitle(cross?, project, "Unsent draft", turns)
+
+  defp saved_entry_subtitle(state, false, false, cross?, project, model, turns)
+       when state in [:interrupted, :blocked, :unknown],
+       do: saved_subtitle_with_state(state, cross?, project, model, turns)
+
+  defp saved_entry_subtitle(_state, false, false, cross?, project, model, turns),
+    do: saved_subtitle(cross?, project, model, turns)
 
   @spec saved_subtitle_with_state(
           state_kind(),

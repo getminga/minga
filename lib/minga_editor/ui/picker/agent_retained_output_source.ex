@@ -391,7 +391,7 @@ defmodule MingaEditor.UI.Picker.AgentRetainedOutputSource do
          reference: reference
        })
        when node(session_pid) == node() do
-    # minga:allow-blocking — async_fetch/1 runs the reader in the picker fetch worker (async?/0 is true)
+    # minga:allow-blocking: async_fetch/1 runs the reader in the picker fetch worker (async?/0 is true)
     {:ok, &Session.read_job_output(session_pid, session_id, job_id, job_epoch, reference, &1)}
   end
 
@@ -405,7 +405,7 @@ defmodule MingaEditor.UI.Picker.AgentRetainedOutputSource do
          reference: reference
        })
        when node(session) == node() do
-    # minga:allow-blocking — async_fetch/1 runs the reader in the picker fetch worker (async?/0 is true)
+    # minga:allow-blocking: async_fetch/1 runs the reader in the picker fetch worker (async?/0 is true)
     {:ok, &Session.read_checklist_output(target, item_id, reference, &1)}
   end
 

@@ -1800,31 +1800,28 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     has_subagents? = Map.get(entry, :has_subagents?, false)
 
     editor
-    |> update(fn sidebar ->
-      cond do
-        has_jobs? and not has_subagents? ->
-          SessionsSidebar.toggle_jobs(sidebar, key)
-
-        has_jobs? and has_subagents? ->
-          if MapSet.member?(sidebar.expanded_subagents, key) or
-               not MapSet.member?(sidebar.collapsed_jobs, key) do
-            sidebar
-            |> collapse_subagents(key)
-            |> collapse_jobs(key)
-          else
-            sidebar
-            |> SessionsSidebar.expand_subagents(key)
-            |> expand_jobs(key)
-          end
-
-        true ->
-          SessionsSidebar.toggle_subagents(sidebar, key)
-      end
-    end)
+    |> update(&toggle_parent_children(&1, key, has_jobs?, has_subagents?))
     |> sync_registry(opts)
   end
 
   defp toggle_expand(editor, _entry, _opts), do: editor
+
+  @spec toggle_parent_children(SessionsSidebar.t(), String.t(), boolean(), boolean()) ::
+          SessionsSidebar.t()
+  defp toggle_parent_children(sidebar, key, true, false),
+    do: SessionsSidebar.toggle_jobs(sidebar, key)
+
+  defp toggle_parent_children(sidebar, key, true, true) do
+    if MapSet.member?(sidebar.expanded_subagents, key) or
+         not MapSet.member?(sidebar.collapsed_jobs, key) do
+      sidebar |> collapse_subagents(key) |> collapse_jobs(key)
+    else
+      sidebar |> SessionsSidebar.expand_subagents(key) |> expand_jobs(key)
+    end
+  end
+
+  defp toggle_parent_children(sidebar, key, false, _has_subagents?),
+    do: SessionsSidebar.toggle_subagents(sidebar, key)
 
   @spec answer_approval(EditorState.t(), SessionsSidebarBuilder.row_entry(), String.t()) ::
           EditorState.t()
