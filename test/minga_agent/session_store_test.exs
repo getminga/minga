@@ -1819,21 +1819,30 @@ defmodule MingaAgent.SessionStoreTest do
         }
       })
 
-      write_meta.("hist-interrupted", %{
-        "job_ledger" => MingaAgent.Session.JobLedger.encode(running_ledger),
-        "checklist" => %{
-          "version" => 1,
-          "revision" => 1,
-          "items" => [
-            %{
-              "id" => "b2",
-              "description" => "Also blocked",
-              "status" => "blocked",
-              "note" => "env"
-            }
-          ]
-        }
-      })
+      {:ok, blocked_checklist} =
+        MingaAgent.Checklist.replace(MingaAgent.Checklist.new(), 0, [
+          %{
+            "id" => "b2",
+            "description" => "Also blocked",
+            "status" => "blocked",
+            "note" => "env"
+          }
+        ])
+
+      assert :ok =
+               SessionStore.save(
+                 %{
+                   id: "hist-interrupted",
+                   timestamp: "2026-01-01T00:00:00Z",
+                   model_name: "test-model",
+                   messages: [{:user, "prompt"}],
+                   usage: MingaAgent.TurnUsage.new(),
+                   continuation: MingaAgent.Session.Continuation.new(),
+                   checklist: blocked_checklist,
+                   job_ledger: running_ledger
+                 },
+                 dir
+               )
 
       by_id = Map.new(SessionStore.list(dir), &{&1.id, &1})
       assert by_id["hist-empty"].saved_outcome == nil

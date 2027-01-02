@@ -522,7 +522,8 @@ defmodule MingaEditor.Agent.TasksTest do
 
       assert Entry.title(entry(tasks, new)) == "Tests"
       assert Tasks.approval(tasks, new) == nil
-      assert entry(tasks, new) |> Entry.state() == nil
+      assert entry(tasks, new) |> Entry.state() == :stopped
+      assert entry(tasks, new) |> Entry.outcome() == :interrupted
       assert entry(tasks, child).parent == new
       assert Tasks.fetch(Tasks.forget(tasks, new), new) == :error
     end
@@ -680,6 +681,33 @@ defmodule MingaEditor.Agent.TasksTest do
       assert state(settled, pid) == :stopped
       assert Entry.outcome(entry(settled, pid)) == :interrupted
       assert Entry.words(entry(settled, pid), 3) == "Interrupted"
+    end
+
+    test "restarting during a later turn reports interrupted instead of done until a fresh turn runs",
+         %{pid: pid, tasks: tasks} do
+      new_pid = session()
+
+      mid_turn =
+        tasks
+        |> Tasks.observe(pid, {:status_changed, :thinking}, 1)
+        |> Tasks.observe(pid, {:status_changed, :idle}, 2)
+        |> Tasks.observe(pid, {:status_changed, :thinking}, 3)
+
+      restarted = Entry.restart(entry(mid_turn, pid), new_pid, 4)
+      assert restarted.turns == 1
+      assert restarted.interrupted?
+      assert Entry.state(restarted) == :stopped
+      assert Entry.outcome(restarted) == :interrupted
+      assert Entry.words(restarted, 4) == "Interrupted"
+
+      resumed =
+        restarted
+        |> Entry.observe({:status_changed, :thinking}, 5)
+        |> Entry.observe({:status_changed, :idle}, 6)
+
+      refute resumed.interrupted?
+      assert Entry.state(resumed) == :done
+      assert Entry.outcome(resumed) == :done
     end
 
     test "check_failed? persists across Entry.restart/3 and clears on conversation switch or new turn",

@@ -96,6 +96,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
           save_waits: [save_wait()],
           jobs: [JobRecord.t()],
           check_failed?: boolean(),
+          interrupted?: boolean(),
           stop_target: stop_target() | nil,
           continue_target: stop_target() | nil,
           turns: non_neg_integer(),
@@ -139,6 +140,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
     save_waits: [],
     jobs: [],
     check_failed?: false,
+    interrupted?: false,
     stop_target: nil,
     continue_target: nil,
     turns: 0,
@@ -293,7 +295,8 @@ defmodule MingaEditor.Agent.Tasks.Entry do
         output_refs: nil,
         failure: nil,
         jobs: [],
-        check_failed?: false
+        check_failed?: false,
+        interrupted?: false
     }
   end
 
@@ -572,6 +575,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
         continue_target: nil,
         jobs: [],
         check_failed?: verification_failed?(entry),
+        interrupted?: entry.interrupted? or interrupted_by_restart?(entry),
         activity: Activity.finish_turn(entry.activity),
         output_commands: %{},
         changed_at: now
@@ -636,6 +640,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
         worked?: true,
         failure: nil,
         check_failed?: false,
+        interrupted?: false,
         output_refs: if(is_nil(entry.failure), do: entry.output_refs, else: nil),
         waiting: nil,
         activity: Activity.apply_status(entry.activity, status)
@@ -693,6 +698,18 @@ defmodule MingaEditor.Agent.Tasks.Entry do
     Enum.any?(jobs, &match?(%JobRecord{status: {:interrupted, _reason}}, &1))
   end
 
+  @doc "True when the entry was restarted mid-work or holds any interrupted job record."
+  @spec interrupted?(t()) :: boolean()
+  def interrupted?(%__MODULE__{interrupted?: true}), do: true
+  def interrupted?(%__MODULE__{} = entry), do: interrupted_job?(entry)
+
+  @spec interrupted_by_restart?(t()) :: boolean()
+  defp interrupted_by_restart?(%__MODULE__{} = entry) do
+    entry.status in @working or not is_nil(entry.approval) or not is_nil(entry.question) or
+      entry.save_waits != [] or not is_nil(entry.waiting) or running_job?(entry) or
+      interrupted_job?(entry)
+  end
+
   @doc "True when any retained job record on the entry is currently running."
   @spec running_job?(t()) :: boolean()
   def running_job?(%__MODULE__{jobs: jobs}), do: Enum.any?(jobs, &JobRecord.running?/1)
@@ -746,7 +763,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
     cond do
       verification_failed?(entry) -> :failed
       blocked_checklist?(entry) -> :waiting
-      interrupted_job?(entry) -> :stopped
+      interrupted?(entry) -> :stopped
       entry.turns > 0 -> :done
       true -> nil
     end
@@ -767,7 +784,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
         if is_nil(entry.waiting) and blocked_checklist?(entry), do: :blocked, else: :waiting
 
       :stopped ->
-        if entry.status != :stopped and interrupted_job?(entry), do: :interrupted, else: :stopped
+        if entry.status != :stopped and interrupted?(entry), do: :interrupted, else: :stopped
 
       :done ->
         :done
@@ -836,7 +853,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
 
   defp state_words(:stopped, %__MODULE__{status: status} = entry, _now)
        when status != :stopped do
-    if interrupted_job?(entry), do: "Interrupted", else: word(:stopped)
+    if interrupted?(entry), do: "Interrupted", else: word(:stopped)
   end
 
   defp state_words(:stopped, _entry, _now), do: word(:stopped)

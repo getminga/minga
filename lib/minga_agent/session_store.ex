@@ -4230,7 +4230,7 @@ defmodule MingaAgent.SessionStore do
   @spec saved_outcome(map(), non_neg_integer()) :: saved_outcome() | nil
   defp saved_outcome(data, turns) do
     cond do
-      interrupted_saved_jobs?(data["job_ledger"]) -> :interrupted
+      interrupted_saved_jobs?(data["jobs"]) -> :interrupted
       blocked_saved_checklist?(data["checklist"]) -> :blocked
       turns > 0 -> :unknown
       true -> nil
