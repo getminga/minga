@@ -239,7 +239,7 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
 
       never = for s <- segments(data), s.drop == 0, do: s.id
 
-      assert never == [:mode, :filename, :change, :needs_you, :problem, :problem, :problem]
+      assert never == [:mode, :filename, :change, :needs_you, :notices]
 
       assert segment(%{data | lsp_status: :ready}, :errors).drop == 0
     end
@@ -1262,6 +1262,117 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
             assert catch_exit(registry_segments(table)) == :boom
         end
       end)
+    end
+  end
+
+  describe "grouped system notices" do
+    test "two or more notices containing any failure fold into one undroppable N notices segment" do
+      data =
+        Map.merge(@full_data, %{
+          lsp_status: :error,
+          failed_language_servers: ["elixir-ls"],
+          config_problem: "syntax error",
+          plan_limit: %PlanLimit{level: :warning, text: "Plan limit · 8 PM"}
+        })
+
+      %{left: left, right: right} = Modeline.gui_segments(data, @theme)
+      assert [notices] = Enum.filter(left ++ right, &(&1.id == :notices))
+
+      assert %Segment{
+               id: :notices,
+               text: "3 notices",
+               compact: "3",
+               icon: :notices,
+               drop: 0,
+               style: [],
+               target: :inspect_modeline,
+               key: "SPC h m"
+             } = notices
+
+      assert notices.fg == Theme.role_color(@theme, :failure)
+      assert notices.label =~ "elixir-ls failed"
+      assert notices.label =~ "config: defaults"
+      assert notices.label =~ "Plan limit · 8 PM"
+      refute Enum.any?(left ++ right, &(&1.id in [:problem, :lsp, :parser, :plan_limit]))
+
+      %{left: u_left, right: u_right} = Modeline.ungrouped_gui_segments(data, @theme)
+      unfolded_texts = Enum.map(u_left ++ u_right, & &1.text)
+      assert "elixir-ls failed" in unfolded_texts
+      assert "config: defaults" in unfolded_texts
+      assert "Plan limit · 8 PM" in unfolded_texts
+    end
+
+    test "warning-only notices fold into one triangle segment inheriting the highest priority positive drop rank" do
+      data =
+        Map.merge(@base_data, %{
+          lsp_status: :ready,
+          parser_status: :restarting,
+          extensions_installing: [:minga_org, :minga_tools]
+        })
+
+      %{left: left, right: right} = Modeline.gui_segments(data, @theme)
+      assert [notices] = Enum.filter(left ++ right, &(&1.id == :notices))
+
+      assert %Segment{
+               id: :notices,
+               text: "3 notices",
+               compact: nil,
+               icon: :notices,
+               drop: 1,
+               style: [],
+               target: :inspect_modeline,
+               key: "SPC h m"
+             } = notices
+
+      assert notices.fg == Theme.role_color(@theme, :warning)
+      assert notices in left
+      refute Enum.any?(right, &(&1.id in [:installing, :notices]))
+    end
+
+    test "rejected plan limit escalates folded group to failure severity with drop 0" do
+      data =
+        Map.merge(@base_data, %{
+          lsp_status: :ready,
+          plan_limit: %PlanLimit{level: :rejected, text: "Plan limit reached"}
+        })
+
+      notices = segment(data, :notices)
+      assert notices.text == "2 notices"
+      assert notices.drop == 0
+      assert notices.fg == Theme.role_color(@theme, :failure)
+    end
+
+    test "grouping keeps MCP control at the end of left and never folds non-notice segments or custom segments" do
+      table = start_segment_registry()
+
+      register_segment(table, :custom_status, [side: :left], fn _ctx ->
+        {"CUSTOM", 0x11_22_33, 0x00_00_00, [], nil}
+      end)
+
+      data =
+        Map.merge(@full_data, %{
+          lsp_status: :error,
+          failed_language_servers: ["elixir-ls"],
+          extensions_installing: [:minga_org],
+          config_problem: "syntax error",
+          merge_conflict_count: 2,
+          mcp_mode: :read_only,
+          mcp_control?: true
+        })
+
+      %{left: left, right: right} = registry_segments(table, data)
+
+      assert [%Segment{id: :mcp, text: "MCP control", drop: 0} | _] = Enum.reverse(left)
+      assert Enum.any?(left, &(&1.id == :notices and &1.text == "3 notices" and &1.drop == 0))
+      assert Enum.any?(left, &(&1.id == :mode))
+      assert Enum.any?(left, &(&1.id == :filename))
+      assert Enum.any?(left, &(&1.id == :change))
+      assert Enum.any?(left, &(&1.id == :git))
+      assert Enum.any?(left, &(&1.id == :needs_you))
+      assert Enum.any?(left, &(&1.id == :minga))
+      assert Enum.any?(left, &(&1.id == :merge_conflict))
+      assert Enum.any?(left, &(&1.id == :custom_status))
+      refute Enum.any?(right, &(&1.id in [:installing, :notices]))
     end
   end
 

@@ -12,6 +12,7 @@ defmodule MingaEditor.Shell.Traditional.ModelineInspection do
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.HoverPopupWorkflow
+  alias MingaEditor.Shell.Traditional.Modeline
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State
   alias MingaEditor.State.Tab
@@ -129,10 +130,13 @@ defmodule MingaEditor.Shell.Traditional.ModelineInspection do
 
   @spec facts(State.t()) :: {[Segment.t()], String.t()}
   defp facts(state) do
-    %{common: %{status: status}} =
-      state |> Data.from_state() |> Data.with_modeline_segments(state.appearance.theme)
+    %Data{common: %{status: status}} = data = Data.from_state(state)
 
-    %{left: left, right: right} = status.modeline_segments
+    %{left: left, right: right} =
+      data
+      |> Data.to_modeline_data()
+      |> Modeline.ungrouped_gui_segments(state.appearance.theme)
+
     segments = left ++ right
 
     actions =

@@ -135,6 +135,9 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
   @drop_minga 5
   @drop_warnings 6
 
+  # System/background notices that fold into one compact clickable `N notices` segment when 2+ are active.
+  @foldable_notice_names [:config, :lsp, :parser, :remote_hosts, :installing, :plan_limit]
+
   # The designed key of each clickable segment; the click runs whatever that key runs.
   @needs_you_keys ~k(a l)
   @file_keys ~k(,)
@@ -154,10 +157,26 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
         data,
         theme \\ MingaEditor.UI.Theme.get!(MingaEditor.UI.Theme.default()),
         modeline_segments_table \\ ModelineSegments
-      )
+      ) do
+    build_gui_segments(data, theme, modeline_segments_table, true)
+  end
 
-  def gui_segments(%{onboarding_step_label: label} = data, theme, _modeline_segments_table)
-      when is_binary(label) do
+  @doc "Returns the configured modeline segments with individual system notices unfolded for Inspect Modeline."
+  @spec ungrouped_gui_segments(modeline_data(), Theme.t()) :: gui_segments()
+  @spec ungrouped_gui_segments(modeline_data(), Theme.t(), ModelineSegments.table()) ::
+          gui_segments()
+  def ungrouped_gui_segments(
+        data,
+        theme \\ MingaEditor.UI.Theme.get!(MingaEditor.UI.Theme.default()),
+        modeline_segments_table \\ ModelineSegments
+      ) do
+    build_gui_segments(data, theme, modeline_segments_table, false)
+  end
+
+  @spec build_gui_segments(modeline_data(), Theme.t(), ModelineSegments.table(), boolean()) ::
+          gui_segments()
+  defp build_gui_segments(%{onboarding_step_label: label} = data, theme, _table, _group_notices?)
+       when is_binary(label) do
     ctx = context(data, theme)
 
     left =
@@ -184,7 +203,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
     %{left: left, right: right, inspection_key: ""}
   end
 
-  def gui_segments(data, theme, modeline_segments_table) do
+  defp build_gui_segments(data, theme, modeline_segments_table, group_notices?) do
     ctx = context(data, theme)
 
     {left_names, right_names} =
@@ -194,12 +213,17 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
       |> place_mcp_control(data)
       |> place_installing()
 
-    left =
-      left_names
-      |> render_side(ctx, modeline_segments_table)
-      |> ensure_mcp_control(ctx)
+    left_tagged = render_side_tagged(left_names, ctx, modeline_segments_table)
+    right_tagged = render_side_tagged(right_names, ctx, modeline_segments_table)
 
-    right = render_side(right_names, ctx, modeline_segments_table)
+    {left, right} =
+      if group_notices? do
+        group_system_notices(left_tagged, right_tagged, ctx)
+      else
+        {Enum.map(left_tagged, &elem(&1, 1)), Enum.map(right_tagged, &elem(&1, 1))}
+      end
+
+    left = ensure_mcp_control(left, ctx)
 
     inspection_key =
       case Minga.Keymap.leader_keys_for(ctx.keymap_server, :inspect_modeline) do
@@ -305,15 +329,104 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
       else: {left, [:installing | right]}
   end
 
-  @spec render_side([atom()], context(), ModelineSegments.table()) :: [Segment.t()]
-  defp render_side(names, ctx, modeline_segments_table) do
+  @spec render_side_tagged([atom()], context(), ModelineSegments.table()) ::
+          [{atom(), Segment.t()}]
+  defp render_side_tagged(names, ctx, modeline_segments_table) do
     names
     |> Enum.reduce([], fn name, acc ->
       rendered = render_segment(name, ctx, modeline_segments_table)
-      collect_segments(modeline_segments_table, name, rendered, acc)
+
+      modeline_segments_table
+      |> collect_segments(name, rendered, [])
+      |> Enum.reverse()
+      |> Enum.reduce(acc, fn segment, inner -> [{name, segment} | inner] end)
     end)
     |> Enum.reverse()
   end
+
+  @spec group_system_notices([{atom(), Segment.t()}], [{atom(), Segment.t()}], context()) ::
+          {[Segment.t()], [Segment.t()]}
+  defp group_system_notices(left_tagged, right_tagged, ctx) do
+    folded =
+      (left_tagged ++ right_tagged)
+      |> Enum.filter(fn {name, _seg} -> name in @foldable_notice_names end)
+
+    if length(folded) < 2 do
+      {Enum.map(left_tagged, &elem(&1, 1)), Enum.map(right_tagged, &elem(&1, 1))}
+    else
+      summary = build_grouped_notice_segment(folded, ctx)
+
+      left_has_notice? =
+        Enum.any?(left_tagged, fn {name, _} -> name in @foldable_notice_names end)
+
+      if left_has_notice? do
+        {replace_first_notice(left_tagged, summary), drop_notices(right_tagged)}
+      else
+        {drop_notices(left_tagged), replace_first_notice(right_tagged, summary)}
+      end
+    end
+  end
+
+  @spec replace_first_notice([{atom(), Segment.t()}], Segment.t()) :: [Segment.t()]
+  defp replace_first_notice(tagged, summary) do
+    {segments, _replaced?} =
+      Enum.reduce(tagged, {[], false}, fn {name, seg}, {acc, replaced?} ->
+        cond do
+          name in @foldable_notice_names and not replaced? -> {[summary | acc], true}
+          name in @foldable_notice_names -> {acc, true}
+          true -> {[seg | acc], replaced?}
+        end
+      end)
+
+    Enum.reverse(segments)
+  end
+
+  @spec drop_notices([{atom(), Segment.t()}]) :: [Segment.t()]
+  defp drop_notices(tagged) do
+    for {name, seg} <- tagged, name not in @foldable_notice_names, do: seg
+  end
+
+  @spec build_grouped_notice_segment([{atom(), Segment.t()}], context()) :: Segment.t()
+  defp build_grouped_notice_segment(folded, ctx) do
+    count = length(folded)
+    failure? = Enum.any?(folded, fn {name, seg} -> notice_failure?(name, seg, ctx) end)
+
+    drop =
+      if failure? do
+        @never
+      else
+        folded
+        |> Enum.map(fn {_name, seg} -> seg.drop end)
+        |> Enum.filter(&(&1 > 0))
+        |> Enum.max(fn -> @drop_optional end)
+      end
+
+    role = if failure?, do: :failure, else: :warning
+    details = Enum.map_join(folded, ", ", fn {_name, seg} -> seg.text end)
+
+    segment = %Segment{
+      id: :notices,
+      text: "#{count} notices",
+      compact: if(failure?, do: Integer.to_string(count), else: nil),
+      icon: :notices,
+      fg: Theme.role_color(ctx.theme, role),
+      bg: ctx.bar_bg,
+      drop: drop,
+      label: "#{count} system notices: #{details}"
+    }
+
+    with_command_key(segment, ctx, :inspect_modeline)
+  end
+
+  @spec notice_failure?(atom(), Segment.t(), context()) :: boolean()
+  defp notice_failure?(:plan_limit, _segment, %{
+         data: %{plan_limit: %PlanLimit{level: :rejected}}
+       }),
+       do: true
+
+  defp notice_failure?(_name, %Segment{id: :problem}, _ctx), do: true
+  defp notice_failure?(_name, %Segment{state: :failed}, _ctx), do: true
+  defp notice_failure?(_name, _segment, _ctx), do: false
 
   @spec render_custom(ModelineSegment.t(), context()) :: term()
   defp render_custom(%ModelineSegment{render: render}, ctx) do
