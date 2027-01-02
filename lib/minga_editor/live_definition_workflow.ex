@@ -363,11 +363,13 @@ defmodule MingaEditor.LiveDefinitionWorkflow do
   defp apply_control(state, trial, :begin) do
     changed =
       for buffer <- state.workspace.buffers.list,
+          Buffer.storage(buffer) == :local,
           Buffer.dirty?(buffer),
-          path = Buffer.file_path(buffer),
-          path in trial.files,
+          path when is_binary(path) <- [Buffer.file_path(buffer)],
+          {:ok, canonical} <- [Root.canonical_path(path)],
+          canonical in trial.files,
           uniq: true,
-          do: path
+          do: canonical
 
     with {:ok, _group} <- Admission.begin_group(trial.id, changed) do
       {:ok, "Save all modified review files, then activate the completed group"}

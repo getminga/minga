@@ -768,66 +768,70 @@ defmodule MingaEditor.Agent.CommandHelpTest do
   end
 
   test "the originating and a fresh conversation follow the live check revision", context do
-    label = "Review destructive migration statements"
-    topic = "command:review-check/migration_check"
+    Minga.Test.ReviewTrialCase.with_private_vm(__ENV__.file, context.line, fn ->
+      label = "Review destructive migration statements"
+      topic = "destructive migration statements"
 
-    options = [
-      each_prompt?: true,
-      tool_calls: [{"minga_help", %{"query" => topic}, "trial-help"}]
-    ]
+      options = [
+        each_prompt?: true,
+        tool_calls: [{"minga_help", %{"query" => topic}, "trial-help"}]
+      ]
 
-    origin = start_live_session(context, options)
-    {editor, id, _keymap} = attached_editor(context, origin, :command_help_review_check)
-    root = WorkingFolder.root(Session.working_folder(origin))
-    source = Path.join(root, "trial.ex")
-    declaration = Path.join(root, "trial.review.json")
-    write_review_check(source, "DROP")
+      origin = start_live_session(context, options)
+      {editor, id, _keymap} = attached_editor(context, origin, :command_help_review_check)
+      root = WorkingFolder.root(Session.working_folder(origin))
+      source = Path.join(root, "trial.ex")
+      declaration = Path.join(root, "trial.review.json")
+      write_review_check(source, "DROP")
 
-    File.write!(
-      declaration,
-      JSON.encode!(%{
-        kind: "buffer_check",
-        command: "migration_check",
-        description: label,
-        files: ["trial.ex"],
-        modules: ["Elixir.Minga.LiveDefinition.Units.TrialHelp"],
-        entry: ["Elixir.Minga.LiveDefinition.Units.TrialHelp", "check", 1]
-      })
-    )
+      File.write!(
+        declaration,
+        JSON.encode!(%{
+          kind: "buffer_check",
+          command: "migration_check",
+          description: label,
+          files: ["trial.ex"],
+          modules: ["Elixir.Minga.LiveDefinition.Units.TrialHelp"],
+          entry: ["Elixir.Minga.LiveDefinition.Units.TrialHelp", "check", 1]
+        })
+      )
 
-    :sys.replace_state(editor, fn state ->
-      scope = %{
-        editor: self(),
-        workspace: root,
-        session: origin,
-        origin: "Saved source inspected in a Minga conversation",
-        attachment: {id, state.conversations[id].command_help_grant}
-      }
+      :sys.replace_state(editor, fn state ->
+        scope = %{
+          editor: self(),
+          workspace: root,
+          session: origin,
+          origin: "Saved source inspected in a Minga conversation",
+          attachment: {id, state.conversations[id].command_help_grant}
+        }
 
-      assert {:ok, %{ref: ref}} = Admission.inspect_source(scope, declaration)
-      assert :ok = Admission.authorize(ref)
-      state
+        assert {:ok, %{ref: ref}} = Admission.inspect_source(scope, declaration)
+        assert :ok = Admission.authorize(ref)
+        state
+      end)
+
+      first = await_trial(editor, root, nil)
+      fresh = start_live_session(%{context | suffix: {context.suffix, :fresh}}, options)
+      attach_trial_session(editor, fresh)
+      assert_trial_help([origin, fresh], label, first.revision)
+
+      updated_source = write_review_check(source, "TRUNCATE")
+
+      update_trial(editor, fn -> Admission.saved(source, Source.digest(updated_source)) end)
+      corrected = await_trial(editor, root, first.epoch)
+      refute corrected.revision == first.revision
+      assert_trial_help([origin, fresh], label, corrected.revision)
+
+      update_trial(editor, fn -> Admission.restore(first.unit) end)
+      restored = await_trial(editor, root, corrected.epoch)
+      assert restored.revision == first.revision
+      assert_trial_help([origin, fresh], label, restored.revision)
+
+      update_trial(editor, fn -> Admission.revoke(first.unit) end)
+
+      for session <- [origin, fresh],
+          do: refute(ask_trial_help(session) =~ "Open Execute command")
     end)
-
-    first = await_trial(editor, root, nil)
-    fresh = start_live_session(%{context | suffix: {context.suffix, :fresh}}, options)
-    attach_trial_session(editor, fresh)
-    assert_trial_help([origin, fresh], label, first.revision)
-
-    updated_source = write_review_check(source, "TRUNCATE")
-
-    update_trial(editor, fn -> Admission.saved(source, Source.digest(updated_source)) end)
-    corrected = await_trial(editor, root, first.epoch)
-    refute corrected.revision == first.revision
-    assert_trial_help([origin, fresh], label, corrected.revision)
-
-    update_trial(editor, fn -> Admission.restore(first.unit) end)
-    restored = await_trial(editor, root, corrected.epoch)
-    assert restored.revision == first.revision
-    assert_trial_help([origin, fresh], label, restored.revision)
-
-    update_trial(editor, fn -> Admission.revoke(first.unit) end)
-    for session <- [origin, fresh], do: refute(ask_trial_help(session) =~ "Open Execute command")
   end
 
   defp write_review_check(path, needle) do
@@ -890,6 +894,7 @@ defmodule MingaEditor.Agent.CommandHelpTest do
       facts = ask_trial_help(session)
       assert facts =~ label
       assert facts =~ "this editor and workspace"
+      assert facts =~ "Saved source inspected in a Minga conversation"
       assert facts =~ "Open Execute command and select"
       assert facts =~ String.slice(Base.encode16(revision, case: :lower), 0, 12)
     end

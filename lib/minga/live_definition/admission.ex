@@ -172,7 +172,8 @@ defmodule Minga.LiveDefinition.Admission do
           server()
         ) :: :ok | failure()
   def commit_findings(ticket, invocation, list, input, server) do
-    call(server, {:commit_findings, ticket, invocation, list, input})
+    # The buffer lookup has its own timeout. Wait for the owner to settle list ownership before returning.
+    call(server, {:commit_findings, ticket, invocation, list, input}, :infinity)
   end
 
   @doc "Checks exact ownership immediately before a native Quickfix visit."

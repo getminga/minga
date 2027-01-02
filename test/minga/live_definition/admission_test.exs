@@ -441,6 +441,50 @@ defmodule Minga.LiveDefinition.AdmissionTest do
     refute epoch == first.epoch
   end
 
+  @tag :tmp_dir
+  test "recovery verifies a reloaded predecessor after interruption before verification", %{
+    tmp_dir: dir
+  } do
+    parent = self()
+    {scope, path} = project(dir)
+    probes = start_supervised!({Agent, fn -> 0 end}, id: :restore_probe_count)
+
+    {owner, loaded, opts} =
+      restartable_owner(
+        invoke: fn _, _ ->
+          case Agent.get_and_update(probes, fn n -> {n, n + 1} end) do
+            1 -> {:error, :check_failed}
+            _other -> {:ok, "Migration findings", []}
+          end
+        end,
+        after_journal: fn previous, current ->
+          prior = get_in(previous, [path, :installer])
+          next = get_in(current, [path, :installer])
+
+          if match?(%{kind: :restore, result: :pending}, prior) and
+               match?(%{kind: :restore, result: :ok}, next) do
+            send(parent, :predecessor_reloaded)
+
+            receive do
+              :release -> :ok
+            end
+          end
+        end
+      )
+
+    first = authorize(owner, scope, path)
+    file = write_source(dir, "TRUNCATE")
+    assert :ok = Admission.saved(file, Source.digest(File.read!(file)), owner)
+    assert_receive :predecessor_reloaded
+    assert Agent.get(loaded, & &1.revision) == first.revision
+
+    restarted = restart_owner(owner, opts)
+    assert_receive {:live_definition_notice, "Active review check:" <> _}
+    assert [%{revision: revision, epoch: epoch}] = Admission.offers(scope.workspace, restarted)
+    assert revision == first.revision
+    refute epoch == first.epoch
+  end
+
   defp restartable_owner(opts) do
     loaded = start_supervised!({Agent, fn -> nil end}, id: :restart_loaded)
     journal = start_supervised!({Agent, fn -> %{} end}, id: :restart_journal)
