@@ -29,6 +29,17 @@ defmodule MingaAgent.Checklist do
   @spec snapshot(t()) :: {non_neg_integer(), [TodoItem.t()]}
   def snapshot(%__MODULE__{revision: revision, items: items}), do: {revision, items}
 
+  @doc "Fetches one checklist item by its stable id."
+  @spec fetch(t(), String.t()) :: {:ok, TodoItem.t()} | {:error, :not_found}
+  def fetch(%__MODULE__{items: items}, id) when is_binary(id) do
+    case Enum.find(items, &(&1.id == id)) do
+      %TodoItem{} = item -> {:ok, item}
+      nil -> {:error, :not_found}
+    end
+  end
+
+  def fetch(%__MODULE__{}, _id), do: {:error, :not_found}
+
   @doc "Returns immutable result references retained by the owning session snapshot."
   @spec references(t()) :: [Reference.t()]
   def references(%__MODULE__{items: items}) do

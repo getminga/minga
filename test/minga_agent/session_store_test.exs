@@ -1769,6 +1769,64 @@ defmodule MingaAgent.SessionStoreTest do
                SessionStore.list(dir)
     end
 
+    test "derives saved_outcome for interrupted jobs, blocked checklists, and historical turns",
+         %{
+           tmp_dir: dir
+         } do
+      sessions_dir = SessionStore.sessions_dir(dir)
+      File.mkdir_p!(sessions_dir)
+      now = DateTime.from_unix!(1_700_000_000)
+
+      write_meta = fn id, extra ->
+        base = %{
+          "version" => 1,
+          "id" => id,
+          "timestamp" => "2026-01-01T00:00:00Z",
+          "model_name" => "test-model",
+          "messages" => [%{"type" => "user", "text" => "prompt"}],
+          "usage" => %{}
+        }
+
+        File.write!(Path.join(sessions_dir, "#{id}.json"), JSON.encode!(Map.merge(base, extra)))
+      end
+
+      {:ok, running_job, running_ledger} =
+        MingaAgent.Session.JobLedger.admit(
+          MingaAgent.Session.JobLedger.new(),
+          %{command: "mix test", cwd: ".", background?: true, timeout_secs: 60},
+          1,
+          now
+        )
+
+      assert running_job.status == :running
+
+      write_meta.("hist-unknown", %{})
+
+      write_meta.("hist-blocked", %{
+        "checklist" => %{
+          "version" => 1,
+          "revision" => 1,
+          "items" => [
+            %{
+              "id" => "b1",
+              "description" => "Fix blocker",
+              "status" => "blocked",
+              "note" => "env"
+            }
+          ]
+        }
+      })
+
+      write_meta.("hist-interrupted", %{
+        "job_ledger" => MingaAgent.Session.JobLedger.encode(running_ledger)
+      })
+
+      by_id = Map.new(SessionStore.list(dir), &{&1.id, &1})
+      assert by_id["hist-unknown"].saved_outcome == :unknown
+      assert by_id["hist-blocked"].saved_outcome == :blocked
+      assert by_id["hist-interrupted"].saved_outcome == :interrupted
+    end
+
     test "repairs invalid branch ID candidates without losing pins to known messages", %{
       tmp_dir: dir
     } do

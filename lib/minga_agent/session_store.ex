@@ -59,23 +59,28 @@ defmodule MingaAgent.SessionStore do
 
   @typep snapshot_schema :: 2 | 4 | 5 | 6 | :model_v3 | :retention_v3
 
+  @typedoc "Outcome derived from persisted session state without inferring completion from idle turns."
+  @type saved_outcome :: :interrupted | :blocked | :unknown
+
   @typedoc "Session metadata for the picker (without full message content)."
   @type session_meta :: %{
-          id: String.t(),
-          timestamp: String.t(),
-          last_message_at: String.t(),
-          title: String.t(),
-          custom_title: String.t() | nil,
-          model_name: String.t(),
-          provider_name: String.t(),
-          preview: String.t(),
-          recent_messages: String.t(),
-          message_count: non_neg_integer(),
-          turn_count: non_neg_integer(),
-          cost: float(),
-          archived?: boolean(),
-          project_path: String.t() | nil,
-          continuation_kind: :lossless | :legacy_reconstructed | :legacy_import_required
+          required(:id) => String.t(),
+          required(:timestamp) => String.t(),
+          required(:last_message_at) => String.t(),
+          required(:title) => String.t(),
+          required(:custom_title) => String.t() | nil,
+          required(:model_name) => String.t(),
+          required(:provider_name) => String.t(),
+          required(:preview) => String.t(),
+          required(:recent_messages) => String.t(),
+          required(:message_count) => non_neg_integer(),
+          required(:turn_count) => non_neg_integer(),
+          required(:cost) => float(),
+          required(:archived?) => boolean(),
+          required(:project_path) => String.t() | nil,
+          required(:continuation_kind) =>
+            :lossless | :legacy_reconstructed | :legacy_import_required,
+          optional(:saved_outcome) => saved_outcome() | nil
         }
 
   @typedoc "A saved conversation or a draft-only record, without any unsent text."
@@ -4153,6 +4158,7 @@ defmodule MingaAgent.SessionStore do
     if valid_meta_shape?(data) do
       messages = data["messages"] || []
       preview = first_user_preview(messages)
+      turns = count_user_messages(messages)
       timestamp = data["timestamp"] || ""
       last_message_at = data["last_message_at"] || timestamp
 
@@ -4173,9 +4179,10 @@ defmodule MingaAgent.SessionStore do
         preview: preview,
         recent_messages: recent_messages(messages),
         message_count: Enum.count(messages),
-        turn_count: count_user_messages(messages),
+        turn_count: turns,
         cost: total_cost(data, messages),
-        continuation_kind: continuation_kind(data)
+        continuation_kind: continuation_kind(data),
+        saved_outcome: saved_outcome(data, turns)
       }
     end
   end
@@ -4219,6 +4226,40 @@ defmodule MingaAgent.SessionStore do
        do: :lossless
 
   defp continuation_kind(_data), do: :legacy_import_required
+
+  @spec saved_outcome(map(), non_neg_integer()) :: saved_outcome() | nil
+  defp saved_outcome(data, turns) do
+    cond do
+      interrupted_saved_jobs?(data["job_ledger"]) -> :interrupted
+      blocked_saved_checklist?(data["checklist"]) -> :blocked
+      turns > 0 -> :unknown
+      true -> nil
+    end
+  end
+
+  @spec interrupted_saved_jobs?(term()) :: boolean()
+  defp interrupted_saved_jobs?(%{"records" => records}) when is_list(records) do
+    Enum.any?(records, fn
+      %{"record" => %{"status" => %{"state" => state}}}
+      when state in ["running", "interrupted"] ->
+        true
+
+      _other ->
+        false
+    end)
+  end
+
+  defp interrupted_saved_jobs?(_other), do: false
+
+  @spec blocked_saved_checklist?(term()) :: boolean()
+  defp blocked_saved_checklist?(%{"items" => items}) when is_list(items) do
+    Enum.any?(items, fn
+      %{"status" => "blocked"} -> true
+      _other -> false
+    end)
+  end
+
+  defp blocked_saved_checklist?(_other), do: false
 
   @spec title_from_messages([MingaAgent.Message.t()]) :: String.t()
   defp title_from_messages(messages) do

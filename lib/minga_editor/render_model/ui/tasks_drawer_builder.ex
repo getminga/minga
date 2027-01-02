@@ -516,25 +516,34 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
       id: id,
       depth: depth,
       last?: last?,
-      state: :working,
+      state: job_state(job),
       title: fit(job_title(job)),
       words: job_words(job),
-      age: age(now - DateTime.to_unix(job.started_at, :millisecond)),
-      actions: [{"x", "Stop"}],
+      age: age(now - DateTime.to_unix(job.finished_at || job.started_at, :millisecond)),
+      actions: if(JobRecord.running?(job), do: [{"x", "Stop"}], else: []),
       selected?: selected?
     }
   end
+
+  @spec job_state(JobRecord.t()) :: Entry.state()
+  defp job_state(%JobRecord{status: :running}), do: :working
+  defp job_state(%JobRecord{status: {:terminal, :completed, _code}}), do: :done
+  defp job_state(%JobRecord{status: {:terminal, :cancelled, _code}}), do: :stopped
+  defp job_state(%JobRecord{status: {:terminal, _other, _code}}), do: :failed
+  defp job_state(%JobRecord{status: {:interrupted, _reason}}), do: :stopped
 
   # A service shows its name; a job shows the first line of its command.
   @spec job_title(JobRecord.t()) :: String.t()
   defp job_title(%JobRecord{name: name}) when is_binary(name), do: name
   defp job_title(%JobRecord{command: command}), do: first_line(command)
 
-  @doc ~S(What a running shell job or service is doing, in words: "Job · job-3", "Service · ready · job-4".)
+  @doc """
+  What a shell job or service is doing or how it ended, in words: "Job · job-3", "Service · ready · job-4", "Job · failed (exit 1) · job-5".
+  """
   @spec job_words(JobRecord.t()) :: String.t()
-  def job_words(%JobRecord{name: nil, id: id}), do: "Job · #{id}"
+  def job_words(%JobRecord{name: nil, id: id, status: :running}), do: "Job · #{id}"
 
-  def job_words(%JobRecord{readiness: readiness, id: id}) do
+  def job_words(%JobRecord{readiness: readiness, id: id, status: :running}) do
     case readiness do
       :none -> "Service · #{id}"
       :waiting -> "Service · starting · #{id}"
@@ -542,6 +551,33 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
       :timed_out -> "Service · not ready · #{id}"
     end
   end
+
+  def job_words(%JobRecord{name: name, id: id, status: {:terminal, outcome, code}}) do
+    kind = if is_binary(name), do: "Service", else: "Job"
+    label = terminal_job_label(outcome, code)
+    "#{kind} · #{label} · #{id}"
+  end
+
+  def job_words(%JobRecord{name: name, id: id, status: {:interrupted, :restart}}) do
+    kind = if is_binary(name), do: "Service", else: "Job"
+    "#{kind} · interrupted (restart) · #{id}"
+  end
+
+  def job_words(%JobRecord{name: name, id: id, status: {:interrupted, _reason}}) do
+    kind = if is_binary(name), do: "Service", else: "Job"
+    "#{kind} · interrupted · #{id}"
+  end
+
+  @spec terminal_job_label(JobRecord.outcome(), integer() | nil) :: String.t()
+  defp terminal_job_label(:completed, nil), do: "completed"
+  defp terminal_job_label(:completed, code), do: "completed (exit #{code})"
+  defp terminal_job_label(:failed, nil), do: "failed"
+  defp terminal_job_label(:failed, code), do: "failed (exit #{code})"
+  defp terminal_job_label(:timeout, nil), do: "timed out"
+  defp terminal_job_label(:timeout, code), do: "timed out (exit #{code})"
+  defp terminal_job_label(:cancelled, _code), do: "stopped"
+  defp terminal_job_label(:crashed, nil), do: "crashed"
+  defp terminal_job_label(:crashed, code), do: "crashed (exit #{code})"
 
   @spec first_line(String.t()) :: String.t()
   defp first_line(text), do: text |> String.split("\n", parts: 2) |> hd() |> String.trim()

@@ -523,6 +523,42 @@ defmodule MingaAgent.Session.JobLedgerTest do
     reference
   end
 
+  describe "summary/2 and interrupted?/1" do
+    test "keeps every running record and only the most recent ended records in admission order" do
+      {first_done, ledger} = admit!(JobLedger.new())
+
+      ledger =
+        JobLedger.settle(ledger, first_done.id, first_done.epoch, :completed, 0, @output, @later)
+
+      {running_job, ledger} = admit!(ledger, background?: true)
+      {second_done, ledger} = admit!(ledger)
+
+      ledger =
+        JobLedger.settle(ledger, second_done.id, second_done.epoch, :failed, 1, @output, @later)
+
+      {third_done, ledger} = admit!(ledger)
+
+      ledger =
+        JobLedger.settle(
+          ledger,
+          third_done.id,
+          third_done.epoch,
+          :cancelled,
+          nil,
+          @output,
+          @later
+        )
+
+      summary = JobLedger.summary(ledger, 2)
+      assert Enum.map(summary, & &1.id) == [running_job.id, second_done.id, third_done.id]
+      refute JobLedger.interrupted?(ledger)
+
+      interrupted = JobLedger.interrupt_running(ledger, :restart, @later)
+      assert JobLedger.interrupted?(interrupted)
+      assert Enum.map(JobLedger.summary(interrupted, 0), & &1.id) == []
+    end
+  end
+
   # Fills retention with ended records, settling each so the running limit is not reached.
   defp fill_retained(opts_for) do
     {ledger, records} =

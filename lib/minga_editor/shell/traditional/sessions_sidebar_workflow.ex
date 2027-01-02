@@ -1605,6 +1605,9 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
       entry.kind in [:project_header, :section_header] ->
         toggle_expand(editor, entry, opts)
 
+      entry.kind == :job ->
+        open_job_output(editor, entry)
+
       Map.get(entry, :remote_unattached?, false) or Map.get(entry, :legacy_import?, false) ->
         commit_entry(editor, entry, opts)
 
@@ -1687,6 +1690,12 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
   defp dispatch_surface_action(editor, _sidebar, "stop_session", %{} = entry, _idx, opts),
     do: ask_stop(editor, entry, opts)
+
+  defp dispatch_surface_action(editor, _sidebar, "open_job_output", %{} = entry, _idx, _opts),
+    do: open_job_output(editor, entry)
+
+  defp dispatch_surface_action(editor, _sidebar, "stop_job", %{} = entry, _idx, _opts),
+    do: stop_job(editor, entry)
 
   defp dispatch_surface_action(editor, _sidebar, "retry", %{} = entry, _idx, opts),
     do: retry_entry(editor, entry, opts)
@@ -1786,8 +1795,34 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
          |> update(&SessionsSidebar.toggle_section(&1, key, detail == "collapsed"))
          |> sync_registry(opts)
 
-  defp toggle_expand(editor, %{key: key, child_count: count}, opts) when count > 0,
-    do: editor |> update(&SessionsSidebar.toggle_subagents(&1, key)) |> sync_registry(opts)
+  defp toggle_expand(editor, %{key: key, child_count: count} = entry, opts) when count > 0 do
+    has_jobs? = Map.get(entry, :has_jobs?, false)
+    has_subagents? = Map.get(entry, :has_subagents?, false)
+
+    editor
+    |> update(fn sidebar ->
+      cond do
+        has_jobs? and not has_subagents? ->
+          SessionsSidebar.toggle_jobs(sidebar, key)
+
+        has_jobs? and has_subagents? ->
+          if MapSet.member?(sidebar.expanded_subagents, key) or
+               not MapSet.member?(sidebar.collapsed_jobs, key) do
+            sidebar
+            |> collapse_subagents(key)
+            |> collapse_jobs(key)
+          else
+            sidebar
+            |> SessionsSidebar.expand_subagents(key)
+            |> expand_jobs(key)
+          end
+
+        true ->
+          SessionsSidebar.toggle_subagents(sidebar, key)
+      end
+    end)
+    |> sync_registry(opts)
+  end
 
   defp toggle_expand(editor, _entry, _opts), do: editor
 
@@ -1818,6 +1853,8 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
   def peek_entry(editor, %{kind: kind}, _opts) when kind in [:project_header, :section_header],
     do: editor
+
+  def peek_entry(editor, %{kind: :job} = entry, _opts), do: open_job_output(editor, entry)
 
   def peek_entry(editor, %{legacy_import?: true, session_id: id} = entry, _opts)
       when is_binary(id) do
@@ -2012,6 +2049,8 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   @spec commit_entry(EditorState.t(), SessionsSidebarBuilder.row_entry(), keyword()) ::
           EditorState.t()
   def commit_entry(editor, entry, opts \\ [])
+
+  def commit_entry(editor, %{kind: :job} = entry, _opts), do: open_job_output(editor, entry)
 
   def commit_entry(editor, %{legacy_import?: true, session_id: source}, opts)
       when is_binary(source) do
@@ -3143,6 +3182,8 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
   @spec ask_stop(EditorState.t(), SessionsSidebarBuilder.row_entry(), keyword()) ::
           EditorState.t()
+  defp ask_stop(editor, %{kind: :job} = entry, _opts), do: stop_job(editor, entry)
+
   defp ask_stop(editor, %{pid: pid, key: key, title: title} = entry, _opts) when is_pid(pid) do
     case Tasks.fetch(editor.agent_connection.tasks, pid) do
       {:ok, %Entry{stop_target: {_, _} = target} = task_entry} when node(pid) == node() ->
@@ -3796,6 +3837,109 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   # Check the inputs to grouping, not just the relative order of live tasks:
   # even one live row can cross a section or move past a saved row.
   @spec live_row_signature(Tasks.t()) :: {%{pid() => tuple()}, map()}
+  @spec collapse_subagents(SessionsSidebar.t(), String.t()) :: SessionsSidebar.t()
+  defp collapse_subagents(sidebar, key) do
+    if MapSet.member?(sidebar.expanded_subagents, key),
+      do: SessionsSidebar.toggle_subagents(sidebar, key),
+      else: sidebar
+  end
+
+  @spec collapse_jobs(SessionsSidebar.t(), String.t()) :: SessionsSidebar.t()
+  defp collapse_jobs(sidebar, key) do
+    if MapSet.member?(sidebar.collapsed_jobs, key),
+      do: sidebar,
+      else: SessionsSidebar.toggle_jobs(sidebar, key)
+  end
+
+  @spec expand_jobs(SessionsSidebar.t(), String.t()) :: SessionsSidebar.t()
+  defp expand_jobs(sidebar, key) do
+    if MapSet.member?(sidebar.collapsed_jobs, key),
+      do: SessionsSidebar.toggle_jobs(sidebar, key),
+      else: sidebar
+  end
+
+  @spec stop_job(EditorState.t(), SessionsSidebarBuilder.row_entry()) :: EditorState.t()
+  defp stop_job(
+         editor,
+         %{
+           kind: :job,
+           pid: pid,
+           session_id: session_id,
+           job_id: job_id,
+           job_epoch: job_epoch,
+           title: title
+         } = entry
+       )
+       when is_pid(pid) and is_binary(session_id) and is_binary(job_id) and
+              is_integer(job_epoch) and job_epoch > 0 do
+    label = if Map.get(entry, :job_is_service?, false), do: "service #{title}", else: job_id
+
+    if node(pid) != node() do
+      NoticeWorkflow.publish(editor, "Stop a remote job from its own session.")
+    else
+      case Session.cancel_job(pid, session_id, job_id, job_epoch) do
+        :ok ->
+          NoticeWorkflow.publish(editor, "Stopped #{label}")
+
+        {:error, :already_terminal} ->
+          NoticeWorkflow.publish(editor, "#{String.capitalize(label)} already ended")
+
+        {:error, reason} when reason in [:stale_session, :stale_job, :job_not_found] ->
+          NoticeWorkflow.publish(editor, "#{String.capitalize(label)} is no longer running")
+      end
+    end
+  catch
+    :exit, _reason -> NoticeWorkflow.publish(editor, "That agent's session is not running")
+  end
+
+  defp stop_job(editor, _entry),
+    do: NoticeWorkflow.publish(editor, "This job is no longer running")
+
+  @spec open_job_output(EditorState.t(), SessionsSidebarBuilder.row_entry()) :: EditorState.t()
+  defp open_job_output(
+         editor,
+         %{
+           kind: :job,
+           pid: pid,
+           session_id: session_id,
+           job_id: job_id,
+           job_epoch: job_epoch,
+           job_output_ref: %MingaAgent.Tool.Output.Reference{} = ref
+         }
+       )
+       when is_pid(pid) and is_binary(session_id) and is_binary(job_id) and
+              is_integer(job_epoch) and job_epoch > 0 do
+    MingaEditor.UI.Picker.AgentRetainedOutputSource.open_job(
+      editor,
+      pid,
+      session_id,
+      job_id,
+      job_epoch,
+      ref
+    )
+  end
+
+  defp open_job_output(editor, %{kind: :job, job_id: job_id, job_preview: preview})
+       when is_binary(preview) and preview != "" do
+    case Minga.Buffer.start_link(
+           content: preview,
+           buffer_name: "*job-output:#{job_id}*",
+           read_only: true
+         ) do
+      {:ok, buf_pid} ->
+        MingaEditor.Handlers.BufferRegistry.add_buffer(editor, buf_pid)
+
+      {:error, _reason} ->
+        NoticeWorkflow.publish(editor, "Could not open output for #{job_id}.")
+    end
+  end
+
+  defp open_job_output(editor, %{kind: :job, job_id: job_id}) do
+    NoticeWorkflow.publish(editor, "No retained output available for #{job_id}.")
+  end
+
+  defp open_job_output(editor, _entry), do: editor
+
   defp live_row_signature(%Tasks{entries: entries, starting: starting}) do
     rows =
       Map.new(entries, fn {pid, %Entry{} = entry} ->
@@ -3805,9 +3949,15 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
             _other -> 0
           end
 
+        jobs_sig =
+          Enum.map(entry.jobs, fn job ->
+            {job.id, job.epoch, job.status, job.readiness, job.output_ref != nil}
+          end)
+
         {pid,
          {entry.task_id, entry.seq, entry.parent, Entry.goal?(entry), Entry.state(entry),
-          approval_offer, entry.changed_at, entry.last_message_at}}
+          Entry.outcome(entry), entry.check_failed?, jobs_sig, approval_offer, entry.changed_at,
+          entry.last_message_at}}
       end)
 
     {rows, starting}

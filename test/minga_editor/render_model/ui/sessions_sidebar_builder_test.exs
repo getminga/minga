@@ -479,5 +479,227 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilderTest do
       assert wait_row.tone == :muted
       assert wait_row.subtitle == "Waiting · retry in 40 s · rate limited"
     end
+
+    test "projects background jobs and services beneath owning session with correlated Output and Stop controls" do
+      now = 1_700_000_000_000
+      dt = DateTime.from_unix!(div(now, 1_000))
+      p_session = spawn_dummy_session()
+
+      {:ok, token} =
+        MingaAgent.Tool.Output.Reference.token("sess-jobs", String.duplicate("a", 32))
+
+      {:ok, output_ref} =
+        MingaAgent.Tool.Output.Reference.new(
+          token: token,
+          media_type: "text/plain",
+          bytes: 12,
+          sha256: MingaAgent.Tool.Output.Reference.digest("hello world\n")
+        )
+
+      admit = fn id, epoch, opts ->
+        MingaAgent.Session.JobLedger.Record.admit(
+          id,
+          epoch,
+          Map.merge(
+            %{command: "mix test", cwd: ".", background?: true, timeout_secs: 60},
+            Map.new(opts)
+          ),
+          dt
+        )
+      end
+
+      running_job = admit.("job-1", 1, [])
+
+      ready_service =
+        admit.("job-2", 1, name: "web", ready: %{pattern: "ready", port: nil})
+        |> MingaAgent.Session.JobLedger.Record.readiness(:ready)
+
+      not_ready_service =
+        admit.("job-3", 1, name: "api", ready: %{pattern: "ready", port: nil})
+        |> MingaAgent.Session.JobLedger.Record.readiness(:timed_out)
+
+      failed_job =
+        admit.("job-4", 2, command: "mix dialyzer")
+        |> MingaAgent.Session.JobLedger.Record.settle(
+          :failed,
+          2,
+          %{reference: output_ref, preview: "failed output"},
+          dt
+        )
+
+      interrupted_job =
+        admit.("job-5", 2, command: "mix credo")
+        |> MingaAgent.Session.JobLedger.Record.interrupt(:restart, dt)
+
+      entries = %{
+        p_session => %Entry{
+          pid: p_session,
+          seq: 1,
+          task_id: "sess-jobs",
+          title: "Run checks",
+          started_at: now - 60_000,
+          changed_at: now - 1_000,
+          status: :thinking,
+          jobs: [running_job, ready_service, not_ready_service, failed_job, interrupted_job]
+        }
+      }
+
+      state = editor_with_tasks(entries)
+      idx = SessionsSidebarBuilder.index(state, %SessionsSidebar{}, now, [], [])
+      assert idx.working_count == 1
+      assert idx.failed_count == 0
+
+      list = SessionsSidebarBuilder.build_for_editor(state, true, now: now, saved_sessions: [])
+      [parent, j1, j2, j3, j4, j5] = list.rows
+
+      assert parent.title == "Run checks"
+      assert Enum.map([j1, j2, j3, j4, j5], & &1.depth) == [1, 1, 1, 1, 1]
+      assert Enum.all?([j1, j2, j3, j4, j5], &(&1.parent_id == parent.id))
+
+      assert j1.subtitle == "Job · job-1"
+      assert Enum.map(j1.actions, & &1.action_id) == ["stop_job"]
+
+      assert j2.subtitle == "Service · ready · job-2"
+      assert j2.glyph == :service
+      assert j2.tone == :success
+      assert Enum.map(j2.actions, & &1.action_id) == ["stop_job"]
+
+      assert j3.subtitle == "Service · not ready · job-3"
+      assert j3.glyph == :warning
+      assert j3.tone == :warning
+      assert Enum.map(j3.actions, & &1.action_id) == ["stop_job"]
+
+      assert j4.subtitle == "Job · failed (exit 2) · job-4"
+      assert j4.glyph == :failed
+      assert j4.tone == :error
+      assert Enum.map(j4.actions, & &1.action_id) == ["open_job_output"]
+
+      assert j5.subtitle == "Job · interrupted (restart) · job-5"
+      assert j5.glyph == :warning
+      assert j5.tone == :warning
+      assert j5.actions == []
+    end
+
+    test "surfaces Unknown, Blocked, and Interrupted outcomes for saved sessions instead of Saved" do
+      now = 1_700_000_000_000
+      ts = DateTime.to_iso8601(DateTime.from_unix!(div(now - 60_000, 1_000)))
+
+      base = %{
+        timestamp: ts,
+        last_message_at: ts,
+        custom_title: nil,
+        model_name: "claude-sonnet-4-6",
+        provider_name: "anthropic",
+        preview: "Saved task",
+        recent_messages: "",
+        message_count: 2,
+        turn_count: 1,
+        cost: 0.0,
+        archived?: false,
+        project_path: nil,
+        continuation_kind: :lossless
+      }
+
+      saved = [
+        Map.merge(base, %{id: "s-unknown", title: "Historical turn", saved_outcome: :unknown}),
+        Map.merge(base, %{id: "s-blocked", title: "Blocked task", saved_outcome: :blocked}),
+        Map.merge(base, %{
+          id: "s-interrupted",
+          title: "Restarted task",
+          saved_outcome: :interrupted
+        })
+      ]
+
+      state = editor_with_tasks(%{})
+      list = SessionsSidebarBuilder.build_for_editor(state, true, now: now, saved_sessions: saved)
+      rows = Enum.reject(list.rows, &(&1.title == "Today"))
+      by_title = Map.new(rows, &{&1.title, &1})
+
+      assert by_title["Historical turn"].subtitle == "Unknown · Sonnet 4.6"
+      assert by_title["Historical turn"].glyph == :waiting
+      assert by_title["Historical turn"].tone == :muted
+
+      assert by_title["Blocked task"].subtitle == "Blocked · Sonnet 4.6"
+      assert by_title["Blocked task"].glyph == :waiting
+      assert by_title["Blocked task"].tone == :warning
+
+      assert by_title["Restarted task"].subtitle == "Interrupted · Sonnet 4.6"
+      assert by_title["Restarted task"].glyph == :warning
+      assert by_title["Restarted task"].tone == :warning
+    end
+
+    test "distinguishes verification_failed, blocked, and interrupted live sessions from done" do
+      now = 1_700_000_000_000
+      dt = DateTime.from_unix!(div(now, 1_000))
+      p_vf = spawn_dummy_session()
+      p_blocked = spawn_dummy_session()
+      p_int = spawn_dummy_session()
+
+      blocked_todo = %MingaAgent.TodoItem{
+        id: "b1",
+        description: "Wait for review",
+        status: :blocked
+      }
+
+      interrupted_job =
+        MingaAgent.Session.JobLedger.Record.admit(
+          "job-1",
+          1,
+          %{command: "mix test", cwd: ".", background?: true, timeout_secs: 60},
+          dt
+        )
+        |> MingaAgent.Session.JobLedger.Record.interrupt(:restart, dt)
+
+      entries = %{
+        p_vf => %Entry{
+          pid: p_vf,
+          seq: 1,
+          task_id: "vf",
+          title: "Verify failed",
+          started_at: now - 10_000,
+          changed_at: now - 1_000,
+          status: :idle,
+          turns: 1,
+          check_failed?: true
+        },
+        p_blocked => %Entry{
+          pid: p_blocked,
+          seq: 2,
+          task_id: "bl",
+          title: "Blocked checklist",
+          started_at: now - 10_000,
+          changed_at: now - 2_000,
+          status: :idle,
+          turns: 1,
+          activity: %MingaEditor.Agent.Activity{todos: [blocked_todo]}
+        },
+        p_int => %Entry{
+          pid: p_int,
+          seq: 3,
+          task_id: "in",
+          title: "Interrupted session",
+          started_at: now - 10_000,
+          changed_at: now - 3_000,
+          status: :idle,
+          turns: 1,
+          jobs: [interrupted_job]
+        }
+      }
+
+      state = editor_with_tasks(entries)
+      list = SessionsSidebarBuilder.build_for_editor(state, true, now: now, saved_sessions: [])
+      by_title = Map.new(list.rows, &{&1.title, &1})
+
+      assert by_title["Verify failed"].glyph == :failed
+      assert by_title["Verify failed"].subtitle == "Failed · verification failed"
+
+      assert by_title["Blocked checklist"].glyph == :waiting
+      assert by_title["Blocked checklist"].tone == :warning
+      assert by_title["Blocked checklist"].subtitle == "Blocked · checklist item blocked"
+
+      assert by_title["Interrupted session"].glyph == :warning
+      assert by_title["Interrupted session"].tone == :warning
+      assert by_title["Interrupted session"].subtitle == "Interrupted"
+    end
   end
 end

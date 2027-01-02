@@ -9,7 +9,7 @@ defmodule MingaEditor.UI.Picker.AgentChecklistSource do
   alias MingaEditor.PickerUI
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
-  alias MingaEditor.UI.Picker.{Context, Item, Source}
+  alias MingaEditor.UI.Picker.{AgentRetainedOutputSource, Context, Item, Source}
 
   @doc "Opens the checklist of the focused conversation."
   @spec open(EditorState.t()) :: EditorState.t()
@@ -86,6 +86,36 @@ defmodule MingaEditor.UI.Picker.AgentChecklistSource do
       NoticeWorkflow.publish(state, "The checklist belongs to a different conversation.")
     end
   end
+
+  @impl true
+  @spec actions(Item.t()) :: [Source.action_entry()]
+  def actions(%Item{meta: %{todo: %TodoItem{result_ref: %Reference{}}}}) do
+    [{"Open retained output", :open_output}, {"Copy summary", :copy}]
+  end
+
+  def actions(%Item{}), do: [{"Copy summary", :copy}]
+
+  @impl true
+  @spec on_action(term(), Item.t(), EditorState.t()) :: EditorState.t()
+  def on_action(
+        :open_output,
+        %Item{
+          meta: %{
+            origin: {id, target} = origin,
+            todo: %TodoItem{id: item_id, result_ref: %Reference{} = reference}
+          }
+        },
+        state
+      ) do
+    if current?(state, origin) do
+      AgentRetainedOutputSource.open_checklist_item(state, id, target, item_id, reference)
+    else
+      NoticeWorkflow.publish(state, "The checklist belongs to a different conversation.")
+    end
+  end
+
+  def on_action(:copy, %Item{} = item, state), do: on_select(item, state)
+  def on_action(_action, _item, state), do: state
 
   @spec current?(EditorState.t(), {String.t(), MingaAgent.Session.ConnectionTarget.t()}) ::
           boolean()

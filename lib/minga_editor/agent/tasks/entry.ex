@@ -6,7 +6,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
 
   A child agent is a separate entry whose `parent` names the task that started it. Its `spawn` records how the parent's `task` call started it: the id the parent knows it by, the parent's task record it was started in, the call, the full task text and the final answer of its latest request. The parent's `task_calls` maps each `task` call to the transcript row it drew, so that row can open the call's children.
 
-  `jobs` are the shell jobs and services the task's session runs now, as its last `{:jobs_changed, jobs}` event listed them. The drawer shows each beneath its task with a stop control.
+  `jobs` are the bounded shell job ledger summary for the task's session (running plus recent terminal and interrupted records), as its last `{:jobs_changed, jobs}` event or `{:editor_snapshot, id, snapshot}` listed them.
 
   `save_waits` are the task's file edits that wait for you to save the file (ADR-0012, decision 4), by tool call, the latest first. While one waits, the task needs you, the way an approval does.
 
@@ -15,8 +15,11 @@ defmodule MingaEditor.Agent.Tasks.Entry do
   `last_message_at` is the conversation's own transcript timestamp, not when the editor started following it or last saw a task status change.
   """
 
+  alias MingaAgent.Session.JobLedger.Record, as: JobRecord
+  alias MingaAgent.Tool.Output
   alias MingaAgent.ToolApproval.Public, as: PublicApproval
   alias MingaAgent.Checklist
+  alias MingaAgent.TodoItem
   alias MingaEditor.Agent.Activity
   alias MingaEditor.Agent.PendingApproval
 
@@ -41,6 +44,20 @@ defmodule MingaEditor.Agent.Tasks.Entry do
 
   @typedoc "The design-token state a task shows, or nil for a task that has not started work."
   @type state :: :needs_you | :working | :waiting | :failed | :done | :stopped
+
+  @typedoc "The richer semantic task outcome distinguishing failed verification, blocked checklists, interrupted jobs, unknown history, and review-ready changes."
+  @type outcome ::
+          :needs_you
+          | :working
+          | :waiting
+          | :failed
+          | :verification_failed
+          | :blocked
+          | :interrupted
+          | :stopped
+          | :unknown
+          | :needs_review
+          | :done
 
   @typedoc "How a parent's `task` call started this child agent (`MingaAgent.Subagent.Handle`)."
   @type spawn :: %{
@@ -77,7 +94,8 @@ defmodule MingaEditor.Agent.Tasks.Entry do
           failure: String.t() | nil,
           waiting: waiting() | nil,
           save_waits: [save_wait()],
-          jobs: [MingaAgent.Session.JobLedger.Record.t()],
+          jobs: [JobRecord.t()],
+          check_failed?: boolean(),
           stop_target: stop_target() | nil,
           continue_target: stop_target() | nil,
           turns: non_neg_integer(),
@@ -120,6 +138,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
     waiting: nil,
     save_waits: [],
     jobs: [],
+    check_failed?: false,
     stop_target: nil,
     continue_target: nil,
     turns: 0,
@@ -273,7 +292,8 @@ defmodule MingaEditor.Agent.Tasks.Entry do
         output_omitted?: false,
         output_refs: nil,
         failure: nil,
-        jobs: []
+        jobs: [],
+        check_failed?: false
     }
   end
 
@@ -327,11 +347,13 @@ defmodule MingaEditor.Agent.Tasks.Entry do
       end
 
     failure = Map.get(snapshot, :error)
+    jobs = if Map.has_key?(snapshot, :jobs), do: Map.get(snapshot, :jobs) || [], else: entry.jobs
 
     %{
       entry
       | question: question,
         activity: Activity.set_todos(entry.activity, todos),
+        jobs: jobs,
         failure: failure,
         output_refs: if(failure == entry.failure, do: entry.output_refs, else: nil),
         stop_target: Map.get(snapshot, :stop_target),
@@ -380,6 +402,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
       entry
       | save_waits: List.keydelete(entry.save_waits, ended.tool_call_id, 0),
         activity: Activity.finish_tool(entry.activity, ended.tool_call_id),
+        check_failed?: entry.check_failed? or failed_verification_tool?(ended),
         outputs: outputs,
         output_commands: commands,
         output_omitted?: omitted?,
@@ -548,6 +571,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
         stop_target: nil,
         continue_target: nil,
         jobs: [],
+        check_failed?: false,
         activity: Activity.finish_turn(entry.activity),
         output_commands: %{},
         changed_at: now
@@ -611,6 +635,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
         continue_target: nil,
         worked?: true,
         failure: nil,
+        check_failed?: false,
         output_refs: if(is_nil(entry.failure), do: entry.output_refs, else: nil),
         waiting: nil,
         activity: Activity.apply_status(entry.activity, status)
@@ -656,10 +681,26 @@ defmodule MingaEditor.Agent.Tasks.Entry do
   def goal?(%__MODULE__{question: {_target, _question}}), do: true
   def goal?(%__MODULE__{}), do: false
 
+  @doc "True when the entry's checklist holds any blocked item."
+  @spec blocked_checklist?(t()) :: boolean()
+  def blocked_checklist?(%__MODULE__{activity: %Activity{todos: todos}}) do
+    Enum.any?(todos, &match?(%TodoItem{status: :blocked}, &1))
+  end
+
+  @doc "True when any retained job record on the entry was interrupted before an observed end."
+  @spec interrupted_job?(t()) :: boolean()
+  def interrupted_job?(%__MODULE__{jobs: jobs}) do
+    Enum.any?(jobs, &match?(%JobRecord{status: {:interrupted, _reason}}, &1))
+  end
+
+  @doc "True when any retained job record on the entry is currently running."
+  @spec running_job?(t()) :: boolean()
+  def running_job?(%__MODULE__{jobs: jobs}), do: Enum.any?(jobs, &JobRecord.running?/1)
+
   @doc """
   The state the task shows, derived in one place so the drawer, the modeline and notifications agree.
 
-  An open approval needs you before anything else, and so does a question or a file edit that waits for you to save; a retry or a usage limit is waiting, not failed; a finished turn is done.
+  An open approval needs you before anything else, and so does a question or a file edit that waits for you to save; a retry or a usage limit is waiting, not failed; a finished turn with a failed shell verification check is `:failed`, with a blocked checklist item is `:waiting`, and with an interrupted job is `:stopped`, never `:done`.
   """
   @spec state(t()) :: state() | nil
   def state(%__MODULE__{approval: %PendingApproval{}}), do: :needs_you
@@ -673,8 +714,39 @@ defmodule MingaEditor.Agent.Tasks.Entry do
   def state(%__MODULE__{waiting: {_kind, _at, _reason}}), do: :waiting
   def state(%__MODULE__{status: :error}), do: :failed
   def state(%__MODULE__{status: status}) when status in @working, do: :working
-  def state(%__MODULE__{turns: turns}) when turns > 0, do: :done
-  def state(%__MODULE__{}), do: nil
+
+  def state(%__MODULE__{} = entry) do
+    cond do
+      entry.check_failed? -> :failed
+      blocked_checklist?(entry) -> :waiting
+      interrupted_job?(entry) -> :stopped
+      entry.turns > 0 -> :done
+      true -> nil
+    end
+  end
+
+  @doc """
+  The richer semantic outcome for status projections that distinguish failed verification, blocked checklists, interrupted jobs, and review-ready edits from plain completion.
+  """
+  @spec outcome(t()) :: outcome() | nil
+  def outcome(%__MODULE__{} = entry) do
+    case state(entry) do
+      :failed ->
+        if entry.status != :error and entry.check_failed?, do: :verification_failed, else: :failed
+
+      :waiting ->
+        if is_nil(entry.waiting) and blocked_checklist?(entry), do: :blocked, else: :waiting
+
+      :stopped ->
+        if entry.status != :stopped and interrupted_job?(entry), do: :interrupted, else: :stopped
+
+      :done ->
+        :done
+
+      other ->
+        other
+    end
+  end
 
   @doc "True when the task is currently `:waiting` on a scheduled retry countdown."
   @spec retrying?(t()) :: boolean()
@@ -733,6 +805,11 @@ defmodule MingaEditor.Agent.Tasks.Entry do
   defp state_words(:working, entry, _now),
     do: join([entry.activity.active_action, step_words(Activity.progress(entry.activity))])
 
+  defp state_words(:stopped, %__MODULE__{status: status} = entry, _now)
+       when status != :stopped do
+    if interrupted_job?(entry), do: "Interrupted", else: word(:stopped)
+  end
+
   defp state_words(:stopped, _entry, _now), do: word(:stopped)
   defp state_words(:done, _entry, _now), do: word(:done)
 
@@ -781,8 +858,27 @@ defmodule MingaEditor.Agent.Tasks.Entry do
   end
 
   defp state_reason(:waiting, %__MODULE__{waiting: {:limit, message}}, _now), do: message
+
+  defp state_reason(:waiting, %__MODULE__{waiting: nil} = entry, _now) do
+    if blocked_checklist?(entry), do: "checklist item blocked"
+  end
+
+  defp state_reason(:failed, %__MODULE__{status: :error} = entry, _now), do: entry.failure
+
+  defp state_reason(:failed, %__MODULE__{check_failed?: true}, _now), do: "verification failed"
+
   defp state_reason(:failed, entry, _now), do: entry.failure
   defp state_reason(_state, _entry, _now), do: nil
+
+  @spec failed_verification_tool?(MingaAgent.Event.ToolEnd.t()) :: boolean()
+  defp failed_verification_tool?(%MingaAgent.Event.ToolEnd{
+         name: "shell",
+         output: %Output{job_verdict: {outcome, code}}
+       }) do
+    not (outcome == :completed and code == 0)
+  end
+
+  defp failed_verification_tool?(_ended), do: false
 
   @doc "What a task that waits for you to save a file says, naming the latest file: \"Waiting for you to save lib/a.ex\", or nil when it does not wait."
   @spec save_wait_words(t()) :: String.t() | nil

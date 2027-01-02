@@ -1007,8 +1007,9 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
   end
 
   @tag :state_only
-  test "building Sessions ignores JobRecord children under a running task" do
+  test "building Sessions projects JobRecord children under a running task" do
     now = System.os_time(:millisecond)
+    started_at = DateTime.from_unix!(now - 1_000, :millisecond)
     p_parent = spawn(fn -> Process.sleep(:infinity) end)
     on_exit(fn -> Process.exit(p_parent, :kill) end)
 
@@ -1019,7 +1020,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
       cwd: "/tmp",
       background?: true,
       timeout_secs: :infinity,
-      started_at: now - 1_000,
+      started_at: started_at,
       status: :running
     }
 
@@ -1037,7 +1038,12 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
 
     state = SessionsSidebarWorkflow.open(state, now: now, saved_sessions: [])
     list = SessionsSidebarBuilder.build_for_editor(state, true, now: now, saved_sessions: [])
-    assert Enum.map(list.rows, & &1.title) == ["Task with shell job"]
+    assert [parent_row, job_row] = list.rows
+    assert parent_row.title == "Task with shell job"
+    assert job_row.title == "mix test --watch"
+    assert job_row.parent_id == parent_row.id
+    assert job_row.subtitle == "Job · job-1"
+    assert Enum.map(job_row.actions, & &1.action_id) == ["stop_job"]
   end
 
   @tag :state_only
@@ -8215,6 +8221,142 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
 
       assert settled_child.agent_connection.turn_requests == %{}
       assert settled_child.shell_runtime.state.notice.message == "Stopping child-async-1..."
+    end
+
+    test "stops and opens retained output for job rows correlated to exact session, job, and epoch",
+         ctx do
+      now = System.os_time(:millisecond)
+      dt = DateTime.from_unix!(div(now, 1_000))
+      test_pid = self()
+
+      fake_session =
+        spawn(fn ->
+          loop = fn self_fn ->
+            receive do
+              {:"$gen_call", from, {:cancel_job, session_id, job_id, epoch}} ->
+                send(test_pid, {:cancel_job_called, session_id, job_id, epoch})
+                GenServer.reply(from, :ok)
+                self_fn.(self_fn)
+            end
+          end
+
+          loop.(loop)
+        end)
+
+      on_exit(fn -> if Process.alive?(fake_session), do: Process.exit(fake_session, :kill) end)
+
+      {:ok, token} = MingaAgent.Tool.Output.Reference.token("job-sess", String.duplicate("d", 32))
+
+      {:ok, ref} =
+        MingaAgent.Tool.Output.Reference.new(
+          token: token,
+          media_type: "text/plain",
+          bytes: 8,
+          sha256: MingaAgent.Tool.Output.Reference.digest("ok\nline\n")
+        )
+
+      running_job =
+        MingaAgent.Session.JobLedger.Record.admit(
+          "job-1",
+          3,
+          %{command: "mix test", cwd: ".", background?: true, timeout_secs: 60},
+          dt
+        )
+
+      ended_job =
+        MingaAgent.Session.JobLedger.Record.admit(
+          "job-2",
+          3,
+          %{command: "mix dialyzer", cwd: ".", background?: true, timeout_secs: 60},
+          dt
+        )
+        |> MingaAgent.Session.JobLedger.Record.settle(
+          :failed,
+          2,
+          %{reference: ref, preview: "dialyzer failed"},
+          dt
+        )
+
+      base_state = editor_state(ctx)
+
+      entry = %Entry{
+        pid: fake_session,
+        seq: 1,
+        task_id: "job-sess",
+        title: "Job owner session",
+        started_at: now - 10_000,
+        changed_at: now - 1_000,
+        status: :thinking,
+        jobs: [running_job, ended_job]
+      }
+
+      tasks = %{
+        base_state.agent_connection.tasks
+        | entries: Map.put(base_state.agent_connection.tasks.entries, fake_session, entry)
+      }
+
+      state = %{
+        base_state
+        | agent_connection: %{base_state.agent_connection | tasks: tasks}
+      }
+
+      opened = SessionsSidebarWorkflow.open(state, now: now, saved_sessions: [])
+      list = SessionsSidebarBuilder.build_for_editor(opened, true, now: now, saved_sessions: [])
+      [_parent, j1, j2] = list.rows
+      offer = SessionsSidebarWorkflow.state(opened).offer
+
+      stopped =
+        SessionsSidebarWorkflow.handle_surface_action(opened, offer, "stop_job", j1.id,
+          now: now,
+          saved_sessions: []
+        )
+
+      assert_receive {:cancel_job_called, "job-sess", "job-1", 3}
+      assert stopped.shell_runtime.state.notice.message == "Stopped job-1"
+
+      output_opened =
+        SessionsSidebarWorkflow.handle_surface_action(opened, offer, "open_job_output", j2.id,
+          now: now,
+          saved_sessions: []
+        )
+
+      assert {:picker,
+              %{
+                picker_ui: %{
+                  source: MingaEditor.UI.Picker.AgentRetainedOutputSource,
+                  context: context
+                }
+              }} = output_opened.shell_runtime.state.modal
+
+      assert context.origin == {:job, fake_session, "job-sess", "job-2", 3}
+      assert context.reference == ref
+
+      # TAB collapses and re-expands job rows under the session.
+      collapsed =
+        SessionsSidebarWorkflow.run(opened, :sessions_toggle_expand,
+          now: now,
+          saved_sessions: []
+        )
+
+      collapsed_list =
+        SessionsSidebarBuilder.build_for_editor(collapsed, true, now: now, saved_sessions: [])
+
+      assert Enum.map(collapsed_list.rows, & &1.title) == ["Job owner session"]
+
+      reexpanded =
+        SessionsSidebarWorkflow.run(collapsed, :sessions_toggle_expand,
+          now: now,
+          saved_sessions: []
+        )
+
+      reexpanded_list =
+        SessionsSidebarBuilder.build_for_editor(reexpanded, true, now: now, saved_sessions: [])
+
+      assert Enum.map(reexpanded_list.rows, & &1.title) == [
+               "Job owner session",
+               "mix test",
+               "mix dialyzer"
+             ]
     end
   end
 

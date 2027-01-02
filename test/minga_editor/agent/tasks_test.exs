@@ -590,5 +590,98 @@ defmodule MingaEditor.Agent.TasksTest do
     end
   end
 
+  describe "truthful verification, checklist, and interrupted outcomes" do
+    setup do
+      pid = session()
+      tasks = Tasks.follow(Tasks.new(), pid, 0, title: "Ship fix")
+      {:ok, pid: pid, tasks: tasks}
+    end
+
+    test "failed shell verification never collapses a finished turn to :done", %{
+      pid: pid,
+      tasks: tasks
+    } do
+      for {outcome, code} <- [{:failed, 1}, {:timeout, nil}, {:crashed, 2}] do
+        {:ok, range} = MingaAgent.Tool.Output.Range.new(:full, :bytes, 0, 4, 4)
+        {:ok, output} = MingaAgent.Tool.Output.new("boom", :complete, range)
+
+        ended = %ToolEnd{
+          tool_call_id: "sh-1",
+          name: "shell",
+          outcome: :complete,
+          result: "boom",
+          output: MingaAgent.Tool.Output.with_job_verdict(output, {outcome, code})
+        }
+
+        settled =
+          tasks
+          |> Tasks.observe(pid, {:status_changed, :tool_executing}, 1)
+          |> Tasks.observe(pid, {:tool_ended, ended}, 2)
+          |> Tasks.observe(pid, {:status_changed, :idle}, 3)
+
+        assert state(settled, pid) == :failed
+        assert Entry.outcome(entry(settled, pid)) == :verification_failed
+        assert Entry.words(entry(settled, pid), 3) == "Failed · verification failed"
+
+        # Starting a fresh turn clears the previous turn's verification failure.
+        retried =
+          settled
+          |> Tasks.observe(pid, {:status_changed, :thinking}, 4)
+          |> Tasks.observe(pid, {:status_changed, :idle}, 5)
+
+        assert state(retried, pid) == :done
+        assert Entry.outcome(entry(retried, pid)) == :done
+      end
+    end
+
+    test "a blocked checklist item never collapses a finished turn to :done", %{
+      pid: pid,
+      tasks: tasks
+    } do
+      todo = %MingaAgent.TodoItem{
+        id: "t-1",
+        description: "Wait for API key",
+        status: :blocked,
+        note: "missing env var"
+      }
+
+      settled =
+        tasks
+        |> Tasks.observe(pid, {:status_changed, :thinking}, 1)
+        |> Tasks.observe(pid, {:todo_plan_updated, [todo]}, 2)
+        |> Tasks.observe(pid, {:status_changed, :idle}, 3)
+
+      assert state(settled, pid) == :waiting
+      assert Entry.outcome(entry(settled, pid)) == :blocked
+      assert Entry.words(entry(settled, pid), 3) == "Waiting · checklist item blocked"
+    end
+
+    test "an interrupted job prevents an idle session from reporting :done", %{
+      pid: pid,
+      tasks: tasks
+    } do
+      now = DateTime.from_unix!(1_700_000_000)
+
+      job =
+        MingaAgent.Session.JobLedger.Record.admit(
+          "job-1",
+          1,
+          %{command: "mix test", cwd: "/tmp", background?: true, timeout_secs: 60},
+          now
+        )
+        |> MingaAgent.Session.JobLedger.Record.interrupt(:restart, now)
+
+      settled =
+        tasks
+        |> Tasks.observe(pid, {:status_changed, :thinking}, 1)
+        |> Tasks.observe(pid, {:jobs_changed, [job]}, 2)
+        |> Tasks.observe(pid, {:status_changed, :idle}, 3)
+
+      assert state(settled, pid) == :stopped
+      assert Entry.outcome(entry(settled, pid)) == :interrupted
+      assert Entry.words(entry(settled, pid), 3) == "Interrupted"
+    end
+  end
+
   defp title(%Entry{} = entry), do: Entry.title(entry)
 end

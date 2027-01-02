@@ -803,6 +803,7 @@ defmodule MingaAgent.Session do
           optional(:conversation_title) => String.t() | nil,
           optional(:working_folder) => MingaAgent.WorkingFolder.t() | nil,
           optional(:child_activity) => Children.activity(),
+          optional(:jobs) => [JobRecord.t()],
           created_at: DateTime.t() | nil,
           status: status(),
           display_status: TurnExecution.display_status(),
@@ -1178,6 +1179,60 @@ defmodule MingaAgent.Session do
   def read_retained_output(_target, _id, _reference, _range),
     do: {:error, :invalid_range}
 
+  @doc "Reads up to 64 KiB of a job record's retained output, correlated to the exact session, job id, epoch, and reference."
+  @spec read_job_output(
+          GenServer.server(),
+          String.t(),
+          JobRecord.id(),
+          JobRecord.epoch(),
+          Reference.t(),
+          Range.t()
+        ) ::
+          {:ok, ArtifactStore.Fetched.t()} | {:error, term()}
+  def read_job_output(
+        session,
+        session_id,
+        job_id,
+        epoch,
+        %Reference{} = reference,
+        %Range{unit: :bytes, start: start, count: count} = range
+      )
+      when is_binary(session_id) and is_binary(job_id) and is_integer(epoch) and epoch > 0 and
+             is_integer(start) and start >= 0 and is_integer(count) and count in 0..65_536 do
+    with {:ok, store} <-
+           GenServer.call(session, {:job_output_store, session_id, job_id, epoch, reference}) do
+      ArtifactStore.fetch(store, reference, range)
+    end
+  end
+
+  def read_job_output(_session, _session_id, _job_id, _epoch, _reference, _range),
+    do: {:error, :invalid_range}
+
+  @doc "Reads up to 64 KiB of a checklist item's retained result output without rerunning the tool."
+  @spec read_checklist_output(
+          ConnectionTarget.t(),
+          String.t(),
+          Reference.t(),
+          Range.t()
+        ) ::
+          {:ok, ArtifactStore.Fetched.t()} | {:error, term()}
+  def read_checklist_output(
+        %ConnectionTarget{session: session} = target,
+        item_id,
+        %Reference{} = reference,
+        %Range{unit: :bytes, start: start, count: count} = range
+      )
+      when is_binary(item_id) and is_integer(start) and start >= 0 and is_integer(count) and
+             count in 0..65_536 do
+    with {:ok, store} <-
+           GenServer.call(session, {:checklist_output_store, target, item_id, reference}) do
+      ArtifactStore.fetch(store, reference, range)
+    end
+  end
+
+  def read_checklist_output(_target, _item_id, _reference, _range),
+    do: {:error, :invalid_range}
+
   @doc "Reads the original and latest retained sides for a file in the targeted session."
   @spec read_cumulative_file_change(ConnectionTarget.t(), String.t()) ::
           {:ok, {binary() | :absent, binary() | :absent}} | {:error, term()}
@@ -1317,6 +1372,14 @@ defmodule MingaAgent.Session do
           :ok | {:error, :job_not_found | :already_terminal}
   def cancel_job(session, job_id) when is_binary(job_id) do
     GenServer.call(session, {:cancel_job, job_id})
+  end
+
+  @doc "Cancels a running job correlated to its exact session id, job id, and JobOwner epoch."
+  @spec cancel_job(GenServer.server(), String.t(), JobRecord.id(), JobRecord.epoch()) ::
+          :ok | {:error, :stale_session | :stale_job | :job_not_found | :already_terminal}
+  def cancel_job(session, session_id, job_id, epoch)
+      when is_binary(session_id) and is_binary(job_id) and is_integer(epoch) and epoch > 0 do
+    GenServer.call(session, {:cancel_job, session_id, job_id, epoch})
   end
 
   @doc """
@@ -3712,6 +3775,26 @@ defmodule MingaAgent.Session do
     end
   end
 
+  defp session_call({:cancel_job, session_id, job_id, epoch}, _from, state) do
+    if state.session_id != session_id do
+      {:reply, {:error, :stale_session}, state}
+    else
+      case JobLedger.fetch(state.job_ledger, job_id) do
+        {:ok, %JobRecord{epoch: ^epoch, status: :running}} ->
+          {:reply, cancel_owned_job(state, job_id), state}
+
+        {:ok, %JobRecord{epoch: ^epoch}} ->
+          {:reply, {:error, :already_terminal}, state}
+
+        {:ok, %JobRecord{}} ->
+          {:reply, {:error, :stale_job}, state}
+
+        {:error, :job_not_found} = error ->
+          {:reply, error, state}
+      end
+    end
+  end
+
   defp session_call(:enter_plan, _from, state) do
     {:reply, :ok, enter_plan_mode(state)}
   end
@@ -3823,6 +3906,41 @@ defmodule MingaAgent.Session do
       with :ok <- validate_connection_target(state, target),
            {:ok, ^reference} <- Transcript.retained_output(state.transcript, id, reference),
            do: ensure_artifact_store(state)
+
+    {:reply, result, state}
+  end
+
+  defp session_call({:job_output_store, session_id, job_id, epoch, reference}, _from, state) do
+    result =
+      if state.session_id != session_id do
+        {:error, :stale_target}
+      else
+        case JobLedger.fetch(state.job_ledger, job_id) do
+          {:ok, %JobRecord{epoch: ^epoch, output_ref: ^reference}} ->
+            ensure_artifact_store(state)
+
+          {:ok, %JobRecord{}} ->
+            {:error, :output_changed}
+
+          {:error, :job_not_found} ->
+            {:error, :output_unavailable}
+        end
+      end
+
+    {:reply, result, state}
+  end
+
+  defp session_call({:checklist_output_store, target, item_id, reference}, _from, state) do
+    result =
+      with :ok <- validate_connection_target(state, target),
+           {:ok, %MingaAgent.TodoItem{result_ref: ^reference}} <-
+             Checklist.fetch(state.checklist, item_id) do
+        ensure_artifact_store(state)
+      else
+        {:ok, %MingaAgent.TodoItem{}} -> {:error, :output_changed}
+        {:error, :not_found} -> {:error, :output_unavailable}
+        {:error, _reason} = error -> error
+      end
 
     {:reply, result, state}
   end
@@ -13855,10 +13973,10 @@ defmodule MingaAgent.Session do
     publish_jobs(state)
   end
 
-  # Tells subscribers which jobs and services run now, so the tasks drawer can list them with a stop control.
+  # Tells subscribers about running and recent terminal/interrupted jobs and services.
   @spec publish_jobs(state()) :: state()
   defp publish_jobs(state),
-    do: broadcast(state, {:jobs_changed, JobLedger.running(state.job_ledger)})
+    do: broadcast(state, {:jobs_changed, JobLedger.summary(state.job_ledger)})
 
   # The owner never calls the Session, so a Session call into it cannot deadlock; a dead owner means the job is gone.
   @spec owner_call((-> result)) :: result | {:error, :job_not_found} when result: term()
@@ -14569,6 +14687,7 @@ defmodule MingaAgent.Session do
       error: TurnExecution.error(state.turn_execution),
       active_tool_name: active_tool_name,
       active_tools: Enum.reverse(active_tools),
+      jobs: JobLedger.summary(state.job_ledger),
       checklist: state.checklist,
       credentials_configured: state.credentials_configured,
       credential_readiness: state.credential_readiness,
