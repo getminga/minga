@@ -602,7 +602,8 @@ defmodule MingaAgent.RemoteAPITest do
     assert :ok = SessionStore.save(data, dir)
     assert_receive {:remote_catalog_delta, ^ref, {^epoch, rev1, [saved], []}}
     assert saved.id == session_id
-    assert saved.title == "Hello"
+    # Bare greeting prompts are skipped by default_title/1 so the saved title is preserved.
+    assert saved.title == "Initial title"
 
     assert :ok = RemoteAPI.ack_catalog(sub, epoch, rev1)
 
