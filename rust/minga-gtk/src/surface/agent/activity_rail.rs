@@ -19,9 +19,9 @@ use minga_wire::hand::agent_conversation::{MessageBody, TranscriptMessage};
 use super::markdown;
 use super::pane_label::{MARK_SIZE_PX, build_state_mark};
 use super::tool_card::{
-    ToolSentenceParts, build_chevron, build_command_sentence_row, build_rail_check_mark,
-    build_stop_hint_badge, duration_label, extract_tool_parts,
-    render_tool_card_in_rail_with_stop_key, resolved_state, split_sentence_parts,
+    ToolSentenceParts, ToolStepMeta, build_chevron, build_command_sentence_row,
+    build_rail_check_mark, build_running_metadata, duration_label, extract_tool_parts,
+    render_tool_card_in_rail_with_meta, resolved_state, split_sentence_parts,
 };
 use super::transcript::{LIVE_THINKING_LINES, build_brain_icon, last_lines};
 use crate::editor::columns::checked_text;
@@ -678,6 +678,48 @@ pub fn render_activity_rail_with_stop_keys(
     scroll_states: &Rc<RefCell<HashMap<u32, RailScrollState>>>,
     on_ui_action: Rc<dyn Fn(u32, RailUiAction)>,
 ) -> gtk::Box {
+    let step_meta: HashMap<u32, ToolStepMeta> = stop_keys
+        .iter()
+        .map(|(&id, key)| {
+            (
+                id,
+                ToolStepMeta {
+                    stop_key: key.clone(),
+                    ..Default::default()
+                },
+            )
+        })
+        .collect();
+    render_activity_rail_with_meta(
+        rail_id,
+        entries,
+        is_active_phase,
+        followed_by_prose,
+        folded,
+        unacknowledged_attention_id,
+        actions_enabled,
+        &step_meta,
+        sink,
+        scroll_states,
+        on_ui_action,
+    )
+}
+
+/// Renders one grouped turn activity rail with companion `0xB9` per-entry metadata.
+#[allow(clippy::too_many_arguments)]
+pub fn render_activity_rail_with_meta(
+    rail_id: u32,
+    entries: &[Arc<TranscriptMessage>],
+    is_active_phase: bool,
+    followed_by_prose: bool,
+    folded: bool,
+    unacknowledged_attention_id: Option<u32>,
+    actions_enabled: bool,
+    step_meta: &HashMap<u32, ToolStepMeta>,
+    sink: &IntentSink,
+    scroll_states: &Rc<RefCell<HashMap<u32, RailScrollState>>>,
+    on_ui_action: Rc<dyn Fn(u32, RailUiAction)>,
+) -> gtk::Box {
     let analysis = RailAnalysis::inspect(entries, is_active_phase, followed_by_prose);
     let info = analysis.summary(entries, folded);
 
@@ -690,13 +732,9 @@ pub fn render_activity_rail_with_stop_keys(
     let rail_handle = register_rail_handle(&root, rail_id);
     let shared_rail_id = Rc::clone(&rail_handle.shared_rail_id);
 
-    let running_stop_key =
+    let running_meta =
         if folded && info.state == SpineState::Working && analysis.live_thinking.is_none() {
-            analysis
-                .running_tool
-                .and_then(|msg| stop_keys.get(&msg.id))
-                .map(String::as_str)
-                .filter(|k| !k.is_empty())
+            analysis.running_tool.and_then(|msg| step_meta.get(&msg.id))
         } else {
             None
         };
@@ -707,7 +745,7 @@ pub fn render_activity_rail_with_stop_keys(
         &analysis,
         &info,
         folded,
-        running_stop_key,
+        running_meta,
         &on_ui_action,
     );
     root.append(&header);
@@ -726,7 +764,7 @@ pub fn render_activity_rail_with_stop_keys(
             &analysis,
             pending_attention_id,
             actions_enabled,
-            stop_keys,
+            step_meta,
             sink,
             scroll_states,
         );
@@ -745,7 +783,7 @@ pub fn try_update_activity_rail_in_place(
     old_is_active_phase: bool,
     old_followed_by_prose: bool,
     old_folded: bool,
-    old_stop_keys: &HashMap<u32, String>,
+    old_step_meta: &HashMap<u32, ToolStepMeta>,
     new_rail_id: u32,
     new_entries: &[Arc<TranscriptMessage>],
     new_is_active_phase: bool,
@@ -753,7 +791,7 @@ pub fn try_update_activity_rail_in_place(
     new_folded: bool,
     new_unacknowledged_attention_id: Option<u32>,
     actions_enabled: bool,
-    new_stop_keys: &HashMap<u32, String>,
+    new_step_meta: &HashMap<u32, ToolStepMeta>,
     sink: &IntentSink,
     scroll_states: &Rc<RefCell<HashMap<u32, RailScrollState>>>,
     on_ui_action: Rc<dyn Fn(u32, RailUiAction)>,
@@ -870,7 +908,7 @@ pub fn try_update_activity_rail_in_place(
 
         for new_entry in new_entries {
             let new_is_live = Some(new_entry.id) == new_live_id;
-            let new_stop = new_stop_keys.get(&new_entry.id).map(String::as_str);
+            let new_meta = new_step_meta.get(&new_entry.id);
             let match_idx = (search_from..old_slots.len()).find(|&idx| {
                 old_slots[idx]
                     .as_ref()
@@ -885,10 +923,10 @@ pub fn try_update_activity_rail_in_place(
                 }
                 if let Some((old_entry, old_row)) = old_slots[idx].take() {
                     let old_is_live = Some(old_entry.id) == old_live_id;
-                    let old_stop = old_stop_keys.get(&old_entry.id).map(String::as_str);
+                    let old_meta = old_step_meta.get(&old_entry.id);
                     let row = if (old_entry == *new_entry
                         && old_is_live == new_is_live
-                        && old_stop == new_stop)
+                        && old_meta == new_meta)
                         || (old_is_live == new_is_live
                             && try_update_thinking_row_in_place(
                                 &old_row,
@@ -903,7 +941,7 @@ pub fn try_update_activity_rail_in_place(
                             new_entry,
                             new_is_live,
                             actions_enabled,
-                            new_stop,
+                            new_meta,
                             sink,
                         );
                         replacement.insert_after(&vbox, Some(&old_row));
@@ -915,7 +953,7 @@ pub fn try_update_activity_rail_in_place(
                 search_from = idx + 1;
             } else {
                 let row =
-                    render_rail_entry(new_entry, new_is_live, actions_enabled, new_stop, sink);
+                    render_rail_entry(new_entry, new_is_live, actions_enabled, new_meta, sink);
                 if let Some(ref prev) = prev_widget {
                     row.insert_after(&vbox, Some(prev));
                 } else {
@@ -994,15 +1032,13 @@ pub fn try_update_activity_rail_in_place(
     }
 
     let info = new_analysis.summary(new_entries, new_folded);
-    let running_stop_key = if new_folded
+    let running_meta = if new_folded
         && info.state == SpineState::Working
         && new_analysis.live_thinking.is_none()
     {
         new_analysis
             .running_tool
-            .and_then(|msg| new_stop_keys.get(&msg.id))
-            .map(String::as_str)
-            .filter(|k| !k.is_empty())
+            .and_then(|msg| new_step_meta.get(&msg.id))
     } else {
         None
     };
@@ -1016,7 +1052,7 @@ pub fn try_update_activity_rail_in_place(
             &new_analysis,
             &info,
             new_folded,
-            running_stop_key,
+            running_meta,
             &on_ui_action,
         );
         root.prepend(&new_header);
@@ -1113,7 +1149,7 @@ fn build_header_bar(
     analysis: &RailAnalysis<'_>,
     info: &RailHeaderSummary,
     folded: bool,
-    running_stop_key: Option<&str>,
+    running_meta: Option<&ToolStepMeta>,
     on_ui_action: &Rc<dyn Fn(u32, RailUiAction)>,
 ) -> gtk::Box {
     let header = gtk::Box::builder()
@@ -1221,8 +1257,14 @@ fn build_header_bar(
         header.append(&hint_lbl);
     }
 
-    if let Some(stop_key) = running_stop_key {
-        header.append(&build_stop_hint_badge(stop_key));
+    if let Some(meta) = running_meta
+        && let Some(badge) = build_running_metadata(
+            meta.started_at_unix_ms,
+            (!meta.stop_key.is_empty()).then_some(meta.stop_key.as_str()),
+            meta.reference_now_unix_ms,
+        )
+    {
+        header.append(&badge);
     } else if !info.trailing.is_empty() {
         let trailing_lbl = gtk::Label::builder()
             .label(&info.trailing)
@@ -1295,7 +1337,7 @@ fn build_expanded_body(
     analysis: &RailAnalysis<'_>,
     pending_attention_id: Option<u32>,
     actions_enabled: bool,
-    stop_keys: &HashMap<u32, String>,
+    step_meta: &HashMap<u32, ToolStepMeta>,
     sink: &IntentSink,
     scroll_states: &Rc<RefCell<HashMap<u32, RailScrollState>>>,
 ) -> (gtk::ScrolledWindow, Rc<RailScrollHandle>) {
@@ -1317,8 +1359,8 @@ fn build_expanded_body(
     let mut attn_widget: Option<(u32, glib::WeakRef<gtk::Widget>)> = None;
     for entry in entries {
         let is_live = Some(entry.id) == live_id;
-        let stop_key = stop_keys.get(&entry.id).map(String::as_str);
-        let row = render_rail_entry(entry, is_live, actions_enabled, stop_key, sink);
+        let meta = step_meta.get(&entry.id);
+        let row = render_rail_entry(entry, is_live, actions_enabled, meta, sink);
         if pending_attention_id == Some(entry.id) {
             attn_widget = Some((entry.id, row.downgrade()));
         }
@@ -1447,7 +1489,7 @@ fn render_rail_entry(
     entry: &TranscriptMessage,
     live_thinking: bool,
     actions_enabled: bool,
-    stop_key: Option<&str>,
+    meta: Option<&ToolStepMeta>,
     sink: &IntentSink,
 ) -> gtk::Widget {
     match &entry.body {
@@ -1456,12 +1498,14 @@ fn render_rail_entry(
         }
         other => {
             if let Some(parts) = extract_tool_parts(other) {
-                render_tool_card_in_rail_with_stop_key(
+                let default_meta = ToolStepMeta::default();
+                let meta = meta.unwrap_or(&default_meta);
+                render_tool_card_in_rail_with_meta(
                     entry.id,
                     &parts,
                     actions_enabled,
                     true,
-                    stop_key,
+                    meta,
                     sink,
                 )
                 .upcast()

@@ -11,10 +11,12 @@ use gtk::subclass::prelude::*;
 use gtk4 as gtk;
 use minga_model::design_tokens::{SpineState, StateShape};
 use minga_wire::generated::enums::AgentApprovalDecision;
+use minga_wire::generated::messages::AgentTranscriptEntryDetails;
 use minga_wire::hand::agent_conversation::{ApprovalAction, ApprovalCard, PreviewKind};
 use minga_wire::outbound::{ActMenuTarget, ApprovalDecision, GuiAction};
 
 use super::IntentSink;
+use super::agent::tool_card::{build_line_diff_counts_label, extract_diff_counts};
 use crate::editor::columns::checked_text;
 use crate::style::metrics;
 
@@ -454,7 +456,7 @@ impl WrapFlow {
 pub struct AgentApprovalCard {
     root: gtk::Box,
     sink: IntentSink,
-    current: RefCell<Option<(ApprovalCard, bool)>>,
+    current: RefCell<Option<(ApprovalCard, Option<AgentTranscriptEntryDetails>, bool)>>,
     target_ids: Rc<RefCell<Option<ApprovalTargetIds>>>,
 }
 
@@ -469,7 +471,8 @@ impl AgentApprovalCard {
         root.set_accessible_role(gtk::AccessibleRole::Group);
         root.update_property(&[gtk::accessible::Property::Label("Approval request")]);
 
-        let current: RefCell<Option<(ApprovalCard, bool)>> = RefCell::new(None);
+        let current: RefCell<Option<(ApprovalCard, Option<AgentTranscriptEntryDetails>, bool)>> =
+            RefCell::new(None);
         let target_ids: Rc<RefCell<Option<ApprovalTargetIds>>> = Rc::new(RefCell::new(None));
         let card = AgentApprovalCard {
             root,
@@ -487,17 +490,27 @@ impl AgentApprovalCard {
 
     /// Updates the rendered card when `approval` changes.
     pub fn set_card(&self, approval: &ApprovalCard) {
-        self.set_card_with_actions(approval, true);
+        self.set_card_with_details(approval, None, true);
     }
 
     /// Updates the rendered card and button sensitivity when `approval` or `actions_enabled` changes.
     pub fn set_card_with_actions(&self, approval: &ApprovalCard, actions_enabled: bool) {
-        let next = (approval.clone(), actions_enabled);
+        self.set_card_with_details(approval, None, actions_enabled);
+    }
+
+    /// Updates the rendered card alongside companion `0xB9` edit metadata (`edit_filename` and diff counts).
+    pub fn set_card_with_details(
+        &self,
+        approval: &ApprovalCard,
+        details: Option<&AgentTranscriptEntryDetails>,
+        actions_enabled: bool,
+    ) {
+        let next = (approval.clone(), details.cloned(), actions_enabled);
         if self.current.borrow().as_ref() == Some(&next) {
             return;
         }
         *self.current.borrow_mut() = Some(next);
-        self.rebuild(approval, actions_enabled);
+        self.rebuild(approval, details, actions_enabled);
     }
 
     fn install_secondary_click(&self) {
@@ -519,7 +532,12 @@ impl AgentApprovalCard {
         self.root.add_controller(gesture);
     }
 
-    fn rebuild(&self, card: &ApprovalCard, actions_enabled: bool) {
+    fn rebuild(
+        &self,
+        card: &ApprovalCard,
+        details: Option<&AgentTranscriptEntryDetails>,
+        actions_enabled: bool,
+    ) {
         clear_box(&self.root);
         let has_actions = controls_visible(card);
 
@@ -532,8 +550,25 @@ impl AgentApprovalCard {
         });
 
         let summary_text = checked_text(&card.summary);
+        let edit_filename = details
+            .map(|d| checked_text(&d.edit_filename))
+            .filter(|name| !name.is_empty());
+        let diff_counts = extract_diff_counts(details);
+
+        let a11y_label = match (&edit_filename, diff_counts) {
+            (Some(name), Some(counts)) => format!(
+                "{summary_text}, {name}, {} lines added, {} lines removed",
+                counts.added, counts.removed
+            ),
+            (Some(name), None) => format!("{summary_text}, {name}"),
+            (None, Some(counts)) => format!(
+                "{summary_text}, {} lines added, {} lines removed",
+                counts.added, counts.removed
+            ),
+            (None, None) => summary_text.to_string(),
+        };
         self.root
-            .update_property(&[gtk::accessible::Property::Label(summary_text.as_ref())]);
+            .update_property(&[gtk::accessible::Property::Label(&a11y_label)]);
 
         let focused = card.key_hint_keys.is_empty();
         if focused {
@@ -542,11 +577,10 @@ impl AgentApprovalCard {
             self.root.add_css_class("minga-approval-unfocused");
         }
 
-        // Header: needs-you state mark (from `SpineState::NeedsYou`) + BEAM-authored headline (`AgentApprovalCard.swift:67-79`).
-        let header = gtk::Box::builder()
+        // Header: needs-you state mark (from `SpineState::NeedsYou`) + BEAM-authored headline + optional edit metadata (`AgentApprovalCard.swift:67-123`).
+        let question = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(metrics::spacing::MD as i32)
-            .hexpand(true)
             .build();
         let state = SpineState::NeedsYou;
         debug_assert_eq!(state.token().shape, StateShape::HaloDot);
@@ -555,18 +589,52 @@ impl AgentApprovalCard {
         } else {
             "minga-muted".to_string()
         };
-        header.append(&build_halo_dot(14, &dot_role));
+        question.append(&build_halo_dot(14, &dot_role));
 
         let summary_label = gtk::Label::builder()
             .label(summary_text.as_ref())
             .xalign(0.0)
-            .hexpand(true)
             .wrap(true)
             .wrap_mode(gtk::pango::WrapMode::WordChar)
             .css_classes(["minga-approval-summary"])
             .build();
-        header.append(&summary_label);
-        self.root.append(&header);
+        question.append(&summary_label);
+
+        if edit_filename.is_some() || diff_counts.is_some() {
+            let meta = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(metrics::spacing::SM as i32)
+                .valign(gtk::Align::Center)
+                .css_classes(["minga-approval-edit-meta"])
+                .build();
+            if let Some(filename) = edit_filename {
+                let name_lbl = gtk::Label::builder()
+                    .label(filename.as_ref())
+                    .xalign(0.0)
+                    .single_line_mode(true)
+                    .ellipsize(gtk::pango::EllipsizeMode::Middle)
+                    .tooltip_text(filename.as_ref())
+                    .css_classes(["minga-approval-edit-filename", "monospace"])
+                    .build();
+                meta.append(&name_lbl);
+            }
+            if let Some(counts) = diff_counts {
+                meta.append(&build_line_diff_counts_label(counts, false));
+            }
+            let header_flow = WrapFlow::new_with_trailing(
+                metrics::spacing::XL as i32,
+                metrics::spacing::XS as i32,
+                metrics::spacing::XL as i32,
+            );
+            header_flow.set_hexpand(true);
+            header_flow.append(&question);
+            header_flow.append(&meta);
+            self.root.append(&header_flow);
+        } else {
+            question.set_hexpand(true);
+            summary_label.set_hexpand(true);
+            self.root.append(&question);
+        }
 
         // Preview block: up to 8 lines, diff-shaded across the card width when PreviewKind::Diff.
         if !card.preview_lines.is_empty() {

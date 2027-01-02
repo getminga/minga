@@ -1356,4 +1356,74 @@ fn child() {
     assert!(!chat_impl.question_slot().is_visible());
 
     mounted_window.destroy();
+
+    // Direct AgentApprovalCard check: edit_filename + proposed diff counts beside question.
+    let edit_win = gtk::Window::new();
+    edit_win.set_decorated(false);
+    edit_win.set_default_size(640, 260);
+    let edit_card_view = AgentApprovalCard::new(IntentSink::new(|_| true));
+    let edit_approval = ApprovalCard {
+        status: 0,
+        name: b"edit_file".to_vec(),
+        summary: b"Apply edit?".to_vec(),
+        tool_call_id: b"tc-meta-1".to_vec(),
+        session_id: b"sess-meta".to_vec(),
+        request_id: b"req-meta".to_vec(),
+        preview_kind: PreviewKind::Diff,
+        preview_lines: vec![
+            b"-before".to_vec(),
+            b"+after one".to_vec(),
+            b"+after two".to_vec(),
+        ],
+        access_lines: Vec::new(),
+        rule_text: Vec::new(),
+        actions: vec![
+            ApprovalAction {
+                key: b"y".to_vec(),
+                decision: AgentApprovalDecision::Approve,
+                label: b"Allow once".to_vec(),
+            },
+            ApprovalAction {
+                key: b"n".to_vec(),
+                decision: AgentApprovalDecision::Reject,
+                label: b"Deny".to_vec(),
+            },
+        ],
+        key_hint_keys: Vec::new(),
+        key_hint_action: Vec::new(),
+    };
+    let edit_details = minga_wire::generated::messages::AgentTranscriptEntryDetails {
+        id: 1,
+        has_diff: 1,
+        lines_added: 2,
+        lines_removed: 1,
+        edit_filename: b"rust/minga-gtk/src/surface/agent/tool_card.rs".to_vec(),
+        ..Default::default()
+    };
+    edit_card_view.set_card_with_details(&edit_approval, Some(&edit_details), true);
+    let edit_root = edit_card_view.widget();
+    edit_win.set_child(Some(&edit_root));
+    edit_win.present();
+    settle(&edit_win);
+    assert!(
+        find_descendant(&edit_root, |l: &gtk::Label| {
+            l.has_css_class("minga-approval-edit-filename")
+                && l.text() == "rust/minga-gtk/src/surface/agent/tool_card.rs"
+        })
+        .is_some(),
+        "edit approval card must display edit_filename"
+    );
+    assert!(
+        find_descendant(&edit_root, |l: &gtk::Label| {
+            l.has_css_class("minga-agent-diff-added") && l.text() == "+2"
+        })
+        .is_some()
+    );
+    assert!(
+        find_descendant(&edit_root, |l: &gtk::Label| {
+            l.has_css_class("minga-agent-diff-removed") && l.text() == "\u{2212}1"
+        })
+        .is_some()
+    );
+    edit_win.destroy();
 }

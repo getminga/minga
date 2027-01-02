@@ -131,6 +131,10 @@ impl PaneLabel {
         self.header.is_clickable()
     }
 
+    pub fn set_reference_now_unix_ms(&self, now_ms: Option<u64>) {
+        self.header.set_reference_now_unix_ms(now_ms);
+    }
+
     pub fn update(
         &self,
         status: u8,
@@ -138,6 +142,7 @@ impl PaneLabel {
         pane_label: Option<bool>,
         pane_target: Option<GuiAgentChatPaneTarget>,
         available_width_px: i32,
+        session_started_at_unix_ms: u64,
     ) {
         let Some(is_focused) = pane_label else {
             self.header.hide();
@@ -149,6 +154,7 @@ impl PaneLabel {
             is_focused,
             target: pane_target,
             available_width_px,
+            started_at_unix_ms: session_started_at_unix_ms,
         });
     }
 }

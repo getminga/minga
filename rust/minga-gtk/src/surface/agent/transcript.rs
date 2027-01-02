@@ -16,7 +16,8 @@ use minga_model::conversation::{Details, HeldTranscript};
 use minga_model::design_tokens::SpineState;
 use minga_wire::generated::enums::AgentSendErrorRecoveryKind;
 use minga_wire::generated::messages::{
-    GuiAgentChatSendErrorRecovery, GuiSubagentPeek, SubagentPeekStep,
+    AgentTranscriptEntryDetails, GuiAgentChatPaneTarget, GuiAgentChatSendErrorRecovery,
+    GuiSubagentPeek, SubagentPeekStep,
 };
 use minga_wire::hand::agent_conversation::{
     ApprovalCard, MessageBody, SystemLevel, TranscriptMessage, Usage,
@@ -25,14 +26,15 @@ use minga_wire::outbound::{GuiAction, SURFACE_AGENT_ERROR_RECOVERY, SubagentPeek
 
 use super::activity_rail::{
     RailAnalysis, RailScrollState, RailState, RailUiAction, render_activity_rail,
-    render_activity_rail_with_stop_keys, try_update_activity_rail_in_place,
+    render_activity_rail_with_meta, try_update_activity_rail_in_place,
 };
 use super::image_preview;
 use super::inline_code;
 use super::markdown;
 use super::pane_label::{MARK_SIZE_PX, build_state_mark};
 use super::tool_card::{
-    extract_tool_parts, render_approval_fallback, render_tool_card_with_stop_key, resolved_state,
+    ToolStepMeta, extract_diff_counts, extract_tool_parts, render_approval_fallback,
+    render_tool_card_in_rail_with_meta, resolved_state,
 };
 use crate::assets::{AssetCache, MessageImageAttachment, MessageImageSurface};
 use crate::editor::columns::checked_text;
@@ -390,6 +392,11 @@ pub fn set_storyboard_mode(enabled: bool) {
     STORYBOARD_MODE.store(enabled, Ordering::Relaxed);
 }
 
+/// Returns whether Storyboard capture mode is active (suppressing live background timers).
+pub(super) fn is_storyboard_mode() -> bool {
+    STORYBOARD_MODE.load(Ordering::Relaxed)
+}
+
 /// Returns whether a time divider should schedule a 60-second live refresh timer.
 /// Text timestamp updates are not motion, so `reduce_motion` does not gate them;
 /// only Storyboard captures and injected test clocks suppress the timer.
@@ -412,6 +419,42 @@ fn current_unix_ms() -> u64 {
 /// Hook allowing Wave 4A-3 (`approval_card.rs`) to replace the fallback inline approval card
 /// without touching `transcript.rs`.
 pub type ApprovalCardHook = Rc<dyn Fn(u32, &ApprovalCard, bool, &IntentSink) -> gtk::Widget>;
+
+/// Hook allowing `AgentChatSurface` to pass companion `0xB9` entry details into `AgentApprovalCard`.
+pub type ApprovalCardDetailsHook = Rc<
+    dyn Fn(
+        u32,
+        &ApprovalCard,
+        Option<&AgentTranscriptEntryDetails>,
+        bool,
+        &IntentSink,
+    ) -> gtk::Widget,
+>;
+
+/// Footer chip decoded from `gui_agent_transcript_details` (`0xB9`) (`CoreAgentTranscript.swift`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReplyFooter {
+    Waiting { label: String },
+    Changed { label: String, duration: String },
+}
+
+/// Extracts the reply footer from companion `0xB9` entry details (`1` waiting, `2` changed).
+#[must_use]
+pub fn reply_footer_of(detail: Option<&Details>) -> Option<ReplyFooter> {
+    let detail = detail?;
+    match detail.footer_kind {
+        1 => {
+            let label = checked_text(&detail.footer_label).into_owned();
+            (!label.is_empty()).then_some(ReplyFooter::Waiting { label })
+        }
+        2 => {
+            let label = checked_text(&detail.footer_label).into_owned();
+            let duration = checked_text(&detail.footer_duration).into_owned();
+            (!label.is_empty()).then_some(ReplyFooter::Changed { label, duration })
+        }
+        _ => None,
+    }
+}
 
 /// Measured scroll geometry of the transcript viewport (`TranscriptScrollGeometry`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -523,6 +566,7 @@ pub struct TurnGroup {
     pub top_gap: i32,
     pub occurred_at_unix_ms: u64,
     pub usage: Option<Usage>,
+    pub footer: Option<ReplyFooter>,
     pub items: Vec<DisplayItem>,
 }
 
@@ -620,6 +664,7 @@ fn segment_transcript_layout<'a>(
         anchor_id: u32,
         occurred_at_unix_ms: u64,
         usage: Option<Usage>,
+        footer: Option<ReplyFooter>,
         item: DisplayItem,
     }
 
@@ -630,6 +675,7 @@ fn segment_transcript_layout<'a>(
     let mut rail_entries: Vec<Arc<TranscriptMessage>> = Vec::new();
     let mut rail_first_id: Option<u32> = None;
     let mut rail_occurred_at_ms: u64 = 0;
+    let mut rail_footer: Option<ReplyFooter> = None;
     let mut milestone_first_id: Option<u32> = None;
     let mut milestone_entry_ids: Vec<u32> = Vec::new();
     let mut milestone_labels: Vec<String> = Vec::new();
@@ -639,12 +685,14 @@ fn segment_transcript_layout<'a>(
                       rail_entries: &mut Vec<Arc<TranscriptMessage>>,
                       rail_first_id: &mut Option<u32>,
                       rail_occurred_at_ms: &mut u64,
+                      rail_footer: &mut Option<ReplyFooter>,
                       followed_by_prose: bool,
                       is_active_phase: bool| {
         if let Some(id) = rail_first_id.take()
             && !rail_entries.is_empty()
         {
             let occurred_at = std::mem::take(rail_occurred_at_ms);
+            let footer = rail_footer.take();
             raw.push(RawTurnItem {
                 speaker: Speaker::Minga,
                 anchor_id: id,
@@ -656,11 +704,13 @@ fn segment_transcript_layout<'a>(
                     is_active_phase,
                     followed_by_prose,
                 },
+                footer,
             });
         } else {
             rail_entries.clear();
             *rail_first_id = None;
             *rail_occurred_at_ms = 0;
+            *rail_footer = None;
         }
     };
 
@@ -681,6 +731,7 @@ fn segment_transcript_layout<'a>(
                     entry_ids: std::mem::take(milestone_entry_ids),
                     labels: std::mem::take(milestone_labels),
                 },
+                footer: None,
             });
         } else {
             milestone_entry_ids.clear();
@@ -696,10 +747,9 @@ fn segment_transcript_layout<'a>(
             continue;
         }
         last_message = Some(msg);
-        let entry_occurred_at_ms = details
-            .get(idx)
-            .and_then(Option::as_ref)
-            .map_or(0, |d| d.occurred_at_unix_ms);
+        let entry_detail = details.get(idx).and_then(Option::as_ref);
+        let entry_occurred_at_ms = entry_detail.map_or(0, |d| d.occurred_at_unix_ms);
+        let entry_footer = reply_footer_of(entry_detail);
 
         if let MessageBody::User { text } = &msg.body {
             active_user_id = Some(msg.id);
@@ -712,6 +762,7 @@ fn segment_transcript_layout<'a>(
                 &mut rail_entries,
                 &mut rail_first_id,
                 &mut rail_occurred_at_ms,
+                &mut rail_footer,
                 false,
                 false,
             );
@@ -741,8 +792,14 @@ fn segment_transcript_layout<'a>(
             if rail_first_id.is_none() {
                 rail_first_id = Some(msg.id);
                 rail_occurred_at_ms = entry_occurred_at_ms;
-            } else if entry_occurred_at_ms > 0 {
-                rail_occurred_at_ms = entry_occurred_at_ms;
+                rail_footer = entry_footer;
+            } else {
+                if entry_occurred_at_ms > 0 {
+                    rail_occurred_at_ms = entry_occurred_at_ms;
+                }
+                if entry_footer.is_some() {
+                    rail_footer = entry_footer;
+                }
             }
             rail_entries.push(Arc::clone(msg));
         } else {
@@ -752,6 +809,7 @@ fn segment_transcript_layout<'a>(
                 &mut rail_entries,
                 &mut rail_first_id,
                 &mut rail_occurred_at_ms,
+                &mut rail_footer,
                 is_prose,
                 false,
             );
@@ -778,6 +836,7 @@ fn segment_transcript_layout<'a>(
                             anchor_id: msg.id,
                             occurred_at_unix_ms: 0,
                             usage: None,
+                            footer: None,
                             item: DisplayItem::Single {
                                 msg: Arc::clone(msg),
                                 is_last: idx + 1 == total,
@@ -802,6 +861,11 @@ fn segment_transcript_layout<'a>(
                         anchor_id: msg.id,
                         occurred_at_unix_ms: entry_occurred_at_ms,
                         usage: None,
+                        footer: if speaker == Speaker::Minga {
+                            entry_footer
+                        } else {
+                            None
+                        },
                         item: DisplayItem::Single {
                             msg: Arc::clone(msg),
                             is_last: idx + 1 == total,
@@ -818,6 +882,7 @@ fn segment_transcript_layout<'a>(
         &mut rail_entries,
         &mut rail_first_id,
         &mut rail_occurred_at_ms,
+        &mut rail_footer,
         false,
         show_working_tail,
     );
@@ -835,6 +900,7 @@ fn segment_transcript_layout<'a>(
             anchor_id: 0,
             occurred_at_unix_ms: 0,
             usage: None,
+            footer: None,
             item: DisplayItem::WorkingPlaceholder,
         });
     }
@@ -845,6 +911,7 @@ fn segment_transcript_layout<'a>(
         anchor_id: u32,
         occurred_at_unix_ms: u64,
         usage: Option<Usage>,
+        footer: Option<ReplyFooter>,
         items: Vec<DisplayItem>,
     }
 
@@ -860,6 +927,9 @@ fn segment_transcript_layout<'a>(
             if let Some(usage) = entry.usage {
                 last.usage = Some(last.usage.map_or(usage, |u| add_usage(u, usage)));
             }
+            if entry.footer.is_some() {
+                last.footer = entry.footer;
+            }
             last.items.push(entry.item);
         } else {
             raw_turns.push(MergedTurn {
@@ -867,6 +937,7 @@ fn segment_transcript_layout<'a>(
                 anchor_id: entry.anchor_id,
                 occurred_at_unix_ms: entry.occurred_at_unix_ms,
                 usage: entry.usage,
+                footer: entry.footer,
                 items: vec![entry.item],
             });
         }
@@ -896,6 +967,7 @@ fn segment_transcript_layout<'a>(
                 top_gap: metrics::spacing::SECTION as i32,
                 occurred_at_unix_ms: turn.occurred_at_unix_ms,
                 usage: None,
+                footer: None,
                 items: vec![DisplayItem::TimeDivider {
                     anchor_id: turn.anchor_id,
                     occurred_at_unix_ms: turn.occurred_at_unix_ms,
@@ -938,6 +1010,7 @@ fn segment_transcript_layout<'a>(
             top_gap,
             occurred_at_unix_ms: turn.occurred_at_unix_ms,
             usage: turn.usage,
+            footer: turn.footer,
             items: turn.items,
         });
     }
@@ -968,7 +1041,8 @@ struct ItemSnapshot {
     theme_generation: u64,
     message_images_sig: Vec<(String, bool, bool)>,
     error_recovery: Option<GuiAgentChatSendErrorRecovery>,
-    stop_keys: Vec<(u32, String)>,
+    details: Option<Details>,
+    step_meta: Vec<(u32, ToolStepMeta)>,
 }
 
 impl ItemSnapshot {
@@ -982,7 +1056,8 @@ impl ItemSnapshot {
             || self.theme_generation != other.theme_generation
             || self.message_images_sig != other.message_images_sig
             || self.error_recovery != other.error_recovery
-            || self.stop_keys != other.stop_keys
+            || self.details != other.details
+            || self.step_meta != other.step_meta
         {
             return false;
         }
@@ -1326,11 +1401,16 @@ struct RenderedTurn {
     user_entry_id: Option<u32>,
     occurred_at_unix_ms: u64,
     usage: Option<Usage>,
+    footer: Option<ReplyFooter>,
+    footer_review_key: String,
+    footer_pane_target: Option<(u16, u64)>,
+    footer_actions_enabled: bool,
     wrapper: gtk::Widget,
     container: gtk::Box,
     hover_pill: Option<gtk::Label>,
     hover_meta_text: Rc<RefCell<String>>,
     hover_active: Rc<Cell<bool>>,
+    footer_widget: Option<gtk::Box>,
     focus_meta_strip: Option<gtk::Box>,
     header_widget: Option<gtk::Widget>,
     items: Vec<RenderedItem>,
@@ -1395,6 +1475,7 @@ pub struct TranscriptView {
     rail_scroll_states: Rc<RefCell<HashMap<u32, RailScrollState>>>,
     active_user: RefCell<Option<(u32, String)>>,
     approval_hook: RefCell<Option<ApprovalCardHook>>,
+    approval_details_hook: RefCell<Option<ApprovalCardDetailsHook>>,
     scratch_move_focus_return: RefCell<Option<Rc<dyn Fn()>>>,
     peek_steps: RefCell<Option<PeekStepsState>>,
     peek_steps_dirty: Cell<bool>,
@@ -1402,6 +1483,10 @@ pub struct TranscriptView {
     error_recovery_dirty: Cell<bool>,
     stop_key_hint: RefCell<String>,
     stop_key_hint_dirty: Cell<bool>,
+    reply_review_key: RefCell<String>,
+    reply_review_key_dirty: Cell<bool>,
+    pane_target: Cell<Option<(u16, u64)>>,
+    pane_target_dirty: Cell<bool>,
     follow: Rc<RefCell<FollowState>>,
     pending_scroll_anchor: RefCell<Option<PendingScrollAnchor>>,
     pending_anchor_gen: Cell<u64>,
@@ -1584,6 +1669,7 @@ impl TranscriptView {
             rail_scroll_states: Rc::new(RefCell::new(HashMap::new())),
             active_user: RefCell::new(None),
             approval_hook: RefCell::new(None),
+            approval_details_hook: RefCell::new(None),
             scratch_move_focus_return: RefCell::new(None),
             peek_steps: RefCell::new(None),
             peek_steps_dirty: Cell::new(false),
@@ -1591,6 +1677,10 @@ impl TranscriptView {
             error_recovery_dirty: Cell::new(false),
             stop_key_hint: RefCell::new(String::new()),
             stop_key_hint_dirty: Cell::new(false),
+            reply_review_key: RefCell::new(String::new()),
+            reply_review_key_dirty: Cell::new(false),
+            pane_target: Cell::new(None),
+            pane_target_dirty: Cell::new(false),
             follow: Rc::new(RefCell::new(FollowState {
                 following: true,
                 last_geometry: None,
@@ -1633,6 +1723,10 @@ impl TranscriptView {
 
     pub fn set_approval_hook(&self, hook: ApprovalCardHook) {
         *self.approval_hook.borrow_mut() = Some(hook);
+    }
+
+    pub fn set_approval_details_hook(&self, hook: ApprovalCardDetailsHook) {
+        *self.approval_details_hook.borrow_mut() = Some(hook);
     }
 
     /// Installs a callback that returns keyboard focus to the chat composer when the scratch notice button activates from the keyboard.
@@ -1795,6 +1889,27 @@ impl TranscriptView {
         }
         *self.stop_key_hint.borrow_mut() = hint.to_string();
         self.stop_key_hint_dirty.set(true);
+    }
+
+    /// Updates the active conversation's advertised Review shortcut (`chat.reply_review_key`).
+    pub fn set_reply_review_key(&self, key: &str) {
+        if *self.reply_review_key.borrow() == key {
+            return;
+        }
+        *self.reply_review_key.borrow_mut() = key.to_string();
+        self.reply_review_key_dirty.set(true);
+    }
+
+    /// Updates the committed conversation pane target captured by reply Review footer buttons.
+    pub fn set_pane_target(&self, target: Option<&GuiAgentChatPaneTarget>) {
+        let valid = target
+            .filter(|t| t.window_id > 0 && t.generation > 0)
+            .map(|t| (t.window_id, t.generation));
+        if self.pane_target.get() == valid {
+            return;
+        }
+        self.pane_target.set(valid);
+        self.pane_target_dirty.set(true);
     }
 
     pub fn is_following(&self) -> bool {
@@ -2479,6 +2594,8 @@ impl TranscriptView {
             && !self.peek_steps_dirty.get()
             && !self.error_recovery_dirty.get()
             && !self.stop_key_hint_dirty.get()
+            && !self.reply_review_key_dirty.get()
+            && !self.pane_target_dirty.get()
             && self.last_theme_generation.get() == current_theme_gen
             && self.last_turn_active.get() == turn_active
             && self.last_show_working_tail.get() == show_working_tail
@@ -2495,6 +2612,8 @@ impl TranscriptView {
         self.peek_steps_dirty.set(false);
         self.error_recovery_dirty.set(false);
         self.stop_key_hint_dirty.set(false);
+        self.reply_review_key_dirty.set(false);
+        self.pane_target_dirty.set(false);
         self.last_theme_generation.set(current_theme_gen);
 
         let prev_count = self
@@ -2550,20 +2669,48 @@ impl TranscriptView {
             .unwrap_or_default();
         let details_slice: Vec<Option<Details>> = transcript.details().iter().cloned().collect();
         let active_stop_hint = self.stop_key_hint.borrow().clone();
-        let stop_keys_by_id: HashMap<u32, String> = if active_stop_hint.is_empty() {
-            HashMap::new()
-        } else {
-            transcript
-                .messages()
-                .iter()
-                .zip(details_slice.iter())
-                .filter_map(|(msg, detail)| {
-                    let detail = detail.as_ref()?;
-                    let key = checked_text(&detail.stop_key);
-                    (!key.is_empty()).then(|| (msg.id, key.into_owned()))
-                })
-                .collect()
-        };
+        let active_review_key = self.reply_review_key.borrow().clone();
+        let active_pane_target = self.pane_target.get();
+        let reference_now = self.reference_now_unix_ms.get();
+        let mut details_by_id: HashMap<u32, Details> = HashMap::new();
+        let mut step_meta_by_id: HashMap<u32, ToolStepMeta> = HashMap::new();
+        for (msg, detail_opt) in transcript.messages().iter().zip(details_slice.iter()) {
+            let detail = detail_opt.as_ref();
+            if let Some(d) = detail {
+                details_by_id.insert(msg.id, Arc::clone(d));
+            }
+            let diff_counts = extract_diff_counts(detail.map(Arc::as_ref));
+            let started_at_unix_ms = detail.map_or(0, |d| d.started_at_unix_ms);
+            let is_running = extract_tool_parts(&msg.body)
+                .is_some_and(|parts| resolved_state(parts.header) == SpineState::Working);
+            let stop_key = if active_stop_hint.is_empty() {
+                String::new()
+            } else if let Some(d) = detail {
+                let key = checked_text(&d.stop_key);
+                if !key.is_empty() {
+                    key.into_owned()
+                } else if is_running {
+                    active_stop_hint.clone()
+                } else {
+                    String::new()
+                }
+            } else if is_running {
+                active_stop_hint.clone()
+            } else {
+                String::new()
+            };
+            if diff_counts.is_some() || started_at_unix_ms > 0 || !stop_key.is_empty() {
+                step_meta_by_id.insert(
+                    msg.id,
+                    ToolStepMeta {
+                        diff_counts,
+                        started_at_unix_ms,
+                        stop_key,
+                        reference_now_unix_ms: reference_now,
+                    },
+                );
+            }
+        }
         let kickoff = self.kickoff_prompt.borrow();
         let seg = segment_transcript_layout(
             transcript.messages(),
@@ -2672,18 +2819,25 @@ impl TranscriptView {
                 }
                 _ => None,
             };
-            let stop_keys = match &item {
+            let item_details = match &item {
+                DisplayItem::Single { msg, .. } => details_by_id.get(&msg.id).cloned(),
+                DisplayItem::ActivityRail { .. }
+                | DisplayItem::MilestoneGroup { .. }
+                | DisplayItem::TimeDivider { .. }
+                | DisplayItem::WorkingPlaceholder => None,
+            };
+            let step_meta = match &item {
                 DisplayItem::ActivityRail { entries, .. } => entries
                     .iter()
                     .filter_map(|entry| {
-                        stop_keys_by_id
+                        step_meta_by_id
                             .get(&entry.id)
-                            .map(|key| (entry.id, key.clone()))
+                            .map(|meta| (entry.id, meta.clone()))
                     })
                     .collect(),
-                DisplayItem::Single { msg, .. } => stop_keys_by_id
+                DisplayItem::Single { msg, .. } => step_meta_by_id
                     .get(&msg.id)
-                    .map(|key| vec![(msg.id, key.clone())])
+                    .map(|meta| vec![(msg.id, meta.clone())])
                     .unwrap_or_default(),
                 DisplayItem::MilestoneGroup { .. }
                 | DisplayItem::TimeDivider { .. }
@@ -2700,7 +2854,8 @@ impl TranscriptView {
                 theme_generation,
                 message_images_sig,
                 error_recovery,
-                stop_keys,
+                details: item_details,
+                step_meta,
             }
         };
 
@@ -2710,6 +2865,7 @@ impl TranscriptView {
             user_entry_id: Option<u32>,
             occurred_at_unix_ms: u64,
             usage: Option<Usage>,
+            footer: Option<ReplyFooter>,
             items: Vec<ItemSnapshot>,
         }
 
@@ -2731,6 +2887,7 @@ impl TranscriptView {
                     user_entry_id,
                     occurred_at_unix_ms: t.occurred_at_unix_ms,
                     usage: t.usage,
+                    footer: t.footer,
                     items: snaps,
                 }
             })
@@ -2831,6 +2988,35 @@ impl TranscriptView {
                         }
                     }
                     surviving_wrappers.extend(self.reconcile_turn_items(&mut turn, new_turn.items));
+                    if turn.speaker == Speaker::Minga
+                        && (turn.footer != new_turn.footer
+                            || turn.footer_review_key != active_review_key
+                            || turn.footer_pane_target != active_pane_target
+                            || turn.footer_actions_enabled != actions_enabled)
+                    {
+                        if let Some(old_footer) = turn.footer_widget.take() {
+                            turn.container.remove(&old_footer);
+                        }
+                        turn.footer = new_turn.footer;
+                        turn.footer_review_key.clone_from(&active_review_key);
+                        turn.footer_pane_target = active_pane_target;
+                        turn.footer_actions_enabled = actions_enabled;
+                        if let Some(ref footer) = turn.footer {
+                            let widget = build_reply_footer_widget(
+                                footer,
+                                &active_review_key,
+                                active_pane_target,
+                                actions_enabled,
+                                &self.sink,
+                            );
+                            if let Some(ref strip) = turn.focus_meta_strip {
+                                widget.insert_before(&turn.container, Some(strip));
+                            } else {
+                                turn.container.append(&widget);
+                            }
+                            turn.footer_widget = Some(widget);
+                        }
+                    }
                     next_rendered.push(turn);
                 }
                 search_from = idx + 1;
@@ -2841,6 +3027,10 @@ impl TranscriptView {
                     new_turn.user_entry_id,
                     new_turn.occurred_at_unix_ms,
                     new_turn.usage,
+                    new_turn.footer,
+                    &active_review_key,
+                    active_pane_target,
+                    actions_enabled,
                     new_turn.items,
                 );
                 let after_widget = next_rendered
@@ -3521,15 +3711,17 @@ impl TranscriptView {
                     view.handle_rail_action(rail_id, action);
                 }
             });
-            let old_stop_keys: HashMap<u32, String> = old_snap.stop_keys.iter().cloned().collect();
-            let new_stop_keys: HashMap<u32, String> = new_snap.stop_keys.iter().cloned().collect();
+            let old_step_meta: HashMap<u32, ToolStepMeta> =
+                old_snap.step_meta.iter().cloned().collect();
+            let new_step_meta: HashMap<u32, ToolStepMeta> =
+                new_snap.step_meta.iter().cloned().collect();
             return try_update_activity_rail_in_place(
                 widget,
                 old_entries,
                 *old_active,
                 *old_prose,
                 old_snap.rail_folded,
-                &old_stop_keys,
+                &old_step_meta,
                 *new_id,
                 new_entries,
                 *new_active,
@@ -3537,7 +3729,7 @@ impl TranscriptView {
                 new_snap.rail_folded,
                 new_snap.unacknowledged_attention_id,
                 new_snap.actions_enabled,
-                &new_stop_keys,
+                &new_step_meta,
                 &self.sink,
                 &self.rail_scroll_states,
                 on_ui_action,
@@ -3614,6 +3806,7 @@ impl TranscriptView {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build_turn_widget(
         self: &Rc<Self>,
         speaker: Speaker,
@@ -3621,6 +3814,10 @@ impl TranscriptView {
         user_entry_id: Option<u32>,
         occurred_at_unix_ms: u64,
         usage: Option<Usage>,
+        footer: Option<ReplyFooter>,
+        review_key: &str,
+        pane_target: Option<(u16, u64)>,
+        actions_enabled: bool,
         items: Vec<ItemSnapshot>,
     ) -> RenderedTurn {
         if speaker == Speaker::System {
@@ -3646,11 +3843,16 @@ impl TranscriptView {
                 user_entry_id: None,
                 occurred_at_unix_ms,
                 usage: None,
+                footer: None,
+                footer_review_key: String::new(),
+                footer_pane_target: None,
+                footer_actions_enabled: actions_enabled,
                 wrapper: container.clone().upcast(),
                 container,
                 hover_pill: None,
                 hover_meta_text: Rc::new(RefCell::new(String::new())),
                 hover_active: Rc::new(Cell::new(false)),
+                footer_widget: None,
                 focus_meta_strip: None,
                 header_widget: None,
                 items: rendered_items,
@@ -3677,6 +3879,17 @@ impl TranscriptView {
                 snapshot: snap,
                 widget,
             });
+        }
+
+        let footer_widget = if speaker == Speaker::Minga {
+            footer.as_ref().map(|f| {
+                build_reply_footer_widget(f, review_key, pane_target, actions_enabled, &self.sink)
+            })
+        } else {
+            None
+        };
+        if let Some(ref fw) = footer_widget {
+            container.append(fw);
         }
 
         let focus_meta_strip = markdown::build_focus_meta_strip();
@@ -3738,11 +3951,20 @@ impl TranscriptView {
             user_entry_id,
             occurred_at_unix_ms,
             usage,
+            footer: if speaker == Speaker::Minga {
+                footer
+            } else {
+                None
+            },
+            footer_review_key: review_key.to_string(),
+            footer_pane_target: pane_target,
+            footer_actions_enabled: actions_enabled,
             wrapper: overlay.upcast(),
             container,
             hover_pill: Some(pill),
             hover_meta_text,
             hover_active,
+            footer_widget,
             focus_meta_strip: Some(focus_meta_strip),
             header_widget: None,
             items: rendered_items,
@@ -3764,8 +3986,9 @@ impl TranscriptView {
                             view.handle_rail_action(rail_id, action);
                         }
                     });
-                let stop_keys: HashMap<u32, String> = snap.stop_keys.iter().cloned().collect();
-                render_activity_rail_with_stop_keys(
+                let step_meta: HashMap<u32, ToolStepMeta> =
+                    snap.step_meta.iter().cloned().collect();
+                render_activity_rail_with_meta(
                     *id,
                     entries,
                     *is_active_phase,
@@ -3773,7 +3996,7 @@ impl TranscriptView {
                     snap.rail_folded,
                     snap.unacknowledged_attention_id,
                     snap.actions_enabled,
-                    &stop_keys,
+                    &step_meta,
                     &self.sink,
                     &self.rail_scroll_states,
                     on_ui_action,
@@ -3807,8 +4030,9 @@ impl TranscriptView {
                 if let Some((window_id, step)) = &snap.peek_step {
                     build_subagent_step_row(*window_id, step, msg, snap.actions_enabled, &self.sink)
                 } else {
-                    let stop_key = snap.stop_keys.first().map(|(_, k)| k.as_str());
-                    self.build_message_widget(msg, snap.actions_enabled, stop_key)
+                    let meta = snap.step_meta.first().map(|(_, m)| m);
+                    let details = snap.details.as_deref();
+                    self.build_message_widget(msg, snap.actions_enabled, meta, details)
                 }
             }
         }
@@ -3843,7 +4067,8 @@ impl TranscriptView {
         &self,
         msg: &TranscriptMessage,
         actions_enabled: bool,
-        stop_key: Option<&str>,
+        step_meta: Option<&ToolStepMeta>,
+        details: Option<&AgentTranscriptEntryDetails>,
     ) -> gtk::Widget {
         match &msg.body {
             MessageBody::User { text } => {
@@ -3953,7 +4178,9 @@ impl TranscriptView {
                 .upcast()
             }
             MessageBody::ApprovalToolCall(card) => {
-                if let Some(hook) = self.approval_hook.borrow().as_ref() {
+                if let Some(hook) = self.approval_details_hook.borrow().as_ref() {
+                    hook(msg.id, card, details, actions_enabled, &self.sink)
+                } else if let Some(hook) = self.approval_hook.borrow().as_ref() {
                     hook(msg.id, card, actions_enabled, &self.sink)
                 } else {
                     render_approval_fallback(msg.id, card, actions_enabled, &self.sink).upcast()
@@ -3979,11 +4206,14 @@ impl TranscriptView {
             MessageBody::Usage(_) => gtk::Box::new(gtk::Orientation::Vertical, 0).upcast(),
             other => {
                 if let Some(parts) = extract_tool_parts(other) {
-                    render_tool_card_with_stop_key(
+                    let default_meta = ToolStepMeta::default();
+                    let meta = step_meta.unwrap_or(&default_meta);
+                    render_tool_card_in_rail_with_meta(
                         msg.id,
                         &parts,
                         actions_enabled,
-                        stop_key,
+                        false,
+                        meta,
                         &self.sink,
                     )
                     .upcast()
@@ -4248,6 +4478,136 @@ fn build_time_divider(occurred_at_unix_ms: u64, reference_now_unix_ms: Option<u6
     }
 
     row
+}
+
+fn build_reply_footer_widget(
+    footer: &ReplyFooter,
+    review_key: &str,
+    pane_target: Option<(u16, u64)>,
+    actions_enabled: bool,
+    sink: &IntentSink,
+) -> gtk::Box {
+    let chip = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(metrics::spacing::XS as i32)
+        .halign(gtk::Align::Start)
+        .valign(gtk::Align::Center)
+        .accessible_role(gtk::AccessibleRole::Group)
+        .css_classes(["minga-agent-reply-footer"])
+        .build();
+
+    match footer {
+        ReplyFooter::Waiting { label } => {
+            chip.add_css_class("minga-agent-reply-footer-waiting");
+            let mark = build_state_mark(SpineState::NeedsYou, MARK_SIZE_PX);
+            mark.set_accessible_role(gtk::AccessibleRole::Presentation);
+            chip.append(&mark);
+            let lbl = gtk::Label::builder()
+                .label(label)
+                .single_line_mode(true)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .css_classes(["minga-agent-reply-footer-label"])
+                .build();
+            chip.append(&lbl);
+            chip.update_property(&[gtk::accessible::Property::Label(label)]);
+        }
+        ReplyFooter::Changed { label, duration } => {
+            let summary_lbl = gtk::Label::builder()
+                .label(label)
+                .single_line_mode(true)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .valign(gtk::Align::Center)
+                .css_classes(["minga-agent-reply-footer-label"])
+                .build();
+            chip.append(&summary_lbl);
+
+            let sep1 = gtk::Label::builder()
+                .label("\u{00b7}")
+                .single_line_mode(true)
+                .valign(gtk::Align::Center)
+                .accessible_role(gtk::AccessibleRole::Presentation)
+                .css_classes(["minga-agent-reply-footer-sep"])
+                .build();
+            chip.append(&sep1);
+
+            let btn_content = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(metrics::spacing::XS as i32)
+                .valign(gtk::Align::Center)
+                .build();
+            if !review_key.is_empty() {
+                let key_lbl = gtk::Label::builder()
+                    .label(review_key)
+                    .single_line_mode(true)
+                    .valign(gtk::Align::Center)
+                    .css_classes(["minga-agent-reply-review-key", "monospace"])
+                    .build();
+                btn_content.append(&key_lbl);
+            }
+            let review_lbl = gtk::Label::builder()
+                .label("review")
+                .single_line_mode(true)
+                .valign(gtk::Align::Center)
+                .css_classes(["minga-agent-reply-review-word"])
+                .build();
+            btn_content.append(&review_lbl);
+
+            let review_btn = gtk::Button::builder()
+                .child(&btn_content)
+                .valign(gtk::Align::Center)
+                .focus_on_click(false)
+                .can_focus(false)
+                .sensitive(actions_enabled && pane_target.is_some())
+                .css_classes(["minga-agent-reply-review-btn"])
+                .build();
+            review_btn.set_cursor_from_name(Some("pointer"));
+            let a11y_btn = if review_key.is_empty() {
+                "Review changes".to_string()
+            } else {
+                format!("Review changes ({review_key})")
+            };
+            review_btn.update_property(&[gtk::accessible::Property::Label(&a11y_btn)]);
+            if !review_key.is_empty() {
+                review_btn.set_tooltip_text(Some(review_key));
+            }
+            let sink_review = sink.clone();
+            review_btn.connect_clicked(move |_| {
+                if let Some((window_id, generation)) = pane_target {
+                    sink_review.action(GuiAction::ExecuteCommand {
+                        name: format!("task_review_open:{window_id}:{generation}").into_bytes(),
+                    });
+                }
+            });
+            chip.append(&review_btn);
+
+            if !duration.is_empty() {
+                let sep2 = gtk::Label::builder()
+                    .label("\u{00b7}")
+                    .single_line_mode(true)
+                    .valign(gtk::Align::Center)
+                    .accessible_role(gtk::AccessibleRole::Presentation)
+                    .css_classes(["minga-agent-reply-footer-sep"])
+                    .build();
+                chip.append(&sep2);
+                let dur_lbl = gtk::Label::builder()
+                    .label(duration)
+                    .single_line_mode(true)
+                    .valign(gtk::Align::Center)
+                    .css_classes(["minga-agent-reply-footer-duration", "monospace"])
+                    .build();
+                chip.append(&dur_lbl);
+            }
+
+            let chip_a11y = if duration.is_empty() {
+                label.clone()
+            } else {
+                format!("{label}, {duration}")
+            };
+            chip.update_property(&[gtk::accessible::Property::Label(&chip_a11y)]);
+        }
+    }
+
+    chip
 }
 
 fn build_sent_now_box(
@@ -5153,12 +5513,10 @@ mod tests {
             },
         });
         let detail_with_ts = |ms: u64| {
-            Some(Arc::new(
-                minga_wire::generated::messages::AgentTranscriptEntryDetails {
-                    occurred_at_unix_ms: ms,
-                    ..minga_wire::generated::messages::AgentTranscriptEntryDetails::default()
-                },
-            ))
+            Some(Arc::new(AgentTranscriptEntryDetails {
+                occurred_at_unix_ms: ms,
+                ..AgentTranscriptEntryDetails::default()
+            }))
         };
         let msgs = [msg_u1, msg_a1, msg_usage, msg_u2];
         let details = vec![
@@ -5331,5 +5689,107 @@ mod tests {
         assert!(!half_page_reaches_bottom(1.0, 449.5, 500.0));
         // Paging up never re-pins even if still within BOTTOM_SLACK.
         assert!(!half_page_reaches_bottom(-1.0, 480.0, 500.0));
+    }
+
+    #[test]
+    fn reply_footer_of_decodes_waiting_changed_and_ignores_unknown() {
+        let none_detail = Arc::new(AgentTranscriptEntryDetails::default());
+        assert_eq!(reply_footer_of(None), None);
+        assert_eq!(reply_footer_of(Some(&none_detail)), None);
+
+        let waiting = Arc::new(AgentTranscriptEntryDetails {
+            footer_kind: 1,
+            footer_label: b"Waiting for approval".to_vec(),
+            ..Default::default()
+        });
+        assert_eq!(
+            reply_footer_of(Some(&waiting)),
+            Some(ReplyFooter::Waiting {
+                label: "Waiting for approval".to_string()
+            })
+        );
+
+        let changed = Arc::new(AgentTranscriptEntryDetails {
+            footer_kind: 2,
+            footer_label: b"2 files changed".to_vec(),
+            footer_duration: b"18 s".to_vec(),
+            ..Default::default()
+        });
+        assert_eq!(
+            reply_footer_of(Some(&changed)),
+            Some(ReplyFooter::Changed {
+                label: "2 files changed".to_string(),
+                duration: "18 s".to_string(),
+            })
+        );
+
+        let unknown = Arc::new(AgentTranscriptEntryDetails {
+            footer_kind: 99,
+            footer_label: b"future".to_vec(),
+            ..Default::default()
+        });
+        assert_eq!(reply_footer_of(Some(&unknown)), None);
+    }
+
+    #[test]
+    fn segment_transcript_with_details_preserves_footer_on_tool_only_rail() {
+        let msg_u = Arc::new(TranscriptMessage {
+            id: 1,
+            body: MessageBody::User {
+                text: b"Fix it".to_vec(),
+            },
+        });
+        let msg_tool = Arc::new(TranscriptMessage {
+            id: 2,
+            body: MessageBody::ToolCall(ToolCall {
+                header: ToolCallHeader {
+                    status: ToolStatus::Complete,
+                    error: false,
+                    collapsed: true,
+                    duration_ms: 800,
+                    name: b"edit_file".to_vec(),
+                    summary: b"lib/foo.ex".to_vec(),
+                    state: 6,
+                    step: b"Edited lib/foo.ex".to_vec(),
+                },
+                result: Vec::new(),
+                footer: ToolCallFooter {
+                    auto_approved: AutoApproval::No,
+                    preview_kind: PreviewKind::Args,
+                    preview_lines: Vec::new(),
+                },
+            }),
+        });
+        let details = vec![
+            None,
+            Some(Arc::new(AgentTranscriptEntryDetails {
+                id: 2,
+                has_diff: 1,
+                lines_added: 3,
+                lines_removed: 1,
+                footer_kind: 2,
+                footer_label: b"1 file changed".to_vec(),
+                footer_duration: b"4 s".to_vec(),
+                ..Default::default()
+            })),
+        ];
+        let seg =
+            segment_transcript_with_details(&[msg_u, msg_tool], &details, &HashSet::new(), false);
+        let minga_turn = seg
+            .turns
+            .iter()
+            .find(|t| t.speaker == Speaker::Minga)
+            .expect("minga turn for tool-only reply");
+        assert!(matches!(
+            minga_turn.items.as_slice(),
+            [DisplayItem::ActivityRail { .. }]
+        ));
+        assert_eq!(
+            minga_turn.footer,
+            Some(ReplyFooter::Changed {
+                label: "1 file changed".to_string(),
+                duration: "4 s".to_string(),
+            })
+        );
     }
 }

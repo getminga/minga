@@ -503,11 +503,13 @@ impl AgentChatSurface {
         let drop_overlay = Rc::new(ConversationDropOverlay::new());
         let lifecycle = LifecycleBanner::new(sink.clone());
         let transcript = TranscriptView::new(sink.clone());
-        transcript.set_approval_hook(Rc::new(|_msg_id, card, actions_enabled, sink| {
-            let view = AgentApprovalCard::new(sink.clone());
-            view.set_card_with_actions(card, actions_enabled);
-            view.widget()
-        }));
+        transcript.set_approval_details_hook(Rc::new(
+            |_msg_id, card, details, actions_enabled, sink| {
+                let view = AgentApprovalCard::new(sink.clone());
+                view.set_card_with_details(card, details, actions_enabled);
+                view.widget()
+            },
+        ));
 
         // Named mount slots for Wave 4C (`queue_slot`), Wave 4A-3 (`question_slot`),
         // and Wave 4A-2 (`composer_slot`). Hidden until populated.
@@ -668,6 +670,12 @@ impl AgentChatSurface {
 
     pub fn set_approval_hook(&self, hook: ApprovalCardHook) {
         self.transcript.set_approval_hook(hook);
+    }
+
+    /// Overrides the clock used for elapsed session and running-tool timers in tests and captures.
+    pub fn set_reference_now_unix_ms(&self, now_ms: Option<u64>) {
+        self.pane_label.set_reference_now_unix_ms(now_ms);
+        self.transcript.set_reference_now_unix_ms(now_ms);
     }
 
     pub fn set_pane_metrics(&self, metrics: CellMetrics, grid: Option<GridSize>) {
@@ -1227,11 +1235,12 @@ impl AgentChatSurface {
             if self.frame.is_visible() {
                 self.frame.set_visible(false);
                 self.frame.set_can_target(false);
-                self.pane_label.update(0, "", None, None, 0);
+                self.pane_label.update(0, "", None, None, 0, 0);
                 self.lifecycle.update(None, 0);
                 self.transcript.clear();
             }
             self.transcript.set_peek_steps(None);
+            self.transcript.set_pane_target(None);
             self.queue.clear();
             self.queue_slot.set_visible(false);
             self.question.set_question(None, None);
@@ -1244,12 +1253,14 @@ impl AgentChatSurface {
         let header_focused = chat
             .pane_label
             .map(|focused| focused || chat.question.as_ref().is_some_and(|q| q.focused));
+        let pane_target_for_footer = pane_target.clone();
         self.pane_label.update(
             chat.status,
             title.as_ref(),
             header_focused,
             pane_target,
             available_width_px,
+            chat.session_started_at_unix_ms,
         );
         self.lifecycle
             .update(chat.lifecycle.as_ref(), chat.prompt_presentation);
@@ -1263,7 +1274,12 @@ impl AgentChatSurface {
         } else {
             std::borrow::Cow::Borrowed("")
         };
+        let reply_review_key = checked_text(&chat.reply_review_key);
         self.transcript.set_stop_key_hint(stop_key_hint.as_ref());
+        self.transcript
+            .set_reply_review_key(reply_review_key.as_ref());
+        self.transcript
+            .set_pane_target(pane_target_for_footer.as_ref());
         self.transcript.set_input_focused(chat.input_focused);
         self.transcript
             .update(transcript, turn_active, show_working_tail, actions_enabled);
