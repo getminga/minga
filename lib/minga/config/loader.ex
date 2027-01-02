@@ -44,6 +44,7 @@ defmodule Minga.Config.Loader do
   alias Minga.Config.Writer
   alias Minga.Extension.ArtifactAdmission
   alias Minga.Extension.BackgroundInstall
+  alias Minga.Extension.CodeLease
   alias Minga.Extension.ContributionCleanup
   alias Minga.Extension.InstallPlan
   alias Minga.Extension.Manifest
@@ -1939,12 +1940,7 @@ defmodule Minga.Config.Loader do
     opts = cleanup_opts(cleanup_callbacks)
 
     cleanup_failures =
-      Enum.flat_map(revoked_busy, fn %{extension: name} ->
-        case ContributionCleanup.unregister_source({:extension, name}, opts) do
-          :ok -> []
-          {:error, failures} -> ["#{inspect(name)} cleanup_error=#{inspect(failures)}"]
-        end
-      end)
+      Enum.flat_map(revoked_busy, &withdraw_one_revoked_busy_extension(&1, opts))
 
     names = Enum.map_join(revoked_busy, ", ", &Atom.to_string(&1.extension))
 
@@ -1955,6 +1951,41 @@ defmodule Minga.Config.Loader do
     case cleanup_failures do
       [] -> base
       failures -> base <> " Cleanup warnings: " <> Enum.join(failures, "; ")
+    end
+  end
+
+  @spec withdraw_one_revoked_busy_extension(busy_extension(), keyword()) :: [String.t()]
+  defp withdraw_one_revoked_busy_extension(%{extension: name}, opts) do
+    source = {:extension, name}
+    quiesce_error = quiesce_revoked_source(source, name)
+
+    panel_error =
+      case ContributionCleanup.finalize_source(
+             source,
+             :panel_publication,
+             Keyword.put(opts, :context, CodeLease.retired_publication(source))
+           ) do
+        :ok -> []
+        {:error, reason} -> ["#{inspect(name)} panel_retire_error=#{inspect(reason)}"]
+      end
+
+    unregister_error =
+      case ContributionCleanup.unregister_source(source, opts) do
+        :ok -> []
+        {:error, failures} -> ["#{inspect(name)} cleanup_error=#{inspect(failures)}"]
+      end
+
+    quiesce_error ++ panel_error ++ unregister_error
+  end
+
+  @spec quiesce_revoked_source(ContributionCleanup.contribution_source(), atom()) :: [String.t()]
+  defp quiesce_revoked_source(source, name) do
+    case CodeLease.quiesce_source(source) do
+      {:ok, _token} -> []
+      {:error, {:source_not_active, ^source}} -> []
+      {:error, {:source_inactive, ^source}} -> []
+      {:error, :not_started} -> []
+      {:error, reason} -> ["#{inspect(name)} quiesce_error=#{inspect(reason)}"]
     end
   end
 

@@ -4480,6 +4480,8 @@ defmodule Minga.Config.LoaderTest do
           load_extensions: true
         )
 
+      _generation = start_publication_generation(pid)
+
       assert Options.get(test_options_server(), :tab_width) == 8
       assert {:ok, %{status: :running, pid: ext_pid}} = ExtRegistry.get(ext_name)
       assert {:ok, _cmd} = CommandRegistry.lookup(CommandRegistry, cmd_name)
@@ -4490,7 +4492,23 @@ defmodule Minga.Config.LoaderTest do
                  route_id
                )
 
-      assert {:ok, lease} = CodeLease.lease({:extension, ext_name}, ext_module, :inference_route)
+      source = {:extension, ext_name}
+      assert {:ok, host} = Publication.host()
+      assert {:ok, origin} = CodeLease.publication_origin(source, host)
+
+      assert :ok =
+               Minga.Extension.InvocationContext.with_publication(
+                 source,
+                 origin,
+                 fn ->
+                   Minga.Extension.Panel.set(ext_name, "busy_panel", %{title: "Live"})
+                 end
+               )
+
+      assert {_ver, [_ | _] = panels_before} = Publication.visible_panels(host)
+      assert Enum.any?(panels_before, fn slot -> slot.origin.source == source end)
+
+      assert {:ok, lease} = CodeLease.lease(source, ext_module, :inference_route)
 
       on_exit(fn ->
         _ = CodeLease.release(lease)
@@ -4506,6 +4524,22 @@ defmodule Minga.Config.LoaderTest do
                MingaAgent.InferenceRouteRegistry.lookup(
                  MingaAgent.InferenceRouteRegistry,
                  route_id
+               )
+
+      # Callback admission is closed for new panel actions while the old lease remains held.
+      assert {:error, _reason} = CodeLease.lease(source, ext_module, :panel)
+
+      # Mounted panel publication is retired and unavailable.
+      assert {_ver, panels_after} = Publication.visible_panels(host)
+      refute Enum.any?(panels_after, fn slot -> slot.origin.source == source end)
+
+      assert {:error, :stale_activation} =
+               Minga.Extension.InvocationContext.with_publication(
+                 source,
+                 origin,
+                 fn ->
+                   Minga.Extension.Panel.set(ext_name, "busy_panel", %{title: "After revoke"})
+                 end
                )
 
       assert Process.alive?(ext_pid)
