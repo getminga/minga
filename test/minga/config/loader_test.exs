@@ -29,6 +29,7 @@ defmodule Minga.Config.LoaderTest do
   alias Minga.Language
   alias Minga.Language.Registry, as: LanguageRegistry
   alias Minga.LSP.ServerConfig
+  alias Minga.Project.Consent
   alias Minga.RenderModel.UI.ExtensionPanel.Content.Text
   alias Minga.Test.EditorCase
   alias Minga.Test.ExtensionFixture
@@ -54,11 +55,50 @@ defmodule Minga.Config.LoaderTest do
     Process.get(:minga_config_options, Options.default_server())
   end
 
+  @spec test_consent_store(String.t() | nil) :: String.t()
+  defp test_consent_store(config_home) when is_binary(config_home) do
+    Path.join(config_home, "trusted-projects.json")
+  end
+
+  defp test_consent_store(_other) do
+    path =
+      Path.join(
+        System.tmp_dir!(),
+        "minga_consent_#{System.unique_integer([:positive])}.json"
+      )
+
+    on_exit(fn -> File.rm_rf!(path) end)
+    path
+  end
+
+  defp trust_for_test!(project_root, store) when is_binary(project_root) do
+    case Consent.check(project_root, store_path: store) do
+      {:untrusted, _reason, _inspection} ->
+        Consent.trust!(project_root, store_path: store, broadcast?: false)
+
+      _other ->
+        :ok
+    end
+  end
+
+  defp trust_for_test!(_nil_or_other, _store), do: :ok
+
   @spec start_supervised_loader(keyword()) :: pid()
   defp start_supervised_loader(opts) do
+    {trust?, opts} = Keyword.pop(opts, :trust?, true)
+
+    store =
+      Keyword.get_lazy(opts, :consent_store, fn -> test_consent_store(opts[:config_home]) end)
+
+    if trust?, do: trust_for_test!(opts[:project_root], store)
+
     opts =
       Keyword.merge(
-        [options_server: test_options_server(), keymap_server: Process.get(:minga_config_keymap)],
+        [
+          options_server: test_options_server(),
+          keymap_server: Process.get(:minga_config_keymap),
+          consent_store: store
+        ],
         opts
       )
 
@@ -624,9 +664,16 @@ defmodule Minga.Config.LoaderTest do
     """)
 
     name = :"loader_project_after_ext_#{System.unique_integer([:positive])}"
+    store = test_consent_store(config_home)
+    trust_for_test!(project_dir, store)
 
     {:ok, pid} =
-      Loader.start_link(name: name, config_home: config_home, project_root: project_dir)
+      Loader.start_link(
+        name: name,
+        config_home: config_home,
+        project_root: project_dir,
+        consent_store: store
+      )
 
     assert Loader.load_error(pid) == nil
     assert {:ok, project_entry} = ExtRegistry.get(:project_config_ext)
@@ -902,9 +949,16 @@ defmodule Minga.Config.LoaderTest do
       end)
 
       name = :"loader_project_#{System.unique_integer([:positive])}"
+      store = test_consent_store(config_home)
+      trust_for_test!(project_dir, store)
 
       {:ok, pid} =
-        Loader.start_link(name: name, config_home: config_home, project_root: project_dir)
+        Loader.start_link(
+          name: name,
+          config_home: config_home,
+          project_root: project_dir,
+          consent_store: store
+        )
 
       assert Loader.project_config_error(pid) == nil
       assert Options.get(test_options_server(), :tab_width) == 8
@@ -929,9 +983,16 @@ defmodule Minga.Config.LoaderTest do
       end)
 
       name = :"loader_project_mcp_#{System.unique_integer([:positive])}"
+      store = test_consent_store(config_home)
+      trust_for_test!(project_dir, store)
 
       {:ok, pid} =
-        Loader.start_link(name: name, config_home: config_home, project_root: project_dir)
+        Loader.start_link(
+          name: name,
+          config_home: config_home,
+          project_root: project_dir,
+          consent_store: store
+        )
 
       assert Loader.load_error(pid) == nil
       assert [server] = Options.get(test_options_server(), :agent_mcp_servers)
@@ -964,9 +1025,16 @@ defmodule Minga.Config.LoaderTest do
       end)
 
       name = :"loader_project_mcp_bad_#{System.unique_integer([:positive])}"
+      store = test_consent_store(config_home)
+      trust_for_test!(project_dir, store)
 
       {:ok, pid} =
-        Loader.start_link(name: name, config_home: config_home, project_root: project_dir)
+        Loader.start_link(
+          name: name,
+          config_home: config_home,
+          project_root: project_dir,
+          consent_store: store
+        )
 
       assert Loader.load_error(pid) =~ ".minga/mcp.json mcpServers.github must be a map, got: 42"
       # The global config evaluated: a bad project MCP file does not leave the editor on defaults.
@@ -1029,11 +1097,21 @@ defmodule Minga.Config.LoaderTest do
       root
     end
 
-    defp start_loader(config_home, project_root) do
+    defp start_loader(config_home, project_root, opts \\ []) do
       name = :"loader_root_#{System.unique_integer([:positive])}"
+      store = Keyword.get_lazy(opts, :consent_store, fn -> test_consent_store(config_home) end)
+
+      if Keyword.get(opts, :trust?, true) do
+        trust_for_test!(project_root, store)
+      end
 
       {:ok, pid} =
-        Loader.start_link(name: name, config_home: config_home, project_root: project_root)
+        Loader.start_link(
+          name: name,
+          config_home: config_home,
+          project_root: project_root,
+          consent_store: store
+        )
 
       pid
     end
@@ -1170,6 +1248,7 @@ defmodule Minga.Config.LoaderTest do
       pid = start_loader(config_home, nil)
       assert nothing_project_local_loaded?()
 
+      trust_for_test!(root, Loader.consent_store(pid))
       assert :ok = Loader.reload(pid, root)
       assert Options.get(test_options_server(), :tab_width) == 8
       assert {:loaded, _canonical, [_one, _two], []} = Loader.project_config(pid)
@@ -1648,6 +1727,8 @@ defmodule Minga.Config.LoaderTest do
       assert {:loaded, _plain, [], []} = Loader.project_config(pid)
 
       # A project that declares extensions cannot be admitted after start. Only its config is left out.
+      store = Loader.consent_store(pid)
+      trust_for_test!(declares, store)
       assert :ok = Loader.reload(pid, declares)
       assert Options.get(test_options_server(), :scroll_margin) == 9
       refute Options.get(test_options_server(), :tab_width) == 6
@@ -1659,6 +1740,7 @@ defmodule Minga.Config.LoaderTest do
       # A plugin is an extension too. A project that only has a plugins folder is left out the same way,
       # and its plugin is not registered, so nothing of it is compiled.
       with_plugin = project_with_everything("d")
+      trust_for_test!(with_plugin, store)
       assert :ok = Loader.reload(pid, with_plugin)
       assert Loader.project_config(pid) == {:refused, with_plugin, :extensions_need_restart}
       assert ExtRegistry.get(:marker_plugin) == :error
@@ -1710,6 +1792,8 @@ defmodule Minga.Config.LoaderTest do
         Path.join(root, ".minga.exs"),
         "use Minga.Config\nextension :added_later, path: \"ext\"\n"
       )
+
+      trust_for_test!(root, Loader.consent_store(pid))
 
       assert {:error, "Extension declarations changed; restart Minga before config reload"} =
                Loader.reload(pid)
@@ -2116,6 +2200,7 @@ defmodule Minga.Config.LoaderTest do
 
         case unquote(project_change) do
           :switch ->
+            trust_for_test!(project_b, Loader.consent_store(loader))
             assert {:error, error} = Loader.reload(loader, project_b)
             assert error =~ "{:invalid_payload, :dashboard_section}"
 
@@ -3031,9 +3116,15 @@ defmodule Minga.Config.LoaderTest do
       end)
 
       name = :"loader_new_project_config_#{System.unique_integer([:positive])}"
+      store = test_consent_store(config_home)
 
       {:ok, loader} =
-        Loader.start_link(name: name, config_home: config_home, project_root: project_dir)
+        Loader.start_link(
+          name: name,
+          config_home: config_home,
+          project_root: project_dir,
+          consent_store: store
+        )
 
       assert Loader.load_error(loader) == nil
 
@@ -3042,6 +3133,7 @@ defmodule Minga.Config.LoaderTest do
       extension #{inspect(extension_name)}, path: "/tmp/new-project-extension"
       """)
 
+      trust_for_test!(project_dir, store)
       assert {:error, message} = Loader.reload(loader)
       assert message == "Extension declarations changed; restart Minga before config reload"
       assert :error = ExtRegistry.get(extension_name)
@@ -3589,9 +3681,16 @@ defmodule Minga.Config.LoaderTest do
       end)
 
       name = :"loader_custom_proj_#{System.unique_integer([:positive])}"
+      store = test_consent_store(config_home)
+      trust_for_test!(project_dir, store)
 
       {:ok, pid} =
-        Loader.start_link(name: name, config_home: config_home, project_root: project_dir)
+        Loader.start_link(
+          name: name,
+          config_home: config_home,
+          project_root: project_dir,
+          consent_store: store
+        )
 
       # Project-local config overrides the custom global config (last writer wins)
       assert Options.get(test_options_server(), :tab_width) == 99
@@ -4149,6 +4248,117 @@ defmodule Minga.Config.LoaderTest do
       assert Options.get(test_options_server(), :editing_model) == :vim
       assert Options.get(test_options_server(), :theme) == :catppuccin_latte
       assert Options.get(test_options_server(), :font_size) == 15
+    end
+  end
+
+  describe "explicit project trust consent (#4340)" do
+    test "untrusted project loads only user config, reports calm message, and loads once explicitly trusted" do
+      {_dir, config_home, cleanup} =
+        make_config_dir("""
+        use Minga.Config
+        set :tab_width, 2
+        set :agent_mcp_servers, [%{name: "global_srv", command: "true"}]
+        """)
+
+      on_exit(cleanup)
+
+      root =
+        Path.join(System.tmp_dir!(), "minga_consent_proj_#{System.unique_integer([:positive])}")
+
+      File.mkdir_p!(Path.join(root, ".minga"))
+      File.write!(Path.join(root, ".minga.exs"), "use Minga.Config\nset :tab_width, 8\n")
+
+      File.write!(
+        Path.join([root, ".minga", "mcp.json"]),
+        ~s({"mcpServers":{"project_srv":{"command":"true"}}})
+      )
+
+      on_exit(fn -> File.rm_rf!(root) end)
+
+      {:ok, canonical} = Minga.Project.Root.canonical_path(root)
+      store = test_consent_store(config_home)
+      pid = start_loader(config_home, root, consent_store: store, trust?: false)
+
+      # Only user config loaded; project config and MCP server were not loaded.
+      assert Options.get(test_options_server(), :tab_width) == 2
+      assert [%{name: "global_srv"}] = Options.get(test_options_server(), :agent_mcp_servers)
+      assert Loader.project_config(pid) == {:untrusted, canonical, :never_trusted}
+
+      assert Loader.project_config_message(Loader.project_config(pid)) =~
+               "is not trusted yet. Run :trust to inspect and load it."
+
+      # Explicit consent + reload loads project config and MCP server.
+      {:ok, ^canonical, _digest} = Consent.trust!(root, store_path: store, broadcast?: false)
+      assert :ok = Loader.reload(pid)
+      assert Options.get(test_options_server(), :tab_width) == 8
+
+      server_names =
+        Options.get(test_options_server(), :agent_mcp_servers)
+        |> Enum.map(& &1.name)
+        |> Enum.sort()
+
+      assert server_names == ["global_srv", "project_srv"]
+      assert {:loaded, ^canonical, files, []} = Loader.project_config(pid)
+
+      assert Enum.map(files, &Path.relative_to(&1, canonical)) == [
+               ".minga.exs",
+               ".minga/mcp.json"
+             ]
+
+      # Changing .minga.exs invalidates the stored digest and blocks project load on reload.
+      File.write!(Path.join(root, ".minga.exs"), "use Minga.Config\nset :tab_width, 4\n")
+      assert :ok = Loader.reload(pid)
+      assert Options.get(test_options_server(), :tab_width) == 2
+      assert [%{name: "global_srv"}] = Options.get(test_options_server(), :agent_mcp_servers)
+      assert Loader.project_config(pid) == {:untrusted, canonical, :changed}
+
+      assert Loader.project_config_message(Loader.project_config(pid)) =~
+               "changed since you trusted it. Run :trust to inspect and reload it."
+
+      # Re-trusting reloads the modified config; revoking trust unloads it cleanly.
+      {:ok, ^canonical, _digest} = Consent.trust!(root, store_path: store, broadcast?: false)
+      assert :ok = Loader.reload(pid)
+      assert Options.get(test_options_server(), :tab_width) == 4
+
+      :ok = Consent.untrust!(root, store_path: store, broadcast?: false)
+      assert :ok = Loader.reload(pid)
+      assert Options.get(test_options_server(), :tab_width) == 2
+      assert Loader.project_config(pid) == {:untrusted, canonical, :never_trusted}
+    end
+
+    test "untrusted startup project with plugins never registers plugins and does not block global reload" do
+      {_dir, config_home, cleanup} = make_config_dir("use Minga.Config\nset :tab_width, 2\n")
+      on_exit(cleanup)
+
+      root =
+        Path.join(
+          System.tmp_dir!(),
+          "minga_consent_plugin_#{System.unique_integer([:positive])}"
+        )
+
+      File.mkdir_p!(Path.join([root, ".minga", "plugins", "untrusted_marker_plugin"]))
+      File.write!(Path.join(root, ".minga.exs"), "use Minga.Config\nset :tab_width, 8\n")
+      on_exit(fn -> File.rm_rf!(root) end)
+
+      {:ok, canonical} = Minga.Project.Root.canonical_path(root)
+      store = test_consent_store(config_home)
+      pid = start_loader(config_home, root, consent_store: store, trust?: false)
+
+      assert ExtRegistry.get(:untrusted_marker_plugin) == :error
+      assert Options.get(test_options_server(), :tab_width) == 2
+      assert Loader.project_config(pid) == {:untrusted, canonical, :never_trusted}
+
+      # Global reload stays clean; trusting mid-session admits restart notice for plugins while preserving trust.
+      {:ok, ^canonical, _digest} = Consent.trust!(root, store_path: store, broadcast?: false)
+      assert :ok = Loader.reload(pid)
+      assert ExtRegistry.get(:untrusted_marker_plugin) == :error
+      assert Loader.project_config(pid) == {:refused, root, :extensions_need_restart}
+
+      # A fresh start with the stored trust loads the project and plugin.
+      restarted = start_loader(config_home, root, consent_store: store, trust?: false)
+      assert Options.get(test_options_server(), :tab_width) == 8
+      assert {:ok, _entry} = ExtRegistry.get(:untrusted_marker_plugin)
+      assert {:loaded, ^canonical, _files, []} = Loader.project_config(restarted)
     end
   end
 

@@ -141,6 +141,7 @@ defmodule Minga.Keymap.Defaults do
     {~k(p d), :project_remove, "Remove known project"},
     {~k(p r), :project_recent_files, "Recent files in project"},
     {~k(p .), :project_browse, "Browse project"},
+    {~k(p t), :project_trust, "Project trust"},
     {~k(p T), :test_all, "Test project"},
     {~k(p h), :project_home, "Project home"},
 

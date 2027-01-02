@@ -20,25 +20,39 @@ defmodule MingaAgent.Instructions do
 
   alias MingaAgent.Instruction
   alias Minga.Core.Plural
+  alias Minga.Project.Consent
+  alias Minga.UserPaths
 
   @typedoc "A discovered instruction file."
   @type instruction :: Instruction.t()
+
+  @typedoc "Options controlling project trust checks during discovery."
+  @type option ::
+          {:trusted?, boolean()}
+          | {:store_path, String.t()}
+          | {:consent_store, String.t()}
+          | Consent.option()
 
   @doc """
   Discovers all instruction files and returns them as an ordered list.
 
   `project_root` is the project root directory. `current_file` is the
   path of the file the user is currently editing (optional, used for
-  directory-scoped discovery in monorepos).
+  directory-scoped discovery in monorepos). Project and directory-scoped
+  instructions are only loaded when `project_root` is trusted via `Minga.Project.Consent`.
   """
-  @spec discover(String.t() | nil, String.t() | nil) :: [instruction()]
-  def discover(project_root, current_file \\ nil)
-  def discover(nil, _current_file), do: global_instructions()
+  @spec discover(String.t() | nil, String.t() | nil, [option()]) :: [instruction()]
+  def discover(project_root, current_file \\ nil, opts \\ [])
+  def discover(nil, _current_file, _opts), do: global_instructions()
 
-  def discover(project_root, current_file) when is_binary(project_root) do
-    global_instructions() ++
-      project_instructions(project_root) ++
-      directory_instructions(project_root, current_file)
+  def discover(project_root, current_file, opts) when is_binary(project_root) do
+    if project_trusted?(project_root, opts) do
+      global_instructions() ++
+        project_instructions(project_root) ++
+        directory_instructions(project_root, current_file)
+    else
+      global_instructions()
+    end
   end
 
   @doc """
@@ -46,9 +60,9 @@ defmodule MingaAgent.Instructions do
 
   Returns nil if no instruction files were found.
   """
-  @spec assemble(String.t() | nil, String.t() | nil) :: String.t() | nil
-  def assemble(project_root, current_file \\ nil) do
-    instructions = discover(project_root, current_file)
+  @spec assemble(String.t() | nil, String.t() | nil, [option()]) :: String.t() | nil
+  def assemble(project_root, current_file \\ nil, opts \\ []) do
+    instructions = discover(project_root, current_file, opts)
 
     case instructions do
       [] ->
@@ -66,30 +80,45 @@ defmodule MingaAgent.Instructions do
 
   Useful for the `/instructions` slash command.
   """
-  @spec summary(String.t() | nil, String.t() | nil) :: String.t()
-  def summary(project_root, current_file \\ nil)
+  @spec summary(String.t() | nil, String.t() | nil, [option()]) :: String.t()
+  def summary(project_root, current_file \\ nil, opts \\ [])
 
-  def summary(nil, current_file) do
-    case discover(nil, current_file) do
+  def summary(nil, current_file, opts) do
+    case discover(nil, current_file, opts) do
       [] -> "No instruction files found.\n\nSearched:\n  ~/.config/minga/AGENTS.md"
       found -> instruction_summary(found)
     end
   end
 
-  def summary(project_root, current_file) when is_binary(project_root) do
-    instructions = discover(project_root, current_file)
+  def summary(project_root, current_file, opts) when is_binary(project_root) do
+    trusted? = project_trusted?(project_root, opts)
+    instructions = discover(project_root, current_file, Keyword.put(opts, :trusted?, trusted?))
 
-    case instructions do
-      [] ->
-        "No instruction files found.\n\nSearched:\n" <>
-          "  ~/.config/minga/AGENTS.md\n" <>
-          "  #{project_root}/AGENTS.md\n" <>
-          "  #{project_root}/.minga/AGENTS.md"
+    base =
+      case instructions do
+        [] ->
+          "No instruction files found.\n\nSearched:\n" <>
+            "  ~/.config/minga/AGENTS.md\n" <>
+            "  #{project_root}/AGENTS.md\n" <>
+            "  #{project_root}/.minga/AGENTS.md"
 
-      found ->
-        instruction_summary(found)
+        found ->
+          instruction_summary(found)
+      end
+
+    if trusted? do
+      base
+    else
+      folder = UserPaths.collapse_home(project_root)
+
+      base <>
+        "\n\nProject instructions in #{folder} are skipped until you trust this project (:trust)."
     end
   end
+
+  @spec project_trusted?(String.t(), [option()]) :: boolean()
+  defp project_trusted?(project_root, opts),
+    do: Consent.trusted_from_opts?(project_root, opts)
 
   @spec instruction_summary([instruction()]) :: String.t()
   defp instruction_summary(found) do

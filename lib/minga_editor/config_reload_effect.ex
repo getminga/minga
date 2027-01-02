@@ -17,6 +17,7 @@ defmodule MingaEditor.ConfigReloadEffect do
   alias MingaEditor.Effect.Request
   alias MingaEditor.Handlers.Notifications
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
+  alias MingaEditor.Shell.Traditional.ProjectTrustWorkflow
   alias MingaEditor.Startup
   alias MingaEditor.State, as: EditorState
 
@@ -62,7 +63,11 @@ defmodule MingaEditor.ConfigReloadEffect do
         %Outcome{value: {:completed, {result, config_state, project_line}}} = outcome
       ) do
     say_project_config(project_line)
-    {finish(state, result, config_state), outcome}
+
+    next_state =
+      state |> finish(result, config_state) |> ProjectTrustWorkflow.after_config_reload()
+
+    {next_state, outcome}
   end
 
   # A reload that crashed reported nothing about what is loaded, so the last known state stands.

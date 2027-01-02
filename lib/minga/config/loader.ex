@@ -52,6 +52,7 @@ defmodule Minga.Config.Loader do
   alias Minga.Extension.Supervisor, as: ExtSupervisor
   alias Minga.Keymap
   alias Minga.Popup.Registry, as: PopupRegistry
+  alias Minga.Project.Consent
   alias Minga.Project.Sources
   alias Minga.Project.Trust
   alias Minga.Log
@@ -90,6 +91,7 @@ defmodule Minga.Config.Loader do
            path_opts: [config_path_opt()],
            gateway_registry: GenServer.server() | nil,
            project_root: String.t() | nil,
+           consent_store: String.t() | nil,
            load_extensions?: boolean() | nil,
            extension_start: :immediate | :deferred | :editorless
          }
@@ -97,11 +99,12 @@ defmodule Minga.Config.Loader do
   @typedoc """
   What happened to project-local configuration in the latest load.
 
-  `:none` means no project was given. `{:loaded, root, files}` names the trusted root and the project-local files and folders that were found and read there, possibly none. `{:refused, reason}` means the root was not accepted as a project, so nothing was read from it.
+  `:none` means no project was given. `{:loaded, root, files, left_out}` names the trusted root and the project-local files and folders that were found and read there, possibly none. `{:untrusted, root, reason}` means the user has not consented to what the project supplies yet (or it changed since consent). `{:refused, root, reason}` means the root was not accepted as a project, so nothing was read from it.
   """
   @type project_config ::
           :none
           | {:loaded, root :: String.t(), files :: [String.t()], left_out :: [left_out()]}
+          | {:untrusted, root :: String.t(), Consent.untrusted_reason()}
           | {:refused, root :: String.t(), project_refusal()}
 
   @typedoc "A project-local file or folder that was found and not read, with the reason."
@@ -173,7 +176,11 @@ defmodule Minga.Config.Loader do
           report: load_report(),
           startup_pending?: boolean(),
           publication_host: Publication.t() | nil,
-          startup_project: %{root: String.t() | nil, declarations: binary()}
+          startup_project: %{
+            root: String.t() | nil,
+            declarations: binary(),
+            admitted?: boolean()
+          }
         }
 
   # ── Client API ──────────────────────────────────────────────────────────────
@@ -216,6 +223,7 @@ defmodule Minga.Config.Loader do
       path_opts: Keyword.take(opts, [:config_home, :cli_startup_flags, :xdg_config_home, :home]),
       gateway_registry: Keyword.get(opts, :gateway_registry, default_gateway_registry(name)),
       project_root: Keyword.get(opts, :project_root),
+      consent_store: Keyword.get(opts, :consent_store),
       load_extensions?: Keyword.get(opts, :load_extensions),
       extension_start:
         if(Keyword.get(opts, :defer_extension_start, false), do: :deferred, else: :immediate)
@@ -228,7 +236,7 @@ defmodule Minga.Config.Loader do
         table = :ets.new(:config_command_generations, [:protected, read_concurrency: true])
         Process.put(@generation_table_key, table)
         :ets.insert(table, {:commands, make_ref(), {:reloading, self()}})
-        project = trusted_project(inputs.project_root)
+        project = trusted_project(inputs.project_root, inputs)
 
         safe_mode? = Minga.SafeMode.active?()
 
@@ -260,7 +268,8 @@ defmodule Minga.Config.Loader do
           publication_host: nil,
           startup_project: %{
             root: project_identity(project, inputs.project_root),
-            declarations: declarations_fingerprint(project_declarations(project))
+            declarations: declarations_fingerprint(project_declarations(project)),
+            admitted?: match?({:ok, _}, project)
           }
         }
       end,
@@ -806,7 +815,11 @@ defmodule Minga.Config.Loader do
     with nil <- user_module_restart_required(report),
          nil <- global_declaration_restart_required(report, proposed_config_source),
          {:ok, _project} <-
-           admit_project(trusted_project(inputs.project_root), inputs.project_root, startup) do
+           admit_project(
+             trusted_project(inputs.project_root, inputs),
+             inputs.project_root,
+             startup
+           ) do
       case ExtSupervisor.pending_artifact_restarts(Minga.Extension.Registry) do
         [] ->
           nil
@@ -841,6 +854,14 @@ defmodule Minga.Config.Loader do
   def project_config, do: project_config(__MODULE__)
   def project_config(server), do: Agent.get(server, & &1.report.project_config)
 
+  @doc "Returns the consent store path override configured on the loader, if any."
+  @spec consent_store(GenServer.server()) :: String.t() | nil
+  def consent_store(server \\ __MODULE__) do
+    Agent.get(server, & &1.inputs.consent_store)
+  catch
+    :exit, _loader_not_running -> nil
+  end
+
   @doc """
   The directory a process started because of config runs in, or `nil` when no project's config is in effect.
 
@@ -868,6 +889,17 @@ defmodule Minga.Config.Loader do
     [loaded_line(folder, root, files), left_out_line(folder, root, left_out)]
     |> Enum.reject(&is_nil/1)
     |> Enum.join(" ")
+  end
+
+  def project_config_message({:untrusted, root, :never_trusted}) do
+    folder = Minga.UserPaths.collapse_home(root)
+    "Project config in #{folder} is not trusted yet. Run :trust to inspect and load it."
+  end
+
+  def project_config_message({:untrusted, root, :changed}) do
+    folder = Minga.UserPaths.collapse_home(root)
+
+    "Project config in #{folder} changed since you trusted it. Run :trust to inspect and reload it."
   end
 
   def project_config_message({:refused, root, reason}) do
@@ -925,7 +957,7 @@ defmodule Minga.Config.Loader do
            read_verified_config(inputs, expected_config_digest),
          nil <- user_module_restart_required(report),
          nil <- global_declaration_restart_required(report, verified_bytes(verified_config)),
-         {:ok, project} <- admit_project(trusted_project(root), root, startup) do
+         {:ok, project} <- admit_project(trusted_project(root, inputs), root, startup) do
       # The new root becomes the loader's project only now that the reload is admitted.
       admitted = %{state | inputs: %{inputs | project_root: root}}
       reload_current_extension_generation(server, admitted, project, verified_config)
@@ -949,12 +981,17 @@ defmodule Minga.Config.Loader do
   # Otherwise its config is left out, and only its config. Nothing of it is compiled.
   @spec admit_project(trusted_project(), String.t() | nil, %{
           root: String.t() | nil,
-          declarations: binary()
+          declarations: binary(),
+          admitted?: boolean()
         }) :: {:ok, trusted_project()} | String.t()
-  defp admit_project(project, root, %{root: startup_root, declarations: admitted}) do
+  defp admit_project(project, root, %{root: startup_root, declarations: admitted, admitted?: true}) do
     if project_identity(project, root) == startup_root,
       do: admit_startup_project(project, admitted),
       else: admit_other_project(project)
+  end
+
+  defp admit_project(project, _root, %{admitted?: false}) do
+    admit_other_project(project)
   end
 
   @spec admit_startup_project(trusted_project(), binary()) ::
@@ -979,6 +1016,7 @@ defmodule Minga.Config.Loader do
   # The editor's name for the open project can differ from the name Minga was started with (a link, `/tmp`).
   @spec project_identity(trusted_project(), String.t() | nil) :: String.t() | nil
   defp project_identity({:ok, %Sources{root: canonical}}, _root), do: canonical
+  defp project_identity({:untrusted, canonical, _reason}, _root), do: canonical
   defp project_identity(_refused_or_none, root), do: root
 
   # A config file that does not parse declares nothing: evaluating it reports the error and registers nothing.
@@ -1696,7 +1734,11 @@ defmodule Minga.Config.Loader do
 
   # The project root as the trust rule sees it: accepted with its canonical path and the account that must own
   # what is read from it, refused, or absent.
-  @typep trusted_project :: {:ok, Sources.t()} | {:error, project_refusal()} | :none
+  @typep trusted_project ::
+           {:ok, Sources.t()}
+           | {:untrusted, String.t(), Consent.untrusted_reason()}
+           | {:error, project_refusal()}
+           | :none
 
   # An extension a reload left running because something was using its code, with the leases that showed it and the
   # registry entry it runs with.
@@ -1713,9 +1755,20 @@ defmodule Minga.Config.Loader do
            | {:refused, String.t(), Trust.code_refusal()}
 
   # `Minga.Project.Sources` examines the root and everything in it once. The load uses what it returns.
-  @spec trusted_project(String.t() | nil) :: trusted_project()
-  defp trusted_project(nil), do: :none
-  defp trusted_project(root) when is_binary(root), do: Sources.admit(root)
+  @spec trusted_project(String.t() | nil, inputs()) :: trusted_project()
+  defp trusted_project(nil, _inputs), do: :none
+
+  defp trusted_project(root, inputs) when is_binary(root) do
+    case Consent.check(root, consent_opts(inputs)) do
+      {:ok, _status, _inspection} -> Sources.admit(root)
+      {:untrusted, reason, %{sources: %{root: canonical}}} -> {:untrusted, canonical, reason}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @spec consent_opts(inputs()) :: [Consent.option()]
+  defp consent_opts(%{consent_store: nil}), do: []
+  defp consent_opts(%{consent_store: store}), do: [store_path: store]
 
   @spec admitted_command_project(trusted_project()) :: String.t() | nil
   defp admitted_command_project({:ok, %Sources{root: root, config: {:ok, _}}}), do: root
@@ -1723,6 +1776,10 @@ defmodule Minga.Config.Loader do
 
   @spec project_config(String.t() | nil, trusted_project(), [project_part()]) :: project_config()
   defp project_config(_root, :none, _parts), do: :none
+
+  defp project_config(_root, {:untrusted, canonical, reason}, _parts),
+    do: {:untrusted, canonical, reason}
+
   defp project_config(root, {:error, reason}, _parts), do: {:refused, root, reason}
 
   defp project_config(_root, {:ok, %Sources{root: canonical}}, parts) do

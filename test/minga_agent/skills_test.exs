@@ -1,9 +1,16 @@
 defmodule MingaAgent.SkillsTest do
   use ExUnit.Case, async: true
 
+  alias Minga.Project.Consent
   alias MingaAgent.Skills
 
   @moduletag :tmp_dir
+
+  defp trust_opts(project_root, store_base) do
+    store = Path.join(store_base, "trusted-projects.json")
+    {:ok, _canon, _digest} = Consent.trust!(project_root, store_path: store, broadcast?: false)
+    [store_path: store]
+  end
 
   defp create_skill(dir, name, opts) do
     description = Keyword.get(opts, :description, "A test skill")
@@ -83,7 +90,7 @@ defmodule MingaAgent.SkillsTest do
 
       project_root = dir
       # discover looks in .minga/skills under the project root
-      skills = Skills.discover(project_root)
+      skills = Skills.discover(project_root, trust_opts(project_root, dir))
 
       names = Enum.map(skills, & &1.name)
       assert "plan" in names
@@ -91,18 +98,19 @@ defmodule MingaAgent.SkillsTest do
     end
 
     test "returns empty list when no skills directory", %{tmp_dir: dir} do
-      assert Skills.discover(dir) == []
+      assert Skills.discover(dir, trust_opts(dir, dir)) == []
     end
 
     test "discovers skills in .agents/skills", %{tmp_dir: dir} do
       skills_dir = Path.join(dir, ".agents/skills")
       create_skill(skills_dir, "minga-ux", description: "UX review")
 
-      skills = Skills.discover(dir)
+      opts = trust_opts(dir, dir)
+      skills = Skills.discover(dir, opts)
       assert [skill] = Enum.filter(skills, &(&1.name == "minga-ux"))
       assert skill.source == :project
       assert skill.description == "UX review"
-      assert {:ok, ^skill} = Skills.find("minga-ux", dir)
+      assert {:ok, ^skill} = Skills.find("minga-ux", dir, opts)
     end
 
     test "prefers .minga/skills over .agents/skills on name collision without duplicates", %{
@@ -115,7 +123,7 @@ defmodule MingaAgent.SkillsTest do
         description: "Only in .agents"
       )
 
-      skills = Skills.discover(dir)
+      skills = Skills.discover(dir, trust_opts(dir, dir))
       shared = Enum.filter(skills, &(&1.name == "shared"))
 
       assert [winner] = shared
@@ -130,16 +138,37 @@ defmodule MingaAgent.SkillsTest do
       File.mkdir_p!(project_root)
       create_skill(Path.join(other_root, ".agents/skills"), "other-only", description: "Other")
 
-      assert :not_found = Skills.find("other-only", project_root)
+      assert :not_found = Skills.find("other-only", project_root, trust_opts(project_root, dir))
     end
 
-    test "discovers repo's own minga-ux skill", %{} do
+    test "discovers repo's own minga-ux skill", _ctx do
       repo_root = File.cwd!()
-      assert {:ok, skill} = Skills.find("minga-ux", repo_root)
+      opts = [trusted?: true]
+      assert {:ok, skill} = Skills.find("minga-ux", repo_root, opts)
       assert skill.name == "minga-ux"
       assert skill.source == :project
       assert skill.path == Path.join(repo_root, ".agents/skills/minga-ux/SKILL.md")
-      assert Skills.summary(repo_root) =~ "/skill:minga-ux"
+      assert Skills.summary(repo_root, opts) =~ "/skill:minga-ux"
+    end
+
+    test "skips project skills in .agents/skills and .minga/skills until project is trusted", %{
+      tmp_dir: dir
+    } do
+      store = Path.join(dir, "trusted-projects.json")
+      project = Path.join(dir, "project")
+      File.mkdir_p!(project)
+      create_skill(Path.join(project, ".agents/skills"), "proj-agents", description: "Agents")
+      create_skill(Path.join(project, ".minga/skills"), "proj-minga", description: "Minga")
+
+      assert Skills.discover(project, store_path: store) == []
+      assert :not_found = Skills.find("proj-agents", project, store_path: store)
+      assert :not_found = Skills.find("proj-minga", project, store_path: store)
+
+      {:ok, _canon, _digest} = Consent.trust!(project, store_path: store, broadcast?: false)
+
+      names = project |> Skills.discover(store_path: store) |> Enum.map(& &1.name)
+      assert "proj-agents" in names
+      assert "proj-minga" in names
     end
   end
 
@@ -148,12 +177,12 @@ defmodule MingaAgent.SkillsTest do
       skills_dir = Path.join(dir, ".minga/skills")
       create_skill(skills_dir, "plan", description: "Plan mode")
 
-      assert {:ok, skill} = Skills.find("plan", dir)
+      assert {:ok, skill} = Skills.find("plan", dir, trust_opts(dir, dir))
       assert skill.name == "plan"
     end
 
     test "returns :not_found for unknown skill", %{tmp_dir: dir} do
-      assert :not_found = Skills.find("nonexistent", dir)
+      assert :not_found = Skills.find("nonexistent", dir, trust_opts(dir, dir))
     end
   end
 
@@ -163,7 +192,7 @@ defmodule MingaAgent.SkillsTest do
       create_skill(skills_dir, "plan", activates_on: ["plan", "scope", "design"])
       create_skill(skills_dir, "review", activates_on: ["review", "pr"])
 
-      all_skills = Skills.discover(dir)
+      all_skills = Skills.discover(dir, trust_opts(dir, dir))
 
       matches = Skills.auto_activate(all_skills, "Let's plan the new feature")
       assert Enum.count(matches) == 1
@@ -174,7 +203,7 @@ defmodule MingaAgent.SkillsTest do
       skills_dir = Path.join(dir, ".minga/skills")
       create_skill(skills_dir, "plan", activates_on: ["Plan"])
 
-      all_skills = Skills.discover(dir)
+      all_skills = Skills.discover(dir, trust_opts(dir, dir))
       matches = Skills.auto_activate(all_skills, "let's plan")
       assert Enum.count(matches) == 1
     end
@@ -183,7 +212,7 @@ defmodule MingaAgent.SkillsTest do
       skills_dir = Path.join(dir, ".minga/skills")
       create_skill(skills_dir, "plan", activates_on: ["plan"])
 
-      all_skills = Skills.discover(dir)
+      all_skills = Skills.discover(dir, trust_opts(dir, dir))
       matches = Skills.auto_activate(all_skills, "airplane")
       assert matches == []
     end
@@ -192,7 +221,7 @@ defmodule MingaAgent.SkillsTest do
       skills_dir = Path.join(dir, ".minga/skills")
       create_skill(skills_dir, "manual", activates_on: [])
 
-      all_skills = Skills.discover(dir)
+      all_skills = Skills.discover(dir, trust_opts(dir, dir))
       matches = Skills.auto_activate(all_skills, "anything goes")
       assert matches == []
     end
@@ -211,7 +240,7 @@ defmodule MingaAgent.SkillsTest do
         body: "Always scope before coding."
       )
 
-      {:ok, skill} = Skills.find("plan", dir)
+      {:ok, skill} = Skills.find("plan", dir, trust_opts(dir, dir))
       result = Skills.format_for_prompt([skill])
 
       assert result =~ "## Active Skills"
@@ -225,7 +254,7 @@ defmodule MingaAgent.SkillsTest do
       skills_dir = Path.join(dir, ".minga/skills")
       create_skill(skills_dir, "plan", description: "Plan mode", activates_on: ["plan"])
 
-      result = Skills.summary(dir)
+      result = Skills.summary(dir, trust_opts(dir, dir))
       assert result =~ "Available skills"
       assert result =~ "/skill:plan"
       assert result =~ "Plan mode"
@@ -233,7 +262,7 @@ defmodule MingaAgent.SkillsTest do
     end
 
     test "shows message when no skills found", %{tmp_dir: dir} do
-      result = Skills.summary(dir)
+      result = Skills.summary(dir, trust_opts(dir, dir))
       assert result =~ "No skills found"
     end
   end
@@ -247,7 +276,7 @@ defmodule MingaAgent.SkillsTest do
 
       File.write!(Path.join(skill_dir, "extra.md"), "Extra content from referenced file.")
 
-      {:ok, skill} = Skills.find("with-ref", dir)
+      {:ok, skill} = Skills.find("with-ref", dir, trust_opts(dir, dir))
       formatted = Skills.format_for_prompt([skill])
 
       assert formatted =~ "Extra content from referenced file."

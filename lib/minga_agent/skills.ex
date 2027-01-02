@@ -33,6 +33,8 @@ defmodule MingaAgent.Skills do
   Multiple skills can be active simultaneously.
   """
 
+  alias Minga.Project.Consent
+
   @typedoc "A discovered skill with metadata and instructions."
   @type skill :: %{
           name: String.t(),
@@ -43,6 +45,13 @@ defmodule MingaAgent.Skills do
           source: :global | :project | :extension
         }
 
+  @typedoc "Options controlling project trust checks during skill discovery."
+  @type option ::
+          {:trusted?, boolean()}
+          | {:store_path, String.t()}
+          | {:consent_store, String.t()}
+          | Consent.option()
+
   @project_skills_dirs [".agents/skills", ".minga/skills"]
 
   # ── Discovery ───────────────────────────────────────────────────────────────
@@ -51,15 +60,16 @@ defmodule MingaAgent.Skills do
   Discovers all available skills from global, extension, and project directories.
 
   When multiple skills share the same name, later sources override earlier ones:
-  `global < extension < .agents/skills < .minga/skills`.
+  `global < extension < .agents/skills < .minga/skills`. Project-local skill
+  directories load only when `project_root` is trusted via `Minga.Project.Consent`.
   """
-  @spec discover(String.t() | nil) :: [skill()]
-  def discover(project_root \\ nil) do
+  @spec discover(String.t() | nil, [option()]) :: [skill()]
+  def discover(project_root \\ nil, opts \\ []) do
     global = discover_in(global_skills_dir(), :global)
     extension = discover_extension_skills()
 
     project =
-      if project_root do
+      if project_root && project_trusted?(project_root, opts) do
         Enum.flat_map(@project_skills_dirs, fn rel_dir ->
           discover_in(Path.join(project_root, rel_dir), :project)
         end)
@@ -77,13 +87,17 @@ defmodule MingaAgent.Skills do
   @doc """
   Finds a skill by name from the discovered skills.
   """
-  @spec find(String.t(), String.t() | nil) :: {:ok, skill()} | :not_found
-  def find(name, project_root \\ nil) do
-    case Enum.find(discover(project_root), &(&1.name == name)) do
+  @spec find(String.t(), String.t() | nil, [option()]) :: {:ok, skill()} | :not_found
+  def find(name, project_root \\ nil, opts \\ []) do
+    case Enum.find(discover(project_root, opts), &(&1.name == name)) do
       nil -> :not_found
       skill -> {:ok, skill}
     end
   end
+
+  @spec project_trusted?(String.t(), [option()]) :: boolean()
+  defp project_trusted?(project_root, opts),
+    do: Consent.trusted_from_opts?(project_root, opts)
 
   @doc """
   Returns skills whose `activates_on` keywords match the given text.
@@ -122,10 +136,10 @@ defmodule MingaAgent.Skills do
   @doc """
   Returns a human-readable summary of all discovered skills.
   """
-  @spec summary(String.t() | nil) :: String.t()
-  def summary(project_root \\ nil) do
+  @spec summary(String.t() | nil, [option()]) :: String.t()
+  def summary(project_root \\ nil, opts \\ []) do
     project_root
-    |> discover()
+    |> discover(opts)
     |> format_summary()
   end
 

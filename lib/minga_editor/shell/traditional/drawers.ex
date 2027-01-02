@@ -197,8 +197,8 @@ defmodule MingaEditor.Shell.Traditional.Drawers do
   @doc """
   Ignores single-letter actions until `until_ms`, for a drawer that opened on its own (from a notification), so a letter typed elsewhere cannot answer an approval.
   """
-  @spec arm(t(), integer()) :: t()
-  def arm(%__MODULE__{} = drawers, until_ms) when is_integer(until_ms),
+  @spec arm(t(), integer() | nil) :: t()
+  def arm(%__MODULE__{} = drawers, until_ms) when is_integer(until_ms) or is_nil(until_ms),
     do: %{drawers | armed_at: until_ms}
 
   @doc "True while single-letter actions are still ignored at wall-clock time `now`."

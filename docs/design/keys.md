@@ -81,6 +81,7 @@ On macOS, those seven menu items work in both Vim and CUA modes. On Linux, the s
 | `SPC o T` | New terminal in the current window (Doom) | new |
 | `SPC p h` | Project home (`*home*`) from anywhere | shipped |
 | `SPC p n` | New project (dialog to create, initialize, register, and open a project) | shipped (#6101) |
+| `SPC p t` | Project trust drawer (`:trust`): inspect project config, MCP servers, plugins, instructions, and skills before trusting | shipped (#4340) |
 | `SPC q n` | Start fresh instead of the restored session: closes the restored files and opens the project home | shipped |
 | `SPC q u` | Unsaved text: list the text kept after a crash that no start recovered, to recover or discard it | shipped (#4257) |
 | `SPC f o` | Open a remote file | shipped; was `SPC a o` (161) |

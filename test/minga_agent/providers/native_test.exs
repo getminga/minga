@@ -6,6 +6,7 @@ defmodule MingaAgent.Providers.NativeTest do
 
   alias Minga.Buffer.FileMutation
   alias Minga.Git.Stub, as: GitStub
+  alias Minga.Project.Consent
   alias Minga.Test.Call
   alias Minga.Test.HandledObserver
   alias MingaAgent.Event
@@ -455,7 +456,7 @@ defmodule MingaAgent.Providers.NativeTest do
         StreamChunk.tool_call(name, %{}, %{id: "tc_#{name}", index: index})
       end)
 
-    calls ++ [StreamChunk.meta(%{finish_reason: :tool_use})]
+    Enum.concat(calls, [StreamChunk.meta(%{finish_reason: :tool_use})])
   end
 
   defp tool_call_batch_chunks(_count, _tool_names),
@@ -535,9 +536,16 @@ defmodule MingaAgent.Providers.NativeTest do
     } do
       write_project_skill(dir, "plan", "PLAN SKILL 1419")
       File.write!(Path.join(dir, "AGENTS.md"), "PROJECT RULE 1419")
+      store = Path.join(dir, "trusted-projects.json")
+      {:ok, _canon, _digest} = Consent.trust!(dir, store_path: store, broadcast?: false)
 
       {:ok, pid} =
-        start_provider(tmp_dir: dir, thinking_level: "high", active_skill_names: ["plan"])
+        start_provider(
+          tmp_dir: dir,
+          consent_store: store,
+          thinking_level: "high",
+          active_skill_names: ["plan"]
+        )
 
       assert {:ok, session_state} = Native.get_state(pid)
       assert session_state.model.provider == "openai"
@@ -548,6 +556,51 @@ defmodule MingaAgent.Providers.NativeTest do
       assert session_state.project_root == dir
       assert session_state.system_prompt =~ "PLAN SKILL 1419"
       assert session_state.system_prompt =~ "PROJECT RULE 1419"
+    end
+
+    test "untrusted project keeps AGENTS.md, project skills, and project MCP servers out until trusted",
+         %{tmp_dir: dir} do
+      write_project_skill(dir, "proj-secret", "SECRET SKILL BODY")
+      File.write!(Path.join(dir, "AGENTS.md"), "SECRET PROJECT RULE")
+      store = Path.join(dir, "trusted-projects.json")
+
+      mcp_servers = [
+        %{name: "user_srv", command: "true", source: :config},
+        %{name: "proj_srv", command: "true", source: {:project, dir}}
+      ]
+
+      {:ok, pid} =
+        start_provider(
+          tmp_dir: dir,
+          consent_store: store,
+          mcp_enabled?: true,
+          mcp_servers: mcp_servers,
+          active_skill_names: ["proj-secret"]
+        )
+
+      assert {:ok, session_state} = Native.get_state(pid)
+      assert session_state.active_skill_names == []
+      refute session_state.system_prompt =~ "SECRET PROJECT RULE"
+      refute session_state.system_prompt =~ "SECRET SKILL BODY"
+      assert Enum.map(GenServer.call(pid, :mcp_server_cwds) |> Map.keys(), & &1) == ["user_srv"]
+
+      # Trusting the project and delivering :project_trust_changed loads project
+      # instructions/skills and allows project MCP.
+      {:ok, canonical, _digest} = Consent.trust!(dir, store_path: store, broadcast?: false)
+      send(pid, {:minga_event, :project_trust_changed, %{root: canonical, status: :trusted}})
+
+      assert {:ok, trusted_state} = Native.get_state(pid)
+      assert trusted_state.system_prompt =~ "SECRET PROJECT RULE"
+      assert {:ok, skills, _active} = GenServer.call(pid, :list_skills)
+      assert Enum.any?(skills, &(&1.name == "proj-secret"))
+
+      # Revoking trust drops project instructions and project MCP servers again.
+      :ok = Consent.untrust!(dir, store_path: store, broadcast?: false)
+      send(pid, {:minga_event, :project_trust_changed, %{root: canonical, status: :untrusted}})
+
+      assert {:ok, revoked_state} = Native.get_state(pid)
+      refute revoked_state.system_prompt =~ "SECRET PROJECT RULE"
+      assert Enum.map(GenServer.call(pid, :mcp_server_cwds) |> Map.keys(), & &1) == ["user_srv"]
     end
 
     test "default Git tools are advertised only inside a repository", %{tmp_dir: dir} do
@@ -1470,7 +1523,9 @@ defmodule MingaAgent.Providers.NativeTest do
                 StreamChunk.tool_call("shell", %{"command" => id}, %{id: id, index: index})
               end)
 
-            build_stream_response(calls ++ [StreamChunk.meta(%{finish_reason: :tool_use})])
+            build_stream_response(
+              Enum.concat(calls, [StreamChunk.meta(%{finish_reason: :tool_use})])
+            )
 
           %{role: :tool} ->
             build_stream_response([StreamChunk.text("done")])
@@ -1928,7 +1983,7 @@ defmodule MingaAgent.Providers.NativeTest do
                 StreamChunk.tool_call(name, args, %{id: "admission_#{index}", index: index})
               end)
 
-            calls ++ [StreamChunk.meta(%{finish_reason: :tool_use})]
+            Enum.concat(calls, [StreamChunk.meta(%{finish_reason: :tool_use})])
           else
             [StreamChunk.text("done"), StreamChunk.meta(%{finish_reason: :stop})]
           end
@@ -3660,7 +3715,10 @@ defmodule MingaAgent.Providers.NativeTest do
       ]
 
       messages =
-        [Context.user("Inspect fixture.txt"), assistant] ++ results ++ [Context.user("Continue")]
+        Enum.concat(
+          [Context.user("Inspect fixture.txt"), assistant] ++ results,
+          [Context.user("Continue")]
+        )
 
       assert {:ok, prefix} = admitted_prefix(pid)
       request = Request.new("restored-request", 1, 0, messages, prefix)

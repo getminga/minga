@@ -2437,6 +2437,10 @@ defmodule MingaEditor.OnboardingStep3Test do
 
       opts = start_supervised!({Options, name: nil})
       keymap = start_supervised!({Minga.Keymap.Active, name: nil})
+      consent_store = Path.join(dir, "trusted-projects.json")
+
+      {:ok, _canon, _digest} =
+        Minga.Project.Consent.trust!(project_dir, store_path: consent_store, broadcast?: false)
 
       loader =
         start_supervised!(
@@ -2445,7 +2449,8 @@ defmodule MingaEditor.OnboardingStep3Test do
            config_home: dir,
            options_server: opts,
            keymap_server: keymap,
-           project_root: project_dir}
+           project_root: project_dir,
+           consent_store: consent_store}
         )
 
       assert Options.get(opts, :agent_model) == "apple:system"

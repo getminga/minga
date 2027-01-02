@@ -54,6 +54,7 @@ defmodule MingaEditor.Shell.Traditional.State do
           diagnostics_drawer: DiagnosticsDrawer.t() | nil,
           quickfix_drawer: QuickfixDrawer.t() | nil,
           snapshot_drawers: %{module() => SnapshotDrawer.t()},
+          project_trust_prompted: {String.t(), String.t()} | nil,
           install_output_drawer: InstallOutputDrawer.t() | nil,
           sidebars: Sidebars.t(),
           tab_bar: TabBar.t() | nil,
@@ -77,6 +78,7 @@ defmodule MingaEditor.Shell.Traditional.State do
             diagnostics_drawer: nil,
             quickfix_drawer: nil,
             snapshot_drawers: %{},
+            project_trust_prompted: nil,
             install_output_drawer: nil,
             sidebars: %Sidebars{},
             tab_bar: nil,
@@ -672,10 +674,21 @@ defmodule MingaEditor.Shell.Traditional.State do
   def await_drawer_key(%__MODULE__{} = state, prefix),
     do: %{state | drawers: Drawers.await_key(state.drawers, prefix)}
 
-  @doc "Ignores the drawer's single-letter actions until `until_ms`."
-  @spec arm_drawer(t(), integer()) :: t()
+  @doc "Ignores the drawer's single-letter actions until `until_ms` (or clears arming when nil)."
+  @spec arm_drawer(t(), integer() | nil) :: t()
   def arm_drawer(%__MODULE__{} = state, until_ms),
     do: %{state | drawers: Drawers.arm(state.drawers, until_ms)}
+
+  @doc "Remembers the last `{canonical_root, digest}` pair that auto-opened the Project Trust drawer."
+  @spec record_project_trust_prompted(t(), {String.t(), String.t()}) :: t()
+  def record_project_trust_prompted(%__MODULE__{} = state, {root, digest})
+      when is_binary(root) and is_binary(digest),
+      do: %{state | project_trust_prompted: {root, digest}}
+
+  @doc "Clears any remembered Project Trust auto-prompt deduplication."
+  @spec clear_project_trust_prompted(t()) :: t()
+  def clear_project_trust_prompted(%__MODULE__{} = state),
+    do: %{state | project_trust_prompted: nil}
 
   # ── Sidebar and Observatory lifecycle ─────────────────────────────────────
 

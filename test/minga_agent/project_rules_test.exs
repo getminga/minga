@@ -18,12 +18,17 @@ defmodule MingaAgent.ProjectRulesTest do
     root
   end
 
+  defp store_opts(%{tmp_dir: dir}) do
+    [store_path: Path.join(dir, "trusted-projects.json"), broadcast?: false]
+  end
+
   test "saved rules load back, and saving the same rule twice keeps one", context do
     root = project(context)
+    opts = store_opts(context)
 
-    assert {:ok, [@network]} = ProjectRules.add(root, [@network])
-    assert {:ok, [@network, @writes]} = ProjectRules.add(root, [@writes, @network])
-    assert {:ok, [@network, @writes]} = ProjectRules.load(root)
+    assert {:ok, [@network]} = ProjectRules.add(root, [@network], opts)
+    assert {:ok, [@network, @writes]} = ProjectRules.add(root, [@writes, @network], opts)
+    assert {:ok, [@network, @writes]} = ProjectRules.load(root, opts)
 
     assert %File.Stat{mode: mode} = File.stat!(ProjectRules.path(root))
     assert Bitwise.band(mode, 0o777) == 0o600
@@ -31,33 +36,58 @@ defmodule MingaAgent.ProjectRulesTest do
 
   test "remove and clear change only the rules file", context do
     root = project(context)
-    {:ok, _} = ProjectRules.add(root, [@network, @writes])
+    opts = store_opts(context)
+    {:ok, _} = ProjectRules.add(root, [@network, @writes], opts)
 
-    assert {:ok, [@writes]} = ProjectRules.remove(root, @network)
-    assert {:ok, []} = ProjectRules.clear(root)
-    assert {:ok, []} = ProjectRules.load(root)
+    assert {:ok, [@writes]} = ProjectRules.remove(root, @network, opts)
+    assert {:ok, []} = ProjectRules.clear(root, opts)
+    assert {:ok, []} = ProjectRules.load(root, opts)
   end
 
   test "a project whose configuration is not trusted has no rules and cannot save any", context do
     root = project(context)
-    {:ok, _} = ProjectRules.add(root, [@network])
-    someone_else = [user_id: Trust.current_user_id() + 1]
+    opts = store_opts(context)
+    {:ok, _} = ProjectRules.add(root, [@network], opts)
+    someone_else = [user_id: Trust.current_user_id() + 1] ++ opts
 
     assert {:ok, []} = ProjectRules.load(root, someone_else)
     refute ProjectRules.savable?(root, someone_else)
     assert {:error, {:not_yours, _}} = ProjectRules.add(root, [@writes], someone_else)
 
     File.chmod!(root, 0o777)
-    assert {:ok, []} = ProjectRules.load(root)
-    refute ProjectRules.savable?(root)
+    assert {:ok, []} = ProjectRules.load(root, opts)
+    refute ProjectRules.savable?(root, opts)
+  end
+
+  test "an untrusted project with pre-existing permissions.local.toml does not load rules until trusted",
+       context do
+    root = project(context)
+    store = Path.join(context.tmp_dir, "trusted-projects.json")
+    minga_dir = Path.join(root, ".minga")
+    File.mkdir_p!(minga_dir)
+    File.chmod!(minga_dir, 0o700)
+    rules_file = ProjectRules.path(root)
+    File.write!(rules_file, ProjectRules.encode([@network]))
+    File.chmod!(rules_file, 0o600)
+
+    assert {:ok, []} = ProjectRules.load(root, store_path: store)
+    refute ProjectRules.savable?(root, store_path: store)
+    assert {:error, :untrusted} = ProjectRules.add(root, [@writes], store_path: store)
+
+    {:ok, _canon, _digest} =
+      Minga.Project.Consent.trust!(root, store_path: store, broadcast?: false)
+
+    assert {:ok, [@network]} = ProjectRules.load(root, store_path: store)
+    assert ProjectRules.savable?(root, store_path: store)
   end
 
   test "a rules file anyone can write is refused, not read", context do
     root = project(context)
-    {:ok, _} = ProjectRules.add(root, [@network])
+    opts = store_opts(context)
+    {:ok, _} = ProjectRules.add(root, [@network], opts)
     File.chmod!(ProjectRules.path(root), 0o666)
 
-    assert {:error, _refused} = ProjectRules.load(root)
+    assert {:error, _refused} = ProjectRules.load(root, [trusted?: true] ++ opts)
   end
 
   test "entries that are not well-formed rules are skipped, never widened" do

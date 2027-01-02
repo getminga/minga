@@ -1707,6 +1707,14 @@ defmodule MingaAgent.Session do
     GenServer.call(session, request, timeout)
   end
 
+  @doc "Returns the consent store path override configured for this session, if any."
+  @spec consent_store(GenServer.server()) :: String.t() | nil
+  def consent_store(session) do
+    GenServer.call(session, :consent_store)
+  catch
+    :exit, _reason -> nil
+  end
+
   @doc """
   Refreshes and persists the continuation prefix after scratch files land in `expected_folder`.
   """
@@ -2748,11 +2756,14 @@ defmodule MingaAgent.Session do
         Keyword.get(provider_opts, :protected_path_opts, [])
       )
 
+    consent_store = Keyword.get(opts, :consent_store, provider_opts[:consent_store])
+
     native_dependencies = [
       options_server: options_server,
       hook_registry: hook_registry,
       sandbox_backend: sandbox_backend,
-      protected_path_opts: protected_path_opts
+      protected_path_opts: protected_path_opts,
+      consent_store: consent_store
     ]
 
     provider_opts =
@@ -2967,6 +2978,12 @@ defmodule MingaAgent.Session do
             opts,
             :protected_path_opts,
             Keyword.get(provider_opts, :protected_path_opts, [])
+          ),
+        consent_store:
+          Keyword.get(
+            opts,
+            :consent_store,
+            Keyword.get(provider_opts, :consent_store)
           ),
         git_backend: Keyword.get(provider_opts, :git_backend, Minga.Git.configured_backend()),
         initial_project_view: Keyword.get(provider_opts, :project_view),
@@ -3864,6 +3881,10 @@ defmodule MingaAgent.Session do
     ]
 
     {:reply, {build_subagent_context(state), sandbox}, state}
+  end
+
+  defp session_call(:consent_store, _from, state) do
+    {:reply, state.tool_authority.consent_store, state}
   end
 
   defp session_call(:messages, _from, state) do
@@ -7331,9 +7352,10 @@ defmodule MingaAgent.Session do
 
     if rules_apply?(values) do
       rule_root = project_rule_root(state)
-      project_rules = project_rules(rule_root)
+      rules_opts = project_rules_opts(state)
+      project_rules = project_rules(rule_root, rules_opts)
       trusted = TurnExecution.session_rules(state.turn_execution) ++ project_rules
-      project_root = if ProjectRules.savable?(rule_root), do: rule_root
+      project_root = if ProjectRules.savable?(rule_root, rules_opts), do: rule_root
 
       offer =
         Offer.shell([
@@ -7378,11 +7400,19 @@ defmodule MingaAgent.Session do
       do: MingaAgent.WorkingFolder.root(folder)
   end
 
-  @spec project_rules(String.t() | nil) :: [MingaAgent.ShellRules.Rule.t()]
-  defp project_rules(nil), do: []
+  @spec project_rules_opts(state()) :: [ProjectRules.option()]
+  defp project_rules_opts(%{tool_authority: %{consent_store: store}}) when is_binary(store),
+    do: [store_path: store]
 
-  defp project_rules(root) do
-    case ProjectRules.load(root) do
+  defp project_rules_opts(_state), do: []
+
+  @spec project_rules(String.t() | nil, [ProjectRules.option()]) :: [
+          MingaAgent.ShellRules.Rule.t()
+        ]
+  defp project_rules(nil, _opts), do: []
+
+  defp project_rules(root, opts) do
+    case ProjectRules.load(root, opts) do
       {:ok, rules} ->
         rules
 
@@ -7439,7 +7469,7 @@ defmodule MingaAgent.Session do
        when is_binary(root) do
     state =
       if project_rule_root(state) == root do
-        case ProjectRules.add(root, rules) do
+        case ProjectRules.add(root, rules, project_rules_opts(state)) do
           {:ok, _saved} ->
             append_system_message(
               state,

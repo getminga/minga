@@ -429,10 +429,10 @@ defmodule MingaAgent.Session.PrefixReplayTest do
 
     resolver_opts =
       context.resolver_opts
-      |> Keyword.update!(:models, &(&1 ++ [router_model]))
+      |> Keyword.update!(:models, &[router_model | &1])
       |> Keyword.update!(
         :providers,
-        &(&1 ++ [%{id: :openrouter, runtime: %{"base_url" => "https://openrouter.ai/api/v1"}}])
+        &[%{id: :openrouter, runtime: %{"base_url" => "https://openrouter.ai/api/v1"}} | &1]
       )
 
     context = %{context | credential_opts: credential_opts, resolver_opts: resolver_opts}
@@ -740,10 +740,10 @@ defmodule MingaAgent.Session.PrefixReplayTest do
 
     resolver_opts =
       context.resolver_opts
-      |> Keyword.update!(:models, &(&1 ++ [anthropic]))
+      |> Keyword.update!(:models, &[anthropic | &1])
       |> Keyword.update!(
         :providers,
-        &(&1 ++ [%{id: :anthropic, runtime: %{"base_url" => "https://api.anthropic.com"}}])
+        &[%{id: :anthropic, runtime: %{"base_url" => "https://api.anthropic.com"}} | &1]
       )
 
     credential_opts =
@@ -1581,6 +1581,8 @@ defmodule MingaAgent.Session.PrefixReplayTest do
       skill_path,
       "---\nname: selected\ndescription: Changed\n---\nChanged fixture instructions.\n"
     )
+
+    trust_project!(context)
 
     assert {:error, {:portable_context_transition_required, _}} =
              Session.send_prompt(session, "next")

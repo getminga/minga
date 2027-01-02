@@ -287,6 +287,12 @@ enum PreviewRegistry {
             hostsDrawerPreview(themeSlots: astroDarkSlots())
         case "HostsDrawerLatte":
             hostsDrawerPreview(themeSlots: catppuccinLatteSlots())
+        case "ProjectTrustDrawer":
+            projectTrustDrawerPreview()
+        case "ProjectTrustDrawerAstroDark":
+            projectTrustDrawerPreview(themeSlots: astroDarkSlots())
+        case "ProjectTrustDrawerLatte":
+            projectTrustDrawerPreview(themeSlots: catppuccinLatteSlots())
         case "MinibufferView":
             minibufferPreview()
         case "WhichKeyOverlay":

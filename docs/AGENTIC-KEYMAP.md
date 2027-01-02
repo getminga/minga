@@ -121,6 +121,7 @@ Help pages open below the current pane. Press `q`, `Esc`, or `SPC b d` in Help t
 | `SPC p n` | New project |
 | `SPC p d` | Remove a known project |
 | `SPC p i` | Rebuild the project file cache |
+| `SPC p t` | Inspect or change project trust |
 | `SPC p T` | Run the project's tests |
 | `SPC p h` | The project home, `*home*` |
 

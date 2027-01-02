@@ -1662,7 +1662,7 @@ defmodule MingaEditor.Agent.SlashCommand do
     # Rebuild the system prompt from the same logic the provider uses.
     # This gives a faithful view of what the model sees.
     root = detect_project_root()
-    instructions = Instructions.assemble(root)
+    instructions = Instructions.assemble(root, nil, consent_opts())
 
     custom_base = read_config_string(:agent_system_prompt)
     append = read_config_string(:agent_append_system_prompt)
@@ -1780,7 +1780,7 @@ defmodule MingaEditor.Agent.SlashCommand do
 
       nil ->
         root = skills_project_root(state)
-        summary = Skills.summary(root)
+        summary = Skills.summary(root, consent_opts())
         emit_system_message(state, summary)
     end
   end
@@ -2277,8 +2277,16 @@ defmodule MingaEditor.Agent.SlashCommand do
 
   defp do_instructions(state) do
     root = detect_project_root()
-    summary = Instructions.summary(root)
+    summary = Instructions.summary(root, nil, consent_opts())
     emit_system_message(state, summary)
+  end
+
+  @spec consent_opts() :: [store_path: String.t()]
+  defp consent_opts do
+    case Config.consent_store() do
+      store when is_binary(store) -> [store_path: store]
+      nil -> []
+    end
   end
 
   @spec detect_project_root() :: String.t() | nil

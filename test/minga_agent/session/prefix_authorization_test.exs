@@ -1107,6 +1107,8 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
       "Destination project instructions for 6116.\n"
     )
 
+    trust_project!(context, canon_dest)
+
     File.write!(Path.join(canon_dest, "lib/dest.ex"), "destination file content\n")
     Minga.Git.Stub.set_root(canon_dest, canon_dest)
     on_exit(fn -> Minga.Git.Stub.clear(canon_dest) end)
@@ -1658,6 +1660,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     File.mkdir_p!(Path.join(dest, ".git"))
     File.write!(Path.join(dest, "AGENTS.md"), "Destination Apple instructions.\n")
     {:ok, canon_dest} = Minga.Project.Root.canonical_path(dest)
+    trust_project!(context, canon_dest)
 
     counter = held_destination_counter("Destination Apple instructions.")
 

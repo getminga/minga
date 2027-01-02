@@ -1,0 +1,176 @@
+defmodule Minga.Project.ConsentTest do
+  use ExUnit.Case, async: true
+
+  alias Minga.Project.Consent
+  alias Minga.Project.Sources
+  alias Minga.UserPaths
+
+  @moduletag :tmp_dir
+
+  defp store_opts(%{tmp_dir: dir}) do
+    [store_path: Path.join([dir, "data", "trusted-projects.json"]), broadcast?: false]
+  end
+
+  defp make_project(%{tmp_dir: dir}, name \\ "project") do
+    root = Path.join(dir, name)
+    File.mkdir_p!(root)
+    File.chmod!(root, 0o700)
+    root
+  end
+
+  describe "default_store_path/0" do
+    test "lives in UserPaths.data_dir(), never inside a project" do
+      path = Consent.default_store_path()
+      assert String.starts_with?(path, Path.expand(UserPaths.data_dir()))
+      assert Path.basename(path) == "trusted-projects.json"
+    end
+  end
+
+  describe "check/2, trust!/2, and untrust!/2" do
+    test "empty projects require no prompt and write nothing to the trust store", ctx do
+      root = make_project(ctx)
+      opts = store_opts(ctx)
+
+      assert {:ok, :empty, %{has_content?: false, items: []}} = Consent.check(root, opts)
+      refute File.exists?(Keyword.fetch!(opts, :store_path))
+    end
+
+    test "untrusted projects report :never_trusted and never write files inside the project",
+         ctx do
+      root = make_project(ctx)
+      opts = store_opts(ctx)
+      File.write!(Path.join(root, ".minga.exs"), "use Minga.Config\nset :tab_width, 8\n")
+      before_entries = File.ls!(root)
+
+      assert {:untrusted, :never_trusted, inspection} = Consent.check(root, opts)
+      assert inspection.has_content?
+      assert Enum.any?(inspection.items, &(&1.category == :config and &1.title == ".minga.exs"))
+      refute Consent.trusted?(root, opts)
+
+      assert {:ok, canonical, digest} = Consent.trust!(root, opts)
+      assert File.ls!(root) == before_entries
+      assert {:ok, :trusted, %{digest: ^digest}} = Consent.check(root, opts)
+      assert Consent.trusted?(root, opts)
+      assert [%{root: ^canonical, hash: ^digest}] = Consent.list(opts)
+
+      assert %File.Stat{mode: mode} = File.stat!(Keyword.fetch!(opts, :store_path))
+      assert Bitwise.band(mode, 0o777) == 0o600
+    end
+
+    test "canonicalizes symlinks so symlinked and real paths share one trust record", ctx do
+      root = make_project(ctx, "real_project")
+      link = Path.join(ctx.tmp_dir, "link_project")
+      File.ln_s!(root, link)
+      File.write!(Path.join(root, "AGENTS.md"), "Follow style")
+      opts = store_opts(ctx)
+
+      assert {:ok, canonical, _digest} = Consent.trust!(link, opts)
+      assert {:ok, ^canonical} = Minga.Project.Root.canonical_path(root)
+      assert {:ok, :trusted, _} = Consent.check(root, opts)
+      assert {:ok, :trusted, _} = Consent.check(link, opts)
+
+      :ok = Consent.untrust!(link, opts)
+      assert {:untrusted, :never_trusted, _} = Consent.check(root, opts)
+    end
+
+    test "re-prompts with :changed whenever .minga.exs, mcp.json, plugins, extensions, instructions, or skills change",
+         ctx do
+      root = make_project(ctx)
+      opts = store_opts(ctx)
+
+      File.mkdir_p!(Path.join([root, ".minga", "plugins", "demo"]))
+      File.mkdir_p!(Path.join([root, "ext", "lib"]))
+      File.mkdir_p!(Path.join(root, "scripts"))
+      File.mkdir_p!(Path.join([root, ".agents", "skills", "custom"]))
+      File.mkdir_p!(Path.join(root, "sub"))
+
+      script = Path.join([root, "scripts", "srv.sh"])
+      File.write!(script, "#!/bin/sh\necho v1\n")
+      File.chmod!(script, 0o755)
+
+      ext_file = Path.join([root, "ext", "lib", "ext.ex"])
+      File.write!(ext_file, "defmodule DemoExt, do: :ok\n")
+
+      plugin_file = Path.join([root, ".minga", "plugins", "demo", "plugin.json"])
+      File.write!(plugin_file, ~s({"name":"demo"}))
+
+      config_file = Path.join(root, ".minga.exs")
+      File.write!(config_file, "use Minga.Config\nextension :demo_ext, path: \"ext\"\n")
+
+      mcp_file = Path.join([root, ".minga", "mcp.json"])
+
+      File.write!(
+        mcp_file,
+        ~s({"mcpServers":{"srv":{"command":"scripts/srv.sh","args":["--v1"],"env":{"A":"1"}}}})
+      )
+
+      agents_file = Path.join(root, "AGENTS.md")
+      File.write!(agents_file, "Rule 1")
+
+      sub_agents = Path.join([root, "sub", "AGENTS.md"])
+      File.write!(sub_agents, "Sub rule 1")
+
+      skill_file = Path.join([root, ".agents", "skills", "custom", "SKILL.md"])
+      File.write!(skill_file, "---\nname: custom\ndescription: v1\n---\nDo v1")
+
+      assert {:ok, _canon, _digest} = Consent.trust!(root, opts)
+      assert {:ok, :trusted, inspection} = Consent.check(root, opts)
+      assert inspection.has_extensions_or_plugins?
+
+      for {path, new_content} <- [
+            {config_file,
+             "use Minga.Config\nextension :demo_ext, path: \"ext\"\nset :tab_width, 4\n"},
+            {ext_file, "defmodule DemoExt, do: :changed\n"},
+            {mcp_file,
+             ~s({"mcpServers":{"srv":{"command":"scripts/srv.sh","args":["--v2"],"env":{"A":"1"}}}})},
+            {script, "#!/bin/sh\necho v2\n"},
+            {plugin_file, ~s({"name":"demo","version":"2"})},
+            {agents_file, "Rule 2"},
+            {sub_agents, "Sub rule 2"},
+            {skill_file, "---\nname: custom\ndescription: v2\n---\nDo v2"}
+          ] do
+        File.write!(path, new_content)
+        assert {:untrusted, :changed, _} = Consent.check(root, opts)
+        assert {:ok, _canon, _digest} = Consent.trust!(root, opts)
+        assert {:ok, :trusted, _} = Consent.check(root, opts)
+      end
+    end
+
+    test "inspect_trust captures declared MCP command, args, env keys, and code roots without executing code",
+         ctx do
+      root = make_project(ctx)
+      marker = Path.join(root, "executed_during_inspect")
+      File.mkdir_p!(Path.join(root, ".minga"))
+
+      File.write!(
+        Path.join(root, ".minga.exs"),
+        "use Minga.Config\nFile.write!(#{inspect(marker)}, \"ran\")\n"
+      )
+
+      File.write!(
+        Path.join([root, ".minga", "mcp.json"]),
+        ~s({"mcpServers":{"demo":{"command":"true","args":["--flag"],"env":{"TOKEN":"x"}}}})
+      )
+
+      assert {:ok, inspection} = Sources.inspect_trust(root)
+      refute File.exists?(marker)
+
+      mcp_item = Enum.find(inspection.items, &(&1.category == :mcp))
+      assert mcp_item.title == "demo"
+      assert mcp_item.detail =~ "true --flag"
+      assert mcp_item.detail =~ "TOKEN"
+    end
+
+    test "corrupt trust store file fails closed as untrusted", ctx do
+      root = make_project(ctx)
+      opts = store_opts(ctx)
+      store = Keyword.fetch!(opts, :store_path)
+      File.write!(Path.join(root, ".minga.exs"), "use Minga.Config\n")
+
+      File.mkdir_p!(Path.dirname(store))
+      File.write!(store, "{not valid json")
+
+      assert {:untrusted, :never_trusted, _} = Consent.check(root, opts)
+    end
+  end
+end

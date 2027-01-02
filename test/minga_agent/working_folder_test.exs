@@ -102,8 +102,21 @@ defmodule MingaAgent.WorkingFolderTest do
 
       assert {:ok, ^notes, :minga} = Minga.Project.Detector.detect(file)
       assert WorkingFolder.project(notes) == {:project, notes}
-      assert MingaAgent.Instructions.assemble(notes) =~ "Write in the first person."
-      assert "journal" in Enum.map(MingaAgent.Skills.discover(notes), & &1.name)
+
+      store = Path.join(dir, "trusted-projects.json")
+      assert MingaAgent.Instructions.assemble(notes, nil, store_path: store) == nil
+      assert MingaAgent.Skills.discover(notes, store_path: store) == []
+
+      {:ok, _canon, _digest} =
+        Minga.Project.Consent.trust!(notes, store_path: store, broadcast?: false)
+
+      assert MingaAgent.Instructions.assemble(notes, nil, store_path: store) =~
+               "Write in the first person."
+
+      assert "journal" in Enum.map(
+               MingaAgent.Skills.discover(notes, store_path: store),
+               & &1.name
+             )
     end
 
     test "a root that does not exist is left to the caller's start, as before" do

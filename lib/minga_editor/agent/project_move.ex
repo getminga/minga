@@ -12,6 +12,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   alias Minga.Editing
   alias Minga.Platform.System, as: PlatformSystem
   alias Minga.Project
+  alias Minga.Project.Consent
   alias Minga.Project.MoveCoordinator
   alias Minga.Project.Root
   alias Minga.Project.WorkspaceSnapshot
@@ -2724,8 +2725,15 @@ defmodule MingaEditor.Agent.ProjectMove do
          _superseded,
          opts
        ) do
-    with :ok <- maybe_refresh_session_prefix(session, committed_folder, moved_any?, opts) do
-      {:ok, canonical, created?, move_files?}
+    trusted? = if moved_any?, do: trust_moved_destination(canonical, session, opts), else: false
+
+    case maybe_refresh_session_prefix(session, committed_folder, moved_any?, opts) do
+      :ok ->
+        {:ok, canonical, created?, move_files?}
+
+      {:error, _reason} = error ->
+        if trusted?, do: untrust_moved_destination(canonical, session, opts)
+        error
     end
   end
 
@@ -9702,17 +9710,79 @@ defmodule MingaEditor.Agent.ProjectMove do
           keyword()
         ) :: :ok | {:error, move_error()}
   defp transfer_and_refresh_prefix(session, dir, canonical, committed_folder, opts) do
+    was_empty? = destination_consent_empty?(canonical, session, opts)
+
     case move_scratch_files_with_status(dir, canonical, opts) do
       {:ok, moved_any?} ->
-        maybe_refresh_session_prefix(session, committed_folder, moved_any?, opts)
+        refresh_moved_prefix(session, canonical, committed_folder, moved_any?, was_empty?, opts)
 
       {:cleanup_error, moved_any?, reason} ->
+        if moved_any? and was_empty?, do: _ = trust_moved_destination(canonical, session, opts)
         _ = maybe_refresh_session_prefix(session, committed_folder, moved_any?, opts)
         {:error, reason}
 
       {:error, _reason} = error ->
         error
     end
+  end
+
+  @spec refresh_moved_prefix(
+          pid(),
+          String.t(),
+          WorkingFolder.t(),
+          boolean(),
+          boolean(),
+          keyword()
+        ) :: :ok | {:error, term()}
+  defp refresh_moved_prefix(session, canonical, committed_folder, moved_any?, was_empty?, opts) do
+    trusted? =
+      if moved_any? and was_empty?,
+        do: trust_moved_destination(canonical, session, opts),
+        else: false
+
+    case maybe_refresh_session_prefix(session, committed_folder, moved_any?, opts) do
+      :ok ->
+        :ok
+
+      {:error, _reason} = error ->
+        if trusted?, do: untrust_moved_destination(canonical, session, opts)
+        error
+    end
+  end
+
+  @spec destination_consent_empty?(String.t(), pid(), keyword()) :: boolean()
+  defp destination_consent_empty?(canonical, session, opts) do
+    match?({:ok, :empty, _}, Consent.check(canonical, move_consent_opts(session, opts)))
+  end
+
+  @spec trust_moved_destination(String.t(), pid(), keyword()) :: boolean()
+  defp trust_moved_destination(canonical, session, opts) do
+    c_opts = move_consent_opts(session, opts)
+
+    case Consent.check(canonical, c_opts) do
+      {:untrusted, _reason, _inspection} ->
+        match?({:ok, _canon, _digest}, Consent.trust!(canonical, c_opts))
+
+      _already_trusted_or_empty ->
+        false
+    end
+  end
+
+  @spec untrust_moved_destination(String.t(), pid(), keyword()) :: :ok
+  defp untrust_moved_destination(canonical, session, opts) do
+    _ = Consent.untrust!(canonical, move_consent_opts(session, opts))
+    :ok
+  end
+
+  @spec move_consent_opts(pid(), keyword()) :: [Consent.option()]
+  defp move_consent_opts(session, opts) do
+    store =
+      Keyword.get_lazy(opts, :consent_store, fn ->
+        Session.consent_store(session)
+      end)
+
+    base = if is_binary(store), do: [store_path: store], else: []
+    Keyword.put(base, :broadcast?, false)
   end
 
   @spec maybe_refresh_session_prefix(pid(), WorkingFolder.t(), boolean(), keyword()) ::

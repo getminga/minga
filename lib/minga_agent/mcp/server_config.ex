@@ -217,6 +217,7 @@ defmodule MingaAgent.MCP.ServerConfig do
       nil -> {:ok, :config}
       :builtin -> {:ok, :builtin}
       :config -> {:ok, :config}
+      {:project, root} when is_binary(root) -> {:ok, {:project, root}}
       {:bundle, name} when is_atom(name) -> {:ok, {:bundle, name}}
       {:extension, name} when is_atom(name) -> {:ok, {:extension, name}}
       other -> {:error, "MCP server source is invalid: #{safe_inspect(other)}"}

@@ -121,6 +121,12 @@ public struct StructuredListView: View {
                     .frame(height: Spacing.pixel)
             }
 
+            if let banner = list.banner, banner.id != 0 {
+                listBanner(banner, list: list)
+                    .padding(.horizontal, ListDrawerMetrics.sideInset)
+                    .padding(.top, Spacing.sm)
+            }
+
             bodyContent(list)
 
             if !list.footerCaption.isEmpty || list.controls.contains(where: { $0.kind == .footer }) {
@@ -261,34 +267,9 @@ public struct StructuredListView: View {
             }
 
             if let banner = list.banner, banner.id != 0 {
-                Button {
-                    emit(actionID: banner.actionID, rowID: 0, from: list)
-                } label: {
-                    HStack(spacing: Spacing.sm) {
-                        Text(banner.message)
-                            .font(Typography.font(.small))
-                            .foregroundStyle(theme.roleColor(.text))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        Spacer(minLength: Spacing.xs)
-                        if !banner.actionLabel.isEmpty {
-                            Text(banner.actionLabel)
-                                .font(Typography.font(.small, weight: .semibold))
-                                .foregroundStyle(theme.roleColor(.needsYou))
-                                .lineLimit(1)
-                        }
-                    }
+                listBanner(banner, list: list)
                     .padding(.horizontal, Spacing.md)
-                    .padding(.vertical, Spacing.sm)
-                    .background(theme.roleColor(.needsYou).opacity(0.09), in: RoundedRectangle(cornerRadius: Radius.md))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: Radius.md)
-                            .strokeBorder(theme.roleColor(.needsYou).opacity(0.32), lineWidth: Spacing.pixel)
-                    }
-                }
-                .buttonStyle(.plain)
-                .padding(.horizontal, Spacing.md)
-                .padding(.top, Spacing.sm)
+                    .padding(.top, Spacing.sm)
             }
 
             if list.status == .loading && state.rows.isEmpty {
@@ -1835,6 +1816,56 @@ public struct StructuredListView: View {
     private func resize(to percent: Int, list: Wire.StructuredList) {
         let clamped = UInt64(min(max(percent, 10), 60))
         emit(actionID: "resize", rowID: clamped, from: list)
+    }
+
+    private func listBanner(_ banner: Wire.StructuredListBanner, list: Wire.StructuredList) -> some View {
+        let accent = bannerAccentColor(banner.tone)
+
+        return Group {
+            if banner.actionID.isEmpty {
+                bannerContent(banner, accent: accent)
+            } else {
+                Button {
+                    emit(actionID: banner.actionID, rowID: 0, from: list)
+                } label: {
+                    bannerContent(banner, accent: accent)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func bannerContent(_ banner: Wire.StructuredListBanner, accent: Color) -> some View {
+        HStack(spacing: Spacing.sm) {
+            Text(banner.message)
+                .font(Typography.font(.small))
+                .foregroundStyle(theme.roleColor(.text))
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: Spacing.xs)
+            if !banner.actionLabel.isEmpty {
+                Text(banner.actionLabel)
+                    .font(Typography.font(.small, weight: .semibold))
+                    .foregroundStyle(accent)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, Spacing.md)
+        .padding(.vertical, Spacing.sm)
+        .background(accent.opacity(0.09), in: RoundedRectangle(cornerRadius: Radius.md))
+        .overlay {
+            RoundedRectangle(cornerRadius: Radius.md)
+                .strokeBorder(accent.opacity(0.32), lineWidth: Spacing.pixel)
+        }
+    }
+
+    private func bannerAccentColor(_ tone: Wire.StructuredListTone) -> Color {
+        switch tone {
+        case .error: theme.roleColor(.failure)
+        case .success: theme.roleColor(.done)
+        case .accent, .info: theme.roleColor(.minga)
+        case .warning, .none, .hint, .muted: theme.roleColor(.needsYou)
+        }
     }
 
     private func controlHeader(_ list: Wire.StructuredList, compact: Bool) -> some View {
