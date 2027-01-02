@@ -3474,6 +3474,11 @@ fn child() {
     expanded_rail_leading_trim_preserves_inner_reading_position(&frappe.roles);
     streaming_bullet_list_item_preserves_selection(&frappe.roles);
     verify_multiline_selection_and_code_actions(&display);
+    verify_transcript_details_footer_diffs_timers_and_header(
+        &themes,
+        &sheet,
+        capture_dir.as_deref(),
+    );
 }
 
 fn streaming_bullet_list_item_preserves_selection(frappe_roles: &RoleColors) {
@@ -5097,4 +5102,615 @@ fn collect_descendants_of_class(root: &gtk::Widget, class_name: &str, out: &mut 
         child = c.next_sibling();
         collect_descendants_of_class(&c, class_name, out);
     }
+}
+
+fn verify_transcript_details_footer_diffs_timers_and_header(
+    themes: &[BundledTheme],
+    sheet: &Stylesheet,
+    capture_dir: Option<&Path>,
+) {
+    use minga_wire::generated::messages::GuiAgentChatReplyChrome;
+
+    let settings = gtk::Settings::default().expect("settings");
+    let prev_anim = settings.is_gtk_enable_animations();
+    settings.set_gtk_enable_animations(false);
+
+    let sent = Rc::new(RefCell::new(Vec::<Outbound>::new()));
+    let log = Rc::clone(&sent);
+    let sink = IntentSink::new(move |m| {
+        log.borrow_mut().push(m.clone());
+        true
+    });
+
+    let now_ms: u64 = 1_760_000_000_000;
+    let session_started_ms = now_ms - 12 * 60_000;
+    let tool_started_ms = now_ms - 4_000;
+
+    let agent_surface = AgentSurface::new(SurfaceKind::AgentChat, sink.clone());
+    let chat_impl = agent_surface.as_chat().expect("AgentChat has chat surface");
+    chat_impl.set_reference_now_unix_ms(Some(now_ms));
+    let widget = agent_surface.widget();
+
+    let container = gtk::Overlay::new();
+    container.add_css_class("minga-surface");
+    let bg = gtk::Box::builder().hexpand(true).vexpand(true).build();
+    container.set_child(Some(&bg));
+    container.add_overlay(&widget);
+
+    let window = gtk::Window::new();
+    window.set_decorated(false);
+    window.set_default_size(760, 680);
+    window.set_child(Some(&container));
+    window.present();
+    settle(&window);
+
+    let messages = vec![
+        TranscriptMessage {
+            id: 1,
+            body: MessageBody::User {
+                text: b"Add reply review chip and diff counts to the transcript.".to_vec(),
+            },
+        },
+        TranscriptMessage {
+            id: 2,
+            body: MessageBody::ToolCall(ToolCall {
+                header: ToolCallHeader {
+                    status: ToolStatus::Complete,
+                    error: false,
+                    collapsed: true,
+                    duration_ms: 1_200,
+                    name: b"edit_file".to_vec(),
+                    summary: b"rust/minga-gtk/src/surface/agent/transcript.rs".to_vec(),
+                    state: 6,
+                    step: b"Edited rust/minga-gtk/src/surface/agent/transcript.rs".to_vec(),
+                },
+                result: Vec::new(),
+                footer: ToolCallFooter {
+                    auto_approved: AutoApproval::No,
+                    preview_kind: PreviewKind::Args,
+                    preview_lines: Vec::new(),
+                },
+            }),
+        },
+        TranscriptMessage {
+            id: 3,
+            body: MessageBody::ToolCall(ToolCall {
+                header: ToolCallHeader {
+                    status: ToolStatus::Running,
+                    error: false,
+                    collapsed: true,
+                    duration_ms: 0,
+                    name: b"shell".to_vec(),
+                    summary: b"cargo test -p minga-gtk".to_vec(),
+                    state: 1,
+                    step: b"Running `cargo test -p minga-gtk`".to_vec(),
+                },
+                result: Vec::new(),
+                footer: ToolCallFooter {
+                    auto_approved: AutoApproval::No,
+                    preview_kind: PreviewKind::Command,
+                    preview_lines: Vec::new(),
+                },
+            }),
+        },
+        TranscriptMessage {
+            id: 4,
+            body: MessageBody::Assistant {
+                text: b"Updated the transcript footer chip, diff count badges, and running timer."
+                    .to_vec(),
+            },
+        },
+        TranscriptMessage {
+            id: 5,
+            body: MessageBody::ApprovalToolCall(ApprovalCard {
+                status: 0,
+                name: b"edit_file".to_vec(),
+                summary: b"Edit transcript.rs?".to_vec(),
+                tool_call_id: b"tc-edit-1".to_vec(),
+                session_id: b"sess-1".to_vec(),
+                request_id: b"req-1".to_vec(),
+                preview_kind: PreviewKind::Diff,
+                preview_lines: vec![
+                    b"@@ -10,2 +10,3 @@".to_vec(),
+                    b"-old line".to_vec(),
+                    b"+new line".to_vec(),
+                    b"+second line".to_vec(),
+                ],
+                access_lines: Vec::new(),
+                rule_text: Vec::new(),
+                actions: vec![
+                    ApprovalAction {
+                        key: b"y".to_vec(),
+                        decision: AgentApprovalDecision::Approve,
+                        label: b"Allow once".to_vec(),
+                    },
+                    ApprovalAction {
+                        key: b"n".to_vec(),
+                        decision: AgentApprovalDecision::Reject,
+                        label: b"Deny".to_vec(),
+                    },
+                ],
+                key_hint_keys: Vec::new(),
+                key_hint_action: Vec::new(),
+            }),
+        },
+    ];
+
+    let details = Command::GuiAgentTranscriptDetails(GuiAgentTranscriptDetails {
+        epoch: 10,
+        entries: vec![
+            AgentTranscriptEntryDetails {
+                id: 1,
+                occurred_at_unix_ms: now_ms - 60_000,
+                ..Default::default()
+            },
+            AgentTranscriptEntryDetails {
+                id: 2,
+                has_diff: 1,
+                lines_added: 14,
+                lines_removed: 3,
+                ..Default::default()
+            },
+            AgentTranscriptEntryDetails {
+                id: 3,
+                started_at_unix_ms: tool_started_ms,
+                stop_key: "\u{2325}.".as_bytes().to_vec(),
+                ..Default::default()
+            },
+            AgentTranscriptEntryDetails {
+                id: 4,
+                footer_kind: 2,
+                footer_label: b"1 file changed".to_vec(),
+                footer_duration: b"12 s".to_vec(),
+                occurred_at_unix_ms: now_ms - 10_000,
+                ..Default::default()
+            },
+            AgentTranscriptEntryDetails {
+                id: 5,
+                has_diff: 1,
+                lines_added: 2,
+                lines_removed: 1,
+                edit_filename: b"rust/minga-gtk/src/surface/agent/transcript.rs".to_vec(),
+                ..Default::default()
+            },
+        ],
+    });
+
+    let frappe = themes
+        .iter()
+        .find(|t| t.id == "catppuccin_frappe")
+        .expect("catppuccin_frappe");
+    let mut model = Model::new();
+    let mut chrome = Chrome::default();
+    let split_layout = GuiSurfaceLayout {
+        placements: Some(vec![SurfacePlacement {
+            surface_id: SURFACE_ID_AGENT_CHAT_CONTENT,
+            rect: Rect {
+                row: 0,
+                col: 0,
+                width: 95,
+                height: 34,
+            },
+            z: 2,
+            hit_kind: 1,
+        }]),
+    };
+
+    publish_frame(
+        &mut model,
+        &mut chrome,
+        1,
+        &frappe.roles,
+        vec![
+            Command::GuiSurfaceLayout(split_layout),
+            Command::GuiAgentChat(GuiAgentChat {
+                sections: vec![
+                    AgentChatSection::Header(GuiAgentChatHeader {
+                        visible: 1,
+                        status: 2,
+                    }),
+                    AgentChatSection::ConversationTitle(GuiAgentChatConversationTitle {
+                        title: b"Transcript details check".to_vec(),
+                    }),
+                    AgentChatSection::PaneLabel(GuiAgentChatPaneLabel { focused: 1 }),
+                    AgentChatSection::ReplyChrome(GuiAgentChatReplyChrome {
+                        session_started_at_unix_ms: session_started_ms,
+                        review_key: b"SPC a r".to_vec(),
+                    }),
+                    AgentChatSection::StopTarget(StopTarget {
+                        session_id: b"sess-1".to_vec(),
+                        request_id: b"req-1".to_vec(),
+                    }),
+                    AgentChatSection::StopKeyHint(GuiAgentChatStopKeyHint {
+                        key: "\u{2325}.".as_bytes().to_vec(),
+                    }),
+                ],
+            }),
+            details.clone(),
+            Command::GuiAgentTranscript(Transcript {
+                epoch: 10,
+                truncated: false,
+                update: TranscriptUpdate::FullReplace,
+                messages: messages.clone(),
+            }),
+        ],
+    );
+    agent_surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    settle(&window);
+
+    // AC4: Split pane header shows muted monospaced session elapsed label ("12 min").
+    let header_elapsed: gtk::Label = find_descendant(&widget, |l: &gtk::Label| {
+        l.has_css_class("minga-pane-header-elapsed")
+    })
+    .expect("split pane header elapsed label");
+    assert!(header_elapsed.is_visible());
+    assert_eq!(header_elapsed.text(), "12 min");
+
+    // AC1: Clickable Review footer chip emits ExecuteCommand { name: "task_review" }.
+    let footer_chip: gtk::Box = find_descendant(&widget, |b: &gtk::Box| {
+        b.has_css_class("minga-agent-reply-footer")
+    })
+    .expect("reply footer chip");
+    assert!(footer_chip.is_visible());
+    assert!(
+        find_descendant(footer_chip.upcast_ref(), |l: &gtk::Label| {
+            l.text() == "1 file changed"
+        })
+        .is_some()
+    );
+    assert!(
+        find_descendant(footer_chip.upcast_ref(), |l: &gtk::Label| {
+            l.text() == "SPC a r"
+        })
+        .is_some()
+    );
+    assert!(
+        find_descendant(footer_chip.upcast_ref(), |l: &gtk::Label| {
+            l.text() == "12 s"
+        })
+        .is_some()
+    );
+    let review_btn: gtk::Button = find_descendant(footer_chip.upcast_ref(), |b: &gtk::Button| {
+        b.has_css_class("minga-agent-reply-review-btn")
+    })
+    .expect("review button");
+    sent.borrow_mut().clear();
+    review_btn.emit_clicked();
+    assert_eq!(
+        sent.borrow().as_slice(),
+        &[Outbound::GuiAction(GuiAction::ExecuteCommand {
+            name: b"task_review".to_vec(),
+        })],
+        "clicking reply footer review chip must emit task_review"
+    );
+
+    // Expand the activity rail so completed edit diff pill and running timer are visible.
+    if let Some(toggle_btn) = find_descendant(&widget, |b: &gtk::Button| {
+        b.has_css_class("minga-agent-rail-toggle-btn")
+    }) {
+        toggle_btn.emit_clicked();
+        settle(&window);
+    }
+
+    // AC2: Completed edit tool step renders green +14 and red −3 counts.
+    let mut diff_boxes = Vec::new();
+    collect_descendants_of_class(&widget, "minga-agent-diff-counts", &mut diff_boxes);
+    assert!(
+        diff_boxes.iter().any(|b| {
+            find_descendant(b, |l: &gtk::Label| l.text() == "+14").is_some()
+                && find_descendant(b, |l: &gtk::Label| l.text() == "\u{2212}3").is_some()
+        }),
+        "completed edit step must render +14 and −3 diff count pills"
+    );
+
+    // AC2: Approval card renders edit_filename and +2 / −1 beside the approval question.
+    let approval_meta: gtk::Box = find_descendant(&widget, |b: &gtk::Box| {
+        b.has_css_class("minga-approval-edit-meta")
+    })
+    .expect("approval card edit metadata");
+    assert!(
+        find_descendant(approval_meta.upcast_ref(), |l: &gtk::Label| {
+            l.text() == "rust/minga-gtk/src/surface/agent/transcript.rs"
+        })
+        .is_some()
+    );
+    assert!(
+        find_descendant(approval_meta.upcast_ref(), |l: &gtk::Label| {
+            l.text() == "+2"
+        })
+        .is_some()
+    );
+    assert!(
+        find_descendant(approval_meta.upcast_ref(), |l: &gtk::Label| {
+            l.text() == "\u{2212}1"
+        })
+        .is_some()
+    );
+
+    // AC3: Running tool step renders live elapsed seconds ("4 s") and stop hint ("⌥. stop").
+    let running_meta: gtk::Box = find_descendant(&widget, |b: &gtk::Box| {
+        b.has_css_class("minga-agent-tool-running-meta")
+    })
+    .expect("running tool metadata");
+    assert!(
+        find_descendant(running_meta.upcast_ref(), |l: &gtk::Label| {
+            l.text() == "4 s"
+        })
+        .is_some(),
+        "running tool step must show derived elapsed seconds"
+    );
+    assert!(
+        find_descendant(running_meta.upcast_ref(), |b: &gtk::Box| {
+            b.has_css_class("minga-agent-stop-hint")
+        })
+        .is_some(),
+        "running tool step must show active stop hint"
+    );
+
+    // Render visual captures across all 3 bundled themes at normal (760x680) and narrow (360x680) widths.
+    for theme in themes {
+        sheet.set_roles(&theme.roles);
+        let mut t_model = Model::new();
+        let mut t_chrome = Chrome::default();
+        let narrow_layout = GuiSurfaceLayout {
+            placements: Some(vec![SurfacePlacement {
+                surface_id: SURFACE_ID_AGENT_CHAT_CONTENT,
+                rect: Rect {
+                    row: 0,
+                    col: 0,
+                    width: 45,
+                    height: 34,
+                },
+                z: 2,
+                hit_kind: 1,
+            }]),
+        };
+        let wide_layout = GuiSurfaceLayout {
+            placements: Some(vec![SurfacePlacement {
+                surface_id: SURFACE_ID_AGENT_CHAT_CONTENT,
+                rect: Rect {
+                    row: 0,
+                    col: 0,
+                    width: 95,
+                    height: 34,
+                },
+                z: 2,
+                hit_kind: 1,
+            }]),
+        };
+
+        for (frame_seq, label, w, layout) in [
+            (1_u32, "wide", 760, wide_layout),
+            (2_u32, "narrow", 360, narrow_layout),
+        ] {
+            window.set_default_size(w, 680);
+            publish_frame(
+                &mut t_model,
+                &mut t_chrome,
+                frame_seq,
+                &theme.roles,
+                vec![
+                    Command::GuiSurfaceLayout(layout),
+                    Command::GuiAgentChat(GuiAgentChat {
+                        sections: vec![
+                            AgentChatSection::Header(GuiAgentChatHeader {
+                                visible: 1,
+                                status: 2,
+                            }),
+                            AgentChatSection::ConversationTitle(GuiAgentChatConversationTitle {
+                                title: b"Transcript details check".to_vec(),
+                            }),
+                            AgentChatSection::PaneLabel(GuiAgentChatPaneLabel { focused: 1 }),
+                            AgentChatSection::ReplyChrome(GuiAgentChatReplyChrome {
+                                session_started_at_unix_ms: session_started_ms,
+                                review_key: b"SPC a r".to_vec(),
+                            }),
+                            AgentChatSection::StopTarget(StopTarget {
+                                session_id: b"sess-1".to_vec(),
+                                request_id: b"req-1".to_vec(),
+                            }),
+                            AgentChatSection::StopKeyHint(GuiAgentChatStopKeyHint {
+                                key: "\u{2325}.".as_bytes().to_vec(),
+                            }),
+                        ],
+                    }),
+                    details.clone(),
+                    Command::GuiAgentTranscript(Transcript {
+                        epoch: 10,
+                        truncated: false,
+                        update: TranscriptUpdate::FullReplace,
+                        messages: messages.clone(),
+                    }),
+                ],
+            );
+            agent_surface.present(Presented {
+                committed: t_model.committed(),
+                chrome: &t_chrome,
+            });
+            settle(&window);
+            let png = render_png(&window, container.upcast_ref(), w, 680);
+            maybe_save(
+                capture_dir,
+                &format!("transcript-details-{}-{label}.png", theme.id),
+                &png,
+            );
+        }
+    }
+
+    // AC4: Full-window conversation omits the pane header and elapsed label completely.
+    publish_frame(
+        &mut model,
+        &mut chrome,
+        2,
+        &frappe.roles,
+        vec![Command::GuiAgentChat(GuiAgentChat {
+            sections: vec![
+                AgentChatSection::Header(GuiAgentChatHeader {
+                    visible: 1,
+                    status: 0,
+                }),
+                AgentChatSection::ReplyChrome(GuiAgentChatReplyChrome {
+                    session_started_at_unix_ms: session_started_ms,
+                    review_key: Vec::new(),
+                }),
+            ],
+        })],
+    );
+    agent_surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    settle(&window);
+    assert!(!chat_impl.pane_label().is_shown());
+
+    // AC1: Review chip remains clickable even when reply_review_key is empty.
+    let no_key_footer: gtk::Box = find_descendant(&widget, |b: &gtk::Box| {
+        b.has_css_class("minga-agent-reply-footer")
+    })
+    .expect("footer chip without review key");
+    assert!(
+        find_descendant(no_key_footer.upcast_ref(), |l: &gtk::Label| {
+            l.has_css_class("minga-agent-reply-review-key")
+        })
+        .is_none(),
+        "empty reply_review_key must omit the shortcut label"
+    );
+    let no_key_btn: gtk::Button = find_descendant(no_key_footer.upcast_ref(), |b: &gtk::Button| {
+        b.has_css_class("minga-agent-reply-review-btn")
+    })
+    .expect("review button remains clickable without shortcut key");
+    sent.borrow_mut().clear();
+    no_key_btn.emit_clicked();
+    assert_eq!(
+        sent.borrow().as_slice(),
+        &[Outbound::GuiAction(GuiAction::ExecuteCommand {
+            name: b"task_review".to_vec(),
+        })]
+    );
+
+    // AC3: Verify live 1-second timer actually ticks when animations are enabled and stops cleanly on teardown.
+    settings.set_gtk_enable_animations(true);
+    chat_impl.set_reference_now_unix_ms(None);
+    let live_start = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("wall clock")
+        .as_millis() as u64
+        - 2_000;
+    let live_details = Command::GuiAgentTranscriptDetails(GuiAgentTranscriptDetails {
+        epoch: 11,
+        entries: vec![AgentTranscriptEntryDetails {
+            id: 3,
+            started_at_unix_ms: live_start,
+            stop_key: "\u{2325}.".as_bytes().to_vec(),
+            ..Default::default()
+        }],
+    });
+    publish_frame(
+        &mut model,
+        &mut chrome,
+        3,
+        &frappe.roles,
+        vec![
+            Command::GuiAgentChat(GuiAgentChat {
+                sections: vec![
+                    AgentChatSection::Header(GuiAgentChatHeader {
+                        visible: 1,
+                        status: 2,
+                    }),
+                    AgentChatSection::StopTarget(StopTarget {
+                        session_id: b"sess-1".to_vec(),
+                        request_id: b"req-1".to_vec(),
+                    }),
+                    AgentChatSection::StopKeyHint(GuiAgentChatStopKeyHint {
+                        key: "\u{2325}.".as_bytes().to_vec(),
+                    }),
+                ],
+            }),
+            live_details,
+            Command::GuiAgentTranscript(Transcript {
+                epoch: 11,
+                truncated: false,
+                update: TranscriptUpdate::FullReplace,
+                messages: vec![messages[2].clone()],
+            }),
+        ],
+    );
+    agent_surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    settle(&window);
+    let elapsed_lbl: gtk::Label = find_descendant(&widget, |l: &gtk::Label| {
+        l.has_css_class("minga-agent-tool-elapsed")
+    })
+    .expect("live elapsed label on running tool");
+    let before = elapsed_lbl.text().to_string();
+    let ctx = glib::MainContext::default();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while elapsed_lbl.text() == before && Instant::now() < deadline {
+        ctx.iteration(false);
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert_ne!(
+        elapsed_lbl.text().to_string(),
+        before,
+        "live 1-second GLib timer must advance elapsed seconds while running"
+    );
+
+    // Turning the step Done removes the running widget and tears down its GLib timer cleanly.
+    let done_msg = TranscriptMessage {
+        id: 3,
+        body: MessageBody::ToolCall(ToolCall {
+            header: ToolCallHeader {
+                status: ToolStatus::Complete,
+                error: false,
+                collapsed: true,
+                duration_ms: 3_100,
+                name: b"shell".to_vec(),
+                summary: b"cargo test -p minga-gtk".to_vec(),
+                state: 6,
+                step: b"Ran `cargo test -p minga-gtk`".to_vec(),
+            },
+            result: Vec::new(),
+            footer: ToolCallFooter {
+                auto_approved: AutoApproval::No,
+                preview_kind: PreviewKind::Command,
+                preview_lines: Vec::new(),
+            },
+        }),
+    };
+    publish_frame(
+        &mut model,
+        &mut chrome,
+        4,
+        &frappe.roles,
+        vec![Command::GuiAgentTranscript(Transcript {
+            epoch: 11,
+            truncated: false,
+            update: TranscriptUpdate::FullReplace,
+            messages: vec![done_msg],
+        })],
+    );
+    agent_surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    settle(&window);
+    assert!(
+        find_descendant(&widget, |l: &gtk::Label| {
+            l.has_css_class("minga-agent-tool-elapsed")
+        })
+        .is_none(),
+        "finished tool step must drop the live elapsed timer label"
+    );
+
+    settings.set_gtk_enable_animations(prev_anim);
+    window.destroy();
+    drop(elapsed_lbl);
+    drop(widget);
+    drop(agent_surface);
+    while ctx.iteration(false) {}
 }

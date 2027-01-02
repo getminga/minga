@@ -1076,6 +1076,12 @@ fn agent_approvals_questions() -> String {
   color: @minga_text;
 }}
 .minga-approval-card:backdrop .minga-approval-summary {{ color: @minga_text_muted; }}
+.minga-approval-edit-filename {{
+  font-size: {body}px;
+  font-family: monospace;
+  color: @minga_text_muted;
+}}
+.minga-approval-card:backdrop .minga-approval-edit-filename {{ color: alpha(@minga_text_muted, 0.78); }}
 .minga-approval-preview {{
   background-color: @minga_surface_bar;
   border-radius: {radius_md}px;
@@ -1661,7 +1667,29 @@ fn agent_conversation() -> String {
 .minga-agent-chat button.minga-agent-tool-row-btn:disabled {{ background-color: transparent; background-image: none; border: none; box-shadow: none; color: @minga_text; opacity: 1; }}
 .minga-agent-tool-sentence {{ font-size: {emphasis}px; color: @minga_text; }}
 .minga-agent-tool-sentence.minga-agent-tool-failed {{ color: @minga_failure; }}
-.minga-agent-tool-duration {{ font-size: {body}px; font-family: monospace; color: @minga_text_muted; }}
+.minga-agent-tool-duration {{ font-size: {body}px; font-family: monospace; font-feature-settings: \"tnum\" 1; color: @minga_text_muted; }}
+.minga-agent-tool-elapsed {{ font-feature-settings: \"tnum\" 1; }}
+.minga-agent-diff-added {{
+  font-size: {body}px;
+  font-family: monospace;
+  font-feature-settings: \"tnum\" 1;
+  color: @minga_done;
+}}
+.minga-agent-diff-added-pill {{
+  padding: 1px {xs}px;
+  border-radius: {radius_sm}px;
+  background-color: alpha(@minga_done, 0.14);
+}}
+.minga-agent-diff-removed {{
+  font-size: {body}px;
+  font-family: monospace;
+  font-feature-settings: \"tnum\" 1;
+  color: @minga_failure;
+}}
+.minga-agent-rail .minga-agent-diff-added,
+.minga-agent-rail .minga-agent-diff-removed {{ font-size: {small}px; }}
+.minga-agent-chat .minga-agent-diff-counts:backdrop .minga-agent-diff-added {{ color: alpha(@minga_done, 0.78); }}
+.minga-agent-chat .minga-agent-diff-counts:backdrop .minga-agent-diff-removed {{ color: alpha(@minga_failure, 0.78); }}
 .minga-agent-chat button.minga-agent-tool-chevron-btn,
 .minga-agent-chat button.minga-agent-tool-icon-btn {{
   min-height: {tool_h}px;
@@ -1893,6 +1921,57 @@ button.minga-agent-sticky-bar:hover {{
 .minga-agent-hover-meta:backdrop {{
   color: alpha(@minga_text_muted, 0.78);
   border-color: alpha(@minga_border, 0.24);
+}}
+.minga-agent-reply-footer {{
+  margin-top: {xs}px;
+  padding: {xs}px {md}px;
+  border-radius: {radius_md}px;
+  background-color: alpha(@minga_surface_bar, 0.55);
+  border: 1px solid alpha(@minga_border, 0.35);
+  font-size: {small}px;
+  color: @minga_text_muted;
+}}
+.minga-agent-reply-footer-waiting {{
+  color: @minga_needs_you;
+}}
+.minga-agent-reply-footer:backdrop {{
+  border-color: alpha(@minga_border, 0.24);
+  color: alpha(@minga_text_muted, 0.78);
+}}
+.minga-agent-reply-footer-duration {{
+  font-size: {small}px;
+  font-family: monospace;
+  font-feature-settings: \"tnum\" 1;
+  color: @minga_text_muted;
+}}
+.minga-agent-reply-footer-sep {{
+  color: alpha(@minga_text_muted, 0.72);
+}}
+.minga-agent-chat button.minga-agent-reply-review-btn {{
+  min-height: 0;
+  min-width: 0;
+  padding: 0;
+  border-radius: {radius_sm}px;
+  background-image: none;
+  border: none;
+  box-shadow: none;
+  background-color: transparent;
+  color: @minga_text_muted;
+  font-size: {small}px;
+}}
+.minga-agent-chat button.minga-agent-reply-review-btn:hover {{
+  color: @minga_text;
+}}
+.minga-agent-chat button.minga-agent-reply-review-btn:disabled {{
+  opacity: 0.55;
+}}
+.minga-agent-reply-review-key {{
+  font-size: {small}px;
+  font-family: monospace;
+  color: @minga_minga;
+}}
+.minga-agent-reply-review-btn:backdrop .minga-agent-reply-review-key {{
+  color: alpha(@minga_minga, 0.78);
 }}
 .minga-agent-turn-you.minga-agent-item-focused {{
   background-color: alpha(@minga_focus, {focus_wash_op});
@@ -2392,6 +2471,13 @@ fn pane_header() -> String {
 .minga-pane-header-focused .minga-pane-header-review {{ color: @minga_minga; }}
 .minga-pane-header-focused:backdrop .minga-pane-header-review {{
   color: alpha(@minga_minga, {unfocused_review_op});
+}}
+.minga-pane-header-elapsed {{
+  font-size: {body}px;
+  font-family: monospace;
+  font-feature-settings: \"tnum\" 1;
+  margin-left: {meta_gap}px;
+  color: @minga_text_muted;
 }}
 "
     )

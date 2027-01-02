@@ -17,6 +17,7 @@ use minga_wire::outbound::GuiAction;
 
 use crate::editor::columns::checked_text;
 use crate::style::metrics::{TypeStep, pane_header};
+use crate::style::motion;
 use crate::surface::IntentSink;
 use crate::surface::agent::pane_label::build_state_mark;
 
@@ -46,6 +47,7 @@ pub enum PaneHeaderKind {
         is_focused: bool,
         target: Option<GuiAgentChatPaneTarget>,
         available_width_px: i32,
+        started_at_unix_ms: u64,
     },
 }
 
@@ -161,6 +163,10 @@ pub struct SplitPaneHeader {
     primary_label: gtk::Label,
     modified_dot: gtk::DrawingArea,
     review_badge: gtk::Label,
+    elapsed_label: gtk::Label,
+    elapsed_timer: Rc<RefCell<Option<glib::SourceId>>>,
+    elapsed_anchor: Rc<Cell<u64>>,
+    reference_now_unix_ms: Rc<Cell<Option<u64>>>,
     shown: Cell<bool>,
     click_target: Rc<Cell<(bool, u16, u64)>>,
     last_signature: RefCell<Option<CachedHeader>>,
@@ -192,6 +198,8 @@ enum CachedKind {
         state: Option<SpineState>,
         title: String,
         show_session_prefix: bool,
+        started_at_unix_ms: u64,
+        reference_now_unix_ms: Option<u64>,
     },
 }
 
@@ -302,6 +310,13 @@ impl SplitPaneHeader {
             .css_classes(["minga-pane-header-review"])
             .build();
 
+        let elapsed_label = gtk::Label::builder()
+            .valign(gtk::Align::Center)
+            .single_line_mode(true)
+            .visible(false)
+            .css_classes(["minga-pane-header-elapsed", "monospace"])
+            .build();
+
         rail.append(&mark_slot);
         rail.append(&prefix_box);
         rail.append(&file_glyph);
@@ -310,6 +325,7 @@ impl SplitPaneHeader {
         rail.append(&modified_dot);
         rail.append(&spacer);
         rail.append(&review_badge);
+        rail.append(&elapsed_label);
 
         overlay.set_child(Some(&rail));
         overlay.add_overlay(&underline);
@@ -320,6 +336,26 @@ impl SplitPaneHeader {
         host.set_valign(gtk::Align::Start);
         host.set_hexpand(true);
         host.set_vexpand(false);
+
+        let elapsed_timer: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+        let elapsed_anchor = Rc::new(Cell::new(0_u64));
+        let reference_now_unix_ms: Rc<Cell<Option<u64>>> = Rc::new(Cell::new(None));
+
+        {
+            let lbl_map = elapsed_label.clone();
+            let timer_map = Rc::clone(&elapsed_timer);
+            let anchor_map = Rc::clone(&elapsed_anchor);
+            let ref_now_map = Rc::clone(&reference_now_unix_ms);
+            elapsed_label.connect_map(move |_| {
+                start_elapsed_timer(&lbl_map, &timer_map, &anchor_map, &ref_now_map);
+            });
+        }
+        {
+            let timer_unmap = Rc::clone(&elapsed_timer);
+            elapsed_label.connect_unmap(move |_| {
+                cancel_elapsed_timer(&timer_unmap);
+            });
+        }
 
         let click_target = Rc::new(Cell::new((true, 0_u16, 0_u64)));
         let click_ref = Rc::clone(&click_target);
@@ -345,6 +381,10 @@ impl SplitPaneHeader {
             primary_label,
             modified_dot,
             review_badge,
+            elapsed_label,
+            elapsed_timer,
+            elapsed_anchor,
+            reference_now_unix_ms,
             shown: Cell::new(false),
             click_target,
             last_signature: RefCell::new(None),
@@ -372,10 +412,22 @@ impl SplitPaneHeader {
         self.shown.get() && !focused && window_id > 0
     }
 
-    /// Hides the header and clears its click target.
+    /// Overrides the clock used for deterministic elapsed-time formatting in tests and captures.
+    pub fn set_reference_now_unix_ms(&self, now_ms: Option<u64>) {
+        self.reference_now_unix_ms.set(now_ms);
+        if now_ms.is_some() {
+            cancel_elapsed_timer(&self.elapsed_timer);
+        }
+        *self.last_signature.borrow_mut() = None;
+    }
+
+    /// Hides the header and clears its click target and elapsed timer.
     pub fn hide(&self) {
         self.shown.set(false);
         self.click_target.set((true, 0, 0));
+        self.elapsed_anchor.set(0);
+        cancel_elapsed_timer(&self.elapsed_timer);
+        self.elapsed_label.set_visible(false);
         if self.host.is_visible() {
             self.host.set_visible(false);
         }
@@ -430,6 +482,7 @@ impl SplitPaneHeader {
                 is_focused,
                 target,
                 available_width_px,
+                started_at_unix_ms,
             } => self.update_agent(
                 *status,
                 title,
@@ -437,6 +490,7 @@ impl SplitPaneHeader {
                 target.as_ref().map_or(0, |t| t.window_id),
                 target.as_ref().map_or(0, |t| t.generation),
                 *available_width_px,
+                *started_at_unix_ms,
             ),
         }
     }
@@ -497,6 +551,9 @@ impl SplitPaneHeader {
         *self.last_signature.borrow_mut() = Some(signature);
 
         self.mark_slot.set_visible(false);
+        self.elapsed_anchor.set(0);
+        cancel_elapsed_timer(&self.elapsed_timer);
+        self.elapsed_label.set_visible(false);
 
         clear_box(&self.prefix_box);
         if segments.is_empty() {
@@ -580,6 +637,7 @@ impl SplitPaneHeader {
             .update_property(&[gtk::accessible::Property::Label(&a11y)]);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn update_agent(
         &self,
         status: u8,
@@ -588,14 +646,29 @@ impl SplitPaneHeader {
         window_id: u16,
         generation: u64,
         available_width_px: i32,
+        started_at_unix_ms: u64,
     ) {
         let state = SpineState::from_agent_status(status);
-        let show_session_prefix = should_show_agent_prefix(title, available_width_px);
+        let ref_now = self.reference_now_unix_ms.get();
+        let elapsed_text = if started_at_unix_ms > 0 {
+            let now_ms = ref_now.unwrap_or_else(current_unix_ms);
+            Some(session_elapsed_label(started_at_unix_ms, now_ms))
+        } else {
+            None
+        };
+        let elapsed_reserve_px = elapsed_text.as_deref().map_or(0, |text| {
+            let char_px = (TypeStep::Body.px() as f64 * 0.62).ceil() as i32;
+            (pane_header::SECONDARY_TO_META_GAP_PX as i32) + (text.chars().count() as i32) * char_px
+        });
+        let show_session_prefix =
+            should_show_agent_prefix_with_reserve(title, available_width_px, elapsed_reserve_px);
         let signature = CachedHeader {
             kind: CachedKind::Agent {
                 state,
                 title: title.to_string(),
                 show_session_prefix,
+                started_at_unix_ms,
+                reference_now_unix_ms: ref_now,
             },
             focused,
             window_id,
@@ -651,14 +724,110 @@ impl SplitPaneHeader {
             self.primary_label.set_tooltip_text(Some(title));
         }
 
-        let a11y = agent_accessibility_label(title);
+        let prev_anchor = self.elapsed_anchor.replace(started_at_unix_ms);
+        if let Some(ref elapsed) = elapsed_text {
+            self.elapsed_label.set_label(elapsed);
+            self.elapsed_label
+                .update_property(&[gtk::accessible::Property::Label(&format!(
+                    "{elapsed} elapsed"
+                ))]);
+            self.elapsed_label.set_visible(true);
+            if prev_anchor != started_at_unix_ms {
+                cancel_elapsed_timer(&self.elapsed_timer);
+            }
+            if self.elapsed_label.is_mapped() {
+                start_elapsed_timer(
+                    &self.elapsed_label,
+                    &self.elapsed_timer,
+                    &self.elapsed_anchor,
+                    &self.reference_now_unix_ms,
+                );
+            }
+        } else {
+            cancel_elapsed_timer(&self.elapsed_timer);
+            self.elapsed_label.set_visible(false);
+        }
+
+        let base_a11y = agent_accessibility_label(title);
+        let a11y = match elapsed_text {
+            Some(ref e) => format!("{base_a11y}, {e} elapsed"),
+            None => base_a11y,
+        };
         self.host
             .update_property(&[gtk::accessible::Property::Label(&a11y)]);
     }
 }
 
+/// Formats the split conversation header's elapsed session time (`SplitPaneHeaderView.sessionElapsedLabel`).
+#[must_use]
+pub fn session_elapsed_label(started_at_unix_ms: u64, now_unix_ms: u64) -> String {
+    let minutes = now_unix_ms.saturating_sub(started_at_unix_ms) / 60_000;
+    format!("{minutes} min")
+}
+
+fn current_unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| u64::try_from(d.as_millis()).ok())
+        .unwrap_or(0)
+}
+
+fn cancel_elapsed_timer(timer: &Rc<RefCell<Option<glib::SourceId>>>) {
+    if let Some(id) = timer.borrow_mut().take() {
+        id.remove();
+    }
+}
+
+fn start_elapsed_timer(
+    label: &gtk::Label,
+    timer: &Rc<RefCell<Option<glib::SourceId>>>,
+    anchor: &Rc<Cell<u64>>,
+    reference_now_unix_ms: &Rc<Cell<Option<u64>>>,
+) {
+    let started_at = anchor.get();
+    if started_at == 0
+        || timer.borrow().is_some()
+        || reference_now_unix_ms.get().is_some()
+        || motion::reduce_motion()
+    {
+        return;
+    }
+    let weak_lbl = label.downgrade();
+    let cb_timer = Rc::clone(timer);
+    let cb_anchor = Rc::clone(anchor);
+    let cb_ref_now = Rc::clone(reference_now_unix_ms);
+    let source = glib::timeout_add_seconds_local(60, move || {
+        let Some(lbl) = weak_lbl.upgrade() else {
+            *cb_timer.borrow_mut() = None;
+            return glib::ControlFlow::Break;
+        };
+        let started = cb_anchor.get();
+        if started == 0 || !lbl.is_mapped() || cb_ref_now.get().is_some() || motion::reduce_motion()
+        {
+            *cb_timer.borrow_mut() = None;
+            return glib::ControlFlow::Break;
+        }
+        let elapsed = session_elapsed_label(started, current_unix_ms());
+        lbl.set_label(&elapsed);
+        lbl.update_property(&[gtk::accessible::Property::Label(&format!(
+            "{elapsed} elapsed"
+        ))]);
+        glib::ControlFlow::Continue
+    });
+    *timer.borrow_mut() = Some(source);
+}
+
 /// Computes whether `Session › ` fits before `<goal>` in an agent header (`SplitPaneHeaderView.swift:320-330`).
 pub fn should_show_agent_prefix(title: &str, available_width_px: i32) -> bool {
+    should_show_agent_prefix_with_reserve(title, available_width_px, 0)
+}
+
+fn should_show_agent_prefix_with_reserve(
+    title: &str,
+    available_width_px: i32,
+    trailing_reserve_px: i32,
+) -> bool {
     if title.is_empty() {
         return false;
     }
@@ -672,7 +841,8 @@ pub fn should_show_agent_prefix(title: &str, available_width_px: i32) -> bool {
         + pane_header::ICON_TO_TITLE_GAP_PX
         + pane_header::BREADCRUMB_CHEVRON_SIZE_PX
         + pane_header::BREADCRUMB_GAP_PX * 2) as i32
-        + "Session".len() as i32 * prefix_char_px;
+        + "Session".len() as i32 * prefix_char_px
+        + trailing_reserve_px;
     let title_w = (title.chars().count() as i32).min(48) * title_char_px;
     overhead + title_w <= available_width_px
 }
@@ -1008,5 +1178,15 @@ mod tests {
             agent_accessibility_label("Fix scroll sync"),
             "Session, Fix scroll sync"
         );
+    }
+
+    #[test]
+    fn session_elapsed_label_formats_whole_minutes_and_reserves_width() {
+        assert_eq!(session_elapsed_label(10_000, 9_000), "0 min");
+        assert_eq!(session_elapsed_label(0, 59_999), "0 min");
+        assert_eq!(session_elapsed_label(0, 60_000), "1 min");
+        assert_eq!(session_elapsed_label(0, 12 * 60_000 + 45_000), "12 min");
+        assert!(should_show_agent_prefix_with_reserve("Fix bug", 400, 50));
+        assert!(!should_show_agent_prefix_with_reserve("Fix bug", 200, 80));
     }
 }

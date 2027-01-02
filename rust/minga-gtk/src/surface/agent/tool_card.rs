@@ -1,11 +1,15 @@
 //! Tool step rows, retained-output/source/recovery controls, and the Wave 4A-3 fallback for
 //! inline approval cards (`AgentToolCallCard.swift`).
 
-use gtk::cairo;
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use gtk::prelude::*;
+use gtk::{cairo, glib};
 use gtk4 as gtk;
 use minga_model::design_tokens::SpineState;
 use minga_wire::generated::enums::AgentApprovalDecision;
+use minga_wire::generated::messages::AgentTranscriptEntryDetails;
 use minga_wire::hand::agent_conversation::{
     ApprovalCard, MessageBody, Offer, SourceLink, StyledLine, ToolCallFooter, ToolCallHeader,
     ToolStatus,
@@ -16,6 +20,7 @@ use super::markdown;
 use super::pane_label::{MARK_SIZE_PX, build_state_mark};
 use crate::editor::columns::checked_text;
 use crate::style::metrics::{self, TypeStep};
+use crate::style::motion;
 use crate::surface::IntentSink;
 
 const MAX_PREVIEW_LINES: usize = 8;
@@ -24,6 +29,112 @@ const MAX_RESULT_HEIGHT_PX: i32 = 200;
 const STEP_MARK_GAP: i32 = (metrics::spacing::MD + metrics::spacing::HAIRLINE) as i32;
 /// `ConversationMetrics.toolStepMinHeight` (26 px).
 const TOOL_STEP_MIN_HEIGHT_PX: i32 = 26;
+
+/// Line diff counts for a completed edit tool step or edit approval card (`AgentToolCallCard.swift`, `AgentLineDiffCountLabel`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LineDiffCounts {
+    pub added: u32,
+    pub removed: u32,
+}
+
+/// Companion `0xB9` metadata rendered on one tool call step.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ToolStepMeta {
+    pub diff_counts: Option<LineDiffCounts>,
+    pub started_at_unix_ms: u64,
+    pub stop_key: String,
+    pub reference_now_unix_ms: Option<u64>,
+}
+
+/// Extracts exact diff counts from companion `0xB9` entry details when `has_diff` is set.
+#[must_use]
+pub fn extract_diff_counts(detail: Option<&AgentTranscriptEntryDetails>) -> Option<LineDiffCounts> {
+    detail.filter(|d| d.has_diff != 0).map(|d| LineDiffCounts {
+        added: d.lines_added,
+        removed: d.lines_removed,
+    })
+}
+
+/// Formats a running tool step's elapsed duration (`AgentToolRunningMetadata.elapsedLabel`).
+#[must_use]
+pub fn running_elapsed_label(started_at_unix_ms: u64, now_unix_ms: u64) -> String {
+    let elapsed_secs = now_unix_ms.saturating_sub(started_at_unix_ms) / 1_000;
+    if elapsed_secs < 60 {
+        format!("{elapsed_secs} s")
+    } else if elapsed_secs.is_multiple_of(60) {
+        format!("{} min", elapsed_secs / 60)
+    } else {
+        format!("{} min {} s", elapsed_secs / 60, elapsed_secs % 60)
+    }
+}
+
+/// Returns whether a running tool step should attach a live 1-second GLib elapsed timer.
+#[must_use]
+pub fn should_schedule_running_timer(
+    started_at_unix_ms: u64,
+    storyboard_mode: bool,
+    reduce_motion: bool,
+    reference_now_unix_ms: Option<u64>,
+) -> bool {
+    started_at_unix_ms > 0 && !storyboard_mode && !reduce_motion && reference_now_unix_ms.is_none()
+}
+
+fn current_unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| u64::try_from(d.as_millis()).ok())
+        .unwrap_or(0)
+}
+
+/// Builds the shared green `+N` and red `−M` diff count widget (`AgentLineDiffCountLabel`).
+pub fn build_line_diff_counts_label(counts: LineDiffCounts, inside_rail: bool) -> gtk::Box {
+    let classes = if inside_rail {
+        vec!["minga-agent-diff-counts", "minga-agent-diff-counts-rail"]
+    } else {
+        vec!["minga-agent-diff-counts"]
+    };
+    let spacing = if inside_rail {
+        metrics::spacing::SM as i32
+    } else {
+        metrics::spacing::XS as i32
+    };
+    let container = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(spacing)
+        .valign(gtk::Align::Center)
+        .accessible_role(gtk::AccessibleRole::Group)
+        .css_classes(classes)
+        .build();
+    container.update_property(&[gtk::accessible::Property::Label(&format!(
+        "{} lines added, {} lines removed",
+        counts.added, counts.removed
+    ))]);
+
+    let added_classes = if inside_rail {
+        vec!["minga-agent-diff-added", "minga-agent-diff-added-pill"]
+    } else {
+        vec!["minga-agent-diff-added"]
+    };
+    let added_lbl = gtk::Label::builder()
+        .label(format!("+{}", counts.added))
+        .single_line_mode(true)
+        .valign(gtk::Align::Center)
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .css_classes(added_classes)
+        .build();
+    let removed_lbl = gtk::Label::builder()
+        .label(format!("\u{2212}{}", counts.removed))
+        .single_line_mode(true)
+        .valign(gtk::Align::Center)
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .css_classes(["minga-agent-diff-removed"])
+        .build();
+
+    container.append(&added_lbl);
+    container.append(&removed_lbl);
+    container
+}
 
 /// Formats a tool call's elapsed duration (`AgentToolCallCard.durationLabel`).
 pub fn duration_label(duration_ms: u32) -> Option<String> {
@@ -500,6 +611,24 @@ pub fn render_tool_card_in_rail_with_stop_key(
     stop_key: Option<&str>,
     sink: &IntentSink,
 ) -> gtk::Box {
+    let meta = ToolStepMeta {
+        diff_counts: None,
+        started_at_unix_ms: 0,
+        stop_key: stop_key.unwrap_or_default().to_string(),
+        reference_now_unix_ms: None,
+    };
+    render_tool_card_in_rail_with_meta(message_id, parts, actions_enabled, inside_rail, &meta, sink)
+}
+
+/// Renders one tool call card with optional rail styling and companion `0xB9` metadata.
+pub fn render_tool_card_in_rail_with_meta(
+    message_id: u32,
+    parts: &ToolParts<'_>,
+    actions_enabled: bool,
+    inside_rail: bool,
+    meta: &ToolStepMeta,
+    sink: &IntentSink,
+) -> gtk::Box {
     let root = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(metrics::spacing::XS as i32)
@@ -531,6 +660,9 @@ pub fn render_tool_card_in_rail_with_stop_key(
         .build();
 
     let tool_name = checked_text(&parts.header.name);
+    let rail_diff = meta
+        .diff_counts
+        .filter(|_| inside_rail && state == SpineState::Done);
     if let Some(source) = parts.source {
         let lead = build_step_lead(
             state,
@@ -602,6 +734,12 @@ pub fn render_tool_card_in_rail_with_stop_key(
             row.append(&chevron_btn);
         }
 
+        if let Some(counts) = rail_diff {
+            let pill = build_line_diff_counts_label(counts, true);
+            pill.set_margin_start(metrics::spacing::XS as i32);
+            row.append(&pill);
+        }
+
         let spacer = gtk::Box::builder().hexpand(true).build();
         row.append(&spacer);
     } else {
@@ -614,6 +752,11 @@ pub fn render_tool_card_in_rail_with_stop_key(
             parts.header.collapsed,
             parts.folder_recovery.is_some(),
         );
+        if let Some(counts) = rail_diff {
+            let pill = build_line_diff_counts_label(counts, true);
+            pill.set_margin_start(metrics::spacing::XS as i32);
+            lead.append(&pill);
+        }
         lead.set_hexpand(true);
         if can_toggle {
             let btn = gtk::Button::builder()
@@ -644,7 +787,8 @@ pub fn render_tool_card_in_rail_with_stop_key(
         parts,
         state,
         actions_enabled,
-        stop_key,
+        inside_rail,
+        meta,
         sink,
     );
     root.append(&row);
@@ -1036,6 +1180,118 @@ pub(super) fn build_stop_hint_badge(stop_key: &str) -> gtk::Box {
     badge
 }
 
+/// Builds the live elapsed timer and optional stop hint shown on running tool rows and folded working rails (`AgentToolRunningMetadata`).
+pub(super) fn build_running_metadata(
+    started_at_unix_ms: u64,
+    stop_key: Option<&str>,
+    reference_now_unix_ms: Option<u64>,
+) -> Option<gtk::Box> {
+    let stop_key = stop_key.filter(|k| !k.is_empty());
+    if started_at_unix_ms == 0 && stop_key.is_none() {
+        return None;
+    }
+
+    let container = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(metrics::spacing::XS as i32)
+        .valign(gtk::Align::Center)
+        .accessible_role(gtk::AccessibleRole::Group)
+        .css_classes(["minga-agent-tool-running-meta"])
+        .build();
+
+    if started_at_unix_ms > 0 {
+        let now_ms = reference_now_unix_ms.unwrap_or_else(current_unix_ms);
+        let initial = running_elapsed_label(started_at_unix_ms, now_ms);
+        let elapsed_lbl = gtk::Label::builder()
+            .label(&initial)
+            .single_line_mode(true)
+            .valign(gtk::Align::Center)
+            .css_classes(["minga-agent-tool-duration", "minga-agent-tool-elapsed"])
+            .build();
+        elapsed_lbl.update_property(&[gtk::accessible::Property::Label(&format!(
+            "Elapsed {initial}"
+        ))]);
+        attach_running_elapsed_timer(&elapsed_lbl, started_at_unix_ms, reference_now_unix_ms);
+        container.append(&elapsed_lbl);
+    }
+
+    if let Some(key) = stop_key {
+        if started_at_unix_ms > 0 {
+            let dot = gtk::Label::builder()
+                .label("\u{00b7}")
+                .single_line_mode(true)
+                .valign(gtk::Align::Center)
+                .accessible_role(gtk::AccessibleRole::Presentation)
+                .css_classes(["minga-agent-tool-duration"])
+                .build();
+            container.append(&dot);
+        }
+        container.append(&build_stop_hint_badge(key));
+    }
+
+    Some(container)
+}
+
+fn attach_running_elapsed_timer(
+    label: &gtk::Label,
+    started_at_unix_ms: u64,
+    reference_now_unix_ms: Option<u64>,
+) {
+    if started_at_unix_ms == 0 || reference_now_unix_ms.is_some() {
+        return;
+    }
+    let timer_id: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+    let start_timer = {
+        let timer_id = Rc::clone(&timer_id);
+        move |lbl: &gtk::Label| {
+            if timer_id.borrow().is_some()
+                || !should_schedule_running_timer(
+                    started_at_unix_ms,
+                    super::transcript::is_storyboard_mode(),
+                    motion::reduce_motion(),
+                    None,
+                )
+            {
+                return;
+            }
+            let weak_lbl = lbl.downgrade();
+            let cb_timer = Rc::clone(&timer_id);
+            let source = glib::timeout_add_seconds_local(1, move || {
+                let Some(lbl) = weak_lbl.upgrade() else {
+                    *cb_timer.borrow_mut() = None;
+                    return glib::ControlFlow::Break;
+                };
+                if !lbl.is_mapped()
+                    || super::transcript::is_storyboard_mode()
+                    || motion::reduce_motion()
+                {
+                    *cb_timer.borrow_mut() = None;
+                    return glib::ControlFlow::Break;
+                }
+                let age = running_elapsed_label(started_at_unix_ms, current_unix_ms());
+                lbl.set_label(&age);
+                lbl.update_property(&[gtk::accessible::Property::Label(&format!("Elapsed {age}"))]);
+                glib::ControlFlow::Continue
+            });
+            *timer_id.borrow_mut() = Some(source);
+        }
+    };
+
+    let map_start = start_timer.clone();
+    label.connect_map(move |lbl| {
+        map_start(lbl);
+    });
+    let unmap_timer = Rc::clone(&timer_id);
+    label.connect_unmap(move |_| {
+        if let Some(id) = unmap_timer.borrow_mut().take() {
+            id.remove();
+        }
+    });
+    if label.is_mapped() {
+        start_timer(label);
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct TrailingOutputActionSpec {
     label: &'static str,
@@ -1057,20 +1313,17 @@ fn trailing_output_action_spec(parts: &ToolParts<'_>) -> Option<TrailingOutputAc
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn append_row_trailing(
     row: &gtk::Box,
     message_id: u32,
     parts: &ToolParts<'_>,
     state: SpineState,
     actions_enabled: bool,
-    stop_key: Option<&str>,
+    inside_rail: bool,
+    meta: &ToolStepMeta,
     sink: &IntentSink,
 ) {
-    if state == SpineState::Working
-        && let Some(key) = stop_key.filter(|k| !k.is_empty())
-    {
-        row.append(&build_stop_hint_badge(key));
-    }
     if let Some(offer) = parts.retained_output_offer
         && let Some(spec) = trailing_output_action_spec(parts)
         && actions_enabled
@@ -1119,11 +1372,18 @@ fn append_row_trailing(
         row.append(&btn);
     }
 
-    if state != SpineState::Working
-        && let Some(duration) = duration_label(parts.header.duration_ms)
-    {
+    if state == SpineState::Working {
+        if let Some(running_meta) = build_running_metadata(
+            meta.started_at_unix_ms,
+            (!meta.stop_key.is_empty()).then_some(meta.stop_key.as_str()),
+            meta.reference_now_unix_ms,
+        ) {
+            row.append(&running_meta);
+        }
+    } else if let Some(duration) = duration_label(parts.header.duration_ms) {
         let dur_lbl = gtk::Label::builder()
             .label(&duration)
+            .single_line_mode(true)
             .valign(gtk::Align::Center)
             .css_classes(["minga-agent-tool-duration"])
             .build();
@@ -1131,6 +1391,13 @@ fn append_row_trailing(
             "took {duration}"
         ))]);
         row.append(&dur_lbl);
+    }
+
+    if !inside_rail
+        && state == SpineState::Done
+        && let Some(counts) = meta.diff_counts
+    {
+        row.append(&build_line_diff_counts_label(counts, false));
     }
 }
 
@@ -1680,5 +1947,50 @@ mod tests {
                 show_text: false,
             })
         );
+    }
+
+    #[test]
+    fn extract_diff_counts_gates_on_has_diff() {
+        let absent = AgentTranscriptEntryDetails {
+            has_diff: 0,
+            lines_added: 12,
+            lines_removed: 3,
+            ..Default::default()
+        };
+        assert_eq!(extract_diff_counts(None), None);
+        assert_eq!(extract_diff_counts(Some(&absent)), None);
+
+        let present = AgentTranscriptEntryDetails {
+            has_diff: 1,
+            lines_added: 12,
+            lines_removed: 3,
+            ..Default::default()
+        };
+        assert_eq!(
+            extract_diff_counts(Some(&present)),
+            Some(LineDiffCounts {
+                added: 12,
+                removed: 3
+            })
+        );
+    }
+
+    #[test]
+    fn running_elapsed_label_and_timer_gate_match_macos() {
+        assert_eq!(running_elapsed_label(10_000, 9_500), "0 s");
+        assert_eq!(running_elapsed_label(10_000, 14_200), "4 s");
+        assert_eq!(running_elapsed_label(0, 60_000), "1 min");
+        assert_eq!(running_elapsed_label(0, 125_000), "2 min 5 s");
+
+        assert!(should_schedule_running_timer(1_000, false, false, None));
+        assert!(!should_schedule_running_timer(0, false, false, None));
+        assert!(!should_schedule_running_timer(1_000, true, false, None));
+        assert!(!should_schedule_running_timer(1_000, false, true, None));
+        assert!(!should_schedule_running_timer(
+            1_000,
+            false,
+            false,
+            Some(2_000)
+        ));
     }
 }
