@@ -16,6 +16,7 @@ defmodule MingaEditor.Agent.ConversationWorkflow do
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.{NoticeWorkflow, TaskReviewWorkflow, Workflow}
+  alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.{Conversation, Conversations, Tab, TabBar, Windows}
   alias MingaEditor.State.Tab.Context, as: TabContext
@@ -202,57 +203,12 @@ defmodule MingaEditor.Agent.ConversationWorkflow do
   def activate(state, id, arrival \\ :fetch)
 
   def activate(%EditorState{last_conversation: id} = state, id, arrival) do
-    case {arrival, state.workspace.agent_ui.chat_lifecycle, state.agent_connection.arrival,
-          Conversations.fetch(state, id)} do
-      {:fetch, :unavailable, nil,
-       {:ok,
-        %Conversation{
-          session: session,
-          ui: ui,
-          remote_session: remote,
-          remote_driver: driver
-        }}}
-      when is_pid(session) or not is_nil(remote) ->
-        install_and_arrive(state, id, session, ui, remote, driver, arrival)
+    case {arrival, state.agent_connection.arrival, Conversations.fetch(state, id)} do
+      {:fetch, nil, {:ok, %Conversation{} = conv}} ->
+        activate_current(state, id, conv, arrival)
 
-      {:fetch, lifecycle, nil,
-       {:ok,
-        %Conversation{
-          session: session,
-          ui: ui,
-          remote_session: remote,
-          remote_driver: driver
-        }}}
-      when is_pid(session) and lifecycle != {:conversation, session} ->
-        install_and_arrive(state, id, session, ui, remote, driver, arrival)
-
-      {:fetch, {:conversation, session}, nil,
-       {:ok, %Conversation{session: session, remote_session: nil}}}
-      when is_pid(session) and state.workspace.agent_ui.panel.transcript.index == nil ->
-        state
-        |> AgentLifecycle.sync_transcript()
-        |> ProjectMove.retire_confirm_prompt()
-        |> ProjectMove.resync_pending_folder(id)
-        |> ProjectMove.resume_pending_confirm(notify_if_blocked?: true)
-
-      # A source-only tab keeps last_conversation, but an attachment that
-      # recovered behind it has not presented its ordered replay yet.
-      {:fetch, _, nil,
-       {:ok,
-        %Conversation{
-          session: session,
-          ui: ui,
-          remote_session: %{connection_status: :connected} = remote,
-          remote_driver: driver,
-          pending_catchup_events: [_ | _]
-        }}} ->
-        install_and_arrive(state, id, session, ui, remote, driver, arrival)
-
-      _already_active ->
-        state
-        |> ProjectMove.retire_confirm_prompt()
-        |> ProjectMove.resync_pending_folder(id)
-        |> ProjectMove.resume_pending_confirm(notify_if_blocked?: true)
+      _other ->
+        resume_pending_move(state, id)
     end
   end
 
@@ -266,6 +222,93 @@ defmodule MingaEditor.Agent.ConversationWorkflow do
         state
     end
   end
+
+  @spec activate_current(EditorState.t(), Conversation.id(), Conversation.t(), arrival()) ::
+          EditorState.t()
+  defp activate_current(state, id, %Conversation{session: session, ui: ui} = conv, arrival) do
+    lifecycle = state.workspace.agent_ui.chat_lifecycle
+    bound? = execution_session_bound?(state, session)
+
+    cond do
+      rearrive_needed?(lifecycle, conv, bound?) ->
+        install_and_arrive(
+          state,
+          id,
+          session,
+          ui,
+          conv.remote_session,
+          conv.remote_driver,
+          arrival
+        )
+
+      transcript_sync_needed?(lifecycle, conv, bound?, state.workspace.agent_ui.panel) ->
+        state
+        |> AgentLifecycle.sync_transcript()
+        |> resume_pending_move(id)
+
+      true ->
+        resume_pending_move(state, id)
+    end
+  end
+
+  @spec rearrive_needed?(term(), Conversation.t(), boolean()) :: boolean()
+  defp rearrive_needed?(
+         :unavailable,
+         %Conversation{session: session, remote_session: remote},
+         _bound?
+       ),
+       do: is_pid(session) or not is_nil(remote)
+
+  # A source-only tab keeps last_conversation even if a reconnected attachment still owes its replay.
+  defp rearrive_needed?(
+         _lifecycle,
+         %Conversation{
+           remote_session: %{connection_status: :connected},
+           pending_catchup_events: [_ | _]
+         },
+         _bound?
+       ),
+       do: true
+
+  defp rearrive_needed?(lifecycle, %Conversation{session: session}, bound?)
+       when is_pid(session),
+       do: lifecycle != {:conversation, session} or not bound?
+
+  defp rearrive_needed?(_lifecycle, _conv, _bound?), do: false
+
+  @spec transcript_sync_needed?(
+          term(),
+          Conversation.t(),
+          boolean(),
+          MingaEditor.Agent.UIState.Panel.t()
+        ) :: boolean()
+  defp transcript_sync_needed?(
+         {:conversation, session},
+         %Conversation{session: session, remote_session: nil},
+         true,
+         %{transcript: %{index: nil}}
+       )
+       when is_pid(session),
+       do: true
+
+  defp transcript_sync_needed?(_lifecycle, _conv, _bound?, _panel), do: false
+
+  @spec resume_pending_move(EditorState.t(), Conversation.id()) :: EditorState.t()
+  defp resume_pending_move(state, id) do
+    state
+    |> ProjectMove.retire_confirm_prompt()
+    |> ProjectMove.resync_pending_folder(id)
+    |> ProjectMove.resume_pending_confirm(notify_if_blocked?: true)
+  end
+
+  @spec execution_session_bound?(EditorState.t(), pid() | nil) :: boolean()
+  defp execution_session_bound?(
+         %EditorState{shell_runtime: %Runtime{state: %TraditionalState{} = shell_state}},
+         session
+       ),
+       do: TraditionalState.agent(shell_state).session == session
+
+  defp execution_session_bound?(%EditorState{}, _session), do: true
 
   @spec install_and_arrive(
           EditorState.t(),

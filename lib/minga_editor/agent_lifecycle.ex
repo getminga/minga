@@ -313,18 +313,9 @@ defmodule MingaEditor.AgentLifecycle do
          session_calls
        ) do
     state
-    |> maybe_reset_edit_timeline_on_replace(outcome)
     |> apply_changed_file_counts(files)
     |> install_transcript_snapshot(snapshot, outcome, live_from, session_calls)
   end
-
-  @spec maybe_reset_edit_timeline_on_replace(state(), :changed | :reset) :: state()
-  defp maybe_reset_edit_timeline_on_replace(state, :reset) do
-    ui = UIState.reset_edit_timeline(state.workspace.agent_ui)
-    MingaEditor.Shell.Traditional.Workflow.project_agent_ui(state, ui)
-  end
-
-  defp maybe_reset_edit_timeline_on_replace(state, :changed), do: state
 
   @spec apply_changed_file_counts(state(), %{String.t() => pos_integer()} | nil) :: state()
   defp apply_changed_file_counts(state, nil), do: state

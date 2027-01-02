@@ -364,6 +364,17 @@ defmodule MingaEditor.Agent.UIState do
        when is_reference(current) and previous != current,
        do: reset_edit_timeline(state)
 
+  defp retire_previous_changes(
+         %{
+           connection: %ConnectionSnapshot{
+             target: %{session: old_session, session_id: old_id}
+           }
+         } = state,
+         %ConnectionSnapshot{target: %{session: new_session, session_id: new_id}}
+       )
+       when old_session != new_session or old_id != new_id,
+       do: reset_edit_timeline(state)
+
   defp retire_previous_changes(state, _connection), do: state
 
   @doc "Installs acknowledgement metadata without changing the live prompt buffer."

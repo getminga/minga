@@ -188,6 +188,9 @@ defmodule MingaEditor.Agent.BackgroundRestoreTest do
     assert returned.last_conversation == id_b
 
     b_ui = returned.workspace.agent_ui
+    assert TraditionalState.agent(returned.shell_runtime.state).session == session_b
+    assert b_ui.chat_lifecycle == {:conversation, session_b}
+    assert b_ui.panel.transcript.index != nil
     assert is_pid(b_ui.panel.prompt_buffer)
     assert b_ui.panel.prompt_buffer != draft_buf_a
     assert b_ui.panel.prompt_buffer != draft_buf_c
@@ -321,7 +324,10 @@ defmodule MingaEditor.Agent.BackgroundRestoreTest do
       |> settle_pending_draft(id)
 
     assert Conversations.focused_id(returned) == id
+    assert TraditionalState.agent(returned.shell_runtime.state).session == new_session
     ui = returned.workspace.agent_ui
+    assert ui.chat_lifecycle == {:conversation, new_session}
+    assert ui.panel.transcript.index != nil
     assert is_pid(ui.panel.prompt_buffer) and ui.panel.prompt_buffer != stale_buf
     assert PromptBuffer.input_text(ui) == "reloaded draft text"
     assert PromptBuffer.input_cursor(ui) == {0, 8}
@@ -439,13 +445,14 @@ defmodule MingaEditor.Agent.BackgroundRestoreTest do
   end
 
   @tag :tmp_dir
-  test "AgentLifecycle arrival with :reset transcript clears stale EditTimeline entries before recovering the restored session's files",
+  test "ordinary transcript :reset refresh on the same session and record preserves EditTimeline entries while session replacement clears them",
        %{tmp_dir: dir} do
     store_dir = Path.join(dir, "sessions")
     File.mkdir_p!(store_dir)
     {base_state, manager, _scheduler} = setup_editor_env(dir, store_dir, "reset-timeline")
 
-    id = "reset-timeline-#{System.unique_integer([:positive])}"
+    id = "same-session-#{System.unique_integer([:positive])}"
+    replacement_id = "replacement-session-#{System.unique_integer([:positive])}"
 
     {:ok, ^id, session} =
       SessionManager.start_session(manager,
@@ -457,8 +464,18 @@ defmodule MingaEditor.Agent.BackgroundRestoreTest do
         start_job_owner?: false
       )
 
+    {:ok, ^replacement_id, replacement_session} =
+      SessionManager.start_session(manager,
+        session_id: replacement_id,
+        provider: Minga.Test.SessionMockProvider,
+        persist?: true,
+        session_store_dir: store_dir,
+        hooks_enabled?: false,
+        start_job_owner?: false
+      )
+
     {ui, _buf} =
-      build_bound_ui(session, id, "", [], "/tmp/stale_before_reset.ex")
+      build_bound_ui(session, id, "", [], "/tmp/same_session_edit.ex")
 
     state =
       base_state
@@ -468,26 +485,37 @@ defmodule MingaEditor.Agent.BackgroundRestoreTest do
 
     assert EditTimeline.has_entries?(
              state.workspace.agent_ui.edit_timeline,
-             "/tmp/stale_before_reset.ex"
+             "/tmp/same_session_edit.ex"
            )
-
-    snapshot = Session.editor_snapshot(session)
 
     {_live_from, {:replace, _outcome, transcript_snapshot, _files}} =
       Session.editor_transcript(session, :snapshot)
 
-    arrived =
-      MingaEditor.AgentLifecycle.apply_editor_arrival(
+    refreshed =
+      MingaEditor.AgentLifecycle.install_transcript_reply(
         state,
-        session,
-        {snapshot,
-         {nil, {:replace, :reset, transcript_snapshot, %{"/tmp/restored_only.ex" => 2}}}}
+        {nil, {:replace, :reset, transcript_snapshot, %{"/tmp/same_session_edit.ex" => 1}}}
       )
 
-    timeline = arrived.workspace.agent_ui.edit_timeline
-    refute EditTimeline.has_entries?(timeline, "/tmp/stale_before_reset.ex")
+    assert EditTimeline.has_entries?(
+             refreshed.workspace.agent_ui.edit_timeline,
+             "/tmp/same_session_edit.ex"
+           )
+
+    assert map_size(refreshed.workspace.agent_ui.edit_timeline.entries) == 1
+
+    replacement_snapshot = Session.editor_snapshot(replacement_session)
+
+    replaced =
+      MingaEditor.AgentLifecycle.apply_session_snapshot(
+        refreshed,
+        replacement_session,
+        replacement_snapshot
+      )
+
+    timeline = replaced.workspace.agent_ui.edit_timeline
+    refute EditTimeline.has_entries?(timeline, "/tmp/same_session_edit.ex")
     assert timeline.entries == %{}
-    assert timeline.recovered_files == %{"/tmp/restored_only.ex" => 2}
   end
 
   defp setup_editor_env(dir, store_dir, tag) do
