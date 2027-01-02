@@ -35,6 +35,8 @@ defmodule MingaEditor.Journeys.SendDuringAdmissionTest do
     root = Path.join(dir, "project")
     File.mkdir_p!(Path.join(root, ".git"))
     File.write!(Path.join(root, "AGENTS.md"), "A first rule.\n")
+    consent_store = Path.join(dir, "trusted-projects.json")
+    trust_root!(root, consent_store)
     path = Path.join(root, "journey.txt")
     File.write!(path, "A file beside the conversation")
     options = start_supervised!(Supervisor.child_spec({Options, name: nil}, id: make_ref()))
@@ -79,6 +81,7 @@ defmodule MingaEditor.Journeys.SendDuringAdmissionTest do
         agent_provider_module: MingaAgent.Providers.Native,
         agent_provider_opts: [
           credential_opts: credential_opts,
+          consent_store: consent_store,
           apple_counter: counter,
           llm_client: silent_model,
           model_resolver_opts:
@@ -101,12 +104,12 @@ defmodule MingaEditor.Journeys.SendDuringAdmissionTest do
     Call.replace_state(session, &%{&1 | prefix_count_wait: 10})
     Minga.Test.AgentWorkflowDriver.focus_prompt(ctx)
 
-    %{editor_ctx: ctx, session: session, root: root}
+    %{editor_ctx: ctx, session: session, root: root, consent_store: consent_store}
   end
 
   test "two Enters on a count that is still running: the first sends, the second queues, nothing is refused",
-       %{editor_ctx: ctx, session: session, root: root} do
-    cold(root)
+       %{editor_ctx: ctx, session: session, root: root, consent_store: consent_store} do
+    cold(root, consent_store)
     send_keys_sync(ctx, "first<Esc><CR>")
     assert_receive {:counting, counting}
 
@@ -153,9 +156,10 @@ defmodule MingaEditor.Journeys.SendDuringAdmissionTest do
     test "#{label} during admission stops it, keeps the draft, and the next send goes at once", %{
       editor_ctx: ctx,
       session: session,
-      root: root
+      root: root,
+      consent_store: consent_store
     } do
-      cold(root)
+      cold(root, consent_store)
       send_keys_sync(ctx, "first<Esc><CR>")
       assert_receive {:counting, counting}
       await_working(ctx)
@@ -207,9 +211,10 @@ defmodule MingaEditor.Journeys.SendDuringAdmissionTest do
   test "a count that fails ends calmly: the draft is kept and one line says what to do", %{
     editor_ctx: ctx,
     session: session,
-    root: root
+    root: root,
+    consent_store: consent_store
   } do
-    cold(root)
+    cold(root, consent_store)
     send_keys_sync(ctx, "first<Esc><CR>")
     assert_receive {:counting, counting}
     await_working(ctx)
@@ -230,8 +235,8 @@ defmodule MingaEditor.Journeys.SendDuringAdmissionTest do
   # error event can arrive after the answer, while the kept draft is being saved again. With
   # nothing queued, the error has nothing to recall, so the refusal must stay the one line shown.
   test "the refusal stays on screen when the Session's error arrives while the draft is saving",
-       %{editor_ctx: ctx, session: session, root: root} do
-    cold(root)
+       %{editor_ctx: ctx, session: session, root: root, consent_store: consent_store} do
+    cold(root, consent_store)
     send_keys_sync(ctx, "first<Esc><CR>")
     assert_receive {:counting, counting}
     await_working(ctx)
@@ -284,11 +289,20 @@ defmodule MingaEditor.Journeys.SendDuringAdmissionTest do
   end
 
   # A changed instructions file is a prefix the provider has not counted yet.
-  defp cold(root) do
+  defp cold(root, consent_store) do
     File.write!(
       Path.join(root, "AGENTS.md"),
       "#{@uncounted_rule}, #{System.unique_integer()}.\n"
     )
+
+    trust_root!(root, consent_store)
+  end
+
+  defp trust_root!(root, consent_store) do
+    {:ok, _canon, _digest} =
+      Minga.Project.Consent.trust!(root, store_path: consent_store, broadcast?: false)
+
+    :ok
   end
 
   # The Stop control sends the turn it shows, as a click on it does.

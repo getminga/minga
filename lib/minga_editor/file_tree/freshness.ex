@@ -642,6 +642,8 @@ defmodule MingaEditor.FileTree.Freshness do
 
     {state, reload_scheduled?} =
       if reload? and state.effect_scheduler != nil and
+           state.interaction.options_server == Minga.Config.Options and
+           state.interaction.config_loader == Minga.Config.Loader and
            Process.whereis(Minga.Config.Loader) != nil do
         {MingaEditor.Commands.BufferManagement.reload_config(state, Minga.Config, [expanded_root]),
          true}

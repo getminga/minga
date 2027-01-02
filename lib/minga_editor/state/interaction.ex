@@ -35,6 +35,7 @@ defmodule MingaEditor.State.Interaction do
           command_registry: Minga.Command.Registry.server(),
           config_loader: GenServer.server(),
           options_server: Minga.Config.Options.server(),
+          consent_store: String.t() | nil,
           advice_table: atom(),
           project_server: GenServer.server(),
           file_tree_duplicate_backend: MingaEditor.Commands.FileTree.DuplicateBackend.t(),
@@ -76,6 +77,7 @@ defmodule MingaEditor.State.Interaction do
             command_registry: Minga.Command.Registry,
             config_loader: Minga.Config.Loader,
             options_server: Minga.Config.Options,
+            consent_store: nil,
             advice_table: Minga.Config.Advice,
             project_server: Minga.Project,
             file_tree_duplicate_backend:
@@ -117,6 +119,7 @@ defmodule MingaEditor.State.Interaction do
       command_registry: Keyword.get(opts, :command_registry, Minga.Command.Registry),
       config_loader: Keyword.get(opts, :config_loader, Minga.Config.Loader),
       options_server: Keyword.get(opts, :options_server, Minga.Config.Options),
+      consent_store: Keyword.get(opts, :consent_store),
       advice_table: Keyword.get(opts, :advice_table, Minga.Config.Advice),
       project_server: Keyword.get(opts, :project_server, Minga.Project),
       clipboard_server: Keyword.get(opts, :clipboard_server, Minga.Clipboard),

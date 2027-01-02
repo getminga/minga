@@ -186,10 +186,13 @@ defmodule MingaEditor.Handlers.SessionRestore do
 
     if state.session.session_started? and state.effect_scheduler != nil and
          state.interaction.options_server == Minga.Config.Options and
+         state.interaction.config_loader == Minga.Config.Loader and
          Process.whereis(Minga.Config.Loader) != nil and
          canonical_or_expanded(loader_root) != canonical and
          reload_needed_for_restore?(loader_root, canonical) do
-      {Commands.BufferManagement.reload_config(state, Minga.Config, [expanded]), true}
+      {Commands.BufferManagement.reload_config(state, Minga.Config, [expanded],
+         publish_notice?: false
+       ), true}
     else
       {state, false}
     end
