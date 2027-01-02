@@ -542,12 +542,24 @@ defmodule MingaEditor.State.ConversationLifecycleTest do
     assert {:picker, %{picker_ui: %{context: %{message_id: 2, reference: ^ref2}}}} =
              picked2.shell_runtime.state.modal
 
-    # Keyboard action while focused directly on entry 1 opens ref1 immediately.
-    focused1 = put_in(state.workspace.agent_ui.panel.focused_transcript_item, {1, -1})
-    kb_opened1 = MingaEditor.Commands.Agent.scope_open_retained_output(focused1)
+    # Focusing the shared rail anchor {1, -1} lists both runs so run 2 stays reachable by keyboard.
+    focused_rail = put_in(state.workspace.agent_ui.panel.focused_transcript_item, {1, -1})
+    rail_picker = MingaEditor.Commands.Agent.scope_open_retained_output(focused_rail)
 
-    assert {:picker, %{picker_ui: %{context: %{message_id: 1, reference: ^ref1}}}} =
-             kb_opened1.shell_runtime.state.modal
+    assert {:picker,
+            %{
+              picker_ui: %{
+                source: MingaEditor.UI.Picker.AgentRetainedOutputListSource,
+                context: %{items: [_, _]}
+              }
+            }} = rail_picker.shell_runtime.state.modal
+
+    # Focusing a specific non-anchor step {2, -1} opens ref2 immediately.
+    focused2 = put_in(state.workspace.agent_ui.panel.focused_transcript_item, {2, -1})
+    kb_opened2 = MingaEditor.Commands.Agent.scope_open_retained_output(focused2)
+
+    assert {:picker, %{picker_ui: %{context: %{message_id: 2, reference: ^ref2}}}} =
+             kb_opened2.shell_runtime.state.modal
   end
 
   test "the retired folder recovery command is absent from the registry and wire opcode 0x7F is a no-op" do

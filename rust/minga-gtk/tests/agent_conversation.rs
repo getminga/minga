@@ -3514,6 +3514,11 @@ fn expanded_live_thinking_keeps_last_three_lines_on_append(frappe_roles: &RoleCo
     .expect("expanded live thinking label exists");
     assert_eq!(live_label_before.text().as_str(), "Two\nThree\nFour");
 
+    // Select "Three" (char offsets 4..9 in "Two\nThree\nFour") before "Five" scrolls "Two\n" off.
+    live_label_before.select_region(4, 9);
+    assert_eq!(live_label_before.selection_bounds(), Some((4, 9)));
+    settle(&window);
+
     publish_frame(
         &mut model,
         &mut chrome,
@@ -3544,6 +3549,47 @@ fn expanded_live_thinking_keeps_last_three_lines_on_append(frappe_roles: &RoleCo
         live_label_after.text().as_str(),
         "Three\nFour\nFive",
         "expanded live thinking preview must keep showing only its last three lines"
+    );
+    let (sel_start, sel_end) = live_label_after
+        .selection_bounds()
+        .expect("selection on still-visible 'Three' must survive line roll-off");
+    let selected_text: String = live_label_after
+        .text()
+        .chars()
+        .skip(sel_start as usize)
+        .take((sel_end - sel_start) as usize)
+        .collect();
+    assert_eq!(
+        selected_text, "Three",
+        "selection must shift past trimmed 'Two\\n' so the user still copies 'Three'"
+    );
+
+    // Now select "Three" right before "Six" scrolls "Three\n" off -> selection must clear instead of shifting onto unrelated text.
+    live_label_after.select_region(0, 5);
+    settle(&window);
+    publish_frame(
+        &mut model,
+        &mut chrome,
+        3,
+        frappe_roles,
+        vec![Command::GuiAgentTranscript(Transcript {
+            epoch: 20,
+            truncated: false,
+            update: TranscriptUpdate::FullReplace,
+            messages: vec![think_msg("One\nTwo\nThree\nFour\nFive\nSix")],
+        })],
+    );
+    agent_surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    settle(&window);
+
+    assert_eq!(live_label_after.text().as_str(), "Four\nFive\nSix");
+    assert_eq!(
+        live_label_after.selection_bounds(),
+        None,
+        "selection on scrolled-off line must clear instead of highlighting unrelated text"
     );
 
     window.destroy();

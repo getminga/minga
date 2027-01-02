@@ -76,6 +76,19 @@ defmodule MingaEditor.UI.Picker.AgentRetainedOutputListSource do
     PickerUI.open(state, __MODULE__, %{items: Enum.map(rail_rows, &item(&1, projection))})
   end
 
+  @doc "Returns true when `target` is a `:rail` navigation item in the current transcript."
+  @spec rail_target?(State.t(), TranscriptNav.target()) :: boolean()
+  def rail_target?(state, target) do
+    with {:ok, _conversation, %{target: conn_target}} <- ConnectionAction.origin(state),
+         {:ok, %{panel: %{transcript: projection}}} <- ConnectionAction.owner(state, conn_target) do
+      projection
+      |> TranscriptNav.items()
+      |> TranscriptNav.kind_for(target) == :rail
+    else
+      _unavailable -> false
+    end
+  end
+
   @doc "Returns the verified retained output target for a specific transcript message ID, or nil."
   @spec target_for_message(State.t(), pos_integer()) :: RetainedOutputTarget.t() | nil
   def target_for_message(state, message_id) when is_integer(message_id) and message_id > 0 do

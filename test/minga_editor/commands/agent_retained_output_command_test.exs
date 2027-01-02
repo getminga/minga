@@ -141,21 +141,9 @@ defmodule MingaEditor.Commands.AgentRetainedOutputCommandTest do
     assert no_output.shell_runtime.state.notice.message ==
              "No retained tool output in the focused activity rail."
 
-    # 3. Focused on Rail 1 (two retained outputs) opens a picker listing only Rail 1's steps.
+    # 3. Focusing Rail 1 (two retained outputs) via g o opens the rail picker so step 3 is reachable by keyboard.
     rail1_state = focus_item(state, {2, -1})
-    # Note: id 2 itself has retained output, so focusing id 2 opens it directly.
-    direct_item2 = AgentCommands.scope_open_retained_output(rail1_state)
-
-    assert {:picker,
-            %{
-              picker_ui: %{
-                source: AgentRetainedOutputSource,
-                context: %{message_id: 2, reference: ^ref_a}
-              }
-            }} = direct_item2.shell_runtime.state.modal
-
-    # Calling open_for_focus/2 on Rail 1's anchor lists only Rail 1's two retained outputs.
-    list_picker = AgentRetainedOutputListSource.open_for_focus(rail1_state, 2)
+    list_picker = AgentCommands.scope_open_retained_output(rail1_state)
 
     assert {:picker,
             %{

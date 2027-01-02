@@ -1094,8 +1094,14 @@ fn try_update_thinking_row_in_place(
     if !live && (old_str.trim().is_empty() != new_str.trim().is_empty()) {
         return false;
     }
-    markdown::update_label_preserving_selection(&labels[0], |l| l.set_label(&updated));
-    if !live {
+    if live {
+        markdown::update_label_preserving_selection_with(
+            &labels[0],
+            |l| l.set_label(&updated),
+            markdown::translate_selection_after_line_trim,
+        );
+    } else {
+        markdown::update_label_preserving_selection(&labels[0], |l| l.set_label(&updated));
         row.update_property(&[gtk::accessible::Property::Label(&updated)]);
     }
     true

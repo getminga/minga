@@ -260,20 +260,90 @@ fn is_selection_guard_active(label_key: usize, expected_gen: u64) -> bool {
     })
 }
 
+/// Translates a character selection when leading whole lines are removed from a rolling tail preview.
+///
+/// Returns `None` when any part of the selected text scrolled off or when `new_text` does not begin with a line-aligned suffix of `old_text`.
+pub fn translate_selection_after_line_trim(
+    old_text: &str,
+    new_text: &str,
+    start: i32,
+    end: i32,
+) -> Option<(i32, i32)> {
+    let (lo, hi, reversed) = if start <= end {
+        (start, end, false)
+    } else {
+        (end, start, true)
+    };
+    if lo == hi {
+        return None;
+    }
+
+    let mut dropped_bytes = 0usize;
+    let mut dropped_chars = 0i32;
+    let mut matched = false;
+    if new_text.starts_with(old_text) {
+        matched = true;
+    } else {
+        for line in old_text.split_inclusive('\n') {
+            dropped_bytes += line.len();
+            dropped_chars = dropped_chars
+                .saturating_add(i32::try_from(line.chars().count()).unwrap_or(i32::MAX));
+            let suffix = &old_text[dropped_bytes..];
+            if !suffix.is_empty() && new_text.starts_with(suffix) {
+                matched = true;
+                break;
+            }
+        }
+    }
+
+    if !matched || lo < dropped_chars {
+        return None;
+    }
+
+    let new_len = i32::try_from(new_text.chars().count()).unwrap_or(i32::MAX);
+    let new_lo = (lo - dropped_chars).clamp(0, new_len);
+    let new_hi = (hi - dropped_chars).clamp(0, new_len);
+    if new_lo == new_hi {
+        return None;
+    }
+    if reversed {
+        Some((new_hi, new_lo))
+    } else {
+        Some((new_lo, new_hi))
+    }
+}
+
 /// Updates a `gtk::Label`'s text or markup while preserving any active text selection within the updated character bounds.
 ///
 /// On X11, GTK4's `gtk_label_set_text_internal` releases `PRIMARY` before we can call `select_region`, and the resulting asynchronous `SelectionClear` event arrives on a later main-loop iteration and clears the re-applied selection. When `lbl` held an active selection, we also restore it once if that stale `SelectionClear` clears `PRIMARY` immediately afterward.
 pub fn update_label_preserving_selection(lbl: &gtk::Label, update: impl FnOnce(&gtk::Label)) {
+    update_label_preserving_selection_with(lbl, update, |_old_text, new_text, start, end| {
+        let len = i32::try_from(new_text.chars().count()).unwrap_or(i32::MAX);
+        let new_start = start.clamp(0, len);
+        let new_end = end.clamp(0, len);
+        (new_start != new_end).then_some((new_start, new_end))
+    });
+}
+
+/// Updates a `gtk::Label` and remaps its active character selection using `remap(old_text, new_text, start, end)`.
+///
+/// Returning `None` from `remap` clears the selection instead of keeping stale offsets pointing at different text.
+pub fn update_label_preserving_selection_with(
+    lbl: &gtk::Label,
+    update: impl FnOnce(&gtk::Label),
+    remap: impl FnOnce(&str, &str, i32, i32) -> Option<(i32, i32)>,
+) {
     let label_key = lbl.as_ptr() as usize;
     cancel_selection_guard(label_key);
 
     let sel = lbl.selection_bounds();
+    let old_text = sel.map(|_| lbl.text());
     update(lbl);
-    if let Some((start, end)) = sel {
-        let len = i32::try_from(lbl.text().chars().count()).unwrap_or(i32::MAX);
-        let new_start = start.clamp(0, len);
-        let new_end = end.clamp(0, len);
-        if new_start != new_end {
+    if let (Some((start, end)), Some(old_text)) = (sel, old_text) {
+        let new_text = lbl.text();
+        if let Some((new_start, new_end)) = remap(old_text.as_str(), new_text.as_str(), start, end)
+            && new_start != new_end
+        {
             lbl.select_region(new_start, new_end);
 
             // Guard against the asynchronous X11 `SelectionClear` emitted by `update(lbl)`'s internal `select_region(0, 0)` arriving on the next event-loop turn.
@@ -1488,6 +1558,44 @@ mod tests {
         assert_eq!(
             table_alignment_halign(TableAlignment::Right),
             gtk::Align::End
+        );
+    }
+
+    #[test]
+    fn translate_selection_after_line_trim_shifts_surviving_selection_and_clears_evicted() {
+        // "Three" (4..9) shifts to (0..5) when "Two\n" rolls off.
+        assert_eq!(
+            translate_selection_after_line_trim("Two\nThree\nFour", "Three\nFour\nFive", 4, 9),
+            Some((0, 5))
+        );
+        // Reversed selection keeps its direction.
+        assert_eq!(
+            translate_selection_after_line_trim("Two\nThree\nFour", "Three\nFour\nFive", 9, 4),
+            Some((5, 0))
+        );
+        // Selection on multi-byte UTF-8 line shifts in char offsets.
+        assert_eq!(
+            translate_selection_after_line_trim("α\nβ\nγ", "β\nγ\nδ", 2, 3),
+            Some((0, 1))
+        );
+        // Appending without trimming leaves offsets untouched.
+        assert_eq!(
+            translate_selection_after_line_trim("Two\nThree\nFour", "Two\nThree\nFour!", 4, 9),
+            Some((4, 9))
+        );
+        // Selection fully or partially on scrolled-off line clears.
+        assert_eq!(
+            translate_selection_after_line_trim("Two\nThree\nFour", "Three\nFour\nFive", 0, 3),
+            None
+        );
+        assert_eq!(
+            translate_selection_after_line_trim("Two\nThree\nFour", "Three\nFour\nFive", 2, 9),
+            None
+        );
+        // Unrelated text clears.
+        assert_eq!(
+            translate_selection_after_line_trim("Two\nThree\nFour", "Five\nSix\nSeven", 4, 9),
+            None
         );
     }
 }
