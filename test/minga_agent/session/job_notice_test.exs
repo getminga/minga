@@ -73,7 +73,7 @@ defmodule MingaAgent.Session.JobNoticeTest do
     display = JobNotice.display_text([failed, timed_out, interrupted])
 
     assert display ==
-             "Tests failed · exit 42\nCommand timed out · output unavailable\nCommand interrupted · output unavailable"
+             "Tests failed · exit 42\nsleep timed out · output unavailable\nmix phx.server interrupted · output unavailable"
 
     refute display =~ "fetch_output"
     refute display =~ "job_output"
@@ -95,6 +95,53 @@ defmodule MingaAgent.Session.JobNoticeTest do
 
     assert JobNotice.display_text([record]) == "Tests passed"
     refute JobNotice.display_text([record]) =~ String.duplicate("x", 20)
+  end
+
+  test "uses short bounded command labels to distinguish common non-test/check/build jobs" do
+    ref = reference(42)
+
+    git_fetch =
+      "job-git"
+      |> record("git fetch origin main --prune")
+      |> Record.settle(:completed, 0, %{reference: ref}, @now)
+
+    npm_install =
+      "job-npm"
+      |> record("cd apps/web && NODE_ENV=production npm install lodash --save-dev")
+      |> Record.settle(:completed, 0, %{reference: ref}, @now)
+
+    long_cmd = "my_very_long_custom_runner_executable subcommand_name --verbose"
+
+    bounded =
+      "job-long"
+      |> record(long_cmd)
+      |> Record.settle(:failed, 1, %{reference: ref}, @now)
+
+    blank =
+      "job-blank"
+      |> record("   ")
+      |> Record.settle(:completed, 0, %{reference: ref}, @now)
+
+    git_tc = JobNotice.tool_call(git_fetch)
+    npm_tc = JobNotice.tool_call(npm_install)
+    bounded_tc = JobNotice.tool_call(bounded)
+
+    assert git_tc.args["summary"] == "git fetch finished"
+    assert git_tc.preview.lines == ["$ git fetch origin main --prune"]
+
+    assert npm_tc.args["summary"] == "npm install finished"
+
+    assert npm_tc.preview.lines == [
+             "$ cd apps/web && NODE_ENV=production npm install lodash --save-dev"
+           ]
+
+    assert bounded_tc.args["summary"] == "my_very_long_custom_runne... failed · exit 1"
+    assert bounded_tc.preview.lines == ["$ #{long_cmd}"]
+
+    assert JobNotice.display_text([git_fetch, npm_install]) ==
+             "git fetch finished\nnpm install finished"
+
+    assert JobNotice.tool_call(blank).args["summary"] == "Command finished"
   end
 
   test "builds compact tool_call entries for successful, failed, timed out, stopped, and interrupted jobs" do

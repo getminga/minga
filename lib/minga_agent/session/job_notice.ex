@@ -19,6 +19,7 @@ defmodule MingaAgent.Session.JobNotice do
 
   @origin :job_notice
   @command_bytes 240
+  @max_command_label_graphemes 28
   @header "Host notice (not from the user): background work you started has ended."
   @max_output_bytes 500_000
   @max_output_lines 5_000
@@ -163,17 +164,70 @@ defmodule MingaAgent.Session.JobNotice do
 
   @spec classify_command(String.t()) :: String.t()
   defp classify_command(command) when is_binary(command) do
-    normalized =
+    stripped =
       command
       |> String.trim()
       |> strip_leading_cd_and_env()
-      |> String.downcase()
+
+    normalized = String.downcase(stripped)
 
     cond do
       test_command?(normalized) -> "Tests"
       check_command?(normalized) -> "Checks"
       build_command?(normalized) -> "Build"
-      true -> "Command"
+      true -> short_command_label(stripped)
+    end
+  end
+
+  @spec short_command_label(String.t()) :: String.t()
+  defp short_command_label(stripped) do
+    stripped
+    |> String.split(~r/\R/, parts: 2)
+    |> hd()
+    |> String.split(~r/\s*(?:&&|\|\||[;|><])/, parts: 2)
+    |> hd()
+    |> String.trim()
+    |> String.split(~r/\s+/, trim: true)
+    |> format_command_tokens()
+  end
+
+  @spec format_command_tokens([String.t()]) :: String.t()
+  defp format_command_tokens([]), do: "Command"
+
+  defp format_command_tokens([raw_exe | rest]) do
+    exe = raw_exe |> strip_wrapping_quotes() |> Path.basename()
+
+    if exe in ["", ".", ".."] do
+      "Command"
+    else
+      exe
+      |> maybe_append_subcommand(rest)
+      |> bound_command_label()
+    end
+  end
+
+  @spec maybe_append_subcommand(String.t(), [String.t()]) :: String.t()
+  defp maybe_append_subcommand(exe, []), do: exe
+
+  defp maybe_append_subcommand(exe, [sub | _]) do
+    sub_clean = strip_wrapping_quotes(sub)
+    if subcommand_token?(sub_clean), do: "#{exe} #{sub_clean}", else: exe
+  end
+
+  @spec strip_wrapping_quotes(String.t()) :: String.t()
+  defp strip_wrapping_quotes(token),
+    do: token |> String.trim("\"") |> String.trim("'")
+
+  @spec subcommand_token?(String.t()) :: boolean()
+  defp subcommand_token?(token),
+    do: Regex.match?(~r/\A[A-Za-z][A-Za-z0-9._:-]*\z/, token)
+
+  @spec bound_command_label(String.t()) :: String.t()
+  defp bound_command_label(label) do
+    if String.length(label) <= @max_command_label_graphemes do
+      label
+    else
+      String.slice(label, 0, @max_command_label_graphemes - 3) <> "..."
     end
   end
 
