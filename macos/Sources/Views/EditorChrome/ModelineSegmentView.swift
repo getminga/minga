@@ -179,6 +179,7 @@ struct ModelineSegmentView: View {
     let sendAction: ViewActionHandler<StatusBarView.Action>?
 
     @Environment(\.themeColors) private var theme
+    @State private var isHovered = false
 
     /// The side of the box a state mark or icon sits in.
     static let markSize: CGFloat = Typography.Step.body.rawValue
@@ -188,11 +189,33 @@ struct ModelineSegmentView: View {
 
     /// True when the segment draws a mark or an icon before its words.
     static func hasMark(_ segment: Wire.StatusBarSegment) -> Bool {
-        segment.state != nil || symbol(for: segment.icon) != nil
+        segment.state != nil || symbol(for: segment.icon, drop: segment.drop, kind: segment.kind) != nil
+    }
+
+    /// True for quiet metadata segments whose label text uses `text_muted`.
+    static func isQuietMetadata(_ segment: Wire.StatusBarSegment) -> Bool {
+        switch segment.kind {
+        case "git", "filetype", "position", "installing": return true
+        default: return false
+        }
+    }
+
+    /// True for built-in chrome/semantic segments whose label text stays neutral `text` while only their mark or icon carries semantic colour.
+    static func isNeutralLabelSegment(_ segment: Wire.StatusBarSegment) -> Bool {
+        if segment.state != nil { return true }
+        switch segment.kind {
+        case "filename", "result_list_hint", "change", "needs_you", "minga",
+             "minga_failed", "minga_waiting", "errors", "warnings", "problem",
+             "notices", "lsp", "parser", "plan_limit", "mcp", "background_agent",
+             "percent", "indent", "merge_conflict":
+            return true
+        default:
+            return false
+        }
     }
 
     /// The SF Symbol for each icon name the BEAM sends (docs/GUI_PROTOCOL.md, `ModelineSegments`); nil for none or a name this build does not know.
-    static func symbol(for icon: String) -> String? {
+    static func symbol(for icon: String, drop: UInt8 = 0, kind: String = "") -> String? {
         switch icon {
         case "file": return "doc"
         case "minga": return "sparkles"
@@ -201,8 +224,9 @@ struct ModelineSegmentView: View {
         case "error": return "xmark.circle.fill"
         case "warning": return "exclamationmark.triangle.fill"
         case "problem": return "exclamationmark.octagon.fill"
+        case "notices": return drop == 0 ? "exclamationmark.octagon.fill" : "exclamationmark.triangle.fill"
         case "filetype": return "chevron.left.forwardslash.chevron.right"
-        case "mcp": return "powerplug"
+        case "mcp": return kind == "mcp" && drop == 0 ? "powerplug.fill" : "powerplug"
         case "background_agents": return "square.stack"
         case "plan_limit": return "gauge.with.dots.needle.67percent"
         case "scroll": return "arrow.up.and.down.text.horizontal"
@@ -220,11 +244,21 @@ struct ModelineSegmentView: View {
                 .help(tooltip)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(accessibilityLabel)
-        } else {
+        } else if segment.kind == "mode" {
             Button(action: { sendAction?(.executeCommand(name: segment.command)) }) {
                 content
             }
             .buttonStyle(.plain)
+            .help(tooltip)
+            .accessibilityLabel(accessibilityLabel)
+            .accessibilityHint(segment.key.isEmpty ? "" : "Press \(segment.key)")
+            .pointingHandCursor()
+        } else {
+            Button(action: { sendAction?(.executeCommand(name: segment.command)) }) {
+                content
+            }
+            .buttonStyle(ModelineSegmentButtonStyle(textColor: theme.roleColor(.text), isHovered: isHovered))
+            .onHover { isHovered = $0 }
             .help(tooltip)
             .accessibilityLabel(accessibilityLabel)
             .accessibilityHint(segment.key.isEmpty ? "" : "Press \(segment.key)")
@@ -253,14 +287,14 @@ struct ModelineSegmentView: View {
                     if !displayName.isEmpty {
                         Text(displayName)
                             .font(Typography.font(step, weight: semibold ? .semibold : .regular))
-                            .foregroundStyle(foreground)
+                            .foregroundStyle(labelForeground)
                             .lineLimit(1)
                             .truncationMode(.middle)
                             .fixedSize(horizontal: true, vertical: false)
                     }
                     if isUnsaved {
                         Circle()
-                            .fill(foreground)
+                            .fill(labelForeground)
                             .frame(width: PaneHeaderMetrics.modifiedDotSize, height: PaneHeaderMetrics.modifiedDotSize)
                             .accessibilityHidden(true)
                     }
@@ -300,7 +334,7 @@ struct ModelineSegmentView: View {
             StateMark(state: state)
                 .frame(width: Self.stateMarkSize, height: Self.stateMarkSize)
                 .frame(width: Self.markSize, height: Self.markSize)
-        } else if let symbol = Self.symbol(for: segment.icon) {
+        } else if let symbol = Self.symbol(for: segment.icon, drop: segment.drop, kind: segment.kind) {
             Image(systemName: symbol)
                 .font(Typography.font(.caption, weight: .medium))
                 .frame(width: Self.markSize, height: Self.markSize)
@@ -309,24 +343,43 @@ struct ModelineSegmentView: View {
         }
     }
 
-    /// Error and warning icons take their role; problems and Minga's edits take the segment's own colour; every other icon is muted, so the words lead.
-    private var iconColor: Color {
+    /// Semantic role colours tint only the small mark/icon while label text stays neutral `text` or `text_muted`.
+    static func iconColor(for segment: Wire.StatusBarSegment, theme: ThemeColors) -> Color {
         switch segment.icon {
         case "error": return theme.roleColor(.failure)
         case "warning": return theme.roleColor(.warning)
-        case "problem", "minga_edit", "plan_limit": return foreground
+        case "notices": return segment.drop == 0 ? theme.roleColor(.failure) : theme.roleColor(.warning)
+        case "mcp": return segment.kind == "mcp" && segment.drop == 0 ? theme.roleColor(.warning) : theme.roleColor(.textMuted)
+        case "problem", "minga_edit", "plan_limit": return rgbColor(segment.fgColor)
         default: return theme.roleColor(.textMuted)
         }
+    }
+
+    /// Label text stays neutral `text` or `text_muted` for built-in segments so busy bars remain calm and AA-legible across all themes; user custom segments retain their BEAM-sent colour.
+    static func labelForeground(for segment: Wire.StatusBarSegment, theme: ThemeColors) -> Color {
+        if isQuietMetadata(segment) { return theme.roleColor(.textMuted) }
+        if isNeutralLabelSegment(segment) { return theme.roleColor(.text) }
+        return rgbColor(segment.fgColor)
+    }
+
+    private var iconColor: Color {
+        Self.iconColor(for: segment, theme: theme)
     }
 
     private var words: String {
         compact ? (segment.compact ?? "") : segment.text
     }
 
-    /// A state segment draws in its state's role; others in the colour the BEAM resolved from its role.
-    private var foreground: Color {
-        if let state = segment.state { return theme.stateColor(state) }
-        return color(segment.fgColor)
+    private var labelForeground: Color {
+        Self.labelForeground(for: segment, theme: theme)
+    }
+
+    private static func rgbColor(_ value: UInt32) -> Color {
+        Color(
+            red: Double((value >> 16) & 0xFF) / 255.0,
+            green: Double((value >> 8) & 0xFF) / 255.0,
+            blue: Double(value & 0xFF) / 255.0
+        )
     }
 
     private var modeColors: (Color, Color) {
@@ -347,13 +400,23 @@ struct ModelineSegmentView: View {
     private var accessibilityLabel: String {
         segment.label.isEmpty ? segment.text : segment.label
     }
+}
 
-    private func color(_ value: UInt32) -> Color {
-        Color(
-            red: Double((value >> 16) & 0xFF) / 255.0,
-            green: Double((value >> 8) & 0xFF) / 255.0,
-            blue: Double(value & 0xFF) / 255.0
-        )
+private struct ModelineSegmentButtonStyle: ButtonStyle {
+    let textColor: Color
+    let isHovered: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        let opacity: Double = configuration.isPressed ? 0.14 : (isHovered ? 0.08 : 0)
+        configuration.label
+            .background {
+                if opacity > 0 {
+                    RoundedRectangle(cornerRadius: Radius.sm)
+                        .fill(textColor.opacity(opacity))
+                        .padding(.horizontal, -Spacing.xs)
+                        .padding(.vertical, Spacing.xs)
+                }
+            }
     }
 }
 

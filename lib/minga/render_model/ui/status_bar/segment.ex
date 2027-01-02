@@ -40,6 +40,7 @@ defmodule Minga.RenderModel.UI.StatusBar.Segment do
           | :error
           | :warning
           | :problem
+          | :notices
           | :filetype
           | :mcp
           | :background_agents
