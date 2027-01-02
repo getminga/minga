@@ -491,6 +491,10 @@ impl ReviewSummaryData {
             && !self.verification_failed()
     }
 
+    pub fn should_show_card(data: Option<&Self>, is_empty_review: bool) -> bool {
+        data.is_some_and(|d| !is_empty_review || d.verification.is_some())
+    }
+
     fn parse_kept_progress(text: &str) -> Option<(usize, usize)> {
         let stripped = text.trim_matches(|c: char| c == '·' || c.is_whitespace());
         let parts: Vec<&str> = stripped.split_whitespace().collect();
@@ -1475,7 +1479,8 @@ impl Surface for TaskReviewSurface {
             .iter()
             .any(|n| n.kind == TaskReviewNodeKind::EmptyAction);
         let decision_actions = resolve_decision_actions(&action_rows);
-        let show_summary_card = summary_data.is_some() && !is_empty_review;
+        let show_summary_card =
+            ReviewSummaryData::should_show_card(summary_data.as_ref(), is_empty_review);
         let show_pill_bar = show_summary_card || !decision_actions.is_empty();
 
         let fallback_pinned = (metrics::pane_header::HEIGHT_PX
@@ -1771,8 +1776,13 @@ impl TaskReviewSurface {
         self.header_box.append(&rail);
 
         if show_summary_card && let Some(data) = summary_data {
-            self.header_box
-                .append(&build_summary_card(review, data, roles, &self.sink));
+            self.header_box.append(&build_summary_card(
+                review,
+                data,
+                is_empty_review,
+                roles,
+                &self.sink,
+            ));
         }
 
         if show_pill_bar {
@@ -3295,6 +3305,7 @@ pub(crate) fn split_breadcrumb_path(path: &str) -> (Vec<String>, String) {
 fn build_summary_card(
     review: &GuiTaskReview,
     data: &ReviewSummaryData,
+    verification_only: bool,
     roles: &RoleColors,
     sink: &IntentSink,
 ) -> gtk::Box {
@@ -3304,6 +3315,13 @@ fn build_summary_card(
         .hexpand(true)
         .css_classes(["minga-review-summary-card"])
         .build();
+
+    if verification_only {
+        if let Some(verification) = &data.verification {
+            card.append(&build_verification_row(verification, review, sink));
+        }
+        return card;
+    }
 
     let kicker_row = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
@@ -5250,10 +5268,14 @@ mod tests {
         .unwrap();
         assert!(failed.verification_failed());
         assert!(!failed.all_settled());
-        let ver = failed.verification.expect("verification parsed");
+        let ver = failed.verification.as_ref().expect("verification parsed");
         assert_eq!(ver.label, "Verification failed \u{00b7} exit 1");
         assert_eq!(ver.summary, "mix test");
         assert_eq!(ver.key_text.as_deref(), Some("v"));
         assert_eq!(ver.action_index, 4);
+        assert!(!ReviewSummaryData::should_show_card(Some(&unknown), true));
+        assert!(ReviewSummaryData::should_show_card(Some(&failed), true));
+        assert!(ReviewSummaryData::should_show_card(Some(&unknown), false));
+        assert!(!ReviewSummaryData::should_show_card(None, false));
     }
 }

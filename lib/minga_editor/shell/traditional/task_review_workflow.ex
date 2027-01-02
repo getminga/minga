@@ -3640,16 +3640,16 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
       running = latest_matching_job(entry.jobs, &JobRecord.running?/1) ->
         verification_from_record(running, :running)
 
-      passed =
+      latest =
           latest_matching_job(
             entry.jobs,
-            &match?(%JobRecord{status: {:terminal, :completed, 0}}, &1)
+            &(match?(%JobRecord{status: {:terminal, :completed, 0}}, &1) or
+                  match?(%JobRecord{status: {:interrupted, _}}, &1))
           ) ->
-        verification_from_record(passed, :passed)
-
-      interrupted =
-          latest_matching_job(entry.jobs, &match?(%JobRecord{status: {:interrupted, _}}, &1)) ->
-        verification_from_record(interrupted, :unknown)
+        case latest.status do
+          {:terminal, :completed, 0} -> verification_from_record(latest, :passed)
+          {:interrupted, _} -> verification_from_record(latest, :unknown)
+        end
 
       true ->
         nil

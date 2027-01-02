@@ -756,5 +756,9 @@ struct TaskReviewPaneTests {
         #expect(failedData.verification?.summary == "mix test")
         #expect(failedData.verification?.keyText == "v")
         #expect(failedData.verification?.actionIndex == 4)
+        #expect(!ReviewSummaryData.shouldShowCard(unknownData, isEmptyReview: true))
+        #expect(ReviewSummaryData.shouldShowCard(failedData, isEmptyReview: true))
+        #expect(ReviewSummaryData.shouldShowCard(unknownData, isEmptyReview: false))
+        #expect(!ReviewSummaryData.shouldShowCard(nil, isEmptyReview: false))
     }
 }

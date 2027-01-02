@@ -49,7 +49,7 @@ public struct TaskReviewPaneView: View {
             )
             let isEmptyReview = document.nodes.values.contains { $0.kind == .emptyAction }
             let decisionActions = resolveDecisionActions(in: actionRows)
-            let showSummaryCard = summaryData != nil && !isEmptyReview
+            let showSummaryCard = ReviewSummaryData.shouldShowCard(summaryData, isEmptyReview: isEmptyReview)
             let showPillBar = showSummaryCard || !decisionActions.isEmpty
             let fallbackPinned = PaneHeaderMetrics.height + (showPillBar ? TaskReviewMetrics.estimatedPinnedHeight : 0)
             let pinnedHeight = measuredPinnedHeight ?? fallbackPinned
@@ -68,7 +68,7 @@ public struct TaskReviewPaneView: View {
                     )
 
                     if showSummaryCard, let summaryData {
-                        taskSummaryCard(summaryData)
+                        taskSummaryCard(summaryData, verificationOnly: isEmptyReview)
                             .padding(.horizontal, TaskReviewMetrics.cardOuterMarginH)
                             .padding(.top, TaskReviewMetrics.cardOuterMarginTop)
                     }
@@ -325,87 +325,89 @@ public struct TaskReviewPaneView: View {
 
     // MARK: - Task Summary Card
 
-    private func taskSummaryCard(_ data: ReviewSummaryData) -> some View {
+    private func taskSummaryCard(_ data: ReviewSummaryData, verificationOnly: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: Spacing.sm) {
-            HStack(spacing: Spacing.xs) {
-                if let stop = data.stopField, !data.allSettled {
-                    Button {
-                        press(stop.node, index: stop.index)
-                    } label: {
-                        HStack(spacing: Spacing.xs) {
-                            Text(stop.label)
-                                .font(Typography.font(.small, weight: .semibold))
-                                .foregroundStyle(theme.roleColor(.text))
-                                .lineLimit(1)
-                            Image(systemName: "chevron.down")
-                                .font(Typography.font(.micro, weight: .semibold))
-                                .foregroundStyle(theme.roleColor(.textMuted))
-                                .accessibilityHidden(true)
-                        }
-                        .padding(.horizontal, Spacing.sm)
-                        .padding(.vertical, Spacing.hairline)
-                        .background(theme.roleColor(.surface).opacity(TaskReviewMetrics.cardSurfaceOpacity), in: RoundedRectangle(cornerRadius: Radius.sm))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: Radius.sm)
-                                .strokeBorder(theme.roleColor(.border).opacity(TaskReviewMetrics.subtleBorderOpacity), lineWidth: Spacing.pixel)
-                        }
-                        .contentShape(RoundedRectangle(cornerRadius: Radius.sm))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("\(stop.label), browse all changed files")
-                    .accessibilityHint("] F")
-                } else {
-                    kickerLabel(for: data)
-                }
-                Spacer(minLength: Spacing.sm)
-                if !data.metaSummary.isEmpty {
-                    Text(data.metaSummary)
-                        .font(Typography.font(.small))
-                        .foregroundStyle(theme.roleColor(.textMuted))
-                        .lineLimit(1)
-                }
-            }
-
-            if !data.title.isEmpty {
-                Text(data.title)
-                    .font(Typography.font(.emphasis, weight: .semibold))
-                    .foregroundStyle(theme.roleColor(.text))
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .anatomyPart("review.taskTitle", text: data.title, font: .emphasis)
-            }
-
-            if data.total > 0 || data.addedText != nil || data.removedText != nil {
+            if !verificationOnly {
                 HStack(spacing: Spacing.xs) {
-                    if data.total > 0 {
-                        Text("\(data.decided) of \(data.total) decided")
-                            .font(Typography.font(.small, weight: .semibold))
-                            .foregroundStyle(theme.roleColor(.text))
-                            .lineLimit(1)
-                        Text("(\(data.kept) kept · \(data.rejected) rejected)")
+                    if let stop = data.stopField, !data.allSettled {
+                        Button {
+                            press(stop.node, index: stop.index)
+                        } label: {
+                            HStack(spacing: Spacing.xs) {
+                                Text(stop.label)
+                                    .font(Typography.font(.small, weight: .semibold))
+                                    .foregroundStyle(theme.roleColor(.text))
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.down")
+                                    .font(Typography.font(.micro, weight: .semibold))
+                                    .foregroundStyle(theme.roleColor(.textMuted))
+                                    .accessibilityHidden(true)
+                            }
+                            .padding(.horizontal, Spacing.sm)
+                            .padding(.vertical, Spacing.hairline)
+                            .background(theme.roleColor(.surface).opacity(TaskReviewMetrics.cardSurfaceOpacity), in: RoundedRectangle(cornerRadius: Radius.sm))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: Radius.sm)
+                                    .strokeBorder(theme.roleColor(.border).opacity(TaskReviewMetrics.subtleBorderOpacity), lineWidth: Spacing.pixel)
+                            }
+                            .contentShape(RoundedRectangle(cornerRadius: Radius.sm))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("\(stop.label), browse all changed files")
+                        .accessibilityHint("] F")
+                    } else {
+                        kickerLabel(for: data)
+                    }
+                    Spacer(minLength: Spacing.sm)
+                    if !data.metaSummary.isEmpty {
+                        Text(data.metaSummary)
                             .font(Typography.font(.small))
                             .foregroundStyle(theme.roleColor(.textMuted))
                             .lineLimit(1)
                     }
-                    Spacer(minLength: Spacing.xs)
-                    HStack(spacing: Spacing.xs) {
-                        if let added = data.addedText {
-                            Text(added)
-                                .font(Typography.font(.small, weight: .medium, design: .monospaced))
-                                .foregroundStyle(theme.roleColor(.done))
-                        }
-                        if let removed = data.removedText {
-                            Text(removed)
-                                .font(Typography.font(.small, weight: .medium, design: .monospaced))
-                                .foregroundStyle(theme.roleColor(.failure))
-                        }
-                    }
-                    .fixedSize(horizontal: true, vertical: false)
                 }
-            }
 
-            if data.total > 0 {
-                segmentedProgressBar(kept: data.kept, rejected: data.rejected, total: data.total)
+                if !data.title.isEmpty {
+                    Text(data.title)
+                        .font(Typography.font(.emphasis, weight: .semibold))
+                        .foregroundStyle(theme.roleColor(.text))
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .anatomyPart("review.taskTitle", text: data.title, font: .emphasis)
+                }
+
+                if data.total > 0 || data.addedText != nil || data.removedText != nil {
+                    HStack(spacing: Spacing.xs) {
+                        if data.total > 0 {
+                            Text("\(data.decided) of \(data.total) decided")
+                                .font(Typography.font(.small, weight: .semibold))
+                                .foregroundStyle(theme.roleColor(.text))
+                                .lineLimit(1)
+                            Text("(\(data.kept) kept · \(data.rejected) rejected)")
+                                .font(Typography.font(.small))
+                                .foregroundStyle(theme.roleColor(.textMuted))
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: Spacing.xs)
+                        HStack(spacing: Spacing.xs) {
+                            if let added = data.addedText {
+                                Text(added)
+                                    .font(Typography.font(.small, weight: .medium, design: .monospaced))
+                                    .foregroundStyle(theme.roleColor(.done))
+                            }
+                            if let removed = data.removedText {
+                                Text(removed)
+                                    .font(Typography.font(.small, weight: .medium, design: .monospaced))
+                                    .foregroundStyle(theme.roleColor(.failure))
+                            }
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
+                    }
+                }
+
+                if data.total > 0 {
+                    segmentedProgressBar(kept: data.kept, rejected: data.rejected, total: data.total)
+                }
             }
 
             if let verification = data.verification {
@@ -1481,6 +1483,11 @@ struct ReviewSummaryData: Equatable {
     var pendingCount: Int { max(0, total - decided) }
     var verificationFailed: Bool { verification?.state == .failed }
     var allSettled: Bool { total > 0 && pendingCount == 0 && !hasUnavailable && !verificationFailed }
+
+    static func shouldShowCard(_ data: ReviewSummaryData?, isEmptyReview: Bool) -> Bool {
+        guard let data else { return false }
+        return !isEmptyReview || data.verification != nil
+    }
 
     static func isVerificationNode(_ node: Wire.TaskReview.Node) -> Bool {
         node.kind == .summary && node.fields.contains(where: { $0.role == .action && $0.action == 3 })

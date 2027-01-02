@@ -2802,4 +2802,75 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     assert Buffer.buffer_name(active_buf) == "*job-output:#{@task}:job-remote:1*"
     assert Buffer.content(active_buf) == "remote failure preview"
   end
+
+  test "an interrupted rerun supersedes an earlier passed check and remains visible with no file changes",
+       %{state: state} do
+    state = %{
+      state
+      | frontend:
+          Frontend.accept_capabilities(state.frontend, %Capabilities{
+            frontend_type: :native_gui,
+            semantic_ui: true
+          })
+    }
+
+    session = state.workspace.agent_ui.connection.target.session
+    now = DateTime.utc_now()
+    cwd = SessionState.project_root(state.workspace) || "."
+
+    passed = %MingaAgent.Session.JobLedger.Record{
+      id: "job-1",
+      epoch: 1,
+      command: "mix test",
+      cwd: cwd,
+      background?: false,
+      timeout_secs: 60,
+      started_at: now,
+      finished_at: now,
+      status: {:terminal, :completed, 0},
+      output_ref: nil,
+      preview: "old passed output"
+    }
+
+    interrupted = %MingaAgent.Session.JobLedger.Record{
+      id: "job-2",
+      epoch: 2,
+      command: "mix test",
+      cwd: cwd,
+      background?: false,
+      timeout_secs: 60,
+      started_at: now,
+      finished_at: now,
+      status: {:interrupted, :restart},
+      output_ref: nil,
+      preview: "interrupted rerun output"
+    }
+
+    entry =
+      MingaEditor.Agent.Tasks.Entry.new(session, 1, 10)
+      |> MingaEditor.Agent.Tasks.Entry.bind_conversation(@task)
+      |> MingaEditor.Agent.Tasks.Entry.name("Rerun tests")
+      |> Map.put(:jobs, [passed, interrupted])
+
+    tasks = %{state.agent_connection.tasks | entries: %{session => entry}}
+    state = %{state | agent_connection: %{state.agent_connection | tasks: tasks}}
+
+    {opened, review_buf, _review_win, _source} = open_review(state)
+    assert Buffer.content(review_buf) =~ "Nothing to review."
+
+    {_, _, _, view, _, _} = TaskReviewWorkflow.document(opened.workspace)
+    assert Enum.any?(view.nodes, &(&1.kind == :empty_action))
+
+    assert [%{line: vline, fields: vfields}] =
+             Enum.filter(view.nodes, &(&1.kind == :summary and &1.id == {:verification}))
+
+    assert vline >= 0xFFFFFFF0
+    assert Enum.any?(vfields, &(&1.text == "Verification interrupted"))
+    refute Enum.any?(vfields, &(&1.text =~ "Checks passed"))
+
+    after_open = press(opened, semantic_target(opened, :task_review_verification))
+    active_buf = after_open.workspace.buffers.active
+    assert Buffer.buffer_name(active_buf) == "*job-output:#{@task}:job-2:2*"
+    assert Buffer.content(active_buf) == "interrupted rerun output"
+  end
 end
