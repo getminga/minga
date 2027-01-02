@@ -2912,19 +2912,147 @@ fn test_model_routing_pressure_and_session_details(
     composer.present_chat(&unknown, None, Some(frappe.roles.clone()), false);
     assert!(!pressure_btn.is_visible());
 
-    // Restore high-water mark for visual captures across all 3 bundled themes at normal & narrow widths.
+    // Restore high-water mark for keyboard/capture regression checks and visual captures across all 3 bundled themes.
     composer.present_chat(&high, None, Some(frappe.roles.clone()), false);
+    settle(&window);
 
-    // Verify Escape dismisses an open model inspection popover cleanly.
+    // Blocker 1 regression: F6 panel cycling reaches both model_pill_focus_button and context_pressure_focus_button.
+    let pill_target = composer
+        .model_pill_focus_button()
+        .expect("visible model pill must be exposed for F6 panel cycling");
+    let pressure_target = composer
+        .context_pressure_focus_button()
+        .expect("visible high-pressure cue must be exposed for F6 panel cycling");
+    let extras: Vec<gtk::Widget> = vec![
+        pill_target.clone().upcast(),
+        pressure_target.clone().upcast(),
+    ];
+    let primary_restored = Rc::new(std::cell::Cell::new(false));
+    let restored_flag = Rc::clone(&primary_restored);
+    let restore = || restored_flag.set(true);
+
+    // Starting outside extra controls, F6 enters model_pill_btn.
+    let f6_enter = minga_gtk::surface::panels::route_panel_key_press_with_extras(
+        [None, None, None],
+        &extras,
+        restore,
+        gdk::Key::F6,
+        gdk::ModifierType::empty(),
+        true,
+    );
+    assert_eq!(f6_enter, Some(glib::Propagation::Stop));
+    settle(&window);
+    assert!(
+        pill_target.has_focus() || pill_target.is_focus(),
+        "first F6 must focus the model pill button"
+    );
+
+    // While model_pill_btn is focused, Ctrl+F10, Alt+k, and Ctrl+i must not toggle the inspection popover.
+    for (key, mods) in [
+        (gdk::Key::F10, gdk::ModifierType::CONTROL_MASK),
+        (gdk::Key::k, gdk::ModifierType::ALT_MASK),
+        (gdk::Key::i, gdk::ModifierType::CONTROL_MASK),
+    ] {
+        assert_eq!(
+            composer.handle_model_pill_key(key, mods),
+            None,
+            "chord {key:?}+{mods:?} must pass through"
+        );
+        assert!(!hover_popover.is_visible());
+    }
+
+    // Plain F10, k, i, and Menu toggle the popover open and closed via capture routing.
+    for key in [gdk::Key::k, gdk::Key::i, gdk::Key::Menu, gdk::Key::F10] {
+        assert_eq!(
+            composer.handle_model_pill_key(key, gdk::ModifierType::empty()),
+            Some(glib::Propagation::Stop),
+            "plain {key:?} must open model inspection popover"
+        );
+        settle(&window);
+        assert!(hover_popover.is_visible());
+        assert!(hover_popover.is_autohide());
+
+        // Blocker 2a: chorded Escape / q must pass through while keyboard-opened.
+        for (dismiss_key, mods) in [
+            (gdk::Key::q, gdk::ModifierType::CONTROL_MASK),
+            (gdk::Key::q, gdk::ModifierType::ALT_MASK),
+            (gdk::Key::q, gdk::ModifierType::SUPER_MASK),
+            (gdk::Key::Escape, gdk::ModifierType::CONTROL_MASK),
+        ] {
+            assert_eq!(
+                composer.handle_model_popover_key(dismiss_key, mods),
+                None,
+                "chord {dismiss_key:?}+{mods:?} must never be swallowed"
+            );
+            assert!(hover_popover.is_visible());
+        }
+
+        // Blocker 2b: plain Escape / q dismisses and keeps focus on model_pill_btn (never restores primary focus).
+        let dismiss_key = if key == gdk::Key::k || key == gdk::Key::Menu {
+            gdk::Key::Escape
+        } else {
+            gdk::Key::q
+        };
+        primary_restored.set(false);
+        assert_eq!(
+            composer.handle_model_popover_key(dismiss_key, gdk::ModifierType::empty()),
+            Some(glib::Propagation::Stop)
+        );
+        settle(&window);
+        assert!(!hover_popover.is_visible());
+        assert!(
+            pill_target.has_focus() || pill_target.is_focus(),
+            "dismissing with {dismiss_key:?} must leave focus on model_pill_btn"
+        );
+        assert!(
+            !primary_restored.get(),
+            "dismissing keyboard popover must not trigger restore_primary_focus"
+        );
+    }
+
+    // F6 from model_pill_btn advances to context_pressure_btn.
+    let f6_next = minga_gtk::surface::panels::route_panel_key_press_with_extras(
+        [None, None, None],
+        &extras,
+        restore,
+        gdk::Key::F6,
+        gdk::ModifierType::empty(),
+        true,
+    );
+    assert_eq!(f6_next, Some(glib::Propagation::Stop));
+    settle(&window);
+    assert!(
+        pressure_target.has_focus() || pressure_target.is_focus(),
+        "second F6 must advance focus to the high-pressure cue button"
+    );
+
+    // Blocker 2c: mouse-hover popover (kb_open == false) must NOT swallow Escape or move focus.
+    composer.editor_view().grab_focus();
+    settle(&window);
+    hover_popover.set_autohide(false);
     hover_popover.popup();
     settle(&window);
     assert!(hover_popover.is_visible());
     assert_eq!(
-        composer.handle_model_popover_key(gdk::Key::Escape),
-        Some(glib::Propagation::Stop)
+        composer.handle_model_popover_key(gdk::Key::Escape, gdk::ModifierType::empty()),
+        None,
+        "Escape during mouse-hover must not be swallowed"
     );
+    assert!(
+        hover_popover.is_visible(),
+        "mouse-hover Escape must leave dismissal/Insert exit to normal BEAM routing"
+    );
+    assert!(
+        !pill_target.has_focus() && !pill_target.is_focus(),
+        "mouse-hover Escape must not steal focus to model_pill_btn"
+    );
+    hover_popover.popdown();
     settle(&window);
-    assert!(!hover_popover.is_visible());
+
+    // Below high-water mark, context_pressure_focus_button returns None so F6 skips it.
+    composer.present_chat(&quiet, None, Some(frappe.roles.clone()), false);
+    assert!(composer.context_pressure_focus_button().is_none());
+    composer.present_chat(&high, None, Some(frappe.roles.clone()), false);
 
     for theme in themes {
         sheet.set_roles(&theme.roles);

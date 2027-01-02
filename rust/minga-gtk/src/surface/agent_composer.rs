@@ -291,6 +291,54 @@ pub fn high_context_pressure_percent(routing: Option<&GuiAgentChatModelRouting>)
         .then_some(routing.context_pressure_percent)
 }
 
+fn has_chord_modifier(mods: gdk::ModifierType) -> bool {
+    mods.intersects(
+        gdk::ModifierType::CONTROL_MASK
+            | gdk::ModifierType::ALT_MASK
+            | gdk::ModifierType::SUPER_MASK,
+    )
+}
+
+fn is_model_pill_toggle_key(keyval: gdk::Key, mods: gdk::ModifierType) -> bool {
+    !has_chord_modifier(mods)
+        && matches!(
+            keyval,
+            gdk::Key::k | gdk::Key::K | gdk::Key::i | gdk::Key::I | gdk::Key::Menu | gdk::Key::F10
+        )
+}
+
+fn toggle_model_popover(popover: &gtk::Popover, kb_open: &Cell<bool>) {
+    if popover.is_visible() && kb_open.get() {
+        kb_open.set(false);
+        popover.set_autohide(false);
+        popover.popdown();
+    } else {
+        kb_open.set(true);
+        popover.set_autohide(true);
+        popover.popup();
+    }
+}
+
+fn dismiss_kb_model_popover(
+    popover: &gtk::Popover,
+    kb_open: &Cell<bool>,
+    pill: &gtk::Button,
+    keyval: gdk::Key,
+    mods: gdk::ModifierType,
+) -> bool {
+    if !popover.is_visible() || !kb_open.get() || has_chord_modifier(mods) {
+        return false;
+    }
+    if !matches!(keyval, gdk::Key::Escape | gdk::Key::q | gdk::Key::Q) {
+        return false;
+    }
+    kb_open.set(false);
+    popover.set_autohide(false);
+    popover.popdown();
+    pill.grab_focus();
+    true
+}
+
 /// Outbound action triggered by the primary button (`Send`, `Queue`, or `Continue`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PrimaryAction {
@@ -1745,46 +1793,19 @@ impl AgentComposer {
             let kb_open = Rc::clone(&model_hover_keyboard_open);
             let pill_weak = model_pill_btn.downgrade();
             keys.connect_key_pressed(move |_, keyval, _, mods| {
-                let plain = !mods.intersects(
-                    gdk::ModifierType::CONTROL_MASK
-                        | gdk::ModifierType::ALT_MASK
-                        | gdk::ModifierType::SUPER_MASK,
-                );
-                let toggle = (plain
-                    && matches!(
-                        keyval,
-                        gdk::Key::k | gdk::Key::K | gdk::Key::i | gdk::Key::I | gdk::Key::Menu
-                    ))
-                    || (keyval == gdk::Key::F10);
-                if toggle {
+                if is_model_pill_toggle_key(keyval, mods) {
                     if let Some(id) = shared.borrow_mut().hover_timer.take() {
                         id.remove();
                     }
                     if let Some(popover) = popover_weak.upgrade() {
-                        if popover.is_visible() && kb_open.get() {
-                            kb_open.set(false);
-                            popover.set_autohide(false);
-                            popover.popdown();
-                        } else {
-                            kb_open.set(true);
-                            popover.set_autohide(true);
-                            popover.popup();
-                        }
+                        toggle_model_popover(&popover, &kb_open);
                     }
                     return gtk::glib::Propagation::Stop;
                 }
-                if plain
-                    && matches!(keyval, gdk::Key::Escape | gdk::Key::q | gdk::Key::Q)
-                    && let Some(popover) = popover_weak.upgrade()
-                    && popover.is_visible()
-                    && (keyval == gdk::Key::Escape || kb_open.get())
+                if let Some(popover) = popover_weak.upgrade()
+                    && let Some(pill) = pill_weak.upgrade()
+                    && dismiss_kb_model_popover(&popover, &kb_open, &pill, keyval, mods)
                 {
-                    kb_open.set(false);
-                    popover.set_autohide(false);
-                    popover.popdown();
-                    if let Some(pill) = pill_weak.upgrade() {
-                        pill.grab_focus();
-                    }
                     return gtk::glib::Propagation::Stop;
                 }
                 gtk::glib::Propagation::Proceed
@@ -1797,23 +1818,10 @@ impl AgentComposer {
             let kb_open = Rc::clone(&model_hover_keyboard_open);
             let pill_weak = model_pill_btn.downgrade();
             keys.connect_key_pressed(move |_, keyval, _, mods| {
-                let plain = !mods.intersects(
-                    gdk::ModifierType::CONTROL_MASK
-                        | gdk::ModifierType::ALT_MASK
-                        | gdk::ModifierType::SUPER_MASK,
-                );
-                if plain
-                    && matches!(keyval, gdk::Key::Escape | gdk::Key::q | gdk::Key::Q)
-                    && let Some(popover) = popover_weak.upgrade()
-                    && popover.is_visible()
-                    && (keyval == gdk::Key::Escape || kb_open.get())
+                if let Some(popover) = popover_weak.upgrade()
+                    && let Some(pill) = pill_weak.upgrade()
+                    && dismiss_kb_model_popover(&popover, &kb_open, &pill, keyval, mods)
                 {
-                    kb_open.set(false);
-                    popover.set_autohide(false);
-                    popover.popdown();
-                    if let Some(pill) = pill_weak.upgrade() {
-                        pill.grab_focus();
-                    }
                     return gtk::glib::Propagation::Stop;
                 }
                 gtk::glib::Propagation::Proceed
@@ -2272,16 +2280,47 @@ impl AgentComposer {
         Some(gtk::glib::Propagation::Proceed)
     }
 
-    /// Routes window-level capture keys while the model inspection popover is open so `Escape` (and `q` when opened via keyboard) dismisses it cleanly.
-    pub fn handle_model_popover_key(&self, keyval: gdk::Key) -> Option<gtk::glib::Propagation> {
-        if !self.model_hover_popover.is_visible() {
+    /// Routes window-level capture keys while the keyboard-opened model inspection popover is open.
+    ///
+    /// Plain `Escape`, `q`, and `Q` dismiss the popover and return focus to `model_pill_btn`.
+    /// Chords (`Ctrl`/`Alt`/`Super`) and mouse-hover-only popovers (`kb_open == false`) are never swallowed.
+    pub fn handle_model_popover_key(
+        &self,
+        keyval: gdk::Key,
+        mods: gdk::ModifierType,
+    ) -> Option<gtk::glib::Propagation> {
+        if dismiss_kb_model_popover(
+            &self.model_hover_popover,
+            &self.model_hover_keyboard_open,
+            &self.model_pill_btn,
+            keyval,
+            mods,
+        ) {
+            Some(gtk::glib::Propagation::Stop)
+        } else {
+            None
+        }
+    }
+
+    /// Handles window-level capture keys when the active model pill has keyboard focus.
+    ///
+    /// Plain `k`, `K`, `i`, `I`, `Menu`, and `F10` toggle the inspection popover with `autohide(true)`.
+    pub fn handle_model_pill_key(
+        &self,
+        keyval: gdk::Key,
+        mods: gdk::ModifierType,
+    ) -> Option<gtk::glib::Propagation> {
+        if !self.root.is_visible()
+            || !self.model_pill_btn.is_visible()
+            || (!self.model_pill_btn.has_focus() && !self.model_pill_btn.is_focus())
+        {
             return None;
         }
-        let kb_open = self.model_hover_keyboard_open.get();
-        if keyval == gdk::Key::Escape || (kb_open && matches!(keyval, gdk::Key::q | gdk::Key::Q)) {
-            self.model_hover_keyboard_open.set(false);
-            self.model_hover_popover.set_autohide(false);
-            self.model_hover_popover.popdown();
+        if is_model_pill_toggle_key(keyval, mods) {
+            if let Some(id) = self.state.borrow_mut().hover_timer.take() {
+                id.remove();
+            }
+            toggle_model_popover(&self.model_hover_popover, &self.model_hover_keyboard_open);
             return Some(gtk::glib::Propagation::Stop);
         }
         None
@@ -2400,6 +2439,32 @@ impl AgentComposer {
             state.last_width_px = w;
         }
         maybe_report_fit(&mut state, &context, &self.sink);
+    }
+
+    /// Returns the live, visible, sensitive model pill button when reachable by `F6` panel cycling.
+    pub fn model_pill_focus_button(&self) -> Option<gtk::Button> {
+        if self.root.is_visible()
+            && self.model_pill_btn.is_visible()
+            && self.model_pill_btn.is_sensitive()
+            && self.model_pill_btn.is_mapped()
+        {
+            Some(self.model_pill_btn.clone())
+        } else {
+            None
+        }
+    }
+
+    /// Returns the live, visible, sensitive context pressure cue button when reachable by `F6` panel cycling.
+    pub fn context_pressure_focus_button(&self) -> Option<gtk::Button> {
+        if self.root.is_visible()
+            && self.context_pressure_btn.is_visible()
+            && self.context_pressure_btn.is_sensitive()
+            && self.context_pressure_btn.is_mapped()
+        {
+            Some(self.context_pressure_btn.clone())
+        } else {
+            None
+        }
     }
 
     /// Returns the live, visible, sensitive working-folder badge when present (including in disconnected chats).

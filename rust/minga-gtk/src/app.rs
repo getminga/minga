@@ -1557,11 +1557,8 @@ impl Shell {
                 return propagation;
             }
             if let Some(chat) = shell.agent_chat.as_ref().and_then(|s| s.as_chat())
-                && let Some(propagation) = chat.handle_model_popover_key(keyval)
+                && let Some(propagation) = chat.handle_model_popover_key(keyval, state)
             {
-                if propagation == glib::Propagation::Stop {
-                    shell.restore_primary_focus();
-                }
                 return propagation;
             }
             let ctx = shell.window_capture_context();
@@ -1593,6 +1590,12 @@ impl Shell {
                 return glib::Propagation::Proceed;
             }
             let panel_keys_allowed = !shell.committed_owner_blocks_panel_focus();
+            if panel_keys_allowed
+                && let Some(chat) = shell.agent_chat.as_ref().and_then(|s| s.as_chat())
+                && let Some(propagation) = chat.handle_model_pill_key(keyval, state)
+            {
+                return propagation;
+            }
             if panel_keys_allowed && shell.file_tree.focus_inside() {
                 let has_chord = state.intersects(
                     gdk::ModifierType::CONTROL_MASK
@@ -1694,6 +1697,12 @@ impl Shell {
                 }
                 if let Some(badge) = chat.working_folder_button() {
                     extra_chat_controls.push(badge.upcast());
+                }
+                if let Some(btn) = chat.model_pill_button() {
+                    extra_chat_controls.push(btn.upcast());
+                }
+                if let Some(btn) = chat.context_pressure_button() {
+                    extra_chat_controls.push(btn.upcast());
                 }
                 if let Some(btn) = chat.error_recovery_button() {
                     extra_chat_controls.push(btn.upcast());
