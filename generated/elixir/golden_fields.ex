@@ -18,6 +18,7 @@ defmodule Minga.Protocol.GoldenFields do
     "GuiAgentChatHeader" => [{"visible", "Visible", :scalar}, {"status", "Status", :scalar}],
     "GuiAgentChatLifecycle" => [{"kind", "Kind", :scalar}, {"reason", "Reason", :string}, {"remedy", "Remedy", :scalar}, {"action_label", "ActionLabel", :string}, {"key_hint", "KeyHint", :string}, {"headline", "Headline", :string}, {"note", "Note", :string}],
     "GuiAgentChatModelPill" => [{"label", "Label", :string}],
+    "GuiAgentChatModelRouting" => [{"route_label", "RouteLabel", :string}, {"credential_profile", "CredentialProfile", :string}, {"capabilities_label", "CapabilitiesLabel", :string}, {"context_pressure_percent", "ContextPressurePercent", :scalar}, {"context_pressure_high", "ContextPressureHigh", :scalar}, {"session_details_hint", "SessionDetailsHint", :string}],
     "GuiAgentChatPaneLabel" => [{"focused", "Focused", :scalar}],
     "GuiAgentChatPaneTarget" => [{"window_id", "WindowID", :scalar}, {"generation", "Generation", :scalar}],
     "GuiAgentChatPendingModelChange" => [{"label", "Label", :string}],

@@ -370,6 +370,13 @@ public final class AgentChatState {
         if contextUsage != usage { contextUsage = usage }
     }
 
+    /// Secret-free route, credential profile, capabilities, and ambient context pressure (`gui_agent_chat` section `0x1F`).
+    public private(set) var modelRouting: AgentModelRouting?
+
+    public func setModelRouting(_ routing: AgentModelRouting?) {
+        if modelRouting != routing { modelRouting = routing }
+    }
+
     /// The model and thinking level the next model request will use, as the BEAM words it;
     /// empty unless a change made during a turn waits for that request.
     public private(set) var pendingModelChange: String = ""
@@ -767,6 +774,7 @@ public final class AgentChatState {
         setWorkingFolder(nil)
         setSendErrorRecovery(nil)
         setContextUsage(nil)
+        setModelRouting(nil)
         setPendingModelChange("")
         setThinkingOptions([])
         setPaneLabel(.none)

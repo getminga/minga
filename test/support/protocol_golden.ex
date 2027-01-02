@@ -84,6 +84,7 @@ defmodule Minga.Test.ProtocolGolden do
       working_folder_fixtures() ++
       send_error_recovery_fixtures() ++
       stopping_fixtures() ++
+      model_routing_fixtures() ++
       draft_attachment_items_fixtures()
   end
 
@@ -1159,6 +1160,84 @@ defmodule Minga.Test.ProtocolGolden do
   defp stopping_payload(model) do
     model
     |> Encode.encode_gui_agent_chat_stopping()
+    |> IO.iodata_to_binary()
+  end
+
+  # ── Fixtures: gui_agent_chat model_routing (GuiAgentChatModelRouting) ──
+
+  @spec model_routing_fixtures() :: [fixture()]
+  defp model_routing_fixtures do
+    [
+      %{
+        name: "gui_agent_chat_model_routing.typical",
+        decoder: "GuiAgentChatModelRouting",
+        payload:
+          model_routing_payload(%{
+            route_label: "Anthropic Messages · api.anthropic.com",
+            credential_profile: "anthropic · API key (env)",
+            capabilities_label: "Tools · Vision/Images · Streaming",
+            context_pressure_percent: 42,
+            context_pressure_high: 0,
+            session_details_hint: "SPC m u"
+          }),
+        expected: %{
+          route_label: "Anthropic Messages · api.anthropic.com",
+          credential_profile: "anthropic · API key (env)",
+          capabilities_label: "Tools · Vision/Images · Streaming",
+          context_pressure_percent: 42,
+          context_pressure_high: 0,
+          session_details_hint: "SPC m u"
+        }
+      },
+      %{
+        name: "gui_agent_chat_model_routing.high_pressure",
+        decoder: "GuiAgentChatModelRouting",
+        payload:
+          model_routing_payload(%{
+            route_label: "OpenAI Codex Responses · chatgpt.com",
+            credential_profile: "OAuth · openai-codex (acct_demo)",
+            capabilities_label: "Tools · No images · Streaming",
+            context_pressure_percent: 82,
+            context_pressure_high: 1,
+            session_details_hint: "SPC m u"
+          }),
+        expected: %{
+          route_label: "OpenAI Codex Responses · chatgpt.com",
+          credential_profile: "OAuth · openai-codex (acct_demo)",
+          capabilities_label: "Tools · No images · Streaming",
+          context_pressure_percent: 82,
+          context_pressure_high: 1,
+          session_details_hint: "SPC m u"
+        }
+      },
+      %{
+        name: "gui_agent_chat_model_routing.unknown_limit",
+        decoder: "GuiAgentChatModelRouting",
+        payload:
+          model_routing_payload(%{
+            route_label: "Apple Foundation Models · In-process",
+            credential_profile: "Local (no credentials)",
+            capabilities_label: "No tools · No images",
+            context_pressure_percent: 255,
+            context_pressure_high: 0,
+            session_details_hint: ""
+          }),
+        expected: %{
+          route_label: "Apple Foundation Models · In-process",
+          credential_profile: "Local (no credentials)",
+          capabilities_label: "No tools · No images",
+          context_pressure_percent: 255,
+          context_pressure_high: 0,
+          session_details_hint: ""
+        }
+      }
+    ]
+  end
+
+  @spec model_routing_payload(map()) :: binary()
+  defp model_routing_payload(model) do
+    model
+    |> Encode.encode_gui_agent_chat_model_routing()
     |> IO.iodata_to_binary()
   end
 

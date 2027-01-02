@@ -210,6 +210,19 @@ defmodule Minga.RenderModel.UI.AgentChat do
           scroll_gen: non_neg_integer()
         }
 
+  @typedoc """
+  Secret-free active model route, credential profile, capabilities, context pressure
+  high-water mark, and Session Details shortcut hint (section 0x1F).
+  """
+  @type model_routing :: %{
+          route_label: String.t(),
+          credential_profile: String.t(),
+          capabilities_label: String.t(),
+          context_pressure_percent: non_neg_integer() | nil,
+          context_pressure_high?: boolean(),
+          session_details_hint: String.t()
+        }
+
   @type t :: %__MODULE__{
           visible?: boolean(),
           title: String.t() | nil,
@@ -219,6 +232,7 @@ defmodule Minga.RenderModel.UI.AgentChat do
           session_started_at_unix_ms: non_neg_integer() | nil,
           reply_review_key: String.t() | nil,
           context_usage: context_usage() | nil,
+          model_routing: model_routing() | nil,
           lifecycle: lifecycle(),
           lifecycle_headline: String.t(),
           draft_note: String.t(),
@@ -268,6 +282,7 @@ defmodule Minga.RenderModel.UI.AgentChat do
             session_started_at_unix_ms: nil,
             reply_review_key: nil,
             context_usage: nil,
+            model_routing: nil,
             lifecycle: :conversation,
             lifecycle_headline: "",
             draft_note: "",
@@ -563,22 +578,29 @@ defmodule Minga.RenderModel.UI.AgentChat do
     @moduledoc """
     Pre-resolved core view of a turn-usage message.
 
-    The editor builder copies the numeric fields out of the agent's turn-usage
-    struct into this core view so the GUI encoder serializes plain numbers.
+    The editor builder copies the numeric fields and explicit provenance tags
+    out of the agent's turn-usage struct into this core view so the GUI
+    encoder serializes plain numbers and surfaces retain `:reported | :estimated | :unknown`.
     """
+
+    @type provenance :: :reported | :estimated | :unknown
 
     @type t :: %__MODULE__{
             input: non_neg_integer(),
             output: non_neg_integer(),
             cache_read: non_neg_integer(),
             cache_write: non_neg_integer(),
-            cost: float()
+            cost: float(),
+            tokens_provenance: provenance(),
+            cost_provenance: provenance()
           }
 
     defstruct input: 0,
               output: 0,
               cache_read: 0,
               cache_write: 0,
-              cost: 0.0
+              cost: 0.0,
+              tokens_provenance: :unknown,
+              cost_provenance: :unknown
   end
 end

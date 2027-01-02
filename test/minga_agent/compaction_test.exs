@@ -393,4 +393,60 @@ defmodule MingaAgent.CompactionTest do
       assert %Settings{enabled: false} = Settings.resolve(options, nil)
     end
   end
+
+  describe "budget_breakdown/2" do
+    test "separates instructions, tool declarations, non-system history, unsent draft, reserve, and headroom" do
+      messages = [
+        Context.system("System prompt that stays out of history"),
+        Context.user(String.duplicate("u", 40)),
+        Context.assistant(String.duplicate("a", 80))
+      ]
+
+      breakdown =
+        Compaction.budget_breakdown(messages,
+          instructions: [String.duplicate("i", 100)],
+          tool_schemas: [%{"name" => "read_file", "description" => String.duplicate("d", 60)}],
+          draft: %{
+            text: String.duplicate("p", 40),
+            image_count: 1,
+            attachment_chars: 120
+          },
+          reserve_tokens: 1_000,
+          context_window: 10_000
+        )
+
+      assert breakdown.instructions_tokens == 25
+      assert breakdown.tool_schemas_tokens > 0
+      assert breakdown.history_tokens == 30
+      assert breakdown.draft_tokens > 40
+      assert breakdown.reserve_tokens == 1_000
+
+      assert breakdown.total_tokens ==
+               breakdown.instructions_tokens + breakdown.tool_schemas_tokens +
+                 breakdown.history_tokens + breakdown.draft_tokens
+
+      assert breakdown.headroom_tokens == 10_000 - breakdown.total_tokens - 1_000
+    end
+
+    test "clamps headroom at 0 when full and leaves headroom nil when window is unknown" do
+      messages = [Context.user(String.duplicate("x", 400))]
+
+      over =
+        Compaction.budget_breakdown(messages,
+          reserve_tokens: 500,
+          context_window: 550
+        )
+
+      assert over.headroom_tokens == 0
+
+      unknown =
+        Compaction.budget_breakdown(messages,
+          reserve_tokens: 500,
+          context_window: nil
+        )
+
+      assert unknown.context_window == nil
+      assert unknown.headroom_tokens == nil
+    end
+  end
 end

@@ -2704,7 +2704,7 @@ struct AgentChatViewTests {
             .toolCall(id: 2, name: "shell", summary: "git status --short", status: 1, isError: false, collapsed: true, autoApprovedScope: 2, durationMs: 250, result: "", previewKind: 0, previewLines: [])
         ])
 
-        let sut = AgentChatView(state: state, isInsertMode: false, sendAction: nil)
+        let sut = AgentConversationList(state: state, sendAction: nil)
             .environment(\.themeColors, ThemeColors())
         let body = try sut.inspect()
         let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
@@ -4810,6 +4810,123 @@ struct AgentToolOutcomeViewTests {
         #expect(strings.contains("38k of 200k"))
         #expect(strings.contains("SPC m m"))
         #expect(strings.contains("SPC m t"))
+        #expect(strings.contains("SPC m u"))
+    }
+
+    @Test("Model pill hover card displays route, credential profile, capabilities, and usage shortcut")
+    @MainActor func modelHoverCardRendersRoutingAndCapabilities() throws {
+        let state = AgentChatState(status: .idle, model: "anthropic:claude-sonnet-5", thinkingLevel: "high")
+        state.setModelRouting(.init(
+            routeLabel: "Anthropic Direct · Messages API",
+            credentialProfile: "Personal OAuth",
+            capabilitiesLabel: "Tools · Vision/Images · Reasoning",
+            contextPressurePercent: 82,
+            contextPressureHigh: true,
+            sessionDetailsHint: "SPC m u"
+        ))
+
+        var dispatched: [AgentChatControls.Action] = []
+        let card = AgentModelHoverCard(state: state, sendAction: { dispatched.append($0) })
+            .environment(\.themeColors, ThemeColors())
+        let inspected = try card.inspect()
+        let strings = inspected.findAll(ViewType.Text.self).compactMap { try? $0.string() }
+
+        #expect(strings.contains("Route"))
+        #expect(strings.contains("Anthropic Direct · Messages API"))
+        #expect(strings.contains("Credential"))
+        #expect(strings.contains("Personal OAuth"))
+        #expect(strings.contains("Capabilities"))
+        #expect(strings.contains("Tools · Vision/Images · Reasoning"))
+        #expect(strings.contains("SPC m u"))
+        #expect(strings.contains("usage"))
+
+        try inspected.find(ViewType.Button.self).tap()
+        #expect(dispatched == [.executeCommand(name: "agent_session_details")])
+
+        var openedViaCallback = false
+        let callbackCard = AgentModelHoverCard(
+            state: state,
+            sendAction: { dispatched.append($0) },
+            onOpenSessionDetails: { openedViaCallback = true }
+        )
+        .environment(\.themeColors, ThemeColors())
+        try callbackCard.inspect().find(ViewType.Button.self).tap()
+        #expect(openedViaCallback)
+
+        let unbound = AgentChatState(status: .idle, model: "anthropic:claude-sonnet-5")
+        unbound.setModelRouting(.init(
+            routeLabel: "Anthropic Direct",
+            credentialProfile: "API key",
+            capabilitiesLabel: "Tools",
+            contextPressurePercent: 80,
+            contextPressureHigh: true,
+            sessionDetailsHint: ""
+        ))
+        let unboundCardStrings = try AgentModelHoverCard(state: unbound, sendAction: { _ in })
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+            .findAll(ViewType.Text.self)
+            .compactMap { try? $0.string() }
+        #expect(unboundCardStrings.contains("usage"))
+        #expect(!unboundCardStrings.contains(""))
+
+        let unboundControls = try AgentChatControls(state: unbound, sendAction: { _ in })
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+        let unboundCue = try unboundControls.find(ViewType.Button.self) {
+            (try? $0.accessibilityLabel().string()) == "Context pressure 80 percent"
+        }
+        #expect((try? unboundCue.accessibilityHint().string()) == "Opens Session Details")
+    }
+
+    @Test("Ambient context pressure cue appears beside model pill only at >= 75% and opens Session Details")
+    @MainActor func ambientContextPressureCueVisibilityAndAction() throws {
+        let quiet = AgentChatState(status: .idle, model: "anthropic:claude-sonnet-5")
+        quiet.setModelRouting(.init(
+            routeLabel: "Anthropic Direct",
+            credentialProfile: "API key",
+            capabilitiesLabel: "Tools",
+            contextPressurePercent: 74,
+            contextPressureHigh: false,
+            sessionDetailsHint: "SPC m u"
+        ))
+        let quietStrings = try AgentChatControls(state: quiet, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+            .findAll(ViewType.Text.self)
+            .compactMap { try? $0.string() }
+        #expect(!quietStrings.contains("74%"))
+
+        let high = AgentChatState(status: .idle, model: "anthropic:claude-sonnet-5")
+        high.setModelRouting(.init(
+            routeLabel: "Anthropic Direct",
+            credentialProfile: "API key",
+            capabilitiesLabel: "Tools",
+            contextPressurePercent: 82,
+            contextPressureHigh: true,
+            sessionDetailsHint: "SPC m u"
+        ))
+        var dispatched: [AgentChatControls.Action] = []
+        let controls = try AgentChatControls(state: high, sendAction: { dispatched.append($0) })
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+        let pressureButton = try controls.find(ViewType.Button.self) {
+            (try? $0.accessibilityLabel().string()) == "Context pressure 82 percent"
+        }
+        try pressureButton.tap()
+        #expect(dispatched == [.executeCommand(name: "agent_session_details")])
+
+        let menu = try controls.find(ViewType.Menu.self) {
+            (try? $0.accessibilityLabel().string()) == "More Agent actions"
+        }
+        let sessionDetailsItem = try menu.find(ViewType.Button.self) {
+            (try? $0.accessibilityLabel().string()) == "Session Details"
+        }
+        try sessionDetailsItem.tap()
+        #expect(dispatched.last == .executeCommand(name: "agent_session_details"))
+
+        high.hide()
+        #expect(high.modelRouting == nil)
     }
 
     @Test("Approval pill buttons stay single-line at 220, 320, and 760 point workspace widths",

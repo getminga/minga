@@ -91,8 +91,7 @@ defmodule MingaAgent.Session.SendNowNativeTest do
              {:tool_call, %{name: "ask_user", status: :cancelled}},
              {:system, "Stopped", :info},
              {:user, "Skip question and do this"},
-             {:assistant, "finished"},
-             {:usage, _}
+             {:assistant, "finished"}
            ] = Session.messages(session)
   end
 end

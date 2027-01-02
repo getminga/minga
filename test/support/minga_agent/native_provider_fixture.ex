@@ -199,6 +199,10 @@ defmodule MingaAgent.Test.NativeProviderFixture do
         send(owner, {:agent_provider_event, event})
         provider_subscriber_loop(owner, owner_ref, store)
 
+      {:agent_aborted_usage, request_id, usage} ->
+        send(owner, {:agent_aborted_usage, request_id, usage})
+        provider_subscriber_loop(owner, owner_ref, store)
+
       {:"$gen_call", from, {:prefix_preview, provider}} ->
         Process.put(:native_provider, provider)
         GenServer.reply(from, Call.call(provider, {:preview_prefix, make_ref(), :current}))

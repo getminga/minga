@@ -160,6 +160,7 @@ The modeline answers a stop of the agent it speaks for: it reads "Minga stopped"
 | `SPC m q` | Focus `*minga-queue*` inside the agent view | shipped (#5994) |
 | `SPC m h` | Read retained messages | shipped (#5994) |
 | `SPC m l` | Pick where the agent runs | shipped (#5994) |
+| `SPC m u` | Inspect session usage, cost, and context budget | shipped |
 | `SPC m x` | Stop the agent | shipped (#5994) |
 
 ## In a file

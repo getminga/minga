@@ -573,6 +573,7 @@ defmodule MingaEditor.Input.Router do
             MingaEditor.Input.InlineAsk,
             MingaEditor.Input.Completion,
             MingaEditor.Input.AgentHelp,
+            MingaEditor.Input.SessionDetails,
             MingaEditor.Input.Hover,
             MingaEditor.Input.SignatureHelp,
             MingaEditor.Input.OperationCancellation

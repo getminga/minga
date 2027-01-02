@@ -52,7 +52,8 @@ defmodule MingaAgent.Providers.Native.LoopCtx do
     history_projection: :unchanged,
     retry_base_delay_ms: 1_000,
     turn_count: 0,
-    session_cost: 0.0
+    session_cost: 0.0,
+    accumulated_usage: nil
   ]
 
   @type t :: %__MODULE__{
@@ -82,6 +83,7 @@ defmodule MingaAgent.Providers.Native.LoopCtx do
             :unchanged | {:ok, non_neg_integer(), [ReqLLM.Message.t()]} | {:error, term()},
           retry_base_delay_ms: pos_integer(),
           turn_count: non_neg_integer(),
-          session_cost: float()
+          session_cost: float(),
+          accumulated_usage: MingaAgent.TurnUsage.t() | nil
         }
 end

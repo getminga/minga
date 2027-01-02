@@ -97,6 +97,16 @@ defmodule MingaEditor.Agent.SlashCommand do
       description: "Show how full the context window is"
     },
     %Command{
+      name: "usage",
+      group: "Conversation",
+      description: "Inspect session usage, cost, and context budget"
+    },
+    %Command{
+      name: "session",
+      group: "Conversation",
+      description: "Open session details, usage, and context budget"
+    },
+    %Command{
       name: "clear-chat",
       group: "Conversation",
       description: "Hide older messages from the chat"
@@ -864,6 +874,8 @@ defmodule MingaEditor.Agent.SlashCommand do
   defp dispatch(state, "budget", args, _config_dir), do: do_budget(state, args)
   defp dispatch(state, "compact", args, _config_dir), do: do_compact(state, args)
   defp dispatch(state, "context", _args, _config_dir), do: do_context(state)
+  defp dispatch(state, "usage", _args, _config_dir), do: do_usage(state)
+  defp dispatch(state, "session", _args, _config_dir), do: do_usage(state)
 
   defp dispatch(state, "clear-chat", _args, _config_dir),
     do: {:ok, AgentCommands.clear_chat_display(state)}
@@ -1979,7 +1991,17 @@ defmodule MingaEditor.Agent.SlashCommand do
   @spec do_context(state()) :: {:ok, state()} | {:error, String.t()}
   defp do_context(state) do
     with {:ok, session} <- require_session(state) do
-      :ok = Session.request_context_usage(session, self())
+      draft = MingaEditor.Agent.SessionDetails.draft_input(state)
+      :ok = Session.request_context_usage(session, self(), draft: draft)
+      {:ok, state}
+    end
+  end
+
+  @spec do_usage(state()) :: {:ok, state()} | {:error, String.t()}
+  defp do_usage(state) do
+    with {:ok, session} <- require_session(state) do
+      draft = MingaEditor.Agent.SessionDetails.draft_input(state)
+      :ok = Session.request_usage_summary(session, self(), draft: draft)
       {:ok, state}
     end
   end
@@ -2029,6 +2051,29 @@ defmodule MingaEditor.Agent.SlashCommand do
         "All #{delimit(usage.tokens)} are estimated (characters / 4) across #{plural(usage.messages, "message")}, because no provider-reported usage is current."
       end
 
+    breakdown =
+      case usage do
+        %{prefix_available?: false} ->
+          "Pre-send breakdown: instructions and tool declarations unavailable before the first send."
+
+        %{
+          instructions_tokens: instr,
+          tool_schemas_tokens: tools,
+          history_tokens: hist,
+          draft_tokens: draft
+        } ->
+          headroom =
+            case Map.get(usage, :headroom_tokens) do
+              n when is_integer(n) -> ", #{delimit(n)} remaining headroom"
+              nil -> ""
+            end
+
+          "Pre-send breakdown (estimated): #{delimit(instr)} instructions, #{delimit(tools)} tool declarations, #{delimit(hist)} history, #{delimit(draft)} unsent draft#{headroom}."
+
+        _other ->
+          nil
+      end
+
     threshold =
       case {usage.compacts_above, usage.auto_compaction?} do
         {nil, _enabled} ->
@@ -2041,7 +2086,7 @@ defmodule MingaEditor.Agent.SlashCommand do
           "Automatic compaction is off; /compact would make room above #{delimit(above)} tokens."
       end
 
-    [total, parts, threshold] |> Enum.reject(&is_nil/1) |> Enum.join("\n")
+    [total, parts, breakdown, threshold] |> Enum.reject(&is_nil/1) |> Enum.join("\n")
   end
 
   @spec delimit(non_neg_integer()) :: String.t()

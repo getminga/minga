@@ -235,7 +235,40 @@ defmodule MingaAgent.Session do
           context_window: pos_integer() | nil,
           reserve_tokens: non_neg_integer(),
           auto_compaction?: boolean(),
-          compacts_above: non_neg_integer() | nil
+          compacts_above: non_neg_integer() | nil,
+          instructions_tokens: non_neg_integer(),
+          tool_schemas_tokens: non_neg_integer(),
+          history_tokens: non_neg_integer(),
+          draft_tokens: non_neg_integer(),
+          total_estimated_tokens: non_neg_integer(),
+          headroom_tokens: non_neg_integer() | nil,
+          pressure_percent: non_neg_integer() | nil,
+          pressure_high?: boolean(),
+          prefix_available?: boolean()
+        }
+
+  @typedoc "Secret-free active model route, credential profile, and capability summary."
+  @type model_routing :: %{
+          model_name: String.t(),
+          provider_name: String.t(),
+          thinking_level: String.t() | nil,
+          route_label: String.t(),
+          credential_profile: String.t(),
+          capabilities_label: String.t()
+        }
+
+  @typedoc "Aggregated session identity, turn/tool/error counts, usage, and pre-send context budget."
+  @type usage_summary :: %{
+          session_id: String.t(),
+          title: String.t() | nil,
+          created_at: DateTime.t() | nil,
+          elapsed_ms: non_neg_integer(),
+          turn_count: non_neg_integer(),
+          tool_call_count: non_neg_integer(),
+          tool_error_count: non_neg_integer(),
+          usage: Event.token_usage(),
+          context: context_usage(),
+          model_routing: model_routing()
         }
 
   @typedoc "Internal session state."
@@ -283,6 +316,7 @@ defmodule MingaAgent.Session do
           reply_facts: reply_facts() | nil,
           live_request_id: String.t() | nil,
           stopped_request_id: String.t() | nil,
+          settled_usage_request_ids: MapSet.t(String.t()),
           last_turn_origin: map() | nil,
           round_retry_origin: map() | nil,
           round_recovery: map() | nil,
@@ -1825,13 +1859,25 @@ defmodule MingaAgent.Session do
   def broker_detach(session, authority), do: GenServer.call(session, {:broker_detach, authority})
 
   @doc "Reports how full the conversation's context is (see `t:context_usage/0`)."
-  @spec context_usage(GenServer.server()) :: context_usage()
-  def context_usage(session), do: GenServer.call(session, :context_usage)
+  @spec context_usage(GenServer.server(), keyword()) :: context_usage()
+  def context_usage(session, opts \\ []) when is_list(opts),
+    do: GenServer.call(session, {:context_usage, opts})
 
   @doc "Requests a context usage report asynchronously, sending `:context_usage_report` to `reply_to`."
-  @spec request_context_usage(GenServer.server(), pid() | nil) :: :ok
-  def request_context_usage(session, reply_to \\ self()) do
-    GenServer.cast(session, {:context_usage, reply_to})
+  @spec request_context_usage(GenServer.server(), pid() | nil, keyword()) :: :ok
+  def request_context_usage(session, reply_to \\ self(), opts \\ []) when is_list(opts) do
+    GenServer.cast(session, {:context_usage, reply_to, opts})
+  end
+
+  @doc "Returns aggregated session identity, turn/tool/error counts, usage, context budget, and routing summary."
+  @spec usage_summary(GenServer.server(), keyword()) :: usage_summary()
+  def usage_summary(session, opts \\ []) when is_list(opts),
+    do: GenServer.call(session, {:usage_summary, opts})
+
+  @doc "Requests an aggregated session usage summary asynchronously, sending `{:usage_summary, summary}` to `reply_to`."
+  @spec request_usage_summary(GenServer.server(), pid() | nil, keyword()) :: :ok
+  def request_usage_summary(session, reply_to \\ self(), opts \\ []) when is_list(opts) do
+    GenServer.cast(session, {:usage_summary, reply_to, opts})
   end
 
   @doc """
@@ -2945,6 +2991,7 @@ defmodule MingaAgent.Session do
       reply_facts: nil,
       live_request_id: nil,
       stopped_request_id: nil,
+      settled_usage_request_ids: MapSet.new(),
       last_turn_origin: nil,
       round_retry_origin: nil,
       round_recovery: nil,
@@ -4448,7 +4495,16 @@ defmodule MingaAgent.Session do
   end
 
   defp session_call(:context_usage, _from, state),
-    do: {:reply, context_usage_report(state), state}
+    do: {:reply, context_usage_report(state, []), state}
+
+  defp session_call({:context_usage, opts}, _from, state) when is_list(opts),
+    do: {:reply, context_usage_report(state, opts), state}
+
+  defp session_call(:usage_summary, _from, state),
+    do: {:reply, build_usage_summary(state, []), state}
+
+  defp session_call({:usage_summary, opts}, _from, state) when is_list(opts),
+    do: {:reply, build_usage_summary(state, opts), state}
 
   defp session_call({:compact, focus}, from, state), do: request_compaction(state, focus, from)
 
@@ -8571,6 +8627,7 @@ defmodule MingaAgent.Session do
         connection: Connection.provider_recovered(state.connection),
         live_request_id: nil,
         stopped_request_id: nil,
+        settled_usage_request_ids: MapSet.new(),
         last_turn_origin: nil,
         round_retry_origin: nil,
         round_recovery: nil,
@@ -8657,6 +8714,7 @@ defmodule MingaAgent.Session do
         continuation: Continuation.reset(state.continuation),
         live_request_id: nil,
         stopped_request_id: nil,
+        settled_usage_request_ids: MapSet.new(),
         last_turn_origin: nil,
         round_retry_origin: nil,
         round_recovery: nil,
@@ -8951,11 +9009,26 @@ defmodule MingaAgent.Session do
   end
 
   def handle_cast({:context_usage, reply_to}, state) do
+    handle_cast({:context_usage, reply_to, []}, state)
+  end
+
+  def handle_cast({:context_usage, reply_to, opts}, state) when is_list(opts) do
     updated =
-      deliver_command_event(
+      deliver_direct_event(
         state,
         reply_to,
-        {:context_usage_report, context_usage_report(state)}
+        {:context_usage_report, context_usage_report(state, opts)}
+      )
+
+    {:noreply, updated}
+  end
+
+  def handle_cast({:usage_summary, reply_to, opts}, state) when is_list(opts) do
+    updated =
+      deliver_direct_event(
+        state,
+        reply_to,
+        {:usage_summary, build_usage_summary(state, opts)}
       )
 
     {:noreply, updated}
@@ -9066,6 +9139,8 @@ defmodule MingaAgent.Session do
 
   def handle_info({:agent_provider_event, request_id, event}, state)
       when is_binary(request_id) do
+    event = normalize_provider_event(event)
+
     cond do
       not live_request_accepted?(state, request_id) ->
         {:noreply, reject_stale_tool_approval(event, state)}
@@ -9103,6 +9178,11 @@ defmodule MingaAgent.Session do
   def handle_info({:agent_provider_lifecycle_event, %Event.Error{} = event}, state) do
     state = retain_connection_error(state, event)
     {:noreply, report_turn_error(state, humanize_error(event, state))}
+  end
+
+  def handle_info({:agent_aborted_usage, request_id, usage}, state)
+      when is_binary(request_id) do
+    {:noreply, apply_aborted_request_usage(state, request_id, normalize_provider_usage(usage))}
   end
 
   def handle_info({:agent_provider_event, %Event.SystemMessage{} = event}, state) do
@@ -9827,7 +9907,7 @@ defmodule MingaAgent.Session do
       {:ok, completing, state} ->
         state
         |> collapse_transcript_thinking()
-        |> apply_turn_usage(usage)
+        |> apply_request_usage_once(request_id_of(source_request), usage)
         |> finish_external_turn(completing, source_request)
 
       {:error, state} ->
@@ -9843,7 +9923,7 @@ defmodule MingaAgent.Session do
         state =
           state
           |> collapse_transcript_thinking()
-          |> apply_turn_usage(usage)
+          |> apply_request_usage_once(request_id_of(source_request), usage)
 
         {state, outcome_result} = apply_provider_outcome(state, outcome)
 
@@ -10020,7 +10100,7 @@ defmodule MingaAgent.Session do
     state =
       state
       |> collapse_transcript_thinking()
-      |> apply_turn_usage(usage)
+      |> apply_request_usage_once(request_id_of(source_request), usage)
 
     {state, outcome_result} = apply_provider_outcome(state, nil)
     {state, _boundary_result} = persist_completed_boundary(state)
@@ -11260,7 +11340,7 @@ defmodule MingaAgent.Session do
     case ProviderLifecycle.pid(state.provider) do
       pid when is_pid(pid) ->
         case invoke_provider_turn(state, :abort, request_id) do
-          :ok -> state
+          :ok -> consume_aborted_usage(state, request_id)
           :unconfirmed -> fence_unconfirmed_provider(state, request_id)
         end
 
@@ -11307,18 +11387,79 @@ defmodule MingaAgent.Session do
   defp interrupt_tool_call(tool_call, :stopped), do: ToolCall.stop(tool_call)
   defp interrupt_tool_call(tool_call, :aborted), do: ToolCall.abort(tool_call)
 
-  @spec apply_turn_usage(state(), Event.token_usage() | nil) :: state()
-  defp apply_turn_usage(state, nil), do: notify_messages_changed(state)
+  @spec consume_aborted_usage(state(), String.t()) :: state()
+  defp consume_aborted_usage(state, request_id) do
+    receive do
+      {:agent_aborted_usage, ^request_id, usage} ->
+        apply_aborted_request_usage(state, request_id, usage)
+    after
+      0 -> state
+    end
+  end
 
+  @spec apply_aborted_request_usage(state(), String.t(), Event.token_usage() | nil) :: state()
+  defp apply_aborted_request_usage(state, _request_id, nil), do: state
+
+  defp apply_aborted_request_usage(state, request_id, usage) do
+    if MapSet.member?(state.settled_usage_request_ids, request_id) do
+      state
+    else
+      state
+      |> Map.update!(:settled_usage_request_ids, &MapSet.put(&1, request_id))
+      |> apply_turn_usage(usage)
+    end
+  end
+
+  @spec request_id_of(Request.t() | nil) :: String.t() | nil
+  defp request_id_of(%Request{request_id: request_id}), do: request_id
+  defp request_id_of(nil), do: nil
+
+  @spec apply_request_usage_once(state(), String.t() | nil, Event.token_usage() | nil) :: state()
+  defp apply_request_usage_once(state, _request_id, nil), do: notify_messages_changed(state)
+
+  defp apply_request_usage_once(state, nil, usage), do: apply_turn_usage(state, usage)
+
+  defp apply_request_usage_once(state, request_id, usage) do
+    if MapSet.member?(state.settled_usage_request_ids, request_id) do
+      notify_messages_changed(state)
+    else
+      state
+      |> Map.update!(:settled_usage_request_ids, &MapSet.put(&1, request_id))
+      |> apply_turn_usage(usage)
+    end
+  end
+
+  @spec normalize_provider_event(Event.t()) :: Event.t()
+  defp normalize_provider_event(%Event.AgentEnd{usage: usage} = event),
+    do: %{event | usage: normalize_provider_usage(usage)}
+
+  defp normalize_provider_event(event), do: event
+
+  @spec normalize_provider_usage(Event.token_usage() | nil) :: Event.token_usage() | nil
+  defp normalize_provider_usage(nil), do: nil
+
+  defp normalize_provider_usage(%{__struct__: MingaAgent.TurnUsage} = usage),
+    do: MingaAgent.TurnUsage.normalize(usage)
+
+  defp normalize_provider_usage(usage), do: usage
+
+  @spec apply_turn_usage(state(), Event.token_usage()) :: state()
   defp apply_turn_usage(state, usage) do
+    usage = normalize_provider_usage(usage)
     log_turn_usage(usage, state)
 
     state
     |> retain_task_usage(usage)
     |> Map.update!(:transcript, &Transcript.add_usage(&1, usage))
-    |> append_msg(Message.usage(usage))
+    |> maybe_append_usage_message(usage)
     |> notify_messages_changed()
   end
+
+  # The native reply usage wire message carries raw counters without provenance, so omit it
+  # when tokens are unknown rather than displaying `↑ 0 ↓ 0`; Session Details keeps the record.
+  @spec maybe_append_usage_message(state(), Event.token_usage()) :: state()
+  defp maybe_append_usage_message(state, %{tokens_provenance: :unknown}), do: state
+  defp maybe_append_usage_message(state, usage), do: append_msg(state, Message.usage(usage))
 
   @spec send_queued_turn(
           state(),
@@ -21414,6 +21555,7 @@ defmodule MingaAgent.Session do
               tool_worktree: nil,
               live_request_id: nil,
               stopped_request_id: nil,
+              settled_usage_request_ids: MapSet.new(),
               tool_authority: %{
                 state.tool_authority
                 | revision: make_ref(),
@@ -21727,6 +21869,7 @@ defmodule MingaAgent.Session do
         turn_execution: execution,
         live_request_id: nil,
         stopped_request_id: nil,
+        settled_usage_request_ids: MapSet.new(),
         tool_authority: %{
           state.tool_authority
           | revision: make_ref(),
@@ -22328,6 +22471,7 @@ defmodule MingaAgent.Session do
         },
         live_request_id: nil,
         stopped_request_id: nil,
+        settled_usage_request_ids: MapSet.new(),
         last_turn_origin: nil,
         round_retry_origin: nil,
         round_recovery: nil,
@@ -23608,6 +23752,15 @@ defmodule MingaAgent.Session do
   end
 
   @spec deliver_command_event(state(), pid() | nil, term()) :: state()
+  @spec deliver_direct_event(state(), pid() | nil, Event.t() | tuple()) :: state()
+  defp deliver_direct_event(state, reply_to, event) when is_pid(reply_to) do
+    send(reply_to, {:agent_event, self(), event})
+    state
+  end
+
+  defp deliver_direct_event(state, nil, event), do: deliver_command_event(state, nil, event)
+
+  @spec deliver_command_event(state(), pid() | nil, Event.t() | tuple()) :: state()
   defp deliver_command_event(state, reply_to, event) do
     state = broadcast(state, event)
 
@@ -24357,12 +24510,40 @@ defmodule MingaAgent.Session do
     )
   end
 
-  # The breakdown `/context` shows.
-  @spec context_usage_report(state()) :: context_usage()
-  defp context_usage_report(state) do
+  # The breakdown `/context` and Session Details show.
+  @spec context_usage_report(state(), keyword()) :: context_usage()
+  defp context_usage_report(state, opts) do
+    messages_view = PortableHistory.view(state.continuation.messages, state.model_selection)
     estimate = context_estimate(state, state.continuation.messages)
     settings = compaction_settings(state)
     window = context_window(state)
+
+    {instructions, tool_schemas, prefix_available?} = context_prefix_inputs(state)
+
+    breakdown =
+      Compaction.budget_breakdown(messages_view,
+        instructions: instructions,
+        tool_schemas: tool_schemas,
+        draft: Keyword.get(opts, :draft, %{}),
+        reserve_tokens: settings.reserve_tokens,
+        context_window: window
+      )
+
+    effective_tokens = max(estimate.tokens + breakdown.draft_tokens, breakdown.total_tokens)
+
+    pressure_percent =
+      if is_integer(window) and window > 0 do
+        min(div(effective_tokens * 100, window), 100)
+      else
+        nil
+      end
+
+    headroom_tokens =
+      if is_integer(window) and window > 0 and (prefix_available? or estimate.tokens > 0) do
+        max(window - effective_tokens - settings.reserve_tokens, 0)
+      else
+        nil
+      end
 
     %{
       tokens: estimate.tokens,
@@ -24374,7 +24555,126 @@ defmodule MingaAgent.Session do
       context_window: window,
       reserve_tokens: settings.reserve_tokens,
       auto_compaction?: settings.enabled,
-      compacts_above: if(is_integer(window), do: max(window - settings.reserve_tokens, 0))
+      compacts_above: if(is_integer(window), do: max(window - settings.reserve_tokens, 0)),
+      instructions_tokens: breakdown.instructions_tokens,
+      tool_schemas_tokens: breakdown.tool_schemas_tokens,
+      history_tokens: breakdown.history_tokens,
+      draft_tokens: breakdown.draft_tokens,
+      total_estimated_tokens: breakdown.total_tokens,
+      headroom_tokens: headroom_tokens,
+      pressure_percent: pressure_percent,
+      pressure_high?: is_integer(pressure_percent) and pressure_percent >= 75,
+      prefix_available?: prefix_available?
+    }
+  end
+
+  @spec context_prefix_inputs(state()) :: {[String.t()], [map()], boolean()}
+  defp context_prefix_inputs(state) do
+    if Continuation.has_captured_prefix?(state.continuation) do
+      {Continuation.captured_instructions(state.continuation),
+       Continuation.captured_schemas(state.continuation), true}
+    else
+      uncommitted_prefix_inputs(state)
+    end
+  end
+
+  @spec uncommitted_prefix_inputs(state()) :: {[String.t()], [map()], boolean()}
+  defp uncommitted_prefix_inputs(%{
+         provider: %{module: MingaAgent.Providers.Native} = provider
+       }) do
+    case ProviderLifecycle.pid(provider) do
+      pid when is_pid(pid) ->
+        case GenServer.call(pid, :prefix_estimate, 2_000) do
+          {:ok, %{instructions: instructions, schemas: schemas}} ->
+            {instructions, schemas, true}
+
+          _other ->
+            {[], [], false}
+        end
+
+      nil ->
+        {[], [], false}
+    end
+  catch
+    :exit, _reason -> {[], [], false}
+  end
+
+  defp uncommitted_prefix_inputs(%{continuation: continuation}) do
+    case Continuation.captured_instructions(continuation) do
+      [] -> {[], [], false}
+      instructions -> {instructions, [], true}
+    end
+  end
+
+  @spec build_usage_summary(state(), keyword()) :: usage_summary()
+  defp build_usage_summary(state, opts) do
+    messages = Transcript.messages(state.transcript)
+    first_prompt = first_user_prompt(messages)
+
+    title =
+      state.custom_title ||
+        readable_title(first_prompt) ||
+        readable_title(first_assistant_text(messages))
+
+    {tool_call_count, tool_error_count} =
+      Enum.reduce(messages, {0, 0}, fn
+        {:tool_call, %ToolCall{is_error: is_error, status: status}}, {calls, errors} ->
+          err_inc = if is_error or status == :error, do: 1, else: 0
+          {calls + 1, errors + err_inc}
+
+        _other, acc ->
+          acc
+      end)
+
+    elapsed_ms =
+      case state.created_at do
+        %DateTime{} = created_at ->
+          max(DateTime.diff(DateTime.utc_now(), created_at, :millisecond), 0)
+
+        nil ->
+          0
+      end
+
+    %{
+      session_id: state.session_id,
+      title: title,
+      created_at: state.created_at,
+      elapsed_ms: elapsed_ms,
+      turn_count: SessionMetadata.turn_count(messages),
+      tool_call_count: tool_call_count,
+      tool_error_count: tool_error_count,
+      usage: Transcript.usage(state.transcript),
+      context: context_usage_report(state, opts),
+      model_routing: model_routing_info(state)
+    }
+  end
+
+  @spec model_routing_info(state()) :: model_routing()
+  defp model_routing_info(%{model_selection: %ModelSelection{} = selection}) do
+    %{
+      model_name: selection.route.display_name,
+      provider_name: selection.route.provider_label || selection.route.model_provider,
+      thinking_level: selection.policy.reasoning.effort,
+      route_label: ModelSelection.route_label(selection),
+      credential_profile: ModelSelection.credential_profile(selection),
+      capabilities_label: ModelSelection.capabilities_label(selection)
+    }
+  end
+
+  defp model_routing_info(%{provider: provider}) do
+    native? = provider.id == "native"
+
+    %{
+      model_name: provider.model_label || provider.model_name,
+      provider_name: provider.provider_name,
+      thinking_level: ProviderLifecycle.thinking_level(provider),
+      route_label: if(native?, do: "Unresolved", else: "Extension (#{provider.id})"),
+      credential_profile: if(native?, do: "Unavailable", else: "Extension-managed"),
+      capabilities_label:
+        if(ProviderLifecycle.images?(provider),
+          do: "Tools · Vision/Images",
+          else: "Tools · No images"
+        )
     }
   end
 

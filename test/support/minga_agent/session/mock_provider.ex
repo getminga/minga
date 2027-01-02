@@ -52,13 +52,7 @@ defmodule Minga.Test.SessionMockProvider do
     ProviderRequest.emit(state.subscriber, request, %Event.TextDelta{delta: "Hello "})
     ProviderRequest.emit(state.subscriber, request, %Event.TextDelta{delta: "world!"})
 
-    usage = %MingaAgent.TurnUsage{
-      input: 100,
-      output: 50,
-      cache_read: 0,
-      cache_write: 0,
-      cost: 0.01
-    }
+    usage = MingaAgent.TurnUsage.new(100, 50, 0, 0, 0.01)
 
     ProviderRequest.complete(state.subscriber, request, "Hello world!", usage)
     {:noreply, state}

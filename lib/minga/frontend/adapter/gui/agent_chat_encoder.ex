@@ -68,6 +68,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
   @section_chat_working_folder 0x1C
   @section_chat_send_error_recovery 0x1D
   @section_chat_stopping 0x1E
+  @section_chat_model_routing 0x1F
   @section_chat_draft_attachment_items 0x20
 
   @spec encode(AgentChat.t(), Caches.t()) :: {binary() | nil, Caches.t()}
@@ -167,6 +168,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
       |> add_working_folder_section(model.working_folder)
       |> add_send_error_recovery_section(model.send_error_recovery)
       |> add_stopping_section(model.stopping?)
+      |> add_model_routing_section(model.model_routing)
       |> add_draft_attachment_items_section(model.draft_attachment_items)
 
     sections =
@@ -370,6 +372,31 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
   end
 
   defp add_stopping_section(sections, _stopping), do: sections
+
+  @spec add_model_routing_section([binary()], AgentChat.model_routing() | nil) :: [binary()]
+  defp add_model_routing_section(sections, nil), do: sections
+
+  defp add_model_routing_section(sections, routing) do
+    pressure_percent =
+      case routing.context_pressure_percent do
+        pct when is_integer(pct) and pct >= 0 and pct <= 100 -> pct
+        _unknown -> 255
+      end
+
+    payload =
+      %{
+        route_label: routing.route_label,
+        credential_profile: routing.credential_profile,
+        capabilities_label: routing.capabilities_label,
+        context_pressure_percent: pressure_percent,
+        context_pressure_high: bool_byte(routing.context_pressure_high?),
+        session_details_hint: routing.session_details_hint
+      }
+      |> Minga.Protocol.Encode.encode_gui_agent_chat_model_routing()
+      |> IO.iodata_to_binary()
+
+    [encode_section(@section_chat_model_routing, payload) | sections]
+  end
 
   @spec add_model_pill_section([binary()], String.t() | nil) :: [binary()]
   defp add_model_pill_section(sections, label) when label in [nil, ""], do: sections

@@ -1977,14 +1977,25 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
       end
 
     case inspection do
-      %{visible: true} = insp ->
-        Map.get(insp, :offer_id) || 1
+      %{visible: true} = insp -> Map.get(insp, :offer_id) || 1
+      _hidden -> session_details_or_float_popup_offer(state)
+    end
+  end
 
-      _hidden ->
-        case find_float_popup_window_meta(state) do
-          nil -> nil
-          meta -> Map.get(meta, :offer_id) || 1
-        end
+  @spec session_details_or_float_popup_offer(state()) :: pos_integer() | nil
+  defp session_details_or_float_popup_offer(%{
+         workspace: %{
+           agent_ui: %{
+             panel: %{session_details: %MingaEditor.Agent.SessionDetails{offer_id: id}}
+           }
+         }
+       }),
+       do: id
+
+  defp session_details_or_float_popup_offer(state) do
+    case find_float_popup_window_meta(state) do
+      nil -> nil
+      meta -> Map.get(meta, :offer_id) || 1
     end
   end
 
@@ -2014,12 +2025,23 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
         dismiss_float_popup(state, ObservatoryState.inspection(observatory))
 
       nil ->
-        dismiss_window_popup(state)
+        dismiss_float_popup(state, nil)
     end
   end
 
   @spec dismiss_float_popup(state(), MingaEditor.Observatory.Inspection.t() | nil) :: state()
   defp dismiss_float_popup(state, %{visible: true}), do: Observatory.inspect_process(state, "")
+
+  defp dismiss_float_popup(
+         %{
+           workspace: %{
+             agent_ui: %{panel: %{session_details: %MingaEditor.Agent.SessionDetails{}}}
+           }
+         } = state,
+         _inspection
+       ),
+       do: MingaEditor.Commands.Agent.close_session_details(state)
+
   defp dismiss_float_popup(state, _inspection), do: dismiss_window_popup(state)
 
   @spec dismiss_window_popup(state()) :: state()

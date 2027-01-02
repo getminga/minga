@@ -1182,13 +1182,356 @@ defmodule MingaAgent.Providers.NativeTest do
              ]
 
       assert %Event.AgentEnd{
-               usage: %TurnUsage{input: 10, output: 5, cost: 0.001},
+               usage: %TurnUsage{
+                 input: 10,
+                 output: 5,
+                 cost: 0.001,
+                 tokens_provenance: :reported,
+                 cost_provenance: :estimated
+               },
                outcome: %{messages: messages}
              } = List.last(events)
 
       assert %ReqLLM.Message{role: :assistant, content: content} = List.last(messages)
       text = for %ContentPart{type: :text, text: text} <- content, do: text
       assert IO.iodata_to_binary(text) == "Hello world!"
+    end
+
+    test "distinguishes provider_cost from catalog total_cost and requires both input/output reported",
+         %{tmp_dir: dir} do
+      chunks = [
+        ReqLLM.StreamChunk.text("ok"),
+        ReqLLM.StreamChunk.meta(%{finish_reason: :stop})
+      ]
+
+      {:ok, pid_provider_cost} =
+        start_provider(
+          tmp_dir: dir,
+          llm_client:
+            fake_llm_client(chunks, %{
+              input_tokens: 10,
+              output_tokens: 5,
+              provider_cost: %{cost: 0.002, byok: false, upstream_cost: nil},
+              total_cost: 0.999,
+              usage_reported: %{
+                input: true,
+                output: true,
+                cache_read: false,
+                cache_write: false
+              }
+            })
+        )
+
+      assert :ok = send_prompt(pid_provider_cost, "Hi")
+      events = collect_run_events()
+
+      assert %Event.AgentEnd{
+               usage: %TurnUsage{
+                 input: 10,
+                 output: 5,
+                 cost: 0.002,
+                 tokens_provenance: :reported,
+                 cost_provenance: :reported,
+                 cache_read_reported?: false,
+                 cache_write_reported?: false
+               }
+             } = List.last(events)
+
+      {:ok, pid_string_provider_cost} =
+        start_provider(
+          tmp_dir: dir,
+          llm_client:
+            fake_llm_client(chunks, %{
+              :input_tokens => 10,
+              :output_tokens => 5,
+              "provider_cost" => %{cost: 0.002, byok: false, upstream_cost: nil},
+              :total_cost => 0.999,
+              :usage_reported => %{
+                input: true,
+                output: true,
+                cache_read: false,
+                cache_write: false
+              }
+            })
+        )
+
+      assert :ok = send_prompt(pid_string_provider_cost, "Hi")
+      string_events = collect_run_events()
+
+      assert %Event.AgentEnd{
+               usage: %TurnUsage{
+                 input: 10,
+                 output: 5,
+                 cost: 0.002,
+                 tokens_provenance: :reported,
+                 cost_provenance: :reported,
+                 cache_read_reported?: false,
+                 cache_write_reported?: false
+               }
+             } = List.last(string_events)
+
+      {:ok, pid_partial} =
+        start_provider(
+          tmp_dir: dir,
+          llm_client:
+            fake_llm_client(chunks, %{
+              input_tokens: 10,
+              output_tokens: 0,
+              usage_reported: %{input: true, output: false}
+            })
+        )
+
+      assert :ok = send_prompt(pid_partial, "Hi")
+      events_partial = collect_run_events()
+
+      assert %Event.AgentEnd{
+               usage: %TurnUsage{
+                 tokens_provenance: :unknown,
+                 cost_provenance: :unknown
+               }
+             } = List.last(events_partial)
+
+      {:ok, pid_partial_cost} =
+        start_provider(
+          tmp_dir: dir,
+          llm_client:
+            fake_llm_client(chunks, %{
+              input_tokens: 10,
+              output_tokens: 0,
+              total_cost: 0.001,
+              usage_reported: %{input: true, output: false}
+            })
+        )
+
+      assert :ok = send_prompt(pid_partial_cost, "Hi")
+      events_partial_cost = collect_run_events()
+
+      assert %Event.AgentEnd{
+               usage: %TurnUsage{
+                 cost: 0.001,
+                 tokens_provenance: :unknown,
+                 cost_provenance: :estimated
+               }
+             } = List.last(events_partial_cost)
+    end
+
+    test "accumulates usage across intermediate tool-call responses and final response",
+         %{tmp_dir: dir} do
+      File.write!(Path.join(dir, "note.txt"), "hello")
+      call_count = :counters.new(1, [:atomics])
+
+      client = fn _model, _messages, _opts ->
+        n = :counters.get(call_count, 1)
+        :counters.add(call_count, 1, 1)
+
+        if n == 0 do
+          [
+            StreamChunk.tool_call("read_file", %{"path" => "note.txt"}, %{id: "tc_1", index: 0}),
+            StreamChunk.meta(%{finish_reason: :tool_use})
+          ]
+          |> build_stream_response(%{
+            input_tokens: 100,
+            output_tokens: 20,
+            provider_cost: 0.01,
+            usage_reported: %{input: true, output: true}
+          })
+        else
+          [StreamChunk.text("done"), StreamChunk.meta(%{finish_reason: :stop})]
+          |> build_stream_response(%{
+            input_tokens: 150,
+            output_tokens: 30,
+            provider_cost: 0.02,
+            usage_reported: %{input: true, output: true}
+          })
+        end
+      end
+
+      {:ok, pid} =
+        start_provider(
+          tmp_dir: dir,
+          retain_artifacts?: true,
+          tools: Tools.all(project_root: dir),
+          llm_client: client
+        )
+
+      assert :ok = send_prompt(pid, "Run tool")
+      events = collect_run_events()
+
+      assert %Event.AgentEnd{
+               usage:
+                 %TurnUsage{
+                   input: 250,
+                   output: 50,
+                   tokens_provenance: :reported,
+                   cost_provenance: :reported
+                 } = total
+             } = List.last(events)
+
+      assert_in_delta total.cost, 0.03, 0.000001
+    end
+
+    test "preserves billed tool-round usage when the next provider call fails", %{tmp_dir: dir} do
+      File.write!(Path.join(dir, "note.txt"), "hello")
+      call_count = :counters.new(1, [:atomics])
+
+      client = fn _model, _messages, _opts ->
+        n = :counters.get(call_count, 1)
+        :counters.add(call_count, 1, 1)
+
+        if n == 0 do
+          [
+            StreamChunk.tool_call("read_file", %{"path" => "note.txt"}, %{id: "tc_1", index: 0}),
+            StreamChunk.meta(%{finish_reason: :tool_use})
+          ]
+          |> build_stream_response(%{
+            input_tokens: 5,
+            output_tokens: 2,
+            provider_cost: %{cost: 0.001, byok: false, upstream_cost: nil},
+            usage_reported: %{input: true, output: true}
+          })
+        else
+          {:error, :service_unavailable}
+        end
+      end
+
+      {:ok, pid} =
+        start_provider(
+          tmp_dir: dir,
+          retain_artifacts?: true,
+          tools: Tools.all(project_root: dir),
+          llm_client: client
+        )
+
+      assert :ok = send_prompt(pid, "Run tool then fail")
+      events = collect_run_events()
+
+      assert Enum.any?(events, &match?(%Event.Error{}, &1))
+
+      assert %Event.AgentEnd{
+               usage: %TurnUsage{
+                 input: 5,
+                 output: 2,
+                 cost: 0.001,
+                 tokens_provenance: :reported,
+                 cost_provenance: :reported
+               }
+             } = List.last(events)
+
+      assert {:ok, %{session_cost: 0.001}} = Call.call(pid, :get_budget)
+    end
+
+    test "emits completed tool-round usage when aborted during the next provider call", %{
+      tmp_dir: dir
+    } do
+      File.write!(Path.join(dir, "note.txt"), "hello")
+      test_pid = self()
+      call_count = :counters.new(1, [:atomics])
+
+      client = fn _model, _messages, _opts ->
+        n = :counters.get(call_count, 1)
+        :counters.add(call_count, 1, 1)
+
+        if n == 0 do
+          [
+            StreamChunk.tool_call("read_file", %{"path" => "note.txt"}, %{id: "tc_1", index: 0}),
+            StreamChunk.meta(%{finish_reason: :tool_use})
+          ]
+          |> build_stream_response(%{
+            input_tokens: 5,
+            output_tokens: 2,
+            provider_cost: %{cost: 0.001, byok: false, upstream_cost: nil},
+            usage_reported: %{input: true, output: true}
+          })
+        else
+          send(test_pid, :round_two_started)
+
+          receive do
+            :never -> {:error, :unreachable}
+          end
+        end
+      end
+
+      {:ok, pid} =
+        start_provider(
+          tmp_dir: dir,
+          retain_artifacts?: true,
+          tools: Tools.all(project_root: dir),
+          llm_client: client
+        )
+
+      assert :ok = send_prompt(pid, "Run tool then abort")
+      assert_receive :round_two_started
+
+      request_id =
+        :sys.get_state(pid).execution
+        |> MingaAgent.Providers.Native.ExecutionState.request()
+        |> Map.fetch!(:request_id)
+
+      assert :ok = Native.abort(pid, request_id)
+
+      assert_receive {:agent_aborted_usage, ^request_id,
+                      %TurnUsage{
+                        input: 5,
+                        output: 2,
+                        cost: 0.001,
+                        tokens_provenance: :reported,
+                        cost_provenance: :reported
+                      }}
+
+      assert :ok = Native.abort(pid, request_id)
+      refute_receive {:agent_aborted_usage, ^request_id, _}, 50
+
+      assert {:ok, %{session_cost: 0.001}} = Call.call(pid, :get_budget)
+    end
+
+    test "marks AgentEnd usage incomplete when a tool round omits usage", %{tmp_dir: dir} do
+      File.write!(Path.join(dir, "note.txt"), "hello")
+      call_count = :counters.new(1, [:atomics])
+
+      client = fn _model, _messages, _opts ->
+        n = :counters.get(call_count, 1)
+        :counters.add(call_count, 1, 1)
+
+        if n == 0 do
+          [
+            StreamChunk.tool_call("read_file", %{"path" => "note.txt"}, %{id: "tc_1", index: 0}),
+            StreamChunk.meta(%{finish_reason: :tool_use})
+          ]
+          |> build_stream_response(nil)
+        else
+          [StreamChunk.text("done"), StreamChunk.meta(%{finish_reason: :stop})]
+          |> build_stream_response(%{
+            input_tokens: 150,
+            output_tokens: 30,
+            provider_cost: 0.02,
+            usage_reported: %{input: true, output: true}
+          })
+        end
+      end
+
+      {:ok, pid} =
+        start_provider(
+          tmp_dir: dir,
+          retain_artifacts?: true,
+          tools: Tools.all(project_root: dir),
+          llm_client: client
+        )
+
+      assert :ok = send_prompt(pid, "Run tool with omitted usage")
+      events = collect_run_events()
+
+      assert %Event.AgentEnd{
+               usage: %TurnUsage{
+                 input: 150,
+                 output: 30,
+                 cost: 0.02,
+                 tokens_provenance: :unknown,
+                 cost_provenance: :unknown,
+                 cache_read_reported?: false,
+                 cache_write_reported?: false,
+                 missing_usage?: true
+               }
+             } = List.last(events)
     end
   end
 
@@ -2937,6 +3280,57 @@ defmodule MingaAgent.Providers.NativeTest do
   end
 
   describe "terminal handoff" do
+    test "yielded AgentEnd preserves accumulated usage from completed tool rounds", %{
+      tmp_dir: dir
+    } do
+      owner = self()
+      subscriber = start_effect_barrier_subscriber(owner, {:ok, "checkpoint"}, {:ok, nil})
+
+      client = fn _model, _messages, _opts ->
+        [
+          StreamChunk.tool_call("probe", %{}, %{id: "tc_yield", index: 0}),
+          StreamChunk.meta(%{finish_reason: :tool_use})
+        ]
+        |> build_stream_response(%{
+          input_tokens: 5,
+          output_tokens: 2,
+          provider_cost: %{cost: 0.001, byok: false, upstream_cost: nil},
+          usage_reported: %{input: true, output: true}
+        })
+      end
+
+      {:ok, provider} =
+        start_provider(
+          tmp_dir: dir,
+          subscriber: subscriber,
+          llm_client: client,
+          tools: [inline_probe_tool()]
+        )
+
+      assert {:ok, prefix} = admitted_prefix(provider)
+      request = Request.new("yield-usage", 1, 0, [Context.user("First")], prefix)
+
+      assert :ok =
+               Call.call(
+                 subscriber,
+                 {:terminal_handoff, request.request_id, true, fn _outcome -> :ok end}
+               )
+
+      assert :ok = dispatch_registered(provider, request, &Native.send_prompt/2)
+
+      assert_receive {:agent_provider_event,
+                      %Event.AgentEnd{
+                        usage: %TurnUsage{
+                          input: 5,
+                          output: 2,
+                          cost: 0.001,
+                          tokens_provenance: :reported,
+                          cost_provenance: :reported
+                        },
+                        outcome: %Outcome{yielded?: true}
+                      }}
+    end
+
     for yielded? <- [false, true] do
       @tag yielded?: yielded?
       test "a subscriber can dispatch from AgentEnd (yielded: #{yielded?})", %{

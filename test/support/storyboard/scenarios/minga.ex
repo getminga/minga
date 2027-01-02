@@ -233,6 +233,16 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
     ]
   end
 
+  @spec session_details_open?(Model.t()) :: boolean()
+  defp session_details_open?(%Model{ui: %{popover_cards: cards}}) do
+    Enum.any?(cards, fn card ->
+      card.surface_id == :float_popup and card.offer > 0 and card.blocks != [] and
+        card.title == "Session Details"
+    end)
+  end
+
+  defp session_details_open?(%Model{}), do: false
+
   @spec conversation?(Model.t(), :working | :stopping | :stopped) :: boolean()
   # Routing into an idle or not-yet-connected composer also reaches this scene.
   # Direct captures of the seeded conversation wait for its turn in Registry.drive/2.
@@ -243,7 +253,8 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
        ) do
     base =
       Model.open?(model, :agent_chat) and not match?(%{surface: :queue}, model.focus) and
-        not Model.open?(model, :subagent_peek) and not model_change_waiting?(model)
+        not Model.open?(model, :subagent_peek) and not session_details_open?(model) and
+        not model_change_waiting?(model)
 
     case turn do
       :stopped -> base and status == :stopped
@@ -2303,6 +2314,36 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
                 model
               end)
             ]
+      ),
+      Entry.built("minga.conversation.session_details",
+        start: [conversation: turn_scene(:working)],
+        reach: "esc esc SPC m u",
+        recognize: &session_details_open?/1,
+        checks: [
+          Check.new(
+            "Session Details opens as a float_popup PopoverCard with routing, usage provenance, and pre-send context budget",
+            fn model ->
+              card =
+                Enum.find(model.ui.popover_cards, fn card ->
+                  card.surface_id == :float_popup and card.offer > 0 and card.blocks != []
+                end)
+
+              assert card != nil
+              assert card.title == "Session Details"
+              assert Enum.any?(card.actions, &(&1.action_id == "close"))
+
+              labels = Enum.map(card.blocks, & &1.label)
+              assert "Session" in labels
+              assert "Turns" in labels
+              assert "Route" in labels
+              assert "Tokens" in labels
+              assert "Cost" in labels
+              assert "System instructions" in labels
+              assert "Remaining headroom" in labels
+              model
+            end
+          )
+        ]
       ),
       Entry.built("minga.conversation.stopped",
         start: [conversation: turn_scene(:stopped)],

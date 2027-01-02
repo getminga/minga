@@ -1713,6 +1713,17 @@ pub fn golden_gui_agent_chat_stopping(value: &GuiAgentChatStopping) -> GoldenVal
     ])
 }
 
+pub fn golden_gui_agent_chat_model_routing(value: &GuiAgentChatModelRouting) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("RouteLabel", GoldenValue::Bytes(value.route_label.clone())),
+        ("CredentialProfile", GoldenValue::Bytes(value.credential_profile.clone())),
+        ("CapabilitiesLabel", GoldenValue::Bytes(value.capabilities_label.clone())),
+        ("ContextPressurePercent", GoldenValue::Int(u64::from(value.context_pressure_percent))),
+        ("ContextPressureHigh", GoldenValue::Int(u64::from(value.context_pressure_high))),
+        ("SessionDetailsHint", GoldenValue::Bytes(value.session_details_hint.clone())),
+    ])
+}
+
 pub fn golden_gui_agent_chat_draft_attachment_items(value: &GuiAgentChatDraftAttachmentItems) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Items", GoldenValue::List(value.items.iter().map(golden_draft_attachment_item).collect())),
@@ -2192,6 +2203,7 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
         "GuiAgentChatHeader" => decode_gui_agent_chat_header(&mut cursor).map(|v| golden_gui_agent_chat_header(&v)),
         "GuiAgentChatLifecycle" => decode_gui_agent_chat_lifecycle(&mut cursor).map(|v| golden_gui_agent_chat_lifecycle(&v)),
         "GuiAgentChatModelPill" => decode_gui_agent_chat_model_pill(&mut cursor).map(|v| golden_gui_agent_chat_model_pill(&v)),
+        "GuiAgentChatModelRouting" => decode_gui_agent_chat_model_routing(&mut cursor).map(|v| golden_gui_agent_chat_model_routing(&v)),
         "GuiAgentChatPaneLabel" => decode_gui_agent_chat_pane_label(&mut cursor).map(|v| golden_gui_agent_chat_pane_label(&v)),
         "GuiAgentChatPaneTarget" => decode_gui_agent_chat_pane_target(&mut cursor).map(|v| golden_gui_agent_chat_pane_target(&v)),
         "GuiAgentChatPendingModelChange" => decode_gui_agent_chat_pending_model_change(&mut cursor).map(|v| golden_gui_agent_chat_pending_model_change(&v)),
@@ -2460,6 +2472,18 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
                 } else {
                     let mut again = Cursor::new(&out);
                     decode_gui_agent_chat_model_pill(&mut again) == Ok(v) && again.is_at_end()
+                }
+            }
+            Err(_) => false,
+        }),
+        "GuiAgentChatModelRouting" => Some(match decode_gui_agent_chat_model_routing(&mut Cursor::new(bytes)) {
+            Ok(v) => {
+                let mut out = Vec::new();
+                if encode_gui_agent_chat_model_routing(&v, &mut out).is_err() {
+                    false
+                } else {
+                    let mut again = Cursor::new(&out);
+                    decode_gui_agent_chat_model_routing(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,

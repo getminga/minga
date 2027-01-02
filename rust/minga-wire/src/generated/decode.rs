@@ -7880,6 +7880,42 @@ pub fn decode_gui_agent_chat_stopping(cursor: &mut Cursor<'_>) -> Result<GuiAgen
     })
 }
 
+/// Decodes one `GuiAgentChatModelRouting`.
+pub fn decode_gui_agent_chat_model_routing(cursor: &mut Cursor<'_>) -> Result<GuiAgentChatModelRouting, ErrorKind> {
+    let f_route_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_credential_profile = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_capabilities_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_context_pressure_percent = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_context_pressure_high = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_session_details_hint = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(GuiAgentChatModelRouting {
+        route_label: f_route_label,
+        credential_profile: f_credential_profile,
+        capabilities_label: f_capabilities_label,
+        context_pressure_percent: f_context_pressure_percent,
+        context_pressure_high: f_context_pressure_high,
+        session_details_hint: f_session_details_hint,
+    })
+}
+
 /// Decodes one `GuiAgentChatDraftAttachmentItems`.
 pub fn decode_gui_agent_chat_draft_attachment_items(cursor: &mut Cursor<'_>) -> Result<GuiAgentChatDraftAttachmentItems, ErrorKind> {
     let f_items = match read_array_u8_draft_attachment_item(cursor) {

@@ -158,6 +158,37 @@ defmodule MingaAgent.Compaction do
           }
   end
 
+  defmodule BudgetBreakdown do
+    @moduledoc """
+    Pre-send context token budget breakdown across system instructions, tool
+    declarations, conversation history, unsent draft text/attachments, and
+    reserved answer headroom.
+    """
+
+    @enforce_keys [
+      :instructions_tokens,
+      :tool_schemas_tokens,
+      :history_tokens,
+      :draft_tokens,
+      :reserve_tokens,
+      :total_tokens,
+      :context_window,
+      :headroom_tokens
+    ]
+    defstruct @enforce_keys
+
+    @type t :: %__MODULE__{
+            instructions_tokens: non_neg_integer(),
+            tool_schemas_tokens: non_neg_integer(),
+            history_tokens: non_neg_integer(),
+            draft_tokens: non_neg_integer(),
+            reserve_tokens: non_neg_integer(),
+            total_tokens: non_neg_integer(),
+            context_window: pos_integer() | nil,
+            headroom_tokens: non_neg_integer() | nil
+          }
+  end
+
   @usage_key "minga_usage"
 
   # pi's ESTIMATED_IMAGE_CHARS: an image counts as 4,800 characters, about 1,200 tokens.
@@ -206,7 +237,7 @@ defmodule MingaAgent.Compaction do
         }
 
       nil ->
-        instructions = Keyword.get(opts, :instructions, [])
+        instructions = opts |> Keyword.get(:instructions, []) |> List.wrap()
 
         tokens =
           sum_tokens(messages) +
@@ -224,6 +255,162 @@ defmodule MingaAgent.Compaction do
   @doc "The estimated context tokens, as `estimate_context/2` computes them."
   @spec estimate_context_tokens([Message.t()], keyword()) :: non_neg_integer()
   def estimate_context_tokens(messages, opts \\ []), do: estimate_context(messages, opts).tokens
+
+  @doc """
+  Computes a pre-send estimated token breakdown across system instructions,
+  tool declarations, conversation history, unsent draft attachments, and
+  reserved output headroom.
+
+  Options:
+
+    * `:instructions` - list of system instruction strings (default `[]`).
+    * `:tool_schemas` - list of tool declaration maps or strings (default `[]`).
+    * `:draft` - optional map/keyword with `:text` (string), `:image_count`
+      (non_neg_integer), `:attachment_chars` (non_neg_integer), and
+      `:attachments` (list of byte sizes or strings).
+    * `:reserve_tokens` - output headroom tokens reserved for the answer (default `0`).
+    * `:context_window` - model context window in tokens, or `nil` when unknown.
+  """
+  @spec budget_breakdown([Message.t()], keyword()) :: BudgetBreakdown.t()
+  def budget_breakdown(messages, opts \\ []) when is_list(messages) and is_list(opts) do
+    instructions = opts |> Keyword.get(:instructions, []) |> List.wrap()
+    tool_schemas = opts |> Keyword.get(:tool_schemas, []) |> List.wrap()
+    draft = Keyword.get(opts, :draft, %{})
+    reserve = Keyword.get(opts, :reserve_tokens, 0)
+    window = Keyword.get(opts, :context_window)
+
+    instructions_tokens =
+      Enum.reduce(instructions, 0, fn text, acc ->
+        if is_binary(text), do: chars_tokens(String.length(text)) + acc, else: acc
+      end)
+
+    tool_schemas_tokens =
+      Enum.reduce(tool_schemas, 0, fn schema, acc ->
+        chars_tokens(schema_chars(schema)) + acc
+      end)
+
+    # Conversation history excludes :system messages because instructions are counted separately.
+    history_messages = Enum.reject(messages, &(&1.role == :system))
+    history_tokens = sum_tokens(history_messages)
+
+    draft_tokens = estimate_draft_tokens(draft)
+    total_tokens = instructions_tokens + tool_schemas_tokens + history_tokens + draft_tokens
+
+    headroom_tokens =
+      if is_integer(window) and window > 0 do
+        max(window - total_tokens - reserve, 0)
+      else
+        nil
+      end
+
+    %BudgetBreakdown{
+      instructions_tokens: instructions_tokens,
+      tool_schemas_tokens: tool_schemas_tokens,
+      history_tokens: history_tokens,
+      draft_tokens: draft_tokens,
+      reserve_tokens: reserve,
+      total_tokens: total_tokens,
+      context_window: if(is_integer(window) and window > 0, do: window, else: nil),
+      headroom_tokens: headroom_tokens
+    }
+  end
+
+  @spec schema_chars(term()) :: non_neg_integer()
+  defp schema_chars(schema) when is_binary(schema), do: String.length(schema)
+
+  defp schema_chars(schema) when is_map(schema) do
+    schema
+    |> sanitize_for_json()
+    |> JSON.encode!()
+    |> String.length()
+  end
+
+  defp schema_chars(_other), do: 0
+
+  @spec sanitize_for_json(term()) :: term()
+  defp sanitize_for_json(value) when is_struct(value), do: inspect(value)
+
+  defp sanitize_for_json(value) when is_map(value) do
+    Map.new(value, fn {key, entry} -> {to_string(key), sanitize_for_json(entry)} end)
+  end
+
+  defp sanitize_for_json(value) when is_list(value), do: Enum.map(value, &sanitize_for_json/1)
+
+  defp sanitize_for_json(value)
+       when is_binary(value) or is_number(value) or is_boolean(value) or is_nil(value),
+       do: value
+
+  defp sanitize_for_json(value) when is_atom(value), do: Atom.to_string(value)
+  defp sanitize_for_json(value), do: inspect(value)
+
+  @spec estimate_draft_tokens(map() | keyword()) :: non_neg_integer()
+  defp estimate_draft_tokens(draft) when is_list(draft),
+    do: draft |> Map.new() |> estimate_draft_tokens()
+
+  defp estimate_draft_tokens(draft) when is_map(draft) do
+    normalized = normalize_draft_keys(draft)
+    text_tokens = draft_text_tokens(normalized)
+    image_tokens = draft_image_tokens(Map.get(normalized, :image_count))
+    attachment_tokens = draft_attachment_tokens(normalized)
+
+    text_tokens + image_tokens + attachment_tokens
+  end
+
+  defp estimate_draft_tokens(_other), do: 0
+
+  @spec normalize_draft_keys(map()) :: map()
+  defp normalize_draft_keys(draft) do
+    Map.new(draft, fn
+      {"text", v} -> {:text, v}
+      {"text_chars", v} -> {:text_chars, v}
+      {"image_count", v} -> {:image_count, v}
+      {"attachment_chars", v} -> {:attachment_chars, v}
+      {"attachments", v} -> {:attachments, v}
+      pair -> pair
+    end)
+  end
+
+  @spec draft_text_tokens(map()) :: non_neg_integer()
+  defp draft_text_tokens(%{text_chars: chars}) when is_integer(chars) and chars >= 0,
+    do: chars_tokens(chars)
+
+  defp draft_text_tokens(%{text: text}) when is_binary(text),
+    do: chars_tokens(String.length(text))
+
+  defp draft_text_tokens(_other), do: 0
+
+  @spec draft_image_tokens(term()) :: non_neg_integer()
+  defp draft_image_tokens(count) when is_integer(count) and count > 0,
+    do: count * chars_tokens(@image_chars)
+
+  defp draft_image_tokens(_other), do: 0
+
+  @spec draft_attachment_tokens(map()) :: non_neg_integer()
+  defp draft_attachment_tokens(normalized) do
+    base =
+      case Map.get(normalized, :attachment_chars) do
+        chars when is_integer(chars) and chars > 0 -> chars
+        _other -> 0
+      end
+
+    items =
+      case Map.get(normalized, :attachments) do
+        list when is_list(list) -> list
+        _other -> []
+      end
+
+    chars_tokens(base + sum_attachment_chars(items))
+  end
+
+  @spec sum_attachment_chars([term()]) :: non_neg_integer()
+  defp sum_attachment_chars(attachments) do
+    Enum.reduce(attachments, 0, fn
+      item, acc when is_integer(item) and item > 0 -> acc + item
+      item, acc when is_binary(item) -> acc + String.length(item)
+      %{bytes: bytes}, acc when is_integer(bytes) and bytes > 0 -> acc + bytes
+      _other, acc -> acc
+    end)
+  end
 
   # The last assistant response with usage, unless a later compaction or a prefix change makes it stale.
   @spec trusted_usage([Message.t()], String.t() | :unknown | :any) ::

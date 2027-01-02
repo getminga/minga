@@ -8,6 +8,7 @@ defmodule MingaEditor.FocusOwner do
   alias MingaEditor.Input.InlineAsk
   alias MingaEditor.Input.InlineEdit
   alias MingaEditor.Input.InlineOverlay
+  alias MingaEditor.Input.SessionDetails
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.Drawers
@@ -82,7 +83,8 @@ defmodule MingaEditor.FocusOwner do
   def buffer_edit_target(%EditorState{} = state) do
     # Help covers the keyboard without changing the underlying wire focus
     # surface, just as a local minibuffer can retain the editor's responder.
-    if AgentHelp.active?(state) or Minga.Editing.prompt_mode?(state) or
+    if AgentHelp.active?(state) or SessionDetails.active?(state) or
+         Minga.Editing.prompt_mode?(state) or
          Minga.Editing.in_leader?(state) do
       :none
     else

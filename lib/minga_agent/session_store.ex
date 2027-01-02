@@ -3514,12 +3514,19 @@ defmodule MingaAgent.SessionStore do
 
   @spec serialize_usage(MingaAgent.TurnUsage.t()) :: map()
   defp serialize_usage(%MingaAgent.TurnUsage{} = usage) do
+    usage = MingaAgent.TurnUsage.normalize(usage)
+
     %{
       "input" => usage.input,
       "output" => usage.output,
       "cache_read" => usage.cache_read,
       "cache_write" => usage.cache_write,
-      "cost" => usage.cost
+      "cost" => usage.cost,
+      "tokens_provenance" => Atom.to_string(usage.tokens_provenance),
+      "cost_provenance" => Atom.to_string(usage.cost_provenance),
+      "cache_read_reported" => usage.cache_read_reported?,
+      "cache_write_reported" => usage.cache_write_reported?,
+      "missing_usage" => usage.missing_usage?
     }
   end
 
@@ -4011,14 +4018,45 @@ defmodule MingaAgent.SessionStore do
 
   @spec deserialize_turn_usage(map()) :: MingaAgent.TurnUsage.t()
   defp deserialize_turn_usage(data) do
+    input = data["input"] || 0
+    output = data["output"] || 0
+    cache_read = data["cache_read"] || 0
+    cache_write = data["cache_write"] || 0
+    cost = data["cost"] || 0.0
+
+    default_tokens_prov =
+      if input > 0 or output > 0 or cache_read > 0 or cache_write > 0,
+        do: :reported,
+        else: :unknown
+
+    default_cost_prov = if cost != 0.0, do: :reported, else: :unknown
+
+    tokens_provenance = parse_provenance(data["tokens_provenance"], default_tokens_prov)
+
     %MingaAgent.TurnUsage{
-      input: data["input"] || 0,
-      output: data["output"] || 0,
-      cache_read: data["cache_read"] || 0,
-      cache_write: data["cache_write"] || 0,
-      cost: data["cost"] || 0.0
+      input: input,
+      output: output,
+      cache_read: cache_read,
+      cache_write: cache_write,
+      cost: cost,
+      tokens_provenance: tokens_provenance,
+      cost_provenance: parse_provenance(data["cost_provenance"], default_cost_prov),
+      cache_read_reported?: parse_reported_flag(data["cache_read_reported"], cache_read > 0),
+      cache_write_reported?: parse_reported_flag(data["cache_write_reported"], cache_write > 0),
+      missing_usage?: parse_reported_flag(data["missing_usage"], false)
     }
   end
+
+  @spec parse_reported_flag(term(), boolean()) :: boolean()
+  defp parse_reported_flag(flag, _default) when is_boolean(flag), do: flag
+  defp parse_reported_flag(_other, default), do: default
+
+  @spec parse_provenance(term(), MingaAgent.TurnUsage.provenance()) ::
+          MingaAgent.TurnUsage.provenance()
+  defp parse_provenance("reported", _default), do: :reported
+  defp parse_provenance("estimated", _default), do: :estimated
+  defp parse_provenance("unknown", _default), do: :unknown
+  defp parse_provenance(_other, default), do: default
 
   @spec parse_datetime(String.t() | nil) :: DateTime.t()
   defp parse_datetime(value), do: optional_datetime(value) || DateTime.utc_now()

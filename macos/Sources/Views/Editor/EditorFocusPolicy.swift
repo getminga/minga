@@ -44,6 +44,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
     private var extensionPanels: [UInt64: WeakPanelResponder] = [:]
     private weak var agentChatPanel: (any NativePanelFocusResponder)?
     private weak var agentWorkingFolderPanel: (any NativePanelFocusResponder)?
+    private weak var agentModelPillPanel: (any NativePanelFocusResponder)?
     private weak var subagentPeekPanel: (any NativePanelFocusResponder)?
     private weak var agentErrorRecoveryPanel: (any NativePanelFocusResponder)?
     private var activeNativePanel: NativePanelFocusKind?
@@ -204,6 +205,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
             if attachedWindow?.firstResponder === responder { syncExtensionCardFocus() }
         case .agentChat: agentChatPanel = responder
         case .agentWorkingFolder: agentWorkingFolderPanel = responder
+        case .agentModelPill: agentModelPillPanel = responder
         case .subagentPeek: subagentPeekPanel = responder
         case .agentErrorRecovery: agentErrorRecoveryPanel = responder
         }
@@ -226,6 +228,9 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         case .agentWorkingFolder:
             guard agentWorkingFolderPanel === responder else { return }
             agentWorkingFolderPanel = nil
+        case .agentModelPill:
+            guard agentModelPillPanel === responder else { return }
+            agentModelPillPanel = nil
         case .subagentPeek:
             guard subagentPeekPanel === responder else { return }
             subagentPeekPanel = nil
@@ -352,6 +357,9 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         if let workingFolder = agentWorkingFolderPanel, (workingFolder as? NSView)?.window === window, workingFolder.hasFocusableControls {
             stops.append(.agentWorkingFolder)
         }
+        if let modelPill = agentModelPillPanel, (modelPill as? NSView)?.window === window, modelPill.hasFocusableControls {
+            stops.append(.agentModelPill)
+        }
         if let peek = subagentPeekPanel, (peek as? NSView)?.window === window, peek.hasFocusableControls {
             stops.append(.subagentPeek)
         }
@@ -417,6 +425,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         case .extensionPanel(let cardID): return extensionPanels[cardID]?.responder
         case .agentChat: return agentChatPanel
         case .agentWorkingFolder: return agentWorkingFolderPanel
+        case .agentModelPill: return agentModelPillPanel
         case .subagentPeek: return subagentPeekPanel
         case .agentErrorRecovery: return agentErrorRecoveryPanel
         }

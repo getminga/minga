@@ -31,6 +31,7 @@ public enum NativePanelFocusKind: Equatable, Sendable {
     case extensionPanel(cardID: UInt64)
     case agentChat
     case agentWorkingFolder
+    case agentModelPill
     case subagentPeek
     case agentErrorRecovery
 }

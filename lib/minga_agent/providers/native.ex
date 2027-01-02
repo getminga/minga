@@ -168,6 +168,7 @@ defmodule MingaAgent.Providers.Native do
           max_turns: pos_integer(),
           max_cost: float() | nil,
           session_cost: float(),
+          active_request_usage: {String.t(), Event.token_usage()} | nil,
           base_tools: [term()],
           mcp_tools: [term()],
           tool_metadata: map(),
@@ -462,6 +463,7 @@ defmodule MingaAgent.Providers.Native do
       max_turns: max_turns,
       max_cost: max_cost,
       session_cost: 0.0,
+      active_request_usage: nil,
       project_view: project_view,
       worktree_views: Keyword.get(opts, :worktree_views),
       worktree_scope?:
@@ -1102,8 +1104,21 @@ defmodule MingaAgent.Providers.Native do
 
         # A short timeout instead of :brutal_kill lets the StreamServer (which traps exits) run terminate/2.
         Task.shutdown(task, 150)
+
+        prior_usage =
+          case state.active_request_usage do
+            {^request_id, usage} -> usage
+            _other -> nil
+          end
+
+        aborted_usage = drain_request_usage(request_id, prior_usage)
+
+        if aborted_usage != nil do
+          send(state.subscriber, {:agent_aborted_usage, request_id, aborted_usage})
+        end
+
         Log.info(:agent, "[Agent.Native] aborted request #{request_id}")
-        {:reply, :ok, %{state | execution: execution}}
+        {:reply, :ok, %{state | execution: execution, active_request_usage: nil}}
 
       :stale ->
         Log.debug(:agent, "[Agent.Native] ignored abort for inactive request #{request_id}")
@@ -1258,6 +1273,7 @@ defmodule MingaAgent.Providers.Native do
       state
       | execution: execution,
         session_cost: 0.0,
+        active_request_usage: nil,
         prefix_preview: nil,
         worktree_views: nil
     }
@@ -1338,6 +1354,23 @@ defmodule MingaAgent.Providers.Native do
     }
 
     {:reply, {:ok, session_state}, state}
+  end
+
+  def handle_call(:prefix_estimate, _from, state) do
+    case state.prefix_candidate do
+      %Prefix{instructions: instructions, schemas: schemas} ->
+        {:reply, {:ok, %{instructions: List.wrap(instructions), schemas: List.wrap(schemas)}},
+         state}
+
+      _unprepared ->
+        instructions =
+          state
+          |> system_prompt_parts(state.active_skills, state.selection)
+          |> SystemPrompt.text()
+
+        {schemas, updated} = current_prefix_schemas(state)
+        {:reply, {:ok, %{instructions: [instructions], schemas: schemas}}, updated}
+    end
   end
 
   def handle_call({:set_thinking_level, _level}, _from, %{prefix_preview: %{}} = state),
@@ -1506,7 +1539,7 @@ defmodule MingaAgent.Providers.Native do
 
     task = Task.async(fn -> run_agent_loop(%{loop_context | turn_pid: self()}, :initial) end)
     execution = ExecutionState.start(state.execution, task, request)
-    %{state | execution: execution, worktree_views: nil}
+    %{state | execution: execution, active_request_usage: nil, worktree_views: nil}
   end
 
   @spec load_worktree_scope(state()) :: state()
@@ -1593,6 +1626,18 @@ defmodule MingaAgent.Providers.Native do
     {:noreply, %{state | session_cost: state.session_cost + cost}}
   end
 
+  def handle_info({:agent_request_usage, request_id, %MingaAgent.TurnUsage{} = usage}, state)
+      when is_binary(request_id) do
+    case ExecutionState.request(state.execution) do
+      %Request{request_id: ^request_id} ->
+        merged = merge_request_usage(state.active_request_usage, request_id, usage)
+        {:noreply, %{state | active_request_usage: merged}}
+
+      _inactive_or_other ->
+        {:noreply, state}
+    end
+  end
+
   def handle_info({:unregister_tool_workers, worker_pids}, state) when is_list(worker_pids) do
     Enum.each(worker_pids, &Process.unlink/1)
     execution = ExecutionState.unregister_workers(state.execution, worker_pids)
@@ -1600,14 +1645,11 @@ defmodule MingaAgent.Providers.Native do
   end
 
   def handle_info({ref, {disposition, _event} = result}, state)
-      when is_reference(ref) and disposition in [:complete, :interrupted, :failed] do
-    if ref == ExecutionState.task_ref(state.execution) do
-      Process.demonitor(ref, [:flush])
-      {:noreply, retire_turn(state, result)}
-    else
-      {:noreply, state}
-    end
-  end
+      when is_reference(ref) and disposition in [:complete, :interrupted, :failed],
+      do: handle_task_result(ref, result, state)
+
+  def handle_info({ref, {:failed, _event, _usage} = result}, state) when is_reference(ref),
+    do: handle_task_result(ref, result, state)
 
   def handle_info({:EXIT, pid, reason}, state) when is_pid(pid) do
     cond do
@@ -1683,11 +1725,26 @@ defmodule MingaAgent.Providers.Native do
   # ── Task result dispatch ──────────────────────────────────────────────────
 
   @typep turn_result ::
-           {:complete | :interrupted, Event.AgentEnd.t()} | {:failed, Event.Error.t()}
+           {:complete | :interrupted, Event.AgentEnd.t()}
+           | {:failed, Event.Error.t()}
+           | {:failed, Event.Error.t(), Event.token_usage() | nil}
+
+  @spec handle_task_result(reference(), turn_result(), state()) :: {:noreply, state()}
+  defp handle_task_result(ref, result, state) do
+    if ref == ExecutionState.task_ref(state.execution) do
+      Process.demonitor(ref, [:flush])
+      {:noreply, retire_turn(state, result)}
+    else
+      {:noreply, state}
+    end
+  end
 
   @spec retire_turn(state(), turn_result()) :: state()
   defp retire_turn(state, {:failed, error}),
-    do: retire_turn(state, {:complete, %Event.AgentEnd{usage: nil}}, error)
+    do: retire_turn(state, {:failed, error, nil})
+
+  defp retire_turn(state, {:failed, error, usage}),
+    do: retire_turn(state, {:complete, %Event.AgentEnd{usage: usage}}, error)
 
   defp retire_turn(state, result), do: retire_turn(state, result, nil)
 
@@ -1710,7 +1767,7 @@ defmodule MingaAgent.Providers.Native do
     # may dispatch its next request as soon as it receives AgentEnd.
     if error, do: notify(state.subscriber, request_id, error)
     notify(state.subscriber, request_id, event)
-    %{state | execution: execution}
+    %{state | execution: execution, active_request_usage: nil}
   end
 
   @spec handle_non_task_down(state(), pid(), term()) :: {:noreply, state()}
@@ -2077,11 +2134,11 @@ defmodule MingaAgent.Providers.Native do
       {:turn_limit, message} ->
         emit(lctx, %Event.TextDelta{delta: "\n\n⚠️ #{message}"})
         emit(lctx, %Event.TurnLimitReached{current: lctx.turn_count, limit: lctx.max_turns})
-        {:interrupted, %Event.AgentEnd{usage: nil}}
+        {:interrupted, %Event.AgentEnd{usage: lctx.accumulated_usage}}
 
       {:cost_limit, message} ->
         emit(lctx, %Event.TextDelta{delta: "\n\n⚠️ #{message}"})
-        {:complete, %Event.AgentEnd{usage: nil}}
+        {:complete, %Event.AgentEnd{usage: lctx.accumulated_usage}}
     end
   end
 
@@ -2737,7 +2794,11 @@ defmodule MingaAgent.Providers.Native do
   # the conversation or switch its model and resume it. The outcome is exactly the round's dispatch source.
   @spec yield_round(loop_ctx(), [ReqLLM.Message.t()]) :: turn_result()
   defp yield_round(lctx, messages) do
-    {:complete, %Event.AgentEnd{usage: nil, outcome: Outcome.yielded(lctx.request, messages)}}
+    {:complete,
+     %Event.AgentEnd{
+       usage: lctx.accumulated_usage,
+       outcome: Outcome.yielded(lctx.request, messages)
+     }}
   end
 
   # Consumes a stream response inside the retry boundary so transient failures before any answer
@@ -2865,7 +2926,7 @@ defmodule MingaAgent.Providers.Native do
           "No assistant turn was added. Send a follow-up to try again."
     })
 
-    {:interrupted, %Event.AgentEnd{usage: nil}}
+    {:interrupted, %Event.AgentEnd{usage: lctx.accumulated_usage}}
   end
 
   defp handle_stream_error(
@@ -2882,10 +2943,10 @@ defmodule MingaAgent.Providers.Native do
 
     cond do
       event.kind == :overloaded ->
-        report_classified_error(event, reason)
+        report_classified_error(event, reason, nil, lctx.accumulated_usage)
 
       already_published? and classify_error_reason(reason) == :timeout ->
-        report_classified_error(event, reason, :continue)
+        report_classified_error(event, reason, :continue, lctx.accumulated_usage)
 
       partial_text != "" and String.length(partial_text) > 10 ->
         emit(lctx, %Event.TextDelta{
@@ -2894,10 +2955,10 @@ defmodule MingaAgent.Providers.Native do
               "Partial response preserved. Send a follow-up to try again."
         })
 
-        {:interrupted, %Event.AgentEnd{usage: nil}}
+        {:interrupted, %Event.AgentEnd{usage: lctx.accumulated_usage}}
 
       true ->
-        report_classified_error(event, reason)
+        report_classified_error(event, reason, nil, lctx.accumulated_usage)
     end
   end
 
@@ -2914,8 +2975,10 @@ defmodule MingaAgent.Providers.Native do
     updated_context = Context.append(context, recorded_response(lctx, assistant_message, usage))
     normalized = normalize_usage(usage, lctx.selection)
     report_turn_cost(lctx, normalized)
+    report_turn_usage(lctx, normalized)
+    total_usage = accumulate_usage(lctx.accumulated_usage, normalized)
     outcome = Outcome.new(lctx.request, updated_context.messages)
-    {:complete, %Event.AgentEnd{usage: normalized, outcome: outcome}}
+    {:complete, %Event.AgentEnd{usage: total_usage, outcome: outcome}}
   end
 
   defp dispatch_result(
@@ -2931,6 +2994,8 @@ defmodule MingaAgent.Providers.Native do
     normalized = normalize_usage(usage, lctx.selection)
     turn_cost = turn_cost_from_usage(normalized)
     report_turn_cost(lctx, normalized)
+    report_turn_usage(lctx, normalized)
+    accumulated = accumulate_usage(lctx.accumulated_usage, normalized)
 
     with {:ok, checkpoint_id} <-
            checkpoint_tool_group(lctx, updated_context.messages, tool_calls),
@@ -2939,15 +3004,26 @@ defmodule MingaAgent.Providers.Native do
       lctx = %{
         lctx
         | turn_count: lctx.turn_count + 1,
-          session_cost: lctx.session_cost + turn_cost
+          session_cost: lctx.session_cost + turn_cost,
+          accumulated_usage: accumulated
       }
 
       run_agent_loop(lctx, {:checkpoint, checkpoint_id})
     else
       {:error, reason} ->
-        reported_error(lctx, "Durable tool execution failed: #{inspect(reason)}", reason)
+        reported_error(
+          %{lctx | accumulated_usage: accumulated},
+          "Durable tool execution failed: #{inspect(reason)}",
+          reason
+        )
     end
   end
+
+  @spec accumulate_usage(Event.token_usage() | nil, Event.token_usage() | nil) ::
+          Event.token_usage() | nil
+  defp accumulate_usage(nil, turn), do: turn
+  defp accumulate_usage(acc, nil), do: acc
+  defp accumulate_usage(acc, turn), do: MingaAgent.TurnUsage.add(acc, turn)
 
   @spec emit_tool_starts(loop_ctx(), String.t(), [ReqLLMAdapter.tool_call()]) :: :ok
   defp emit_tool_starts(lctx, checkpoint_id, tool_calls) do
@@ -5229,6 +5305,35 @@ defmodule MingaAgent.Providers.Native do
 
   defp report_turn_cost(_lctx, _usage), do: :ok
 
+  @spec report_turn_usage(loop_ctx(), Event.token_usage() | nil) :: :ok
+  defp report_turn_usage(_lctx, nil), do: :ok
+
+  defp report_turn_usage(lctx, %MingaAgent.TurnUsage{} = usage) do
+    send(lctx.provider_pid, {:agent_request_usage, lctx.request.request_id, usage})
+    :ok
+  end
+
+  @spec merge_request_usage(
+          {String.t(), Event.token_usage()} | nil,
+          String.t(),
+          Event.token_usage()
+        ) :: {String.t(), Event.token_usage()}
+  defp merge_request_usage({request_id, existing}, request_id, usage),
+    do: {request_id, accumulate_usage(existing, usage)}
+
+  defp merge_request_usage(_other, request_id, usage),
+    do: {request_id, usage}
+
+  @spec drain_request_usage(String.t(), Event.token_usage() | nil) :: Event.token_usage() | nil
+  defp drain_request_usage(request_id, acc) do
+    receive do
+      {:agent_request_usage, ^request_id, %MingaAgent.TurnUsage{} = usage} ->
+        drain_request_usage(request_id, accumulate_usage(acc, usage))
+    after
+      0 -> acc
+    end
+  end
+
   @spec detect_project_root() :: String.t() | nil
   defdelegate detect_project_root, to: Minga.Project, as: :resolve_root
 
@@ -5283,11 +5388,22 @@ defmodule MingaAgent.Providers.Native do
 
   @spec reported_error(loop_ctx(), String.t(), term()) :: turn_result()
   defp reported_error(lctx, message, reason),
-    do: report_classified_error(loop_error_event(lctx, message, reason), reason)
+    do:
+      report_classified_error(
+        loop_error_event(lctx, message, reason),
+        reason,
+        nil,
+        lctx.accumulated_usage
+      )
 
   # Logs the diagnostic from the worker and hands the user-facing error to the process that settles the worker.
-  @spec report_classified_error(Event.Error.t(), term(), Event.Error.recovery()) :: turn_result()
-  defp report_classified_error(event, reason, recovery \\ nil) do
+  @spec report_classified_error(
+          Event.Error.t(),
+          term(),
+          Event.Error.recovery(),
+          Event.token_usage() | nil
+        ) :: turn_result()
+  defp report_classified_error(event, reason, recovery, usage) do
     event =
       case {event, recovery} do
         {%Event.Error{kind: :timeout, recovery: nil} = ev, :continue} ->
@@ -5301,7 +5417,7 @@ defmodule MingaAgent.Providers.Native do
 
     Log.error(:agent, "[Agent.Native] agent loop detail: #{detail}")
     Log.error(:agent, "[Agent.Native] agent loop error: #{event.message}")
-    {:failed, event}
+    {:failed, event, usage}
   end
 
   @spec error_event(String.t(), term(), ModelSelection.t()) :: Event.Error.t()
@@ -5719,34 +5835,125 @@ defmodule MingaAgent.Providers.Native do
   @spec normalize_usage(map() | nil, ModelSelection.t()) :: Event.token_usage() | nil
   defp normalize_usage(_usage, %ModelSelection{policy: %{usage: :none}}), do: nil
 
-  defp normalize_usage(nil, _selection), do: nil
+  defp normalize_usage(nil, _selection), do: MingaAgent.TurnUsage.unknown_round()
 
   defp normalize_usage(usage, %ModelSelection{} = selection) when is_map(usage) do
+    raw_input = usage_value(usage, [:input_tokens, :input], nil)
+    raw_output = usage_value(usage, [:output_tokens, :output], nil)
+
+    raw_cache_read =
+      usage_value(
+        usage,
+        [:cache_read_input_tokens, :cached_input, :cached_tokens, :cache_read],
+        nil
+      )
+
+    raw_cache_write =
+      usage_value(
+        usage,
+        [:cache_creation_input_tokens, :cache_creation, :cache_creation_tokens, :cache_write],
+        nil
+      )
+
+    reported = Map.get(usage, :usage_reported)
+
+    input_reported? = token_reported?(reported, :input, raw_input)
+    output_reported? = token_reported?(reported, :output, raw_output)
+    cache_read_reported? = token_reported?(reported, :cache_read, raw_cache_read)
+    cache_write_reported? = token_reported?(reported, :cache_write, raw_cache_write)
+
+    tokens_provenance =
+      if input_reported? and output_reported?, do: :reported, else: :unknown
+
+    {cost, cost_provenance} = normalized_cost(usage)
+
     normalized = %MingaAgent.TurnUsage{
-      input: usage_value(usage, [:input_tokens, :input], 0),
-      output: usage_value(usage, [:output_tokens, :output], 0),
+      input: if(input_reported? and is_integer(raw_input), do: raw_input, else: 0),
+      output: if(output_reported? and is_integer(raw_output), do: raw_output, else: 0),
       cache_read:
-        usage_value(
-          usage,
-          [:cache_read_input_tokens, :cached_input, :cached_tokens, :cache_read],
-          0
-        ),
+        if(cache_read_reported? and is_integer(raw_cache_read), do: raw_cache_read, else: 0),
       cache_write:
-        usage_value(
-          usage,
-          [:cache_creation_input_tokens, :cache_creation, :cache_creation_tokens, :cache_write],
-          0
-        ),
-      cost: usage_value(usage, [:total_cost, :cost], 0.0)
+        if(cache_write_reported? and is_integer(raw_cache_write), do: raw_cache_write, else: 0),
+      cost: cost,
+      tokens_provenance: tokens_provenance,
+      cost_provenance: cost_provenance,
+      cache_read_reported?: cache_read_reported?,
+      cache_write_reported?: cache_write_reported?
     }
 
-    priced_usage(normalized, selection)
+    normalized = priced_usage(normalized, selection)
+
+    if MingaAgent.TurnUsage.empty?(normalized),
+      do: MingaAgent.TurnUsage.unknown_round(),
+      else: normalized
   end
+
+  @spec token_reported?(term(), atom(), term()) :: boolean()
+  defp token_reported?(reported, key, raw_value) when is_map(reported) do
+    case Map.fetch(reported, key) do
+      {:ok, flag} when is_boolean(flag) -> flag
+      _other -> is_integer(raw_value)
+    end
+  end
+
+  defp token_reported?(_reported, _key, raw_value), do: is_integer(raw_value)
+
+  @spec normalized_cost(map()) ::
+          {float(), MingaAgent.TurnUsage.provenance()}
+  defp normalized_cost(usage) do
+    normalized = normalize_provider_cost_key(usage)
+    raw_provider_cost = Map.get(normalized, :provider_cost)
+    raw_catalog_cost = usage_value(normalized, [:total_cost, :cost], nil)
+
+    case provider_cost_amount(raw_provider_cost) do
+      amount when is_number(amount) ->
+        {amount * 1.0, :reported}
+
+      nil when is_number(raw_catalog_cost) ->
+        {raw_catalog_cost * 1.0, :estimated}
+
+      _other ->
+        {0.0, :unknown}
+    end
+  end
+
+  @spec normalize_provider_cost_key(map()) :: map()
+  defp normalize_provider_cost_key(usage) do
+    case Map.pop(usage, "provider_cost") do
+      {nil, _rest} -> usage
+      {value, rest} -> Map.put_new(rest, :provider_cost, value)
+    end
+  end
+
+  @spec provider_cost_amount(term()) :: number() | nil
+  defp provider_cost_amount(cost) when is_number(cost) and cost >= 0, do: cost
+
+  defp provider_cost_amount(cost) when is_map(cost) do
+    case ReqLLM.Usage.ProviderCost.validate(cost) do
+      %{cost: amount} when is_number(amount) and amount >= 0 -> amount
+      nil -> nil
+    end
+  end
+
+  defp provider_cost_amount(_other), do: nil
 
   # Subscription routes report tokens but no per-request dollar cost.
   @spec priced_usage(MingaAgent.TurnUsage.t(), ModelSelection.t()) :: MingaAgent.TurnUsage.t()
   defp priced_usage(usage, %ModelSelection{policy: %{cost_mode: :subscription}}),
-    do: %{usage | cost: 0.0}
+    do: %{usage | cost: 0.0, cost_provenance: :unknown}
+
+  defp priced_usage(
+         %MingaAgent.TurnUsage{tokens_provenance: :unknown, cost_provenance: prov} = usage,
+         %ModelSelection{}
+       )
+       when prov in [:reported, :estimated],
+       do: usage
+
+  defp priced_usage(
+         %MingaAgent.TurnUsage{tokens_provenance: :unknown} = usage,
+         %ModelSelection{}
+       ),
+       do: %{usage | cost: 0.0, cost_provenance: :unknown}
 
   defp priced_usage(usage, %ModelSelection{} = selection) do
     CostCalculator.ensure_cost(usage, selection.route.model_id, selection.route.model_provider)

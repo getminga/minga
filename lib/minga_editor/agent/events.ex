@@ -301,6 +301,17 @@ defmodule MingaEditor.Agent.Events do
     end
   end
 
+  def dispatch(%EditorState{} = state, session_pid, {:usage_summary, summary})
+      when is_map(summary) do
+    if session_pid == MingaEditor.State.Conversations.session(state) do
+      state
+      |> MingaEditor.Commands.Agent.apply_usage_summary(session_pid, summary)
+      |> MingaEditor.schedule_render(16)
+    else
+      state
+    end
+  end
+
   def dispatch(
         %EditorState{} = state,
         session_pid,

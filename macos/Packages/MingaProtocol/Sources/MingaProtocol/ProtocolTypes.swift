@@ -149,6 +149,32 @@ public struct AgentContextUsage: Sendable, Equatable {
     }
 }
 
+/// Active model route, credential profile, capabilities, and ambient context pressure (`gui_agent_chat` section `0x1F`).
+public struct AgentModelRouting: Sendable, Equatable {
+    public let routeLabel: String
+    public let credentialProfile: String
+    public let capabilitiesLabel: String
+    public let contextPressurePercent: UInt8?
+    public let contextPressureHigh: Bool
+    public let sessionDetailsHint: String
+
+    public init(
+        routeLabel: String,
+        credentialProfile: String,
+        capabilitiesLabel: String,
+        contextPressurePercent: UInt8? = nil,
+        contextPressureHigh: Bool = false,
+        sessionDetailsHint: String = "SPC m u"
+    ) {
+        self.routeLabel = routeLabel
+        self.credentialProfile = credentialProfile
+        self.capabilitiesLabel = capabilitiesLabel
+        self.contextPressurePercent = contextPressurePercent
+        self.contextPressureHigh = contextPressureHigh
+        self.sessionDetailsHint = sessionDetailsHint
+    }
+}
+
 /// The session and request identity carried by a committed turn control.
 public struct AgentStopTarget: Sendable, Equatable {
     public let sessionID: String
