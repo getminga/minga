@@ -3393,10 +3393,13 @@ package final class StructuredListKeyboardResponder: NSView, NativePanelFocusRes
         state.flatMap { Self.extensionRailOffer(for: $0.list) }
     }
 
-    package static func extensionRailOffer(for list: Wire.StructuredList) -> UInt64? {
+    package static func isStockSessions(_ list: Wire.StructuredList) -> Bool {
         // Sessions shares surface 7 but has a reserved, deterministic instance ID.
-        guard list.surface == .extensionSidebar,
-              list.instanceID != 726_079_627_764_575_566, list.offer != 0 else { return nil }
+        list.surface == .extensionSidebar && list.instanceID == 726_079_627_764_575_566
+    }
+
+    package static func extensionRailOffer(for list: Wire.StructuredList) -> UInt64? {
+        guard list.surface == .extensionSidebar, !isStockSessions(list), list.offer != 0 else { return nil }
         return list.offer
     }
 

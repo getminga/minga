@@ -766,11 +766,11 @@ struct DriverHandlerTests {
         var frame: UInt32 = 1
         func publish(
             leftFocused: Bool = false, rightFocused: Bool = false, rightTitle: String = "Right",
-            owner: Wire.FocusOwner? = nil, picker: Data = Data()
+            owner: Wire.FocusOwner? = nil, picker: Data = Data(), stockSessionsOffer: UInt64? = nil
         ) {
             let left = Wire.StructuredList(
                 surface: .extensionSidebar, instanceID: 92, placement: Wire.StructuredListPlacement.sidebar.rawValue,
-                offer: 501, focused: leftFocused, flags: [], selectedID: 1, currentID: 0, title: "Left",
+                offer: stockSessionsOffer == nil ? 501 : 0, focused: leftFocused, flags: [], selectedID: 1, currentID: 0, title: "Left",
                 hints: [], empty: nil, rows: rows
             )
             let right = Wire.StructuredList(
@@ -778,11 +778,19 @@ struct DriverHandlerTests {
                 offer: 502, focused: rightFocused, flags: [], selectedID: 1, currentID: 0, title: rightTitle,
                 hints: [], empty: nil, rows: rows
             )
+            let stockSessions = stockSessionsOffer.map { offer in
+                CoreFrameHarness.structuredList(Wire.StructuredList(
+                    surface: .extensionSidebar, instanceID: 726_079_627_764_575_566,
+                    placement: Wire.StructuredListPlacement.sidebar.rawValue,
+                    offer: offer, focused: true, flags: [], selectedID: 1, currentID: 0,
+                    title: "Sessions", hints: [], empty: nil, rows: rows
+                ))
+            } ?? Data()
             let base = frame
             frame += 1
             mounted.harness.send(
                 CoreFrameHarness.delta(frameSeq: frame, base: base), to: dispatcher,
-                coreOnly: CoreFrameHarness.structuredList(right) + CoreFrameHarness.structuredList(left)
+                coreOnly: CoreFrameHarness.structuredList(right) + CoreFrameHarness.structuredList(left) + stockSessions
                     + (owner.map { CoreFrameHarness.focusOwner($0) } ?? Data()) + picker
             )
         }
@@ -876,6 +884,32 @@ struct DriverHandlerTests {
         #expect(window.firstResponder === editor)
         try keys("<CR>")
         #expect(visits().count == 4)
+
+        // Sessions deliberately uses the editor's keymap instead of taking an extension lease.
+        publish(rightFocused: true)
+        #expect(window.firstResponder === right)
+        let sessionsStart = mounted.spy.actions.count
+        publish(stockSessionsOffer: 503)
+        #expect(responderAtACK === right)
+        #expect(window.firstResponder === editor)
+        try keys("<CR>")
+        let sessionsActions = mounted.spy.actions.dropFirst(sessionsStart).compactMap { action -> String? in
+            switch action {
+            case .surfaceAction(.singleton(.extensionCardFocus), 502, "rail_leave", 0): "leave right"
+            case .keyPress(13, 0, _, _): "editor Return"
+            default: nil
+            }
+        }
+        #expect(sessionsActions == ["leave right", "editor Return"])
+        #expect(visits().count == 4)
+
+        // A new stock offer with the same mark must not undo an explicit local F6.
+        try keys("<F6>")
+        #expect(window.firstResponder === right)
+        publish(stockSessionsOffer: 504)
+        try keys("<CR>")
+        #expect(window.firstResponder === right)
+        #expect(visits().last == [502, 1])
     }
 
     @Test("waitFrame accepts an input barrier echo even when the editor keeps its existing presented snapshot",

@@ -1310,23 +1310,12 @@ impl Panel {
         .then_some((list.drawer.offer, root))
     }
 
-    /// Mounts the editor beneath the overlays, leaving room for a committed right dock.
-    pub fn mount_editor_grid(&self, overlay: &gtk::Overlay, editor: &gtk::Widget) {
-        if let PanelInner::ExtensionCards(view) = &self.inner {
-            view.mount_editor_grid(overlay, editor);
-        } else {
-            overlay.set_child(Some(editor));
-        }
-    }
-
-    /// Mounts each panel overlay child separately so empty editor space remains click-through.
-    pub fn mount_on_overlay(&self, overlay: &gtk::Overlay) {
-        match &self.inner {
-            PanelInner::Home(home) => overlay.add_overlay(&home.widget()),
-            PanelInner::Sidebar(view) => overlay.add_overlay(&view.widget()),
-            PanelInner::EditTimeline(view) => overlay.add_overlay(&view.widget()),
-            PanelInner::ExtensionCards(view) => view.mount_on_overlay(overlay),
-        }
+    /// Mounts the pane area and the extension docks in the editor column.
+    pub fn mount_editor_column(&self, column: &gtk::Overlay, content: &gtk::Widget) {
+        let PanelInner::ExtensionCards(view) = &self.inner else {
+            unreachable!("only extension cards mount in the editor column");
+        };
+        view.mount_editor_column(column, content);
     }
 
     /// Returns the overlay widgets owned by this panel surface.

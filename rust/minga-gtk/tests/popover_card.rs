@@ -320,15 +320,16 @@ fn verify_popover_cards() {
         .build();
     let overlay = gtk::Overlay::builder().hexpand(true).vexpand(true).build();
     let editor = gtk::Box::builder().hexpand(true).vexpand(true).build();
-    ext.mount_editor_grid(&overlay, editor.upcast_ref());
+    let panes = gtk::Overlay::builder().child(&editor).build();
+    ext.mount_editor_column(&overlay, panes.upcast_ref());
     let hover_w = hover.widget();
     hover_w.set_halign(gtk::Align::Start);
     hover_w.set_valign(gtk::Align::Start);
-    overlay.add_overlay(&hover_w);
+    panes.add_overlay(&hover_w);
     {
         let weak_hover = Rc::downgrade(&hover);
         let target = hover_w.downgrade();
-        overlay.connect_get_child_position(move |pane, child| {
+        panes.connect_get_child_position(move |pane, child| {
             let target = target.upgrade()?;
             if child != &target {
                 return None;
@@ -338,7 +339,6 @@ fn verify_popover_cards() {
                 .position_in_overlay(pane.width(), pane.height())
         });
     }
-    ext.mount_on_overlay(&overlay);
     window.set_child(Some(&overlay));
     window.present();
     hover.set_available_height(600);
@@ -854,8 +854,7 @@ fn verify_extension_panel_payload_actions() {
         .vexpand(true)
         .build();
     let overlay = gtk::Overlay::new();
-    ext.mount_editor_grid(&overlay, editor.upcast_ref());
-    ext.mount_on_overlay(&overlay);
+    ext.mount_editor_column(&overlay, editor.upcast_ref());
     let scratch_move = gtk::Button::with_label("Move to Project");
     let working_folder = gtk::MenuButton::builder().label("Working folder").build();
     let folder_popover = gtk::Popover::new();

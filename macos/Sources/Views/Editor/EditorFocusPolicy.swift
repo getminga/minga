@@ -54,7 +54,12 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         let offer: UInt64
     }
 
-    private var committedMarkedRail: MarkedRail?
+    private enum SidebarFocusMark {
+        case stockSessions
+        case extensionRail(MarkedRail)
+    }
+
+    private var committedMarkedRail: SidebarFocusMark?
     private var pendingMarkedRail: MarkedRail?
 
     private enum ExtensionFocus: Equatable {
@@ -119,11 +124,20 @@ package final class EditorFocusPolicy: EditorFocusControlling {
     /// to undo local focus changes. Sample the whole retained composition after ACK.
     package func reconcileCommittedFocus(ownerChanged: Bool?) {
         let markedRail = committedOwnerAllowsPanelFocus ? committedRailFocusMark() : nil
-        let markChanged = markedRail?.offer != committedMarkedRail?.offer
-            || markedRail?.kind != committedMarkedRail?.kind
+        let markChanged = switch (committedMarkedRail, markedRail) {
+        case (.stockSessions, .stockSessions), (nil, nil): false
+        case (.extensionRail(let old), .extensionRail(let new)): old.kind != new.kind || old.offer != new.offer
+        default: true
+        }
         if markChanged {
             committedMarkedRail = markedRail
-            pendingMarkedRail = nativeModalDepth == 0 && modalKeyHandlerID == nil ? markedRail : nil
+            pendingMarkedRail = nil
+            if case .extensionRail(let target) = markedRail, nativeModalDepth == 0, modalKeyHandlerID == nil {
+                pendingMarkedRail = target
+            } else if case .stockSessions = markedRail {
+                // Stock Sessions uses the editor responder and its own BEAM keymap.
+                clearActiveNativePanel()
+            }
         }
         if let ownerChanged, let owner = decodedOwner {
             reconcileFocusOwner(owner, changed: ownerChanged)
@@ -133,14 +147,16 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         }
     }
 
-    private func committedRailFocusMark() -> MarkedRail? {
+    private func committedRailFocusMark() -> SidebarFocusMark? {
         guard let editor = editorView as? EditorNSView else { return nil }
         for state in editor.dispatcher.guiState.extensionSidebarsState.orderedStates {
             let list = state.list
-            guard list.focused,
-                  let offer = StructuredListKeyboardResponder.extensionRailOffer(for: list),
-                  let kind = StructuredListView.sidebarFocusKind(for: list.placement) else { continue }
-            return MarkedRail(kind: kind, offer: offer)
+            guard list.focused else { continue }
+            if StructuredListKeyboardResponder.isStockSessions(list) { return .stockSessions }
+            if let offer = StructuredListKeyboardResponder.extensionRailOffer(for: list),
+               let kind = StructuredListView.sidebarFocusKind(for: list.placement) {
+                return .extensionRail(MarkedRail(kind: kind, offer: offer))
+            }
         }
         return nil
     }

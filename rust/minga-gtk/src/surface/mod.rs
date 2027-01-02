@@ -159,7 +159,7 @@ impl SurfacePlacement for SurfaceKind {
             K::Sidebar => Placement::Sidebar,
             K::AgentChat | K::TaskReview | K::AgentHelp | K::SubagentPeek => over(A::Fill, A::Fill),
             K::AgentQueue => over(A::End, A::Fill),
-            // `ExtensionPanelCardsView` mounts its bottom, right, floating, and fallback boxes separately via `mount_on_overlay`.
+            // Extension panels mount separately around the editor content in `mount_editor_column`.
             K::Extension => over(A::End, A::Fill),
             K::Minibuffer => over(A::Fill, A::End),
             K::DiagnosticsDrawer

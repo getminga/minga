@@ -35,6 +35,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
   alias MingaEditor.Input.SnapshotDrawer.KeyBinding
 
   alias MingaEditor.RenderModel.UI.{
+    Builder,
     PopoverCardBuilder,
     SessionsSidebarBuilder,
     StructuredListBuilder
@@ -2945,6 +2946,52 @@ defmodule MingaEditor.Frontend.ManagerTest do
     end
 
     @tag :native_focus_return
+    @tag :tmp_dir
+    test "opening stock Sessions transfers focus from an acknowledged native right rail", %{
+      tmp_dir: dir
+    } do
+      {manager, port, ctx, origin} = start_native_focus_editor()
+
+      assert :ok =
+               Sidebar.register(origin.host, :config,
+                 id: "outline",
+                 display_name: "Outline",
+                 placement: :right,
+                 visible?: true,
+                 snapshot: %{rows: [%{id: "row", text: "Row"}]}
+               )
+
+      open_sessions = fn state ->
+        state |> Sessions.open(config_dir: dir, saved_sessions: []) |> View.capture()
+      end
+
+      state = Call.replace_state(ctx.editor, open_sessions)
+      %{offer: offer} = View.right_frame(state)
+      emit_focus_result(state, 41, 0)
+      send_port_data(manager, port, <<0x0A, 7::32, 41::32>>)
+      EditorCase.wait_until(ctx, &Offers.extension_offer?(&1, offer))
+
+      native_focus_packet(manager, port, :rail, :enter, offer)
+      right = EditorCase.wait_until(ctx, &NativeFocus.focused?(&1, :rail, offer))
+      assert {:rail, ^offer, _} = NativeFocus.capture_escape(right)
+      assert sidebar_focus_bits(right) == %{sidebar: false, sidebar_right: true}
+
+      sessions = Call.replace_state(ctx.editor, open_sessions)
+      assert sidebar_focus_bits(sessions) == %{sidebar: true, sidebar_right: false}
+      refute NativeFocus.focused?(sessions, :rail, offer)
+
+      native_focus_packet(manager, port, :rail, :enter, offer)
+      input_barrier(manager, port, 1)
+      after_duplicate = await_card_key(ctx, 1)
+      assert sidebar_focus_bits(after_duplicate) == %{sidebar: true, sidebar_right: false}
+
+      native_focus_packet(manager, port, :rail, :leave, offer)
+      native_focus_packet(manager, port, :rail, :enter, offer)
+      right_again = EditorCase.wait_until(ctx, &NativeFocus.focused?(&1, :rail, offer))
+      assert sidebar_focus_bits(right_again) == %{sidebar: false, sidebar_right: true}
+    end
+
+    @tag :native_focus_return
     test "native rail Escape restores document q and r even with a legacy-selected rail" do
       {manager, port, ctx, origin} = start_native_focus_editor()
       offer = publish_colliding_focus_surfaces(ctx.editor, origin, focus_rail?: true)
@@ -3989,6 +4036,16 @@ defmodule MingaEditor.Frontend.ManagerTest do
     [rail] = StructuredListBuilder.build_extension_sidebars(ctx)
     assert rail.offer == offer
     {ctx.intent.frame.last_input_seq, {card.focused?, rail.focused?}}
+  end
+
+  defp sidebar_focus_bits(state) do
+    ui = state |> Context.from_editor_state() |> Builder.build_ui()
+
+    for %{surface_id: :extension_sidebar, placement: placement, offer: offer, focused?: focused?} <-
+          ui.structured_lists,
+        offer > 0,
+        into: %{},
+        do: {placement, focused?}
   end
 
   defp emit_focus_result(state, frame_seq, input_seq) do

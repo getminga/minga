@@ -354,8 +354,7 @@ fn exercise_right_dock_fit() {
     let extension = Rc::new(Panel::new(SurfaceKind::Extension, sink));
     let editor = editor_surface.widget();
     let panes = gtk::Overlay::new();
-    extension.mount_editor_grid(&panes, &editor);
-    extension.mount_on_overlay(&panes);
+    extension.mount_editor_column(&panes, &editor);
     let tree = gtk::Box::builder().visible(false).build();
     let body = panels::SidebarBody::new(
         Rc::clone(&sidebar),

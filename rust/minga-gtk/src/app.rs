@@ -2155,7 +2155,16 @@ fn layout(
         .vexpand(true)
         .build();
     let mut tree = None;
-    let panes = gtk::Overlay::builder().hexpand(true).vexpand(true).build();
+    let editor_column = gtk::Overlay::builder().hexpand(true).vexpand(true).build();
+    let panes = gtk::Overlay::builder()
+        .overflow(gtk::Overflow::Hidden)
+        .build();
+    if let Some(panels) = extension_panels {
+        panels.mount_editor_column(&editor_column, panes.upcast_ref());
+    } else {
+        editor_column.set_child(Some(&panes));
+    }
+
     let mut strips = Vec::new();
     let mut drawers = Vec::new();
     let mut bottom = Vec::new();
@@ -2163,43 +2172,45 @@ fn layout(
     use minga_gtk::surface::SurfaceKind as K;
     for surface in surfaces {
         let kind = surface.kind();
-        if kind == K::Extension
-            && let Some(panels) = extension_panels
-        {
-            panels.mount_on_overlay(&panes);
+        if kind == K::Extension && extension_panels.is_some() {
             continue;
         }
         let widget = surface.widget();
         match kind.placement() {
-            Placement::Editor => {
-                if let Some(panels) = extension_panels {
-                    panels.mount_editor_grid(&panes, &widget);
-                } else {
-                    panes.set_child(Some(&widget));
-                }
-            }
+            Placement::Editor => panes.set_child(Some(&widget)),
             Placement::Sidebar if kind == K::FileTree => tree = Some(widget),
             Placement::Sidebar => {}
             Placement::Strip => strips.push(widget),
             Placement::Drawer => drawers.push(widget),
             Placement::Bottom => bottom.push(widget),
             Placement::Over { halign, valign } => {
+                // Pane-bound surfaces share the grid's available rectangle. Shell
+                // chrome keeps the full column, including the right dock's width.
+                let overlay = match kind {
+                    K::Settings
+                    | K::Picker
+                    | K::WhichKey
+                    | K::Minibuffer
+                    | K::FloatPopup
+                    | K::Notifications => &editor_column,
+                    _ => &panes,
+                };
                 widget.set_halign(halign);
                 widget.set_valign(valign);
-                panes.add_overlay(&widget);
+                overlay.add_overlay(&widget);
                 if kind == K::Notifications {
-                    notifications::anchor_stack(&panes, &widget, Vec::new());
+                    notifications::anchor_stack(overlay, &widget, Vec::new());
                 } else if let Some(popup) = popover_popups.iter().find(|p| p.kind() == kind) {
                     let weak_popup = Rc::downgrade(popup);
                     let target = widget.downgrade();
-                    panes.connect_get_child_position(move |pane, child| {
+                    overlay.connect_get_child_position(move |overlay, child| {
                         let target = target.upgrade()?;
                         if child != &target {
                             return None;
                         }
                         weak_popup
                             .upgrade()?
-                            .position_in_overlay(pane.width(), pane.height())
+                            .position_in_overlay(overlay.width(), overlay.height())
                     });
                 }
             }
@@ -2210,13 +2221,13 @@ fn layout(
         let body = panels::SidebarBody::new(
             Rc::clone(panel),
             tree,
-            panes.upcast(),
+            editor_column.upcast(),
             extension_panels.cloned(),
         );
         split_box.append(&body);
         Some(body)
     } else {
-        split_box.append(&panes);
+        split_box.append(&editor_column);
         None
     };
     for widget in strips {
@@ -2281,11 +2292,226 @@ fn layout(
 }
 
 #[cfg(test)]
+#[path = "../tests/support/xserver.rs"]
+mod xserver;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use minga_gtk::overlay::{ResyncKeyAction, resync_key_action};
     use minga_wire::generated::messages::GuiFocusOwner;
     use minga_wire::outbound::WindowRefMiss;
+    use std::time::Duration;
+
+    fn wait_for_layout(ready: impl Fn() -> bool) {
+        let context = glib::MainContext::default();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let wake =
+            glib::timeout_add_local(Duration::from_millis(16), || glib::ControlFlow::Continue);
+        while !ready() && Instant::now() < deadline {
+            context.iteration(true);
+        }
+        wake.remove();
+        assert!(ready(), "timed out waiting for mounted pane allocations");
+    }
+
+    #[test]
+    fn right_dock_stays_beside_native_editor_panes() {
+        const CHILD: &str = "MINGA_DOCK_LAYOUT_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let display = xserver::XServer::start();
+            let test = module_path!().split_once("::").unwrap().1;
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    &format!("{test}::right_dock_stays_beside_native_editor_panes"),
+                ])
+                .env(CHILD, "1")
+                .env("DISPLAY", &display.display)
+                .env_remove("WAYLAND_DISPLAY")
+                .env("GDK_BACKEND", "x11")
+                .env("GSK_RENDERER", "cairo")
+                .env("GTK_A11Y", "test")
+                .env("G_DEBUG", "fatal-criticals")
+                .output()
+                .expect("run the GTK layout test on its private display");
+            assert!(
+                output.status.success(),
+                "GTK dock layout failed:\n{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        gtk::test_synced(|| {
+            use minga_model::{Frame, FrameEnd, Status};
+            use minga_reference::bugs::text_window;
+            use minga_reference::build::theme;
+            use minga_reference::frame::Frame as ReferenceFrame;
+            use minga_reference::generate::full_window;
+            use minga_reference::state::StoreMode;
+            use minga_wire::generated::enums::{
+                PopoverCardSurface, PopoverExtentKind, PopoverPlacement,
+            };
+            use minga_wire::generated::messages::{
+                GuiAgentChatHeader, GuiPopoverCard, GuiSurfaceLayout, GuiTaskReview, Rect,
+                SurfacePlacement,
+            };
+            use minga_wire::hand::gui_agent_chat::{AgentChatSection, GuiAgentChat};
+
+            let app = gtk::Application::builder()
+                .flags(gio::ApplicationFlags::NON_UNIQUE)
+                .build();
+            app.register(gio::Cancellable::NONE)
+                .expect("register GTK app");
+            let shell = Shell::build_for_storyboard(&app, 1000, 640);
+            let window = shell.window.widget();
+            let editor = shell.editor.widget();
+            wait_for_layout(|| editor.is_mapped() && shell.editor.grid().is_some());
+
+            let commit = |seq, commands| {
+                let frame = ReferenceFrame::committed(1, seq, seq - 1, commands);
+                let minga_reference::FrameEnd::Commit(end) = frame.end() else {
+                    unreachable!("committed fixture");
+                };
+                let (status, staged) = shell.model.borrow_mut().apply_staged(
+                    &Frame {
+                        begin: frame.begin(),
+                        commands: frame.commands(),
+                        end: FrameEnd::Commit(end),
+                    },
+                    |next, frame| shell.chrome.borrow().stage(next, frame),
+                );
+                assert!(matches!(status, Some(Status::Applied(_))), "{status:?}");
+                *shell.chrome.borrow_mut() = staged.expect("frame staged").chrome;
+                shell.present(None);
+            };
+            let outer_width = window.width();
+            let undocked_width = editor.width();
+            let extension = shell.extension_panels.as_ref().expect("extension surfaces");
+            let dock = extension.widget();
+            let right = GuiPopoverCard {
+                surface_id: PopoverCardSurface::ExtensionPanel,
+                card_id: 1,
+                offer: 1,
+                placement: PopoverPlacement::DockRight,
+                extent_kind: PopoverExtentKind::Percent,
+                extent_value: 24,
+                title: b"Right dock".to_vec(),
+                ..Default::default()
+            };
+            let bottom = GuiPopoverCard {
+                card_id: 2,
+                offer: 2,
+                placement: PopoverPlacement::DockBottom,
+                title: b"Bottom dock".to_vec(),
+                ..right.clone()
+            };
+            commit(
+                1,
+                vec![
+                    theme(1),
+                    Command::GuiPopoverCard(right),
+                    Command::GuiPopoverCard(bottom),
+                ],
+            );
+            wait_for_layout(|| {
+                dock.is_mapped() && dock.width() > 0 && editor.width() < undocked_width
+            });
+
+            let grid = shell.editor.grid().expect("docked grid");
+            let col = grid.cols / 2;
+            let row = grid.rows / 2;
+            let review_rect = Rect {
+                col,
+                row,
+                width: grid.cols - col,
+                height: grid.rows - row,
+            };
+            let mut review = text_window(7, 1, StoreMode::Resident, &["Review"]);
+            let geometry = review.geometry.as_mut().expect("resident review geometry");
+            geometry.total_rect = review_rect.clone();
+            geometry.content_rect = review_rect.clone();
+            geometry.text_rect = review_rect.clone();
+            geometry.clip_rect = review_rect.clone();
+            geometry.gutter_rect = Rect {
+                width: 0,
+                ..review_rect.clone()
+            };
+            geometry.viewport_cols = review_rect.width;
+            geometry.viewport_rows = review_rect.height;
+            commit(
+                2,
+                vec![
+                    full_window(&review),
+                    Command::GuiTaskReview(GuiTaskReview {
+                        window_id: 7,
+                        generation: 1,
+                        offer: 7,
+                        selected_line: u32::MAX,
+                        replace_nodes: 1,
+                        ..Default::default()
+                    }),
+                    Command::GuiSurfaceLayout(GuiSurfaceLayout {
+                        placements: Some(vec![SurfacePlacement {
+                            surface_id: agent::SURFACE_ID_AGENT_CHAT_CONTENT,
+                            rect: Rect {
+                                row: 0,
+                                height: row,
+                                ..review_rect
+                            },
+                            z: 2,
+                            hit_kind: 1,
+                        }]),
+                    }),
+                    Command::GuiAgentChat(GuiAgentChat {
+                        sections: vec![AgentChatSection::Header(GuiAgentChatHeader {
+                            visible: 1,
+                            status: 9,
+                        })],
+                    }),
+                ],
+            );
+
+            let chat = shell
+                .agent_chat
+                .as_ref()
+                .and_then(agent::AgentSurface::as_chat)
+                .expect("conversation");
+            let panes = [chat.body_box(), shell.task_review.pane_widget()];
+            wait_for_layout(|| {
+                panes
+                    .iter()
+                    .all(|pane| pane.is_mapped() && pane.width() > 0)
+            });
+            let editor = editor.compute_bounds(window).expect("editor bounds");
+            let right = dock.compute_bounds(window).expect("right dock bounds");
+            let bottom = extension
+                .overlay_widgets()
+                .into_iter()
+                .find(|widget| widget != &dock && widget.is_mapped())
+                .expect("bottom dock");
+            let bottom = bottom.compute_bounds(window).expect("bottom dock bounds");
+            assert_eq!(window.width(), outer_width);
+            assert_eq!(editor.x() + editor.width(), right.x());
+            for pane in panes {
+                let pane = pane.compute_bounds(window).expect("native pane bounds");
+                assert!(
+                    pane.x() > editor.x(),
+                    "expected a right-hand split: {pane:?}"
+                );
+                assert_eq!(
+                    pane.x() + pane.width(),
+                    right.x(),
+                    "split must stop at the dock"
+                );
+            }
+            assert_eq!(bottom.x(), editor.x());
+            assert_eq!(bottom.x() + bottom.width(), right.x() + right.width());
+            shell.window.close();
+        });
+    }
 
     #[test]
     fn focus_owner_blocks_panel_focus_for_prompts_modals_and_non_editor_responders() {

@@ -30,6 +30,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   alias MingaEditor.AgentLifecycle
   alias MingaEditor.BufferActivation
   alias MingaEditor.Commands.Agent, as: AgentCommands
+  alias MingaEditor.Extension.NativeFocus
   alias MingaEditor.Extension.Sidebar
   alias MingaEditor.Extension.Sidebar.{Dispatch, Offers}
   alias MingaEditor.FileTree.Freshness, as: FileTreeFreshness
@@ -415,7 +416,12 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
   @spec do_open(EditorState.t(), keyword()) :: EditorState.t()
   defp do_open(%EditorState{} = editor, opts) do
-    editor = editor |> leave_text_entry() |> SidebarWorkflow.apply_selection(@slot)
+    editor =
+      editor
+      |> leave_text_entry()
+      |> NativeFocus.select_legacy_rail(@slot)
+      |> SidebarWorkflow.apply_selection(@slot)
+
     current = state(editor)
     bucket = offer_minute_bucket(editor, opts)
     now = Keyword.get_lazy(opts, :now, fn -> bucket * 60_000 end)

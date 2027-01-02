@@ -484,55 +484,44 @@ impl ExtensionPanelCardsView {
         }
     }
 
-    /// Mounts the grid first in the editor column so it can be sized beside the
-    /// right dock without narrowing the coordinate space of the other overlays.
-    pub(super) fn mount_editor_grid(&self, overlay: &gtk::Overlay, editor: &gtk::Widget) {
-        overlay.add_overlay(editor);
-        overlay.set_measure_overlay(editor, true);
-        let editor = editor.downgrade();
-        let right = self.dock_right.downgrade();
-        overlay.connect_get_child_position(move |overlay, child| {
-            if *child != editor.upgrade()? {
-                return None;
-            }
-            let right = right.upgrade()?;
-            Some(gtk::gdk::Rectangle::new(
-                0,
-                0,
-                (overlay.width() - right_dock_width(&right)).max(0),
-                overlay.height(),
-            ))
-        });
-    }
+    /// Sizes the grid and its pane-bound overlays together beside the right dock.
+    /// The other cards keep the full editor column as their positioning space.
+    pub(super) fn mount_editor_column(&self, column: &gtk::Overlay, content: &gtk::Widget) {
+        column.add_overlay(content);
+        column.set_measure_overlay(content, true);
+        column.add_overlay(&self.dock_bottom);
+        column.add_overlay(&self.dock_right);
+        column.set_clip_overlay(&self.dock_right, true);
+        column.add_overlay(&self.floating);
+        column.add_overlay(&self.fallback.widget());
 
-    /// Mounts the cards without changing how the rest of the editor column is measured.
-    pub fn mount_on_overlay(&self, overlay: &gtk::Overlay) {
-        overlay.add_overlay(&self.dock_bottom);
-        overlay.add_overlay(&self.dock_right);
-        overlay.set_clip_overlay(&self.dock_right, true);
-        overlay.add_overlay(&self.floating);
-        overlay.add_overlay(&self.fallback.widget());
-
+        let content = content.downgrade();
         let bottom = self.dock_bottom.downgrade();
         let right = self.dock_right.downgrade();
-        overlay.connect_get_child_position(move |overlay, child| {
+        column.connect_get_child_position(move |column, child| {
             let right = right.upgrade()?;
-            if child != right.upcast_ref::<gtk::Widget>() {
+            let is_content = content.upgrade().as_ref() == Some(child);
+            if !is_content && child != right.upcast_ref::<gtk::Widget>() {
                 return None;
             }
 
-            // The bottom dock spans the column. End the right dock above it so
-            // the wider footer remains visible and its controls are still clickable.
-            let width = overlay.width();
+            let width = column.width();
+            let right_width = right_dock_width(&right);
+            let pane_width = (width - right_width).max(0);
+            let height = column.height();
+            if is_content {
+                return Some(gtk::gdk::Rectangle::new(0, 0, pane_width, height));
+            }
+
+            // Keep the right dock above the full-column bottom dock and its footer.
             let bottom_height = bottom.upgrade().map_or(0, |bottom| {
                 bottom.measure(gtk::Orientation::Vertical, width).1
             });
-            let right_width = right_dock_width(&right);
             Some(gtk::gdk::Rectangle::new(
-                (width - right_width).max(0),
+                pane_width,
                 0,
                 right_width,
-                (overlay.height() - bottom_height).max(0),
+                (height - bottom_height).max(0),
             ))
         });
     }
