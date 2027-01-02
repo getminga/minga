@@ -1019,7 +1019,11 @@ defmodule MingaEditor.Frontend.Manager do
                            :search_replace,
                            :search_replace_all,
                            :space_leader_gesture
-                         ]))
+                         ])) or
+                   (is_tuple(action) and tuple_size(action) == 7 and
+                      elem(action, 0) == :surface_action_payload and elem(action, 1) == 8 and
+                      elem(action, 3) == "set_query" and elem(action, 4) == 0 and
+                      elem(action, 5) == 0)
 
   @spec handle_decoded_event(term(), state()) :: {:noreply, state()}
   defp handle_decoded_event(
