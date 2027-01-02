@@ -298,7 +298,9 @@ defmodule MingaEditor.Agent.Tasks.Entry do
         failure: nil,
         jobs: [],
         check_failed?: false,
-        interrupted?: false
+        interrupted?: false,
+        turns: 0,
+        completed_turns_unknown?: false
     }
   end
 
@@ -357,7 +359,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
     {turns, turns_unknown?} =
       case Map.fetch(snapshot, :completed_turns) do
         {:ok, count} when is_integer(count) and count >= 0 -> {count, false}
-        {:ok, nil} -> {entry.turns, true}
+        {:ok, nil} -> {0, true}
         _absent -> {entry.turns, entry.completed_turns_unknown?}
       end
 
@@ -764,7 +766,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
       verification_failed?(entry) -> :failed
       blocked_checklist?(entry) -> :waiting
       interrupted?(entry) -> :stopped
-      entry.turns > 0 -> :done
+      entry.turns > 0 and not entry.completed_turns_unknown? -> :done
       true -> nil
     end
   end

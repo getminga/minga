@@ -4113,10 +4113,7 @@ defmodule MingaAgent.Session do
     messages = Transcript.messages(state.transcript)
     first_prompt = first_user_prompt(messages)
 
-    title =
-      state.custom_title ||
-        readable_title(first_prompt) ||
-        readable_title(first_assistant_text(messages))
+    title = state.custom_title || default_title_from_messages(messages)
 
     meta = %SessionMetadata{
       id: state.session_id,
@@ -20888,9 +20885,7 @@ defmodule MingaAgent.Session do
           timestamp: now,
           created_at: state.created_at,
           last_message_at: last_message_at,
-          title:
-            readable_title(first_user_prompt(messages)) ||
-              readable_title(first_assistant_text(messages)),
+          title: default_title_from_messages(messages),
           custom_title: state.custom_title,
           completed_turns: state.completed_turns,
           model_name: state.provider.model_name,
@@ -22634,6 +22629,22 @@ defmodule MingaAgent.Session do
   @spec increment_completed_turns(non_neg_integer() | nil) :: non_neg_integer() | nil
   defp increment_completed_turns(count) when is_integer(count) and count >= 0, do: count + 1
   defp increment_completed_turns(nil), do: nil
+
+  @spec default_title_from_messages([Message.t()]) :: String.t() | nil
+  defp default_title_from_messages(messages) do
+    SessionMetadata.default_title_from_prompts(user_prompts(messages)) ||
+      readable_title(first_assistant_text(messages))
+  end
+
+  @spec user_prompts([Message.t()]) :: [String.t()]
+  defp user_prompts(messages) do
+    Enum.flat_map(messages, fn
+      {:user, text} when is_binary(text) -> [text]
+      {:user, text, _attachments} when is_binary(text) -> [text]
+      {:user, text, _attachments, :sent_now} when is_binary(text) -> [text]
+      _ -> []
+    end)
+  end
 
   @spec readable_title(String.t() | nil) :: String.t() | nil
   defp readable_title(text), do: SessionMetadata.default_title(text)

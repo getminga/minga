@@ -1118,6 +1118,149 @@ defmodule MingaAgent.SessionQueueTest do
       assert :ok = Session.load_session(reopened, id)
       assert Session.get_queued_messages(reopened) == {[], ["keep-edited"]}
     end
+
+    test "recovered queued image dispatches from idle on vision provider and refuses on text-only provider",
+         %{tmp_dir: dir, shared_session_artifacts: runtime} do
+      suffix = System.unique_integer([:positive])
+      events = Module.concat(__MODULE__, "RecoveredImgEvents#{suffix}")
+      registry = Module.concat(__MODULE__, "RecoveredImgRegistry#{suffix}")
+      start_supervised!({Registry, name: events, keys: :duplicate})
+      start_supervised!({MingaAgent.ProviderRegistry, name: registry, events: events})
+
+      {:ok, img_reporter} =
+        MingaAgent.ProviderRegistry.register_with_reporter(registry,
+          id: "vision_ext",
+          source: :config,
+          module: SessionSlowMockProvider,
+          display_name: "Vision Ext",
+          capabilities: [:streaming, :images]
+        )
+
+      :ok = MingaAgent.ProviderRegistry.report_status(registry, img_reporter, {:ready, "ok"})
+
+      {:ok, text_reporter} =
+        MingaAgent.ProviderRegistry.register_with_reporter(registry,
+          id: "text_ext",
+          source: :config,
+          module: SessionSlowMockProvider,
+          display_name: "Text Ext",
+          capabilities: [:streaming]
+        )
+
+      :ok = MingaAgent.ProviderRegistry.report_status(registry, text_reporter, {:ready, "ok"})
+
+      image_parts = [
+        ContentPart.text("Check recovered screenshot"),
+        ContentPart.image(<<137, 80, 78, 71>>, "image/png")
+      ]
+
+      session =
+        start_test_session(
+          provider: SessionSlowMockProvider,
+          provider_id: "text_ext",
+          provider_registry: registry,
+          events_registry: events,
+          persist?: true,
+          session_store_dir: dir,
+          artifact_runtime: runtime,
+          start_job_owner?: false
+        )
+
+      id = Session.session_id(session)
+      {:ok, active} = TurnExecution.begin_turn(TurnExecution.new())
+      {:queued, queued} = TurnExecution.admit_prompt(active, :follow_up, image_parts)
+
+      assert :ok =
+               SessionStore.save(
+                 %{
+                   id: id,
+                   timestamp: "2026-01-01T00:00:00Z",
+                   model_name: "test-model",
+                   provider_id: "text_ext",
+                   messages: [],
+                   usage: TurnUsage.new(),
+                   continuation: Continuation.new(),
+                   pending_inputs: TurnExecution.pending_inputs(queued)
+                 },
+                 dir,
+                 artifact_runtime: runtime
+               )
+
+      assert :ok = Session.load_session(session, id)
+      Session.subscribe(session)
+
+      # Text-only provider refuses the recovered image from idle without dropping it.
+      assert {:error, {:images_unsupported, 1}} =
+               Session.send_queued_input_now(session, id, {1, 1})
+
+      assert Session.get_queued_messages(session) == {[], [image_parts]}
+
+      # Switching to a vision-capable provider allows explicit idle dispatch with the image.
+      assert :ok = Session.set_provider(session, "vision_ext")
+      assert :ok = Session.send_queued_input_now(session, id, {1, 1})
+      assert_receive {:agent_event, ^session, {:status_changed, :thinking}}
+      assert_receive {:agent_event, ^session, {:text_delta, "Check recovered screenshot"}}
+      assert Session.get_queued_messages(session) == {[], []}
+      SessionSlowMockProvider.proceed(Session.get_provider(session))
+    end
+
+    test "idle recovered queue send refuses when checkpoint, persistence failure, or active request blocks dispatch",
+         %{tmp_dir: dir, shared_session_artifacts: runtime} do
+      {session, id} = restore_queue(dir, runtime, ["blocked-item"])
+
+      # 1. tool_checkpoint != nil
+      checkpoint = %{
+        version: 1,
+        checkpoint_id: "ckpt-1",
+        request_id: "req-ckpt",
+        messages: [],
+        calls: [],
+        epoch_id: :unknown,
+        tail: 1
+      }
+
+      :sys.replace_state(session, fn state ->
+        %{state | continuation: %{state.continuation | tool_checkpoint: checkpoint}}
+      end)
+
+      assert {:error, :effect_reconciliation_required} =
+               Session.send_queued_input_now(session, id, {1, 1})
+
+      assert Session.get_queued_messages(session) == {[], ["blocked-item"]}
+
+      # 2. effect_persistence_failed?
+      :sys.replace_state(session, fn state ->
+        %{
+          state
+          | continuation: %{state.continuation | tool_checkpoint: nil},
+            tool_authority: %{state.tool_authority | persistence_failure: :disk_full}
+        }
+      end)
+
+      assert {:error, :effect_reconciliation_required} =
+               Session.send_queued_input_now(session, id, {1, 1})
+
+      assert Session.get_queued_messages(session) == {[], ["blocked-item"]}
+
+      # 3. active_request != nil while TurnExecution is idle
+      {:ok, req, cont_with_req} =
+        Continuation.begin_request(Continuation.new(), "req-active", 1, [
+          ReqLLM.Context.user("in-flight")
+        ])
+
+      assert req.request_id == "req-active"
+
+      :sys.replace_state(session, fn state ->
+        %{
+          state
+          | continuation: cont_with_req,
+            tool_authority: %{state.tool_authority | persistence_failure: nil}
+        }
+      end)
+
+      assert {:error, :request_active} = Session.send_queued_input_now(session, id, {1, 1})
+      assert Session.get_queued_messages(session) == {[], ["blocked-item"]}
+    end
   end
 
   @spec restore_queue(Path.t(), MingaAgent.ArtifactStores.Runtime.t(), [String.t()]) ::

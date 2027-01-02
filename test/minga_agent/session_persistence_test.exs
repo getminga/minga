@@ -6741,5 +6741,42 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert reloaded.completed_turns == 2
   end
 
+  test "save_to_disk skips greeting user prompts so load, list, and metadata agree on the task title",
+       %{tmp_dir: dir} do
+    session =
+      start_persistence_session(
+        provider: Minga.Test.SessionMockProvider,
+        provider_opts: [],
+        session_store_dir: dir,
+        persist?: true
+      )
+
+    id = Session.session_id(session)
+    assert :ok = Session.send_prompt(session, "hey")
+    :sys.get_state(session, :infinity)
+
+    # Inject a greeting assistant message directly after "hey" followed by the real prompt
+    # to prove save_to_disk skips the assistant greeting in favor of the next meaningful prompt.
+    :sys.replace_state(session, fn state ->
+      transcript =
+        state.transcript
+        |> MingaAgent.Session.Transcript.reset([
+          {:user, "hey"},
+          {:assistant, "Hello! How can I help today?"},
+          {:user, "Fix retry backoff in session manager"}
+        ])
+
+      %{state | transcript: transcript}
+    end)
+
+    send(session, :save_session)
+    :sys.get_state(session, :infinity)
+
+    expected = "Fix retry backoff in session manager"
+    assert Session.metadata(session).title == expected
+    assert {:ok, %{title: ^expected}} = SessionStore.load(id, dir)
+    assert [%{id: ^id, title: ^expected}] = Enum.filter(SessionStore.list(dir), &(&1.id == id))
+  end
+
   defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end
