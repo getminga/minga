@@ -134,6 +134,40 @@ defmodule Minga.Clipboard do
 
   def terminate(_reason, %{active: nil}), do: :ok
 
+  @impl true
+  @spec format_status(map()) :: map()
+  def format_status(status) do
+    status =
+      status
+      |> Map.replace(:log, :redacted)
+      |> redact_status_queue()
+
+    if clipboard_image_message?(Map.get(status, :message)) do
+      status
+      |> Map.replace(:message, :redacted_clipboard_image)
+      |> Map.replace(:reason, :redacted)
+    else
+      status
+    end
+  end
+
+  @spec redact_status_queue(map()) :: map()
+  defp redact_status_queue(%{queue: queue} = status) when is_list(queue) do
+    redacted =
+      Enum.map(queue, fn msg ->
+        if clipboard_image_message?(msg), do: :redacted, else: msg
+      end)
+
+    Map.put(status, :queue, redacted)
+  end
+
+  defp redact_status_queue(status), do: status
+
+  @spec clipboard_image_message?(term()) :: boolean()
+  defp clipboard_image_message?({[:alias | _], {:image, _}}), do: true
+  defp clipboard_image_message?({ref, {:image, _}}) when is_reference(ref), do: true
+  defp clipboard_image_message?(_message), do: false
+
   @spec enqueue(state(), job()) :: state()
   defp enqueue(state, job), do: advance(%{state | queue: :queue.in(job, state.queue)})
 

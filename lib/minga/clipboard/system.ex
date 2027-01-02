@@ -204,7 +204,7 @@ defmodule Minga.Clipboard.System do
       ["-l", "JavaScript", "-e", @write_macos_text],
       ["-l", "JavaScript", "-e", @read_macos_text]
     ) ||
-      find_platform("wl-copy", "wl-paste", [], ~w[--no-newline]) ||
+      find_platform("wl-copy", "wl-paste", [], ~w[--no-newline --type text]) ||
       find_platform("xclip", "xclip", ~w[-selection clipboard], ~w[-selection clipboard -o]) ||
       find_platform("xsel", "xsel", ~w[--clipboard --input], ~w[--clipboard --output]) ||
       :none

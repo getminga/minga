@@ -408,7 +408,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
       assert is_reference(ref)
       refute Map.has_key?(meta, :data)
 
-      assert_receive {:drop_image_prepared, ^ref, payload}
+      assert_receive {:minga_input, {:drop_image_prepared, ^ref, payload}}
       assert payload.display_name == "retina.png"
       assert payload.source_label == "Preview"
       assert {:ok, prepared} = payload.result
@@ -431,7 +431,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
       assert %{ref: bad_ref, pending: true, display_name: "notes.bmp"} = bad_meta
       refute Map.has_key?(bad_meta, :data)
 
-      assert_receive {:drop_image_prepared, ^bad_ref, bad_payload}
+      assert_receive {:minga_input, {:drop_image_prepared, ^bad_ref, bad_payload}}
       assert bad_payload.display_name == "notes.bmp"
       assert bad_payload.result == {:error, :unsupported}
       refute Map.has_key?(bad_payload, :data)

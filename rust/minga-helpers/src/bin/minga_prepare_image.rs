@@ -267,6 +267,199 @@ fn validate_dimensions(width: u32, height: u32, total_bytes: u64) -> Result<(), 
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy)]
+struct JpegScanLayout {
+    is_progressive: bool,
+    components: u8,
+    scan_components: Option<u8>,
+    max_h_samp: u8,
+    max_v_samp: u8,
+    component_samples: [(u8, u8); 4],
+}
+
+fn parse_jpeg_scan_layout(bytes: &[u8]) -> Option<JpegScanLayout> {
+    if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
+        return None;
+    }
+
+    let mut pos = 2usize;
+    let mut layout: Option<JpegScanLayout> = None;
+
+    while pos < bytes.len() {
+        while pos < bytes.len() && bytes[pos] != 0xFF {
+            pos += 1;
+        }
+        while pos < bytes.len() && bytes[pos] == 0xFF {
+            pos += 1;
+        }
+        let marker = *bytes.get(pos)?;
+        pos += 1;
+
+        if marker == 0x00 || marker == 0x01 || (0xD0..=0xD9).contains(&marker) {
+            if marker == 0xD9 {
+                break;
+            }
+            continue;
+        }
+
+        let seg_len = usize::from(u16::from_be_bytes([*bytes.get(pos)?, *bytes.get(pos + 1)?]));
+        if seg_len < 2 || pos.checked_add(seg_len)? > bytes.len() {
+            return layout;
+        }
+        let seg_body = &bytes[pos + 2..pos + seg_len];
+
+        let is_sof = matches!(marker, 0xC0..=0xCF if !matches!(marker, 0xC4 | 0xC8 | 0xCC));
+        if is_sof && seg_body.len() >= 6 {
+            let num_components = seg_body[5];
+            if !(1..=4).contains(&num_components)
+                || seg_body.len() < 6 + usize::from(num_components) * 3
+            {
+                return None;
+            }
+            let mut max_h = 1u8;
+            let mut max_v = 1u8;
+            let mut component_samples = [(1u8, 1u8); 4];
+            for idx in 0..usize::from(num_components) {
+                let samp = seg_body[6 + idx * 3 + 1];
+                let h = (samp >> 4).clamp(1, 4);
+                let v = (samp & 0x0F).clamp(1, 4);
+                max_h = max_h.max(h);
+                max_v = max_v.max(v);
+                component_samples[idx] = (h, v);
+            }
+            layout = Some(JpegScanLayout {
+                is_progressive: matches!(marker, 0xC2 | 0xC6 | 0xCA | 0xCE),
+                components: num_components,
+                scan_components: None,
+                max_h_samp: max_h,
+                max_v_samp: max_v,
+                component_samples,
+            });
+        } else if marker == 0xDA && !seg_body.is_empty() {
+            if let Some(ref mut info) = layout {
+                info.scan_components = Some(seg_body[0]);
+            }
+            return layout;
+        }
+
+        pos += seg_len;
+    }
+
+    layout
+}
+
+fn estimate_jpeg_working_bytes(bytes: &[u8], width: u32, height: u32, output_bytes: u64) -> u64 {
+    let input_copy = bytes.len() as u64;
+    let w = u64::from(width);
+    let h = u64::from(height);
+
+    let Some(layout) = parse_jpeg_scan_layout(bytes) else {
+        // Conservative fallback matching worst-case 4-component progressive coefficients.
+        let pw = w.div_ceil(16).saturating_mul(16);
+        let ph = h.div_ceil(16).saturating_mul(16);
+        return pw
+            .saturating_mul(ph)
+            .saturating_mul(8)
+            .saturating_add(input_copy);
+    };
+
+    let mcu_w = w.div_ceil(u64::from(layout.max_h_samp).saturating_mul(8));
+    let mcu_h = h.div_ceil(u64::from(layout.max_v_samp).saturating_mul(8));
+    let mcu_count = mcu_w.saturating_mul(mcu_h);
+
+    if layout.is_progressive {
+        let mut coeff_bytes = 0u64;
+        for &(hs, vs) in &layout.component_samples[..usize::from(layout.components)] {
+            let blocks = mcu_count
+                .saturating_mul(u64::from(hs))
+                .saturating_mul(u64::from(vs));
+            let samples = blocks.saturating_mul(64);
+            // i16 coefficient buffer (2 bytes/sample) + u64 nonzero block bitmask (8 bytes/block).
+            coeff_bytes = coeff_bytes
+                .saturating_add(samples.saturating_mul(2))
+                .saturating_add(blocks.saturating_mul(8));
+        }
+        let mcu_row_scratch = mcu_w
+            .saturating_mul(u64::from(layout.max_h_samp))
+            .saturating_mul(u64::from(layout.max_v_samp))
+            .saturating_mul(64)
+            .saturating_mul(4);
+        coeff_bytes
+            .saturating_add(mcu_row_scratch)
+            .saturating_add(input_copy)
+    } else if layout
+        .scan_components
+        .is_some_and(|ns| ns != layout.components)
+    {
+        // Multi-scan planar baseline JPEG buffers full component planes before output conversion.
+        let mut plane_bytes = 0u64;
+        for &(hs, vs) in &layout.component_samples[..usize::from(layout.components)] {
+            plane_bytes = plane_bytes.saturating_add(
+                mcu_count
+                    .saturating_mul(u64::from(hs))
+                    .saturating_mul(u64::from(vs))
+                    .saturating_mul(64),
+            );
+        }
+        plane_bytes
+            .saturating_add(output_bytes / 4)
+            .saturating_add(input_copy)
+    } else {
+        let mcu_row_scratch = mcu_w
+            .saturating_mul(u64::from(layout.max_h_samp))
+            .saturating_mul(u64::from(layout.max_v_samp))
+            .saturating_mul(64)
+            .saturating_mul(4);
+        mcu_row_scratch.saturating_add(input_copy)
+    }
+}
+
+fn estimate_static_working_bytes(
+    bytes: &[u8],
+    format: ImageFormat,
+    width: u32,
+    height: u32,
+    output_bytes: u64,
+) -> u64 {
+    match format {
+        ImageFormat::Jpeg => estimate_jpeg_working_bytes(bytes, width, height, output_bytes),
+        ImageFormat::Png => {
+            // Interlaced (Adam7) PNG decoding buffers a full deinterlacing pass alongside output.
+            let interlaced = bytes.len() >= 29 && &bytes[12..16] == b"IHDR" && bytes[28] == 1;
+            if interlaced {
+                output_bytes
+            } else {
+                u64::from(width).saturating_mul(16).saturating_add(131_072)
+            }
+        }
+        ImageFormat::WebP => {
+            // image-webp decodes into an internal RGBA/YUV frame buffer before writing output.
+            u64::from(width)
+                .saturating_mul(u64::from(height))
+                .saturating_mul(4)
+        }
+        _ => 0,
+    }
+}
+
+fn validate_static_decode_budget(
+    bytes: &[u8],
+    format: ImageFormat,
+    width: u32,
+    height: u32,
+    output_bytes: u64,
+) -> Result<u64, PrepareOutcome> {
+    validate_dimensions(width, height, output_bytes)?;
+    let working_bytes = estimate_static_working_bytes(bytes, format, width, height, output_bytes);
+    let peak_bytes = output_bytes.saturating_add(working_bytes);
+    if peak_bytes > MAX_DECODE_ALLOC_BYTES {
+        return Err(PrepareOutcome::Bomb(format!(
+            "image decoder working memory exceeds safe limits ({width}x{height})"
+        )));
+    }
+    Ok(working_bytes)
+}
+
 fn inspect_header(
     bytes: &[u8],
     format: ImageFormat,
@@ -277,7 +470,7 @@ fn inspect_header(
             let mut decoder =
                 PngDecoder::with_limits(cursor, strict_limits()).map_err(map_image_error)?;
             let (w, h) = decoder.dimensions();
-            validate_dimensions(w, h, decoder.total_bytes())?;
+            validate_static_decode_budget(bytes, format, w, h, decoder.total_bytes())?;
             let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
             Ok((w, h, orientation, false))
         }
@@ -287,7 +480,7 @@ fn inspect_header(
                 .set_limits(strict_limits())
                 .map_err(map_image_error)?;
             let (w, h) = decoder.dimensions();
-            validate_dimensions(w, h, decoder.total_bytes())?;
+            validate_static_decode_budget(bytes, format, w, h, decoder.total_bytes())?;
             let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
             Ok((w, h, orientation, false))
         }
@@ -306,7 +499,7 @@ fn inspect_header(
                 .set_limits(strict_limits())
                 .map_err(map_image_error)?;
             let (w, h) = decoder.dimensions();
-            validate_dimensions(w, h, decoder.total_bytes())?;
+            validate_static_decode_budget(bytes, format, w, h, decoder.total_bytes())?;
             let animated = decoder.has_animation();
             let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
             Ok((w, h, orientation, animated))
@@ -378,7 +571,7 @@ fn decode_static(
         ImageFormat::Png => {
             let mut decoder =
                 PngDecoder::with_limits(cursor, strict_limits()).map_err(map_image_error)?;
-            validate_dimensions_from_decoder(&decoder, &mut limits)?;
+            validate_decoder_budget(bytes, format, &decoder, &mut limits)?;
             let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
             decoder.set_limits(limits).map_err(map_image_error)?;
             let img = DynamicImage::from_decoder(decoder).map_err(map_image_error)?;
@@ -386,7 +579,7 @@ fn decode_static(
         }
         ImageFormat::Jpeg => {
             let mut decoder = JpegDecoder::new(cursor).map_err(map_image_error)?;
-            validate_dimensions_from_decoder(&decoder, &mut limits)?;
+            validate_decoder_budget(bytes, format, &decoder, &mut limits)?;
             let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
             decoder.set_limits(limits).map_err(map_image_error)?;
             let img = DynamicImage::from_decoder(decoder).map_err(map_image_error)?;
@@ -394,7 +587,7 @@ fn decode_static(
         }
         ImageFormat::WebP => {
             let mut decoder = WebPDecoder::new(cursor).map_err(map_image_error)?;
-            validate_dimensions_from_decoder(&decoder, &mut limits)?;
+            validate_decoder_budget(bytes, format, &decoder, &mut limits)?;
             let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
             decoder.set_limits(limits).map_err(map_image_error)?;
             let img = DynamicImage::from_decoder(decoder).map_err(map_image_error)?;
@@ -404,14 +597,16 @@ fn decode_static(
     }
 }
 
-fn validate_dimensions_from_decoder<D: ImageDecoder>(
+fn validate_decoder_budget<D: ImageDecoder>(
+    bytes: &[u8],
+    format: ImageFormat,
     decoder: &D,
     limits: &mut Limits,
 ) -> Result<(), PrepareOutcome> {
     let (w, h) = decoder.dimensions();
     let total = decoder.total_bytes();
-    validate_dimensions(w, h, total)?;
-    limits.reserve(total).map_err(map_image_error)
+    let working_bytes = validate_static_decode_budget(bytes, format, w, h, total)?;
+    limits.reserve(working_bytes).map_err(map_image_error)
 }
 
 fn encode_static_with_budget(
@@ -616,68 +811,125 @@ fn skip_gif_sub_blocks(bytes: &[u8], pos: &mut usize) -> Option<()> {
     }
 }
 
-fn parse_gif_repeat(bytes: &[u8]) -> Option<Repeat> {
+#[derive(Debug, Clone, Copy)]
+struct GifHeaderInfo {
+    repeat: Option<Repeat>,
+    frame_count: usize,
+}
+
+fn parse_gif_info(bytes: &[u8]) -> GifHeaderInfo {
+    let mut info = GifHeaderInfo {
+        repeat: None,
+        frame_count: 0,
+    };
     if bytes.len() < 13 || (&bytes[..6] != b"GIF87a" && &bytes[..6] != b"GIF89a") {
-        return None;
+        return info;
     }
     let packed = bytes[10];
     let mut pos = 13usize;
     if packed & 0x80 != 0 {
         let gct_len = 3usize * (1usize << ((packed & 0x07) + 1));
-        pos = pos.checked_add(gct_len)?;
+        let Some(next) = pos.checked_add(gct_len) else {
+            return info;
+        };
+        pos = next;
     }
 
     while pos < bytes.len() {
-        let intro = *bytes.get(pos)?;
+        let intro = bytes[pos];
         pos += 1;
         match intro {
-            0x3B => return None,
+            0x3B => return info,
             0x2C => {
-                let lct_packed = *bytes.get(pos.checked_add(8)?)?;
-                pos = pos.checked_add(9)?;
+                info.frame_count = info.frame_count.saturating_add(1);
+                let Some(&lct_packed) = pos.checked_add(8).and_then(|idx| bytes.get(idx)) else {
+                    return info;
+                };
+                let Some(next_pos) = pos.checked_add(9) else {
+                    return info;
+                };
+                pos = next_pos;
                 if lct_packed & 0x80 != 0 {
                     let lct_len = 3usize * (1usize << ((lct_packed & 0x07) + 1));
-                    pos = pos.checked_add(lct_len)?;
+                    let Some(next) = pos.checked_add(lct_len) else {
+                        return info;
+                    };
+                    pos = next;
                 }
                 // LZW minimum code size + image data sub-blocks.
-                pos = pos.checked_add(1)?;
-                skip_gif_sub_blocks(bytes, &mut pos)?;
+                let Some(next) = pos.checked_add(1) else {
+                    return info;
+                };
+                pos = next;
+                if skip_gif_sub_blocks(bytes, &mut pos).is_none() {
+                    return info;
+                }
             }
             0x21 => {
-                let label = *bytes.get(pos)?;
+                let Some(&label) = bytes.get(pos) else {
+                    return info;
+                };
                 pos += 1;
                 if label == 0xFF {
-                    let app_len = usize::from(*bytes.get(pos)?);
+                    let Some(&app_len_byte) = bytes.get(pos) else {
+                        return info;
+                    };
+                    let app_len = usize::from(app_len_byte);
                     pos += 1;
-                    let app_id = bytes.get(pos..pos.checked_add(app_len)?)?;
-                    pos += app_len;
-                    if app_id == b"NETSCAPE2.0" || app_id == b"ANIMEXTS1.0" {
-                        let sub_len = usize::from(*bytes.get(pos)?);
+                    let Some(app_end) = pos.checked_add(app_len) else {
+                        return info;
+                    };
+                    let Some(app_id) = bytes.get(pos..app_end) else {
+                        return info;
+                    };
+                    pos = app_end;
+                    if (app_id == b"NETSCAPE2.0" || app_id == b"ANIMEXTS1.0")
+                        && info.repeat.is_none()
+                    {
+                        let Some(&sub_len_byte) = bytes.get(pos) else {
+                            return info;
+                        };
+                        let sub_len = usize::from(sub_len_byte);
                         pos += 1;
                         if sub_len >= 3 {
-                            let sub = bytes.get(pos..pos.checked_add(sub_len)?)?;
+                            let Some(sub_end) = pos.checked_add(sub_len) else {
+                                return info;
+                            };
+                            let Some(sub) = bytes.get(pos..sub_end) else {
+                                return info;
+                            };
                             if sub[0] == 0x01 {
                                 let count = u16::from_le_bytes([sub[1], sub[2]]);
-                                return Some(if count == 0 {
+                                info.repeat = Some(if count == 0 {
                                     Repeat::Infinite
                                 } else {
                                     Repeat::Finite(count)
                                 });
                             }
                         }
-                        pos = pos.checked_add(sub_len)?;
-                        skip_gif_sub_blocks(bytes, &mut pos)?;
-                    } else {
-                        skip_gif_sub_blocks(bytes, &mut pos)?;
+                        let Some(next) = pos.checked_add(sub_len) else {
+                            return info;
+                        };
+                        pos = next;
+                        if skip_gif_sub_blocks(bytes, &mut pos).is_none() {
+                            return info;
+                        }
+                    } else if skip_gif_sub_blocks(bytes, &mut pos).is_none() {
+                        return info;
                     }
-                } else {
-                    skip_gif_sub_blocks(bytes, &mut pos)?;
+                } else if skip_gif_sub_blocks(bytes, &mut pos).is_none() {
+                    return info;
                 }
             }
-            _ => return None,
+            _ => return info,
         }
     }
-    None
+    info
+}
+
+#[cfg(test)]
+fn parse_gif_repeat(bytes: &[u8]) -> Option<Repeat> {
+    parse_gif_info(bytes).repeat
 }
 
 fn prepare_gif(
@@ -687,38 +939,87 @@ fn prepare_gif(
     max_output_bytes: usize,
     max_long_edge: u32,
 ) -> PrepareOutcome {
-    let repeat_setting = parse_gif_repeat(bytes);
-    let mut limits = strict_limits();
+    let gif_info = parse_gif_info(bytes);
+    let repeat_setting = gif_info.repeat;
+    let limits = strict_limits();
     let mut decoder = match GifDecoder::new(Cursor::new(bytes)) {
         Ok(dec) => dec,
         Err(err) => return map_image_error(err),
     };
-    if let Err(outcome) = validate_dimensions_from_decoder(&decoder, &mut limits) {
+    let (w, h) = decoder.dimensions();
+    let canvas_bytes = decoder.total_bytes();
+    if let Err(outcome) = validate_dimensions(w, h, canvas_bytes) {
         return outcome;
     }
-    let decoder_alloc_bytes = decoder.total_bytes();
     if let Err(err) = decoder.set_limits(limits) {
         return map_image_error(err);
     }
 
-    let mut frames = Vec::new();
-    let mut total_pixels: u64 = 0;
-    let mut retained_bytes: u64 = decoder_alloc_bytes;
-    for frame_res in decoder.into_frames() {
-        let frame = match frame_res {
-            Ok(f) => f,
+    if gif_info.frame_count <= 1 {
+        // Single-frame GIF: avoid multi-frame compositor allocation when there is only 1 frame.
+        let single_peak = canvas_bytes
+            .saturating_mul(2)
+            .saturating_add(bytes.len() as u64);
+        if single_peak > MAX_DECODE_ALLOC_BYTES {
+            return PrepareOutcome::Bomb(format!(
+                "image decoder working memory exceeds safe limits ({orig_width}x{orig_height})"
+            ));
+        }
+        let img = match DynamicImage::from_decoder(decoder) {
+            Ok(img) => img,
             Err(err) => return map_image_error(err),
         };
+        let (prep_width, prep_height) = target_dimensions(orig_width, orig_height, max_long_edge);
+        let resized = if (prep_width, prep_height) != (orig_width, orig_height) {
+            img.resize_exact(prep_width, prep_height, FilterType::Lanczos3)
+        } else {
+            img
+        };
+        return encode_static_with_budget(
+            &resized,
+            orig_width,
+            orig_height,
+            prep_width,
+            prep_height,
+            max_output_bytes,
+        );
+    }
+
+    // Multi-frame GIF: GifFrameIterator holds a persistent canvas (non_disposed_frame = canvas_bytes)
+    // plus active frame decode/compositing buffers (up to 2 * canvas_bytes) during each next().
+    let compositor_working_bytes = canvas_bytes
+        .saturating_mul(2)
+        .saturating_add(bytes.len() as u64);
+    let mut frames = Vec::new();
+    let mut total_pixels: u64 = 0;
+    let mut retained_bytes: u64 = 0;
+    let mut frames_iter = decoder.into_frames();
+    loop {
         if frames.len() >= MAX_ANIMATION_FRAMES {
             return PrepareOutcome::Bomb(format!(
                 "animated GIF exceeds safe frame limit ({MAX_ANIMATION_FRAMES} frames)"
             ));
         }
+        let pre_decode_peak = retained_bytes
+            .saturating_add(compositor_working_bytes)
+            .saturating_add(canvas_bytes);
+        if pre_decode_peak > MAX_DECODE_ALLOC_BYTES {
+            return PrepareOutcome::Bomb(
+                "animated GIF exceeds safe pixel or memory budget".to_string(),
+            );
+        }
+        let Some(frame_res) = frames_iter.next() else {
+            break;
+        };
+        let frame = match frame_res {
+            Ok(f) => f,
+            Err(err) => return map_image_error(err),
+        };
         let buf = frame.buffer();
         let frame_pixels = u64::from(buf.width()).saturating_mul(u64::from(buf.height()));
         total_pixels = total_pixels.saturating_add(frame_pixels);
         retained_bytes = retained_bytes.saturating_add(frame_pixels.saturating_mul(4));
-        if total_pixels > MAX_ANIMATION_TOTAL_PIXELS || retained_bytes > MAX_DECODE_ALLOC_BYTES {
+        if total_pixels > MAX_ANIMATION_TOTAL_PIXELS {
             return PrepareOutcome::Bomb(
                 "animated GIF exceeds safe pixel or memory budget".to_string(),
             );
@@ -1177,6 +1478,59 @@ mod tests {
         let prep_h = u32::from_be_bytes([out[17], out[18], out[19], out[20]]);
         assert_eq!((orig_w, orig_h), (400, 200));
         assert_eq!((prep_w, prep_h), (200, 100));
+    }
+
+    #[test]
+    fn progressive_jpeg_working_memory_enforces_300mib_budget_before_decode() {
+        // Encode a small valid baseline JPEG, then switch its SOF0 (0xFF 0xC0) to SOF2
+        // (progressive, 0xFF 0xC2) and bump dimensions to 6500x6500.
+        // Output RGB is 6500*6500*3 = 126.75 MB (< 300 MiB), pixels = 42.25M (< 67M),
+        // but zune-jpeg's progressive i16 coefficient + bitmask buffers add ~270 MB (> 300 MiB).
+        let img = DynamicImage::ImageRgb8(RgbImage::from_pixel(16, 16, Rgb([10, 20, 30])));
+        let mut jpeg = Vec::new();
+        JpegEncoder::new_with_quality(&mut jpeg, 85)
+            .encode_image(&img)
+            .expect("encode base jpeg");
+
+        let sof_pos = jpeg
+            .windows(2)
+            .position(|w| w == [0xFF, 0xC0])
+            .expect("SOF0 marker");
+        jpeg[sof_pos + 1] = 0xC2;
+        jpeg[sof_pos + 5..sof_pos + 7].copy_from_slice(&6500u16.to_be_bytes());
+        jpeg[sof_pos + 7..sof_pos + 9].copy_from_slice(&6500u16.to_be_bytes());
+
+        assert!(matches!(
+            prepare_image(&jpeg, DEFAULT_RAW_CAP, DEFAULT_OUT_CAP, DEFAULT_LONG_EDGE),
+            PrepareOutcome::Bomb(_)
+        ));
+        assert!(matches!(
+            decode_static(&jpeg, ImageFormat::Jpeg),
+            Err(PrepareOutcome::Bomb(_))
+        ));
+
+        // 4000x3000 progressive 4:4:4 stays well within the 300 MiB working-memory budget.
+        jpeg[sof_pos + 5..sof_pos + 7].copy_from_slice(&3000u16.to_be_bytes());
+        jpeg[sof_pos + 7..sof_pos + 9].copy_from_slice(&4000u16.to_be_bytes());
+        let output_4k = 4000u64 * 3000 * 3;
+        assert!(
+            validate_static_decode_budget(&jpeg, ImageFormat::Jpeg, 4000, 3000, output_4k).is_ok()
+        );
+    }
+
+    #[test]
+    fn animated_gif_working_and_compositor_budget_enforced_before_decode() {
+        // Craft a 2-frame 16x16 GIF and patch its canvas and frame dimensions to 5500x5500.
+        // Total animation pixels = 60.5M (< 200M) and single canvas = 121 MiB (< 300 MiB),
+        // but retaining + compositor + active scratch buffers before decode exceed 300 MiB.
+        let mut anim = make_animated_gif_with_repeat(16, 16, 2, None);
+        anim[6..8].copy_from_slice(&5500u16.to_le_bytes());
+        anim[8..10].copy_from_slice(&5500u16.to_le_bytes());
+
+        assert!(matches!(
+            prepare_image(&anim, DEFAULT_RAW_CAP, DEFAULT_OUT_CAP, DEFAULT_LONG_EDGE),
+            PrepareOutcome::Bomb(_)
+        ));
     }
 
     fn crc32(data: &[u8]) -> u32 {

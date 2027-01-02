@@ -119,5 +119,23 @@ defmodule Minga.ClipboardTest do
     refute Map.has_key?(payload, :data)
   end
 
+  test "format_status redacts clipboard image payloads from task and alias replies" do
+    task_msg = {make_ref(), {:image, %{result: {:ok, %{bytes: "SECRET-PNG-BYTES"}}}}}
+    alias_msg = {[:alias | make_ref()], {:image, %{result: {:ok, %{bytes: "SECRET-PNG-BYTES"}}}}}
+
+    status =
+      Clipboard.format_status(%{
+        message: task_msg,
+        queue: [task_msg, alias_msg, :other],
+        reason: :boom,
+        log: [:secret]
+      })
+
+    assert status.log == :redacted
+    assert status.message == :redacted_clipboard_image
+    assert status.queue == [:redacted, :redacted, :other]
+    assert status.reason == :redacted
+  end
+
   defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

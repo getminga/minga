@@ -954,6 +954,76 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       assert {34, :attached, "Attached switched.png as Image 1"} in drop_results(ctx)
       assert {36, :attached, "Attached fresh.png as Image 2"} in drop_results(ctx)
     end
+
+    test "settles a prepared native image drop queued behind an active clipboard wait", %{
+      editor_ctx: ctx
+    } do
+      test_pid = self()
+
+      clipboard_gate =
+        spawn_link(fn ->
+          receive do
+            {:"$gen_call", from, {:read_with_image, _impl}} ->
+              send(test_pid, :clipboard_wait_started)
+
+              receive do
+                {:release_clipboard, reply} -> GenServer.reply(from, reply)
+              end
+          end
+        end)
+
+      Call.replace_state(ctx.editor, fn state ->
+        %{state | interaction: %{state.interaction | clipboard_server: clipboard_gate}}
+      end)
+
+      send(
+        ctx.editor,
+        {:minga_input, {:gui_action, {:execute_command, "paste_system_clipboard"}}}
+      )
+
+      assert_receive :clipboard_wait_started
+
+      drop_ref = make_ref()
+
+      pending_meta = %{
+        ref: drop_ref,
+        pending: true,
+        display_name: "queued.png",
+        media_type: "image/png",
+        suggested_name: "queued.png",
+        source_label: "Preview"
+      }
+
+      {:ok, prepared} = MingaAgent.ImageInput.from_bytes(@png, display_name: "queued.png")
+
+      prepared_payload = %{
+        display_name: "queued.png",
+        suggested_name: "queued.png",
+        media_type: "image/png",
+        source_label: "Preview",
+        result: {:ok, prepared}
+      }
+
+      send(
+        ctx.editor,
+        {:minga_input, {:gui_action, {:drop_image_data, 99, :transcript, pending_meta}}}
+      )
+
+      send(ctx.editor, {:minga_input, {:drop_image_prepared, drop_ref, prepared_payload}})
+
+      # Ordered input has not drained while clipboard read is still in flight.
+      assert DraftImages.empty?(draft_images(ctx))
+
+      send(clipboard_gate, {:release_clipboard, {:text, "after paste "}})
+
+      await_markers(ctx, 1)
+
+      wait_until(ctx, fn _state ->
+        Enum.any?(drop_results(ctx), &match?({99, :attached, _}, &1))
+      end)
+
+      assert String.contains?(prompt(ctx), "after paste ")
+    end
   end
 
   describe "a marker's capsule" do

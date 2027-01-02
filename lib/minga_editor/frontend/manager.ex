@@ -583,7 +583,7 @@ defmodule MingaEditor.Frontend.Manager do
   end
 
   def handle_info({:drop_image_prepared, ref, prepared_payload}, state) do
-    broadcast(state.subscribers, {:drop_image_prepared, ref, prepared_payload})
+    broadcast(state.subscribers, {:minga_input, {:drop_image_prepared, ref, prepared_payload}})
     {:noreply, state}
   end
 

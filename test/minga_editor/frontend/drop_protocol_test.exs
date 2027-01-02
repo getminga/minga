@@ -286,6 +286,37 @@ defmodule MingaEditor.Frontend.DropProtocolTest do
       assert editor_prepared.queue == [:redacted, :other]
       assert editor_prepared.reason == :redacted
 
+      minga_prepared_msg = {:minga_input, prepared_msg}
+
+      editor_minga_prepared =
+        MingaEditor.format_status(%{
+          state: :editor_state,
+          message: minga_prepared_msg,
+          queue: [minga_prepared_msg, :other],
+          reason: :boom
+        })
+
+      assert editor_minga_prepared.state == :redacted
+      assert editor_minga_prepared.message == :attachment_picker
+      assert editor_minga_prepared.queue == [:redacted, :other]
+      assert editor_minga_prepared.reason == :redacted
+
+      alias_reply = {[:alias | make_ref()], {:image, %{result: {:ok, %{bytes: @png}}}}}
+      task_reply = {make_ref(), {:image, %{result: {:ok, %{bytes: @png}}}}}
+
+      editor_clipboard_reply =
+        MingaEditor.format_status(%{
+          state: :editor_state,
+          message: alias_reply,
+          queue: [alias_reply, task_reply, :other],
+          reason: :boom
+        })
+
+      assert editor_clipboard_reply.state == :redacted
+      assert editor_clipboard_reply.message == :attachment_picker
+      assert editor_clipboard_reply.queue == [:redacted, :redacted, :other]
+      assert editor_clipboard_reply.reason == :redacted
+
       secret_bytes = "SUPER-SECRET-IMAGE-PIXELS"
       held = {%{paths: ["shot.png"]}, [{"shot.png", {:ok, %{bytes: secret_bytes}}}]}
       panel = %MingaEditor.Agent.UIState.Panel{held_image_attaches: [held]}
