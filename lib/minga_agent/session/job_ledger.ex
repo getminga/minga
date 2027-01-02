@@ -16,6 +16,7 @@ defmodule MingaAgent.Session.JobLedger do
 
   @max_running 8
   @max_retained 64
+  @default_summary_ended 16
   @encoding_version 1
 
   @typedoc "Why the ledger refused an admission."
@@ -111,6 +112,79 @@ defmodule MingaAgent.Session.JobLedger do
   @doc "Returns the running jobs, oldest admission first."
   @spec running(t()) :: [Record.t()]
   def running(%__MODULE__{} = ledger), do: ledger |> list() |> Enum.filter(&Record.running?/1)
+
+  @doc "Returns all running jobs, all unresolved failed/timed-out/crashed verification records (latest per command or service), plus the most recent `ended_limit` terminal or interrupted records, oldest admission first."
+  @spec summary(t(), non_neg_integer()) :: [Record.t()]
+  def summary(%__MODULE__{} = ledger, ended_limit \\ @default_summary_ended)
+      when is_integer(ended_limit) and ended_limit >= 0 do
+    entries =
+      ledger.records
+      |> Map.values()
+      |> Enum.sort_by(fn {seq, _record} -> seq end)
+
+    {active, ended} =
+      Enum.split_with(entries, fn {_seq, record} -> Record.running?(record) end)
+
+    unresolved_failed = unresolved_failed_entries(entries)
+
+    recent_ended =
+      if ended_limit == 0,
+        do: [],
+        else: Enum.take(ended, -ended_limit)
+
+    (active ++ unresolved_failed ++ recent_ended)
+    |> Enum.uniq_by(fn {seq, _record} -> seq end)
+    |> Enum.sort_by(fn {seq, _record} -> seq end)
+    |> Enum.map(fn {_seq, record} -> record end)
+  end
+
+  @doc "Returns true when any job command or service failed, timed out, or crashed without a later completed exit-0 verdict."
+  @spec failed_verification?(t()) :: boolean()
+  def failed_verification?(%__MODULE__{} = ledger) do
+    ledger
+    |> list()
+    |> unresolved_failed_records()
+    |> Kernel.!=(%{})
+  end
+
+  @doc "Returns a map from `{cwd, name_or_command}` key to its latest unresolved failed/timed-out/crashed record."
+  @spec unresolved_failed_records([Record.t()]) :: %{{String.t(), String.t()} => Record.t()}
+  def unresolved_failed_records(records) when is_list(records) do
+    Enum.reduce(records, %{}, fn %Record{} = record, failed ->
+      key = {record.cwd, record.name || record.command}
+
+      case record.status do
+        {:terminal, outcome, _code} when outcome in [:failed, :timeout, :crashed] ->
+          Map.put(failed, key, record)
+
+        {:terminal, :completed, 0} ->
+          Map.delete(failed, key)
+
+        _running_cancelled_or_interrupted ->
+          failed
+      end
+    end)
+  end
+
+  @spec unresolved_failed_entries([{pos_integer(), Record.t()}]) :: [{pos_integer(), Record.t()}]
+  defp unresolved_failed_entries(entries) do
+    unresolved_ids =
+      entries
+      |> Enum.map(fn {_seq, record} -> record end)
+      |> unresolved_failed_records()
+      |> Map.values()
+      |> MapSet.new(& &1.id)
+
+    Enum.filter(entries, fn {_seq, record} -> MapSet.member?(unresolved_ids, record.id) end)
+  end
+
+  @doc "Returns true when any retained record was interrupted before an observed end."
+  @spec interrupted?(t()) :: boolean()
+  def interrupted?(%__MODULE__{records: records}) do
+    Enum.any?(records, fn {_id, {_seq, record}} ->
+      match?(%Record{status: {:interrupted, _reason}}, record)
+    end)
+  end
 
   @spec update(t(), Record.id(), Record.epoch(), (Record.t() -> Record.t())) :: t()
   defp update(ledger, id, epoch, fun) do

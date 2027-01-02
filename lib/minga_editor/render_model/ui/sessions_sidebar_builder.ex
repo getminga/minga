@@ -10,6 +10,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
   alias Minga.RenderModel.UI.EmptyList
   alias Minga.RenderModel.UI.StructuredList
   alias Minga.RenderModel.UI.StructuredList.{Banner, Control, Row}
+  alias MingaAgent.Session.JobLedger.Record, as: JobRecord
   alias MingaAgent.SessionCatalog
   alias MingaAgent.ToolApproval.{Offer, Preview}
   alias MingaAgent.WorkingFolder
@@ -26,6 +27,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
   }
 
   alias MingaEditor.Agent.Tasks.{Entry, Starting}
+  alias MingaEditor.RenderModel.UI.TasksDrawerBuilder
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.State, as: EditorState
@@ -35,8 +37,20 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
   @instance_id StructuredList.extension_sidebar_instance_id(@sidebar_id)
 
   @typedoc "Logical row metadata shared between builder projection and workflow dispatch."
-  @type entry_kind :: :session | :subagent | :project_header | :section_header
-  @type state_kind :: :needs_you | :working | :failed | :stopped | :waiting | :done | :idle
+  @type entry_kind :: :session | :subagent | :job | :project_header | :section_header
+  @type state_kind ::
+          :needs_you
+          | :working
+          | :failed
+          | :verification_failed
+          | :stopped
+          | :waiting
+          | :blocked
+          | :interrupted
+          | :unknown
+          | :needs_review
+          | :done
+          | :idle
 
   @type row_entry :: %{
           required(:key) => String.t(),
@@ -61,6 +75,15 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
           optional(:stoppable?) => boolean(),
           optional(:retryable?) => boolean(),
           optional(:failed_start?) => boolean(),
+          optional(:job_id) => String.t(),
+          optional(:job_epoch) => pos_integer(),
+          optional(:job_output_ref) => MingaAgent.Tool.Output.Reference.t() | nil,
+          optional(:job_preview) => String.t() | nil,
+          optional(:job_running?) => boolean(),
+          optional(:job_is_service?) => boolean(),
+          optional(:job_readiness) => JobRecord.readiness(),
+          optional(:has_jobs?) => boolean(),
+          optional(:has_subagents?) => boolean(),
           required(:state) => state_kind(),
           required(:session_id) => String.t() | nil,
           required(:pid) => pid() | nil,
@@ -201,6 +224,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
       sidebar.peeking_key,
       sidebar.peeked_sessions,
       sidebar.expanded_subagents,
+      sidebar.collapsed_jobs,
       sidebar.collapsed_projects,
       sidebar.section_overrides,
       sidebar.config_dir,
@@ -336,15 +360,19 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
       |> Enum.map(&saved_to_entry(&1, project_root, project_name, now))
 
     all_sessions = live_entries ++ remote_entries ++ saved_entries
-    needs_you_count = Enum.count(all_sessions, &(&1.state == :needs_you))
+    countable_sessions = Enum.reject(all_sessions, &(&1.kind == :job))
+    needs_you_count = Enum.count(countable_sessions, &(&1.state == :needs_you))
 
     failed_count =
-      Enum.count(all_sessions, &(&1.state == :failed and not archived_visibility?(&1)))
+      Enum.count(
+        countable_sessions,
+        &(&1.state in [:failed, :verification_failed] and not archived_visibility?(&1))
+      )
 
     working_count =
-      Enum.count(all_sessions, &(&1.state == :working and not archived_visibility?(&1)))
+      Enum.count(countable_sessions, &(&1.state == :working and not archived_visibility?(&1)))
 
-    active_count = Enum.count(all_sessions, &active_entry?/1)
+    active_count = Enum.count(countable_sessions, &active_entry?/1)
 
     filtered =
       all_sessions
@@ -580,6 +608,31 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
 
   @max_request_bytes 65_535
 
+  defp to_wire_row(%{kind: :job} = entry, idx, selected_id, focused?) do
+    selected? = focused? and selected_id == entry.row_id
+    parent_id = if entry.parent_key, do: row_id_for(idx, entry.parent_key), else: 0
+    {glyph, tone, state_flags} = job_row_presentation(entry)
+
+    flags =
+      StructuredList.row_actionable()
+      |> bor(state_flags)
+
+    %Row{
+      id: entry.row_id,
+      parent_id: parent_id,
+      depth: entry.depth,
+      glyph: glyph,
+      tone: tone,
+      flags: flags,
+      icon: entry.icon,
+      title: entry.title,
+      subtitle: entry.subtitle,
+      badge: "",
+      meta: entry.meta,
+      actions: job_row_actions(entry, selected?)
+    }
+  end
+
   defp to_wire_row(entry, idx, selected_id, focused?) do
     selected? = focused? and selected_id == entry.row_id
     needs_you_expanded? = selected? and entry.state == :needs_you
@@ -638,6 +691,64 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
 
   defp wire_row_actions(entry, _selected?, false), do: hover_controls(entry)
 
+  @spec job_row_presentation(row_entry()) ::
+          {StructuredList.glyph(), StructuredList.tone(), byte()}
+  defp job_row_presentation(%{job_running?: true, job_is_service?: true, job_readiness: :ready}),
+    do: {:service, :success, 0}
+
+  defp job_row_presentation(%{
+         job_running?: true,
+         job_is_service?: true,
+         job_readiness: :timed_out
+       }),
+       do: {:warning, :warning, bor(StructuredList.row_tinted(), StructuredList.row_edge_mark())}
+
+  defp job_row_presentation(%{job_running?: true}),
+    do: {:working, :accent, bor(StructuredList.row_tinted(), StructuredList.row_edge_mark())}
+
+  defp job_row_presentation(%{state: state}), do: row_presentation(state)
+
+  @spec job_row_actions(row_entry(), boolean()) :: [Control.t()]
+  defp job_row_actions(entry, _selected?) do
+    has_output? =
+      not is_nil(Map.get(entry, :job_output_ref)) or
+        (is_binary(Map.get(entry, :job_preview)) and Map.get(entry, :job_preview) != "")
+
+    output_actions =
+      if has_output? do
+        [
+          %Control{
+            kind: :row_action,
+            key: "o",
+            label: "Output",
+            accessibility_label: "Open output",
+            action_id: "open_job_output",
+            tone: :none
+          }
+        ]
+      else
+        []
+      end
+
+    stop_actions =
+      if Map.get(entry, :job_running?, false) do
+        [
+          %Control{
+            kind: :row_action,
+            key: "x",
+            label: "Stop",
+            accessibility_label: "Stop job",
+            action_id: "stop_job",
+            tone: :error
+          }
+        ]
+      else
+        []
+      end
+
+    output_actions ++ stop_actions
+  end
+
   @spec row_presentation(state_kind()) :: {StructuredList.glyph(), StructuredList.tone(), byte()}
   defp row_presentation(:needs_you),
     do: {:waiting, :warning, bor(StructuredList.row_tinted(), StructuredList.row_edge_mark())}
@@ -648,6 +759,17 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
   defp row_presentation(:failed),
     do: {:failed, :error, bor(StructuredList.row_tinted(), StructuredList.row_edge_mark())}
 
+  defp row_presentation(:verification_failed),
+    do: {:failed, :error, bor(StructuredList.row_tinted(), StructuredList.row_edge_mark())}
+
+  defp row_presentation(:blocked),
+    do: {:waiting, :warning, bor(StructuredList.row_tinted(), StructuredList.row_edge_mark())}
+
+  defp row_presentation(:interrupted),
+    do: {:warning, :warning, bor(StructuredList.row_tinted(), StructuredList.row_edge_mark())}
+
+  defp row_presentation(:unknown), do: {:waiting, :muted, 0}
+  defp row_presentation(:needs_review), do: {:done, :warning, 0}
   defp row_presentation(:done), do: {:done, :success, 0}
   defp row_presentation(:waiting), do: {:waiting, :muted, 0}
   defp row_presentation(:stopped), do: {:agent_session, :muted, 0}
@@ -965,11 +1087,14 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
             entry_project(conv, saved_meta, project_root, project_name)
 
           {state_kind, failed_start?, failure_reason, retryable?} =
-            resolve_entry_status(entry, conv, retryable_starts)
+            resolve_entry_status(entry, conv, saved_meta, retryable_starts)
 
           sort_at = live_sort_at(entry, state_kind, saved_meta)
           remote_host = remote_host(entry)
           diff_part = conversation_diff_part(conv)
+
+          state_kind =
+            if state_kind == :done and is_binary(diff_part), do: :needs_review, else: state_kind
 
           {detail, expanded_detail} =
             entry_details(entry, state_kind, failed_start?, failure_reason)
@@ -1003,8 +1128,10 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
             pid: entry.pid,
             approval: entry.approval,
             approval_offer: approval_offer(entry.approval),
-            unreviewed?: entry.worked? and state_kind == :done,
-            child_count: length(subagents),
+            unreviewed?: entry.worked? and state_kind in [:done, :needs_review],
+            child_count: length(subagents) + length(entry.jobs),
+            has_jobs?: entry.jobs != [],
+            has_subagents?: subagents != [],
             parent_key: nil,
             depth: 0,
             subtitle:
@@ -1029,15 +1156,17 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
             sort_at: sort_at
           }
 
+          job_rows = Enum.map(entry.jobs, &job_entry_row(&1, parent_row, now))
+
           child_rows =
-            Enum.map(subagents, fn %{item: %Entry{} = child} ->
-              child_state = normalize_entry_state(Entry.state(child))
+            Enum.flat_map(subagents, fn %{item: %Entry{} = child} ->
+              child_state = normalize_entry_state(Entry.outcome(child))
               child_sort = child.changed_at
 
               {child_detail, child_expanded} =
                 entry_details(child, child_state, false, child.failure)
 
-              %{
+              child_row = %{
                 key: "subagent:#{key}:#{child.task_id || inspect(child.pid)}",
                 kind: :subagent,
                 row_id: 1,
@@ -1054,7 +1183,9 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
                 approval: child.approval,
                 approval_offer: approval_offer(child.approval),
                 unreviewed?: false,
-                child_count: 0,
+                child_count: length(child.jobs),
+                has_jobs?: child.jobs != [],
+                has_subagents?: false,
                 parent_key: key,
                 depth: 1,
                 subtitle: child_subtitle(child, child_state, reason_now),
@@ -1068,9 +1199,11 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
                 bucket: :attention,
                 sort_at: child_sort
               }
+
+              [child_row | Enum.map(child.jobs, &job_entry_row(&1, child_row, now))]
             end)
 
-          [parent_row | child_rows]
+          [parent_row | child_rows ++ job_rows]
 
         %{item: %Starting{} = start} ->
           [starting_row_entry(state, start, saved_by_id, project_root, project_name, now)]
@@ -1098,20 +1231,90 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
     task_rows ++ extra_rows
   end
 
-  @spec resolve_entry_status(Entry.t(), Conversation.t() | nil, MapSet.t({pid(), String.t()})) ::
+  @spec resolve_entry_status(
+          Entry.t(),
+          Conversation.t() | nil,
+          map() | nil,
+          MapSet.t({pid(), String.t()})
+        ) ::
           {state_kind(), boolean(), String.t() | nil, boolean()}
-  defp resolve_entry_status(entry, conv, retryable_starts) do
-    raw_state = normalize_entry_state(Entry.state(entry))
+  defp resolve_entry_status(entry, conv, saved_meta, retryable_starts) do
+    raw_state =
+      case normalize_entry_state(Entry.outcome(entry)) do
+        :idle -> saved_entry_state(saved_meta)
+        other -> other
+      end
+
     attached_retry? = Entry.retry_action(entry, retryable_starts) == :retry_start
 
     case {raw_state, conv_failed_start(conv)} do
-      {s, {msg, conv_retry?}} when s in [:idle, :done, :failed] ->
+      {s, {msg, conv_retry?}}
+      when s in [:idle, :done, :failed, :verification_failed, :blocked, :interrupted, :unknown] ->
         {:failed, true, msg, conv_retry? or attached_retry?}
 
       _other ->
         {raw_state, attached_retry?, entry.failure, attached_retry?}
     end
   end
+
+  @spec job_entry_row(JobRecord.t(), row_entry(), integer()) :: row_entry()
+  defp job_entry_row(%JobRecord{} = job, parent, now) do
+    running? = JobRecord.running?(job)
+    service? = JobRecord.service?(job)
+    sort_at = DateTime.to_unix(job.finished_at || job.started_at, :millisecond)
+    title = if is_binary(job.name), do: job.name, else: job_first_line(job.command)
+
+    %{
+      key: "job:#{parent.key}:#{job.id}:#{job.epoch}",
+      kind: :job,
+      row_id: 1,
+      title: title,
+      project: parent.project,
+      project_path: parent.project_path,
+      cross_project?: parent.cross_project?,
+      read_only?: parent.read_only?,
+      archived?: false,
+      parent_archived?: parent.archived?,
+      search_text: "#{job.id} #{job.name} #{job.command}",
+      state: job_state_kind(job),
+      session_id: parent.session_id,
+      pid: parent.pid,
+      approval: nil,
+      approval_offer: 0,
+      unreviewed?: false,
+      child_count: 0,
+      parent_key: parent.key,
+      depth: parent.depth + 1,
+      subtitle: TasksDrawerBuilder.job_words(job),
+      detail: "",
+      expanded_detail: "",
+      stoppable?: running?,
+      retryable?: false,
+      failed_start?: false,
+      job_id: job.id,
+      job_epoch: job.epoch,
+      job_output_ref: job.output_ref,
+      job_preview: job.preview,
+      job_running?: running?,
+      job_is_service?: service?,
+      job_readiness: job.readiness,
+      meta: relative_time(sort_at, now),
+      icon: "",
+      bucket: :attention,
+      sort_at: sort_at
+    }
+  end
+
+  @spec job_state_kind(JobRecord.t()) :: state_kind()
+  defp job_state_kind(%JobRecord{status: :running, readiness: :timed_out}), do: :waiting
+  defp job_state_kind(%JobRecord{status: :running}), do: :working
+  defp job_state_kind(%JobRecord{status: {:terminal, :completed, _code}}), do: :done
+  defp job_state_kind(%JobRecord{status: {:terminal, :cancelled, _code}}), do: :stopped
+  defp job_state_kind(%JobRecord{status: {:terminal, _other, _code}}), do: :failed
+  defp job_state_kind(%JobRecord{status: {:interrupted, _reason}}), do: :interrupted
+
+  @spec job_first_line(String.t()) :: String.t()
+  defp job_first_line(text), do: text |> String.split("\n", parts: 2) |> hd() |> String.trim()
 
   @spec conv_failed_start(Conversation.t() | nil) :: {String.t(), boolean()} | nil
   defp conv_failed_start(%Conversation{
@@ -1347,13 +1550,18 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
 
     legacy_import? = Map.get(meta, :continuation_kind) == :legacy_import_required
     draft_only? = Map.get(meta, :draft_only?, false)
+    state = saved_entry_state(meta)
 
     subtitle =
-      cond do
-        legacy_import? -> saved_subtitle(cross?, entry_project, "Legacy import", turns)
-        draft_only? -> saved_subtitle(cross?, entry_project, "Unsent draft", turns)
-        true -> saved_subtitle(cross?, entry_project, model, turns)
-      end
+      saved_entry_subtitle(
+        state,
+        legacy_import?,
+        draft_only?,
+        cross?,
+        entry_project,
+        model,
+        turns
+      )
 
     search_text =
       [Map.get(meta, :preview), Map.get(meta, :recent_messages)]
@@ -1373,7 +1581,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
       legacy_import?: legacy_import?,
       draft_only?: draft_only?,
       search_text: search_text,
-      state: :idle,
+      state: state,
       session_id: id,
       pid: nil,
       approval: nil,
@@ -1389,6 +1597,55 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
       bucket: time_bucket(:idle, sort_at, now),
       sort_at: sort_at
     }
+  end
+
+  @spec saved_entry_state(map() | nil) :: state_kind()
+  defp saved_entry_state(%{saved_outcome: :interrupted}), do: :interrupted
+  defp saved_entry_state(%{saved_outcome: :blocked}), do: :blocked
+  defp saved_entry_state(%{saved_outcome: :unknown}), do: :unknown
+  defp saved_entry_state(_meta), do: :idle
+
+  @spec saved_entry_subtitle(
+          state_kind(),
+          boolean(),
+          boolean(),
+          boolean(),
+          String.t(),
+          String.t(),
+          non_neg_integer()
+        ) :: String.t()
+  defp saved_entry_subtitle(_state, true, _draft_only?, cross?, project, _model, turns),
+    do: saved_subtitle(cross?, project, "Legacy import", turns)
+
+  defp saved_entry_subtitle(_state, false, true, cross?, project, _model, turns),
+    do: saved_subtitle(cross?, project, "Unsent draft", turns)
+
+  defp saved_entry_subtitle(state, false, false, cross?, project, model, turns)
+       when state in [:interrupted, :blocked, :unknown],
+       do: saved_subtitle_with_state(state, cross?, project, model, turns)
+
+  defp saved_entry_subtitle(_state, false, false, cross?, project, model, turns),
+    do: saved_subtitle(cross?, project, model, turns)
+
+  @spec saved_subtitle_with_state(
+          state_kind(),
+          boolean(),
+          String.t(),
+          String.t(),
+          non_neg_integer()
+        ) ::
+          String.t()
+  defp saved_subtitle_with_state(state, cross?, project, model, turns) do
+    info =
+      cond do
+        model != "" -> model
+        turns > 0 -> format_turns(turns)
+        true -> nil
+      end
+
+    [state_label(state), if(cross?, do: project), info]
+    |> Enum.reject(&(&1 in [nil, ""]))
+    |> Enum.join(" · ")
   end
 
   @spec saved_subtitle(boolean(), String.t(), String.t(), non_neg_integer()) :: String.t()
@@ -1629,15 +1886,29 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
   @spec expand_subagents([row_entry()], %{String.t() => [row_entry()]}, SessionsSidebar.t()) ::
           [row_entry()]
   defp expand_subagents(rows, children_by_parent, sidebar) do
+    filtering? = String.trim(sidebar.query) != ""
+
     Enum.flat_map(rows, fn row ->
       children = Map.get(children_by_parent, row.key, [])
+      {jobs, subagents} = Enum.split_with(children, &(&1.kind == :job))
+      subagents_expanded? = filtering? or MapSet.member?(sidebar.expanded_subagents, row.key)
+
+      jobs_visible? =
+        jobs != [] and (filtering? or not MapSet.member?(sidebar.collapsed_jobs, row.key))
+
+      shown_children =
+        if(subagents_expanded?,
+          do: expand_subagents(subagents, children_by_parent, sidebar),
+          else: []
+        ) ++
+          if jobs_visible?, do: jobs, else: []
 
       cond do
         children == [] ->
           [row]
 
-        MapSet.member?(sidebar.expanded_subagents, row.key) ->
-          [row | children]
+        shown_children != [] ->
+          [row | shown_children]
 
         true ->
           [%{row | detail: if(row.detail == "", do: "collapsed_children", else: row.detail)}]
@@ -1660,31 +1931,49 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
 
   @spec filter_scope([row_entry()], SessionsSidebar.scope()) :: [row_entry()]
   defp filter_scope(entries, :all) do
-    needs_you_parents = needs_you_parent_keys(entries)
+    needs_you_keys = for entry <- entries, entry.state == :needs_you, do: entry.key
+    needs_you_parents = ancestor_keys(entries, needs_you_keys)
 
     Enum.filter(entries, fn entry ->
       not archived_visibility?(entry) or entry.state == :needs_you or
-        MapSet.member?(needs_you_parents, entry.key)
+        is_map_key(needs_you_parents, entry.key)
     end)
   end
 
   defp filter_scope(entries, :active) do
-    needs_you_parents = needs_you_parent_keys(entries)
+    active_keys = for entry <- entries, active_entry?(entry), do: entry.key
+    active_parents = ancestor_keys(entries, active_keys)
 
     Enum.filter(entries, fn entry ->
-      active_entry?(entry) or MapSet.member?(needs_you_parents, entry.key)
+      active_entry?(entry) or is_map_key(active_parents, entry.key)
     end)
   end
 
   defp filter_scope(entries, :archived), do: Enum.filter(entries, &archived_visibility?/1)
 
-  @spec needs_you_parent_keys([row_entry()]) :: MapSet.t(String.t())
-  defp needs_you_parent_keys(entries) do
-    for entry <- entries,
-        entry.state == :needs_you,
-        is_binary(entry.parent_key),
-        into: MapSet.new(),
-        do: entry.parent_key
+  @spec ancestor_keys([row_entry()], [String.t()]) :: %{String.t() => true}
+  defp ancestor_keys(entries, seed_keys) do
+    parent_by_key =
+      for entry <- entries,
+          is_binary(entry.parent_key),
+          into: %{},
+          do: {entry.key, entry.parent_key}
+
+    expand_ancestors(seed_keys, parent_by_key, %{})
+  end
+
+  @spec expand_ancestors([String.t()], %{String.t() => String.t()}, %{String.t() => true}) ::
+          %{String.t() => true}
+  defp expand_ancestors([], _parent_by_key, acc), do: acc
+
+  defp expand_ancestors([key | rest], parent_by_key, acc) do
+    case Map.get(parent_by_key, key) do
+      parent when is_binary(parent) and not is_map_key(acc, parent) ->
+        expand_ancestors([parent | rest], parent_by_key, Map.put(acc, parent, true))
+
+      _already_seen_or_root ->
+        expand_ancestors(rest, parent_by_key, acc)
+    end
   end
 
   @spec filter_query([row_entry()], String.t()) :: [row_entry()]
@@ -1696,7 +1985,17 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
       |> String.downcase()
       |> String.split(~r/\s+/, trim: true)
 
-    if terms == [], do: entries, else: Enum.filter(entries, &entry_matches_terms?(&1, terms))
+    if terms == [] do
+      entries
+    else
+      matched_keys = for entry <- entries, entry_matches_terms?(entry, terms), do: entry.key
+      matched_key_map = Map.new(matched_keys, &{&1, true})
+      matched_parents = ancestor_keys(entries, matched_keys)
+
+      Enum.filter(entries, fn entry ->
+        is_map_key(matched_key_map, entry.key) or is_map_key(matched_parents, entry.key)
+      end)
+    end
   end
 
   @spec entry_matches_terms?(row_entry(), [String.t()]) :: boolean()
@@ -1726,15 +2025,23 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
   defp list_state(entry), do: entry.state
 
   @spec active_entry?(row_entry()) :: boolean()
+  defp active_entry?(%{kind: :job, job_running?: true}), do: true
+  defp active_entry?(%{kind: :job, state: state}) when state in [:failed, :interrupted], do: true
+
   defp active_entry?(entry) do
     list_state(entry) == :needs_you or
-      (not archived_visibility?(entry) and list_state(entry) in [:working, :failed, :waiting])
+      (not archived_visibility?(entry) and
+         (list_state(entry) in [:working, :failed, :verification_failed, :waiting] or
+            (entry.pid != nil and list_state(entry) in [:blocked, :interrupted])))
   end
 
   @spec urgency_rank(state_kind()) :: non_neg_integer()
   defp urgency_rank(:needs_you), do: 0
   defp urgency_rank(:working), do: 1
   defp urgency_rank(:failed), do: 2
+  defp urgency_rank(:verification_failed), do: 2
+  defp urgency_rank(:interrupted), do: 2
+  defp urgency_rank(:blocked), do: 3
   defp urgency_rank(:waiting), do: 3
   defp urgency_rank(_state), do: 4
 
@@ -1742,15 +2049,26 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
   defp normalize_entry_state(:needs_you), do: :needs_you
   defp normalize_entry_state(:working), do: :working
   defp normalize_entry_state(:failed), do: :failed
+  defp normalize_entry_state(:verification_failed), do: :verification_failed
   defp normalize_entry_state(:stopped), do: :stopped
   defp normalize_entry_state(:waiting), do: :waiting
+  defp normalize_entry_state(:blocked), do: :blocked
+  defp normalize_entry_state(:interrupted), do: :interrupted
   defp normalize_entry_state(:done), do: :done
   defp normalize_entry_state(_other), do: :idle
 
   @spec time_bucket(state_kind(), integer(), integer()) ::
           :attention | :today | :yesterday | :earlier
   defp time_bucket(state, _sort_at, _now)
-       when state in [:needs_you, :working, :failed, :waiting],
+       when state in [
+              :needs_you,
+              :working,
+              :failed,
+              :verification_failed,
+              :waiting,
+              :blocked,
+              :interrupted
+            ],
        do: :attention
 
   defp time_bucket(_state, sort_at, now) do
@@ -1836,6 +2154,27 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
     do: "Failed"
 
   defp entry_subtitle(
+         _entry,
+         :verification_failed,
+         _cross?,
+         _proj,
+         _saved_meta,
+         _diff,
+         _now,
+         _failure
+       ),
+       do: "Failed · verification failed"
+
+  defp entry_subtitle(_entry, :blocked, _cross?, _proj, _saved_meta, _diff, _now, _failure),
+    do: "Blocked · checklist item blocked"
+
+  defp entry_subtitle(_entry, :interrupted, _cross?, _proj, _saved_meta, _diff, _now, _failure),
+    do: "Interrupted"
+
+  defp entry_subtitle(_entry, :unknown, _cross?, _proj, _saved_meta, _diff, _now, _failure),
+    do: "Unknown"
+
+  defp entry_subtitle(
          %Entry{activity: %{active_action: text}},
          :working,
          _cross?,
@@ -1871,6 +2210,24 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
           map() | nil,
           String.t() | nil
         ) :: String.t()
+  defp resting_subtitle(entry, :needs_review, cross?, proj, saved_meta, diff_part) do
+    host_part = if host = remote_host(entry), do: "on #{host}"
+    cross_part = if cross?, do: proj
+
+    parts =
+      [
+        state_label(:needs_review),
+        diff_part,
+        host_part,
+        cross_part,
+        entry_fallback_meta(entry, saved_meta)
+      ]
+      |> Enum.reject(&(&1 in [nil, ""]))
+      |> Enum.take(2)
+
+    Enum.join(parts, " · ")
+  end
+
   defp resting_subtitle(entry, state, cross?, proj, saved_meta, diff_part) do
     host_part = if host = remote_host(entry), do: "on #{host}"
     cross_part = if cross?, do: proj
@@ -1942,7 +2299,12 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
   def state_label(:needs_you), do: "Needs you"
   def state_label(:working), do: "Working…"
   def state_label(:failed), do: "Failed"
+  def state_label(:verification_failed), do: "Failed · verification"
   def state_label(:waiting), do: "Waiting"
+  def state_label(:blocked), do: "Blocked"
+  def state_label(:interrupted), do: "Interrupted"
+  def state_label(:unknown), do: "Unknown"
+  def state_label(:needs_review), do: "Needs review"
   def state_label(:stopped), do: "Stopped"
   def state_label(:done), do: "Done"
   def state_label(:idle), do: "Saved"

@@ -58,6 +58,7 @@ defmodule MingaEditor.State.SessionsSidebar do
             pos_integer() => {pid(), MingaAgent.ToolApproval.Target.t(), non_neg_integer()}
           },
           expanded_subagents: MapSet.t(String.t()),
+          collapsed_jobs: MapSet.t(String.t()),
           collapsed_projects: MapSet.t(String.t()),
           section_overrides: %{String.t() => :expanded | :collapsed},
           renaming_key: String.t() | nil,
@@ -95,6 +96,7 @@ defmodule MingaEditor.State.SessionsSidebar do
             offered_rows: %{},
             offered_approvals: %{},
             expanded_subagents: MapSet.new(),
+            collapsed_jobs: MapSet.new(),
             collapsed_projects: MapSet.new(),
             section_overrides: %{},
             renaming_key: nil,
@@ -472,6 +474,19 @@ defmodule MingaEditor.State.SessionsSidebar do
 
     {offer, offer_seq} = bump_if_visible(state)
     %{state | expanded_subagents: next, offer: offer, offer_seq: offer_seq}
+  end
+
+  @doc "Toggles collapsed state for a parent session's background job rows."
+  @spec toggle_jobs(t(), String.t()) :: t()
+  def toggle_jobs(%__MODULE__{collapsed_jobs: set} = state, parent_key)
+      when is_binary(parent_key) do
+    next =
+      if MapSet.member?(set, parent_key),
+        do: MapSet.delete(set, parent_key),
+        else: MapSet.put(set, parent_key)
+
+    {offer, offer_seq} = bump_if_visible(state)
+    %{state | collapsed_jobs: next, offer: offer, offer_seq: offer_seq}
   end
 
   @doc "Toggles collapsed state for a project group header."
