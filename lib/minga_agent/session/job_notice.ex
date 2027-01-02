@@ -20,46 +20,143 @@ defmodule MingaAgent.Session.JobNotice do
   @origin :job_notice
   @command_bytes 240
   @max_command_label_graphemes 28
-  @subcommand_executables MapSet.new([
-                            "apt",
-                            "apt-get",
-                            "asdf",
-                            "brew",
-                            "bun",
-                            "bundle",
-                            "cargo",
-                            "dnf",
-                            "docker",
-                            "dotnet",
-                            "fly",
-                            "flyctl",
-                            "gh",
-                            "git",
-                            "go",
-                            "helm",
-                            "jj",
-                            "journalctl",
-                            "kubectl",
-                            "mise",
-                            "mix",
-                            "npm",
-                            "pacman",
-                            "pip",
-                            "pip3",
-                            "pnpm",
-                            "podman",
-                            "poetry",
-                            "rails",
-                            "rake",
-                            "rustup",
-                            "swift",
-                            "systemctl",
-                            "terraform",
-                            "tofu",
-                            "uv",
-                            "xcodebuild",
-                            "yarn"
-                          ])
+  @package_verbs MapSet.new([
+                   "add",
+                   "audit",
+                   "ci",
+                   "create",
+                   "dlx",
+                   "exec",
+                   "init",
+                   "install",
+                   "outdated",
+                   "pack",
+                   "publish",
+                   "remove",
+                   "run",
+                   "uninstall",
+                   "update",
+                   "upgrade"
+                 ])
+  @system_package_verbs MapSet.new([
+                          "autoremove",
+                          "info",
+                          "install",
+                          "remove",
+                          "search",
+                          "uninstall",
+                          "update",
+                          "upgrade"
+                        ])
+  @container_verbs MapSet.new([
+                     "build",
+                     "compose",
+                     "exec",
+                     "logs",
+                     "ps",
+                     "pull",
+                     "push",
+                     "rm",
+                     "run",
+                     "stop"
+                   ])
+  @command_verbs %{
+    "apt" => @system_package_verbs,
+    "apt-get" => @system_package_verbs,
+    "brew" => @system_package_verbs,
+    "bun" => @package_verbs,
+    "cargo" =>
+      MapSet.new([
+        "bench",
+        "clean",
+        "doc",
+        "fetch",
+        "install",
+        "publish",
+        "run",
+        "tree",
+        "update",
+        "vendor"
+      ]),
+    "dnf" => @system_package_verbs,
+    "docker" => @container_verbs,
+    "dotnet" => MapSet.new(["clean", "pack", "publish", "restore", "run", "watch"]),
+    "gh" => MapSet.new(["api", "auth", "issue", "pr", "release", "repo", "run", "workflow"]),
+    "git" =>
+      MapSet.new([
+        "am",
+        "apply",
+        "bisect",
+        "branch",
+        "checkout",
+        "cherry-pick",
+        "clone",
+        "commit",
+        "diff",
+        "fetch",
+        "log",
+        "merge",
+        "pull",
+        "push",
+        "rebase",
+        "reset",
+        "stash",
+        "status",
+        "switch",
+        "tag",
+        "worktree"
+      ]),
+    "go" => MapSet.new(["doc", "fmt", "generate", "get", "install", "list", "mod", "run", "vet"]),
+    "helm" =>
+      MapSet.new([
+        "install",
+        "lint",
+        "package",
+        "pull",
+        "push",
+        "template",
+        "uninstall",
+        "upgrade"
+      ]),
+    "kubectl" => MapSet.new(["apply", "delete", "describe", "exec", "get", "logs", "rollout"]),
+    "mix" =>
+      MapSet.new([
+        "archive.install",
+        "deps.compile",
+        "deps.get",
+        "deps.update",
+        "ecto.migrate",
+        "ecto.reset",
+        "ecto.rollback",
+        "ecto.setup",
+        "escript.build",
+        "phx.routes",
+        "phx.server",
+        "release"
+      ]),
+    "npm" => @package_verbs,
+    "pacman" => @system_package_verbs,
+    "pip" => MapSet.new(["download", "freeze", "install", "list", "show", "uninstall"]),
+    "pip3" => MapSet.new(["download", "freeze", "install", "list", "show", "uninstall"]),
+    "pnpm" => @package_verbs,
+    "podman" => @container_verbs,
+    "rustup" =>
+      MapSet.new([
+        "component",
+        "default",
+        "install",
+        "override",
+        "show",
+        "target",
+        "toolchain",
+        "update"
+      ]),
+    "swift" => MapSet.new(["package", "run"]),
+    "terraform" => MapSet.new(["apply", "destroy", "fmt", "init", "output", "plan", "validate"]),
+    "tofu" => MapSet.new(["apply", "destroy", "fmt", "init", "output", "plan", "validate"]),
+    "uv" => MapSet.new(["add", "init", "lock", "pip", "remove", "run", "sync", "tool", "venv"]),
+    "yarn" => @package_verbs
+  }
   @header "Host notice (not from the user): background work you started has ended."
   @max_output_bytes 500_000
   @max_output_lines 5_000
@@ -252,19 +349,20 @@ defmodule MingaAgent.Session.JobNotice do
   defp maybe_append_subcommand(exe, [sub | _]) do
     sub_clean = strip_wrapping_quotes(sub)
 
-    if MapSet.member?(@subcommand_executables, String.downcase(exe)) and
-         subcommand_token?(sub_clean),
-       do: "#{exe} #{sub_clean}",
-       else: exe
+    case Map.fetch(@command_verbs, String.downcase(exe)) do
+      {:ok, verbs} ->
+        if MapSet.member?(verbs, String.downcase(sub_clean)),
+          do: "#{exe} #{sub_clean}",
+          else: exe
+
+      :error ->
+        exe
+    end
   end
 
   @spec strip_wrapping_quotes(String.t()) :: String.t()
   defp strip_wrapping_quotes(token),
     do: token |> String.trim("\"") |> String.trim("'")
-
-  @spec subcommand_token?(String.t()) :: boolean()
-  defp subcommand_token?(token),
-    do: Regex.match?(~r/\A[A-Za-z][A-Za-z0-9._:-]*\z/, token)
 
   @spec bound_command_label(String.t()) :: String.t()
   defp bound_command_label(label) do

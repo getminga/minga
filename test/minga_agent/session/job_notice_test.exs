@@ -122,6 +122,16 @@ defmodule MingaAgent.Session.JobNoticeTest do
       |> record("rg customer-id lib/")
       |> Record.settle(:completed, 0, %{reference: ref}, @now)
 
+    bun_file =
+      "job-bun"
+      |> record("bun customer-id.ts")
+      |> Record.settle(:completed, 0, %{reference: ref}, @now)
+
+    dotnet_file =
+      "job-dotnet"
+      |> record("dotnet customer-id.dll")
+      |> Record.settle(:completed, 0, %{reference: ref}, @now)
+
     blank =
       "job-blank"
       |> record("   ")
@@ -131,6 +141,8 @@ defmodule MingaAgent.Session.JobNoticeTest do
     npm_tc = JobNotice.tool_call(npm_install)
     bounded_tc = JobNotice.tool_call(bounded)
     rg_tc = JobNotice.tool_call(rg_search)
+    bun_tc = JobNotice.tool_call(bun_file)
+    dotnet_tc = JobNotice.tool_call(dotnet_file)
 
     assert git_tc.args["summary"] == "git fetch finished"
     assert git_tc.preview.lines == ["$ git fetch origin main --prune"]
@@ -145,11 +157,19 @@ defmodule MingaAgent.Session.JobNoticeTest do
     refute rg_tc.args["summary"] =~ "customer-id"
     assert rg_tc.preview.lines == ["$ rg customer-id lib/"]
 
+    assert bun_tc.args["summary"] == "bun finished"
+    refute bun_tc.args["summary"] =~ "customer-id"
+    assert bun_tc.preview.lines == ["$ bun customer-id.ts"]
+
+    assert dotnet_tc.args["summary"] == "dotnet finished"
+    refute dotnet_tc.args["summary"] =~ "customer-id"
+    assert dotnet_tc.preview.lines == ["$ dotnet customer-id.dll"]
+
     assert bounded_tc.args["summary"] == "my_very_long_custom_runne... failed · exit 1"
     assert bounded_tc.preview.lines == ["$ #{long_cmd}"]
 
-    assert JobNotice.display_text([git_fetch, npm_install, rg_search]) ==
-             "git fetch finished\nnpm install finished\nrg finished"
+    assert JobNotice.display_text([git_fetch, npm_install, rg_search, bun_file, dotnet_file]) ==
+             "git fetch finished\nnpm install finished\nrg finished\nbun finished\ndotnet finished"
 
     assert JobNotice.tool_call(blank).args["summary"] == "Command finished"
   end
