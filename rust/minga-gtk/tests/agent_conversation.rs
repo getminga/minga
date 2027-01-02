@@ -4677,9 +4677,16 @@ fn verify_multiline_selection_and_code_actions(display: &gdk::Display) {
 
             copy0.emit_clicked();
             copy1.emit_clicked();
-            apply1.emit_clicked();
+            assert_eq!(copy0.label().as_deref(), Some("Copy"));
+            assert_eq!(copy1.label().as_deref(), Some("Copy"));
+            assert!(!copy1.has_css_class("minga-agent-code-action-confirmed"));
+            let tv = surface.as_chat().expect("agent chat").transcript_view();
+            assert!(tv.confirm_pending_copy());
+            assert!(!tv.confirm_pending_copy());
+            assert_eq!(copy0.label().as_deref(), Some("Copy"));
             assert_eq!(copy1.label().as_deref(), Some("Copied"));
             assert!(copy1.has_css_class("minga-agent-code-action-confirmed"));
+            apply1.emit_clicked();
             assert_eq!(apply1.label().as_deref(), Some("Sent"));
             assert!(apply1.has_css_class("minga-agent-code-action-confirmed"));
 

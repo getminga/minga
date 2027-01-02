@@ -603,5 +603,181 @@ defmodule MingaEditor.Agent.TranscriptFocusWiringTest do
       assert File.read!(target_second) == ":second_split"
       refute File.exists?(target_first)
     end
+
+    test "resolves relative apply paths against the conversation's local working folder and refuses unavailable or remote folders" do
+      tmp_dir =
+        Path.join(System.tmp_dir!(), "minga_6754_rel_#{System.unique_integer([:positive])}")
+
+      File.mkdir_p!(tmp_dir)
+      on_exit(fn -> File.rm_rf(tmp_dir) end)
+
+      put_chat_conv = fn state, conv ->
+        chat_win = Map.fetch!(state.workspace.windows.map, 2)
+
+        windows = %{
+          state.workspace.windows
+          | map:
+              Map.put(state.workspace.windows.map, 2, %{
+                chat_win
+                | content: {:agent_chat, conv.id}
+              })
+        }
+
+        state
+        |> MingaEditor.State.Conversations.open(conv)
+        |> MingaEditor.State.Conversations.remember(conv.id)
+        |> then(fn s -> %{s | workspace: %{s.workspace | windows: windows}} end)
+      end
+
+      folder_rel = "lib/from_folder.ex"
+
+      folder_state =
+        make_state(
+          messages: [{:assistant, "Write `#{folder_rel}`:\n```elixir\n:from_folder\n```"}],
+          input_focused: false,
+          visible: true,
+          offset: 0
+        )
+
+      epoch =
+        TranscriptProjection.presentation_epoch(folder_state.workspace.agent_ui.panel.transcript)
+
+      [{reply_id, -1, :reply} | _] =
+        TranscriptNav.items(folder_state.workspace.agent_ui.panel.transcript)
+
+      folder_conv =
+        MingaEditor.State.Conversation.new("conv-folder", folder_state.workspace.agent_ui, nil)
+        |> MingaEditor.State.Conversation.set_working_folder({:folder, tmp_dir})
+
+      _after_folder =
+        folder_state
+        |> put_chat_conv.(folder_conv)
+        |> MingaEditor.Handlers.GuiActionHandler.dispatch(
+          {:execute_command, "agent_apply_code_block:#{epoch}:#{reply_id}:0"}
+        )
+
+      assert File.read!(Path.join(tmp_dir, folder_rel)) == ":from_folder"
+
+      unavail_rel = "lib/from_unavail.ex"
+
+      unavail_state =
+        make_state(
+          messages: [{:assistant, "Write `#{unavail_rel}`:\n```elixir\n:from_unavail\n```"}],
+          input_focused: false,
+          visible: true,
+          offset: 0
+        )
+
+      unavail_epoch =
+        TranscriptProjection.presentation_epoch(unavail_state.workspace.agent_ui.panel.transcript)
+
+      [{unavail_reply_id, -1, :reply} | _] =
+        TranscriptNav.items(unavail_state.workspace.agent_ui.panel.transcript)
+
+      unavailable_conv =
+        MingaEditor.State.Conversation.new("conv-unavail", unavail_state.workspace.agent_ui, nil)
+        |> MingaEditor.State.Conversation.set_working_folder({:unavailable, :not_recorded})
+
+      after_unavailable =
+        unavail_state
+        |> put_chat_conv.(unavailable_conv)
+        |> MingaEditor.Handlers.GuiActionHandler.dispatch(
+          {:execute_command, "agent_apply_code_block:#{unavail_epoch}:#{unavail_reply_id}:0"}
+        )
+
+      assert after_unavailable.shell_runtime.state.notice.message ==
+               "No local working folder is available to apply this code block."
+
+      refute File.exists?(Path.join(tmp_dir, unavail_rel))
+
+      remote_rel = "lib/from_remote.ex"
+
+      remote_state =
+        make_state(
+          messages: [{:assistant, "Write `#{remote_rel}`:\n```elixir\n:from_remote\n```"}],
+          input_focused: false,
+          visible: true,
+          offset: 0
+        )
+
+      remote_epoch =
+        TranscriptProjection.presentation_epoch(remote_state.workspace.agent_ui.panel.transcript)
+
+      [{remote_reply_id, -1, :reply} | _] =
+        TranscriptNav.items(remote_state.workspace.agent_ui.panel.transcript)
+
+      remote_conv =
+        MingaEditor.State.Conversation.new("conv-remote", remote_state.workspace.agent_ui, nil)
+        |> Map.put(
+          :remote_session,
+          MingaEditor.State.Conversation.RemoteSession.new("host-a", "remote-1")
+        )
+        |> MingaEditor.State.Conversation.set_working_folder({:folder, tmp_dir})
+
+      after_remote =
+        remote_state
+        |> put_chat_conv.(remote_conv)
+        |> MingaEditor.Handlers.GuiActionHandler.dispatch(
+          {:execute_command, "agent_apply_code_block:#{remote_epoch}:#{remote_reply_id}:0"}
+        )
+
+      assert after_remote.shell_runtime.state.notice.message ==
+               "Cannot apply a relative file path in a remote conversation."
+
+      refute File.exists?(Path.join(tmp_dir, remote_rel))
+    end
+
+    test "routes GUI and GTK code-block copies through Frontend.clipboard_write instead of OS clipboard" do
+      defmodule ClipboardPortStub do
+        use GenServer
+
+        @spec start_link(pid(), :accepted | :unwritable) :: GenServer.on_start()
+        def start_link(test_pid, reply) do
+          GenServer.start_link(__MODULE__, {test_pid, reply})
+        end
+
+        @impl true
+        def init(state), do: {:ok, state}
+
+        @impl true
+        def handle_call({:send_commands, cmds}, _from, {test_pid, reply} = state) do
+          send(test_pid, {:sent_commands, cmds})
+          {:reply, reply, state}
+        end
+      end
+
+      for {backend, reply} <- [{:gui, :accepted}, {:gtk, :accepted}, {:gtk, :unwritable}] do
+        {:ok, port} = ClipboardPortStub.start_link(self(), reply)
+        on_exit(fn -> if Process.alive?(port), do: GenServer.stop(port) end)
+
+        state =
+          make_state(
+            messages: [{:assistant, "Snippet:\n```elixir\n:copy_me_#{backend}_#{reply}\n```"}],
+            input_focused: true,
+            visible: true,
+            offset: 0
+          )
+
+        state = %{state | frontend: %{state.frontend | backend: backend, port_manager: port}}
+        epoch = TranscriptProjection.presentation_epoch(state.workspace.agent_ui.panel.transcript)
+
+        [{reply_id, -1, :reply} | _] =
+          TranscriptNav.items(state.workspace.agent_ui.panel.transcript)
+
+        _next =
+          MingaEditor.Handlers.GuiActionHandler.dispatch(
+            state,
+            {:execute_command, "agent_copy_code_block:#{epoch}:#{reply_id}:0"}
+          )
+
+        expected =
+          MingaEditor.Frontend.Protocol.GUI.encode_clipboard_write(
+            ":copy_me_#{backend}_#{reply}",
+            :general
+          )
+
+        assert_receive {:sent_commands, [^expected]}
+      end
+    end
   end
 end

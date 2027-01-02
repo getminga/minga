@@ -1380,6 +1380,7 @@ pub struct TranscriptView {
     last_theme_generation: Cell<u64>,
     last_transcript: RefCell<Option<HeldTranscript>>,
     last_epoch: Cell<u32>,
+    pending_copy_btn: markdown::PendingCopyButton,
     last_turn_active: Cell<bool>,
     last_show_working_tail: Cell<bool>,
     last_actions_enabled: Cell<bool>,
@@ -1566,6 +1567,7 @@ impl TranscriptView {
             last_theme_generation: Cell::new(0),
             last_transcript: RefCell::new(None),
             last_epoch: Cell::new(0),
+            pending_copy_btn: Rc::new(RefCell::new(None)),
             last_turn_active: Cell::new(false),
             last_show_working_tail: Cell::new(false),
             last_actions_enabled: Cell::new(true),
@@ -1804,6 +1806,11 @@ impl TranscriptView {
             return None;
         }
         label_selected_text(lbl)
+    }
+
+    /// Shows `"Copied"` feedback on the code-card Copy button waiting for a clipboard write effect.
+    pub fn confirm_pending_copy(&self) -> bool {
+        markdown::confirm_pending_copy(&self.pending_copy_btn)
     }
 
     pub fn scroll_adjustment(&self) -> gtk::Adjustment {
@@ -3575,6 +3582,7 @@ impl TranscriptView {
                     entry_id: new_msg.id,
                     actions_enabled: new_snap.actions_enabled,
                     sink: self.sink.clone(),
+                    pending_copy_btn: Some(Rc::clone(&self.pending_copy_btn)),
                 };
                 markdown::reconcile_markdown_blocks_box_with_actions(
                     vbox,
@@ -3913,6 +3921,7 @@ impl TranscriptView {
                     entry_id: msg.id,
                     actions_enabled,
                     sink: self.sink.clone(),
+                    pending_copy_btn: Some(Rc::clone(&self.pending_copy_btn)),
                 };
                 markdown::render_markdown_blocks_with_actions(
                     blocks,

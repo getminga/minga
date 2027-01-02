@@ -17,6 +17,9 @@ use crate::shell::intents::IntentSink;
 use crate::style::Rgb;
 use crate::style::metrics::{self, TypeStep};
 
+/// Optional weak reference to the code-card Copy button waiting for `Effect::Clipboard` confirmation.
+pub type PendingCopyButton = Rc<RefCell<Option<glib::object::WeakRef<gtk::Button>>>>;
+
 /// Context required to wire clickable Copy and Apply buttons on rendered code cards.
 #[derive(Clone)]
 pub struct CodeBlockContext {
@@ -24,6 +27,25 @@ pub struct CodeBlockContext {
     pub entry_id: u32,
     pub actions_enabled: bool,
     pub sink: IntentSink,
+    pub pending_copy_btn: Option<PendingCopyButton>,
+}
+
+/// Shows `"Copied"` confirmation on the pending code-card Copy button after the frontend actually writes the clipboard.
+pub fn confirm_pending_copy(pending: &PendingCopyButton) -> bool {
+    let Some(weak) = pending.borrow_mut().take() else {
+        return false;
+    };
+    let Some(btn) = weak.upgrade() else {
+        return false;
+    };
+    trigger_button_confirmation(
+        &btn,
+        "Copy",
+        "Copy code block",
+        "Copied",
+        "Copied code block",
+    );
+    true
 }
 
 /// One clickable action inside a keyboard-focused transcript metadata strip.
@@ -1591,19 +1613,29 @@ fn render_code_card(
         let sink = ctx.sink.clone();
         let epoch = ctx.epoch;
         let entry_id = ctx.entry_id;
+        let pending_copy = ctx.pending_copy_btn.clone();
         copy_btn.connect_clicked(move |btn| {
+            if let Some(slot) = pending_copy.as_ref() {
+                *slot.borrow_mut() = Some(btn.downgrade());
+            }
             sink.action(GuiAction::ExecuteCommand {
                 name: format!("agent_copy_code_block:{epoch}:{entry_id}:{code_idx}").into_bytes(),
             });
-            trigger_button_confirmation(
-                btn,
-                "Copy",
-                "Copy code block",
-                "Copied",
-                "Copied code block",
-            );
         });
-        copy_btn.connect_destroy(clear_button_confirm_timer);
+        let pending_destroy = ctx.pending_copy_btn.clone();
+        copy_btn.connect_destroy(move |btn| {
+            clear_button_confirm_timer(btn);
+            if let Some(slot) = pending_destroy.as_ref() {
+                let matches = slot
+                    .borrow()
+                    .as_ref()
+                    .and_then(|w| w.upgrade())
+                    .is_some_and(|b| b == *btn);
+                if matches {
+                    *slot.borrow_mut() = None;
+                }
+            }
+        });
     }
     header.append(&copy_btn);
 

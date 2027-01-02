@@ -786,7 +786,12 @@ impl Shell {
                 // The window and editor backgrounds come from the theme's roles and editor slots, which carry this colour too.
                 Effect::WindowBackground(_) => {}
                 Effect::Clipboard { target, text } => match target {
-                    ClipboardTarget::General => self.window.widget().clipboard().set_text(&text),
+                    ClipboardTarget::General => {
+                        self.window.widget().clipboard().set_text(&text);
+                        if let Some(chat) = self.agent_chat.as_ref().and_then(|s| s.as_chat()) {
+                            chat.transcript_view().confirm_pending_copy();
+                        }
+                    }
                     // Linux has no find pasteboard.
                     ClipboardTarget::Find => {}
                 },
