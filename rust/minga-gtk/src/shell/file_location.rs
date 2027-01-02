@@ -280,8 +280,12 @@ fn launch_xdg_open(fallback_dir: &Path, on_error: Rc<dyn Fn(String)>) {
     spawn_command(&argv, fallback_dir, "file manager", on_error);
 }
 
+fn subprocess_launcher_flags() -> gio::SubprocessFlags {
+    gio::SubprocessFlags::STDOUT_SILENCE | gio::SubprocessFlags::STDERR_PIPE
+}
+
 fn spawn_command(argv: &[String], cwd: &Path, kind_label: &str, on_error: Rc<dyn Fn(String)>) {
-    let launcher = gio::SubprocessLauncher::new(gio::SubprocessFlags::STDERR_PIPE);
+    let launcher = gio::SubprocessLauncher::new(subprocess_launcher_flags());
     launcher.set_cwd(cwd);
     let refs: Vec<&std::ffi::OsStr> = argv.iter().map(std::ffi::OsStr::new).collect();
     let proc = match launcher.spawn(&refs) {
@@ -443,5 +447,27 @@ mod tests {
             .unwrap(),
             vec!["/usr/bin/xdg-open", "/home/user/proj"]
         );
+    }
+
+    #[test]
+    fn subprocess_launcher_silences_stdout_and_pipes_stderr() {
+        let flags = subprocess_launcher_flags();
+        assert!(flags.contains(gio::SubprocessFlags::STDOUT_SILENCE));
+        assert!(flags.contains(gio::SubprocessFlags::STDERR_PIPE));
+
+        let launcher = gio::SubprocessLauncher::new(flags);
+        let proc = launcher
+            .spawn(&[
+                std::ffi::OsStr::new("/bin/sh"),
+                std::ffi::OsStr::new("-c"),
+                std::ffi::OsStr::new("echo leaked-stdout; echo err-detail >&2; exit 1"),
+            ])
+            .expect("spawn sh");
+        let (stdout, stderr) = proc
+            .communicate_utf8(None, None::<&gio::Cancellable>)
+            .expect("communicate with child");
+        assert!(stdout.is_none());
+        assert_eq!(stderr.as_deref().map(str::trim), Some("err-detail"));
+        assert!(!proc.is_successful());
     }
 }
