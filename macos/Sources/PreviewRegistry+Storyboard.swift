@@ -307,6 +307,11 @@ enum StoryboardCapture {
         }
 
         switch transcript.scenario {
+        case "minga.composer.attach_files":
+            appState.gui.agentChatState.setDraftAttachmentItems([
+                AgentDraftAttachmentItem(rowID: 1, kind: .file, label: "notes.txt", byteSize: 420),
+                AgentDraftAttachmentItem(rowID: 2, kind: .selection, label: "lib/minga_editor/agent/image_attach.ex:197-240", byteSize: 1850),
+            ])
         case "minga.composer.image.preview.hover":
             guard view.showStoryboardInlineObjectPreview(focused: false) else {
                 throw Failure.notPresented("\(transcript.scenario): no inline object on screen to preview")

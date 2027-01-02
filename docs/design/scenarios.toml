@@ -2417,7 +2417,7 @@ states = ["idle"]
 frontends = ["macos", "gtk"]
 reached_by = "clicking the paperclip button on the composer or running :agent_attach_files"
 status = "designed"
-boards = { macos = "Composer_Image.dc.html" }
+boards = { macos = "Composer_Image.dc.html", gtk = "Composer_Image_Gtk.dc.html" }
 exits = [
   { key = "esc", click = "Cancel in native chooser", to = "minga.conversation", back = true, note = "Leaves the draft, focus, caret, and mode untouched." },
   { key = "↩", click = "Attach in native chooser", to = "minga.conversation", note = "Attaches supported images and eligible UTF-8 text snapshots directly to the initiating draft without a second picker or confirmation." },

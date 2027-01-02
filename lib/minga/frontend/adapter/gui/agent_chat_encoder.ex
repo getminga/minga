@@ -570,27 +570,34 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
   @spec bounded_draft_attachment_items([AgentChat.draft_attachment_item()]) :: [map()]
   defp bounded_draft_attachment_items(items) do
     # Start with 1 byte for the array's u8 length prefix.
-    {kept, _bytes, _count} =
-      Enum.reduce_while(items, {[], 1, 0}, fn item, {acc, used_bytes, count} ->
-        label_bytes = byte_size(item.label)
-        item_bytes = @draft_attachment_item_overhead_bytes + label_bytes
+    take_bounded_draft_attachment_items(items, 1, 0, [])
+  end
 
-        if count < @max_draft_attachment_items and label_bytes <= @max_section16_bytes and
-             used_bytes + item_bytes <= @max_section16_bytes do
-          entry = %{
-            row_id: item.row_id,
-            kind: item.kind,
-            label: item.label,
-            byte_size: item.byte_size
-          }
+  @spec take_bounded_draft_attachment_items(
+          [AgentChat.draft_attachment_item()],
+          non_neg_integer(),
+          non_neg_integer(),
+          [map()]
+        ) :: [map()]
+  defp take_bounded_draft_attachment_items([], _used_bytes, _count, acc), do: Enum.reverse(acc)
 
-          {:cont, {[entry | acc], used_bytes + item_bytes, count + 1}}
-        else
-          {:halt, {acc, used_bytes, count}}
-        end
-      end)
+  defp take_bounded_draft_attachment_items([item | rest], used_bytes, count, acc) do
+    label_bytes = byte_size(item.label)
+    item_bytes = @draft_attachment_item_overhead_bytes + label_bytes
 
-    Enum.reverse(kept)
+    if count < @max_draft_attachment_items and label_bytes <= @max_section16_bytes and
+         used_bytes + item_bytes <= @max_section16_bytes do
+      entry = %{
+        row_id: item.row_id,
+        kind: item.kind,
+        label: item.label,
+        byte_size: item.byte_size
+      }
+
+      take_bounded_draft_attachment_items(rest, used_bytes + item_bytes, count + 1, [entry | acc])
+    else
+      Enum.reverse(acc)
+    end
   end
 
   @spec encode_prompt(AgentChat.t()) :: binary()

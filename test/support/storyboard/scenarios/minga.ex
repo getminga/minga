@@ -1126,6 +1126,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       Entry.frontend("minga.composer.image.drag.composer", "minga.composer.image.draft"),
       Entry.frontend("minga.composer.image.drag.refused", "minga.composer.image.draft"),
       Entry.frontend("minga.composer.image.drag.mixed", "minga.composer.image.draft"),
+      Entry.frontend("minga.composer.attach_files", "minga.composer.image.draft"),
       Entry.frontend("minga.composer.image.thumbnail", "minga.composer.image.draft"),
       Entry.frontend("minga.composer.image.preview.hover", "minga.composer.image.draft"),
       Entry.frontend("minga.composer.image.preview.keyboard", "minga.composer.image.cursor"),
