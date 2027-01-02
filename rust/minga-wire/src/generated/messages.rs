@@ -1688,7 +1688,7 @@ pub struct GuiAgentChatStopping {
     pub pending: u8,
 }
 
-/// Section 31 (`draft_attachment_items`) of `gui_agent_chat`.
+/// Section 32 (`draft_attachment_items`) of `gui_agent_chat`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiAgentChatDraftAttachmentItems {
     pub items: Vec<DraftAttachmentItem>,

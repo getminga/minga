@@ -1512,6 +1512,151 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       assert editor_state(ctx).last_conversation == "other-conv"
       assert editor_state(ctx).workspace.agent_ui.draft_save == nil
     end
+
+    test "mixed drop whose image batch fails still attaches valid text snapshots and sends one combined result",
+         %{editor_ctx: ctx, dir: dir} do
+      notes = Path.join(dir, "valid.md")
+      File.write!(notes, "kept snapshot\n")
+      shot = write_png(dir, "shot.png")
+      owner = editor_state(ctx).last_conversation
+      prompt_buf = editor_state(ctx).workspace.agent_ui.panel.prompt_buffer
+      ref = make_ref()
+
+      drop_meta_fail = %{
+        id: 76,
+        skipped: [],
+        source: :files,
+        follow_up_texts: [{:file, notes, "valid.md", "kept snapshot\n"}]
+      }
+
+      Call.replace_state(ctx.editor, fn state ->
+        ui = state.workspace.agent_ui
+        save = ui.draft_save
+        {session, id} = save.target
+
+        {:ok, _rev, pending} =
+          MingaEditor.Agent.DraftSave.begin_attachment(save, ref, {0, {0, 0}})
+
+        pending_image =
+          MingaEditor.Agent.ImageAttach.pending(
+            %{
+              owner: owner,
+              buffer: prompt_buf,
+              mark: "m-fail",
+              text: "",
+              paths: [shot],
+              mode: :insert,
+              drop: drop_meta_fail
+            },
+            [
+              %{
+                object_id: 1,
+                number: 1,
+                path: shot,
+                media_type: "image/png",
+                byte_size: byte_size(@png)
+              }
+            ]
+          )
+
+        ui =
+          ui
+          |> UIState.project_draft_save(pending)
+          |> UIState.track_image_attach(ref, pending_image)
+
+        {next, _} =
+          MingaEditor.Agent.DraftWorkflow.handle_result_with_outcome(
+            Workflow.install_agent_ui(state, ui),
+            session,
+            id,
+            owner,
+            ref,
+            {:error, :refused}
+          )
+
+        next
+      end)
+
+      wait_until(ctx, fn state ->
+        Enum.any?(drop_results(ctx), &match?({76, :attached, _}, &1)) and
+          match?([_ | _], state.workspace.agent_ui.draft_save.attachments)
+      end)
+
+      assert [{76, :attached, combined}] =
+               Enum.filter(drop_results(ctx), &match?({76, _, _}, &1))
+
+      assert combined =~ "Attached valid.md as Text snapshot"
+      assert combined =~ "Not attached: shot.png"
+    end
+
+    test "held text snapshot batches drain and report refusal when draft_save cannot attach", %{
+      editor_ctx: ctx,
+      dir: dir
+    } do
+      first = Path.join(dir, "held-1.md")
+      second = Path.join(dir, "held-2.md")
+      File.write!(first, "one\n")
+      File.write!(second, "two\n")
+      owner = editor_state(ctx).last_conversation
+      prompt_buf = editor_state(ctx).workspace.agent_ui.panel.prompt_buffer
+      ref = make_ref()
+
+      attempt1 = %{
+        owner: owner,
+        buffer: prompt_buf,
+        mark: "",
+        text: "",
+        paths: [first],
+        mode: :normal,
+        drop: %{id: 81, skipped: [], source: :files}
+      }
+
+      attempt2 = %{
+        owner: owner,
+        buffer: prompt_buf,
+        mark: "",
+        text: "",
+        paths: [second],
+        mode: :normal,
+        drop: %{id: 82, skipped: [], source: :files}
+      }
+
+      Call.replace_state(ctx.editor, fn state ->
+        ui = state.workspace.agent_ui
+        save = ui.draft_save
+        {session, id} = save.target
+
+        {:ok, _rev, pending} =
+          MingaEditor.Agent.DraftSave.begin_attachment(save, ref, {0, {0, 0}})
+
+        ui =
+          ui
+          |> UIState.project_draft_save(pending)
+          |> UIState.hold_text_attach({attempt1, [{:file, first, "held-1.md", "one\n"}]})
+          |> UIState.hold_text_attach({attempt2, [{:file, second, "held-2.md", "two\n"}]})
+
+        {next, _} =
+          MingaEditor.Agent.DraftWorkflow.handle_result_with_outcome(
+            Workflow.install_agent_ui(state, ui),
+            session,
+            id,
+            owner,
+            ref,
+            {:error, {:stale_draft_revision, 99}}
+          )
+
+        next
+      end)
+
+      wait_until(ctx, fn state ->
+        state.workspace.agent_ui.panel.held_text_attaches == [] and
+          Enum.any?(drop_results(ctx), &match?({81, :refused, _}, &1)) and
+          Enum.any?(drop_results(ctx), &match?({82, :refused, _}, &1))
+      end)
+
+      assert_logged(:warning, "Not attached: #{first}")
+      assert_logged(:warning, "Not attached: #{second}")
+    end
   end
 
   defp start_lifecycle_port(parent) do

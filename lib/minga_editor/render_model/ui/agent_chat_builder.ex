@@ -930,6 +930,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   @spec draft_attachment_items(DraftSave.t() | nil) :: [AgentChat.draft_attachment_item()]
   defp draft_attachment_items(%DraftSave{attachments: attachments}) do
     attachments
+    |> Enum.take(255)
     |> Enum.with_index(1)
     |> Enum.flat_map(fn
       {{kind, _source, label, _revision,

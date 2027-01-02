@@ -68,7 +68,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
   @section_chat_working_folder 0x1C
   @section_chat_send_error_recovery 0x1D
   @section_chat_stopping 0x1E
-  @section_chat_draft_attachment_items 0x1F
+  @section_chat_draft_attachment_items 0x20
 
   @spec encode(AgentChat.t(), Caches.t()) :: {binary() | nil, Caches.t()}
   def encode(%AgentChat{} = model, %Caches{} = caches) do

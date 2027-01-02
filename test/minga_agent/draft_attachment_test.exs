@@ -56,5 +56,12 @@ defmodule MingaAgent.DraftAttachmentTest do
     assert {:error, :not_found} = DraftAttachment.read_text_file(missing)
 
     assert {:error, :directory} = DraftAttachment.read_text_file(dir)
+
+    symlink = Path.join(dir, "link-to-notes.md")
+    File.ln_s!(valid, symlink)
+
+    assert {:error, {:unreadable, reason}} = DraftAttachment.read_text_file(symlink)
+    assert reason == "symbolic links cannot be attached"
+    refute String.contains?(reason, "{")
   end
 end

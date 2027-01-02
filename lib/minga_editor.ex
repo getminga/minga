@@ -730,6 +730,7 @@ defmodule MingaEditor do
   defp private_attachment_message?({ref, {:image, _}}) when is_reference(ref), do: true
 
   defp private_attachment_message?({:composer_images_read, _, _}), do: true
+  defp private_attachment_message?({:composer_texts_read, _, _}), do: true
 
   defp private_attachment_message?(_message), do: false
 
@@ -2848,6 +2849,11 @@ defmodule MingaEditor do
 
   def handle_info({:composer_images_read, attempt, result}, state) do
     {:noreply, MingaEditor.Agent.ImageAttach.read(state, attempt, result)}
+  end
+
+  def handle_info({:composer_texts_read, attempt, snapshots}, state) do
+    {:noreply,
+     MingaEditor.Agent.DraftWorkflow.attach_texts(state, attempt.owner, snapshots, attempt)}
   end
 
   def handle_info(

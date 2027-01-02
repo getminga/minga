@@ -419,9 +419,9 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoderTest do
         %{row_id: 2, kind: :selection, label: "lib/app.ex:1-12", byte_size: 312}
       ]
 
-      assert section!(encode(chat), 0x1F) == nil
+      assert section!(encode(chat), 0x20) == nil
 
-      assert section!(encode(%{chat | draft_attachment_items: items}), 0x1F) ==
+      assert section!(encode(%{chat | draft_attachment_items: items}), 0x20) ==
                IO.iodata_to_binary(
                  Minga.Protocol.Encode.encode_gui_agent_chat_draft_attachment_items(%{
                    items: [
@@ -437,10 +437,10 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoderTest do
       {cmd2, caches2} = AgentChatEncoder.encode(%{chat | stopping?: true}, caches)
       assert section!(cmd2, 0x1E) == <<1>>
       {cmd3, caches3} = AgentChatEncoder.encode(%{chat | draft_attachment_items: items}, caches2)
-      assert section!(cmd3, 0x1F) != nil
+      assert section!(cmd3, 0x20) != nil
       {cmd4, _} = AgentChatEncoder.encode(chat, caches3)
       assert section!(cmd4, 0x1E) == nil
-      assert section!(cmd4, 0x1F) == nil
+      assert section!(cmd4, 0x20) == nil
 
       scratch = %{
         kind: :scratch,

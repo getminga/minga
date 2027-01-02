@@ -73,31 +73,10 @@ defmodule MingaAgent.DraftAttachment do
   @doc """
   Reads and validates an eligible UTF-8 text file for composer snapshot attachment.
 
-  Reuses `Minga.SecureFile.read/2` so symlinks, special files, and oversized files are rejected before reading unbounded bytes. Empty files, NUL-containing files, and invalid UTF-8 are refused rather than converted to references or binary uploads.
+  Calls `Minga.SecureFile.read/2` directly so symlinks, directories, special files, and oversized files are rejected without a TOCTOU pre-check. Empty files, NUL-containing files, and invalid UTF-8 are refused rather than converted to references or binary uploads.
   """
   @spec read_text_file(String.t()) :: {:ok, text_snapshot()} | {:error, text_file_refusal()}
   def read_text_file(path) when is_binary(path) do
-    case File.stat(path) do
-      {:ok, %File.Stat{type: :directory}} ->
-        {:error, :directory}
-
-      {:error, :enoent} ->
-        {:error, :not_found}
-
-      {:error, :enotdir} ->
-        {:error, :not_found}
-
-      {:ok, _stat} ->
-        read_regular_text_file(path)
-
-      {:error, reason} ->
-        {:error, {:unreadable, format_posix_reason(reason)}}
-    end
-  end
-
-  @spec read_regular_text_file(String.t()) ::
-          {:ok, text_snapshot()} | {:error, text_file_refusal()}
-  defp read_regular_text_file(path) do
     case Minga.SecureFile.read(path, @max_bytes) do
       {:ok, ""} ->
         {:error, :empty}
@@ -115,7 +94,19 @@ defmodule MingaAgent.DraftAttachment do
       {:error, {:non_regular_file, _path, :directory}} ->
         {:error, :directory}
 
+      {:error, {:non_regular_file, _path, :symlink}} ->
+        {:error, {:unreadable, "symbolic links cannot be attached"}}
+
+      {:error, {:non_regular_file, _path, type}} ->
+        {:error, {:unreadable, "only regular files can be attached (#{type})"}}
+
+      {:error, {:file_changed_during_read, _path}} ->
+        {:error, {:unreadable, "the file changed while it was being read"}}
+
       {:error, {:file_read_failed, _path, :enoent}} ->
+        {:error, :not_found}
+
+      {:error, {:file_read_failed, _path, :enotdir}} ->
         {:error, :not_found}
 
       {:error, {:file_read_failed, _path, :eisdir}} ->
@@ -123,9 +114,6 @@ defmodule MingaAgent.DraftAttachment do
 
       {:error, {:file_read_failed, _path, reason}} ->
         {:error, {:unreadable, format_posix_reason(reason)}}
-
-      {:error, reason} ->
-        {:error, {:unreadable, inspect(reason)}}
     end
   end
 

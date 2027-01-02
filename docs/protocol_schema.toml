@@ -205,7 +205,7 @@ version = "2.0.0"
 # Reserved for #6459: gui_overlay_collection (BEAM-to-frontend 0xC6, len32).
 # Register it with the next protocol version at activation, after the sidebar allocation at v158 (#6743).
 # protocol_version 159 (#3449) reserves optional gui_agent_chat (0x78) section 0x1E (stopping) carrying pending(u8) for in-flight turn stop requests.
-# protocol_version 160 (#6700) extends gui_request (0x87) request_type with 2 (attach_files), adds optional gui_agent_chat (0x78) section 0x1F (draft_attachment_items) with enum draft_attachment_kind and structure draft_attachment_item, and reserves singleton surface_id 200 (SURFACE_AGENT_DRAFT_ATTACHMENTS) on surface_action (0x89) for remove_snapshot.
+# protocol_version 160 (#6700) extends gui_request (0x87) request_type with 2 (attach_files), adds optional gui_agent_chat (0x78) section 0x20 (draft_attachment_items) with enum draft_attachment_kind and structure draft_attachment_item, and reserves singleton surface_id 200 (SURFACE_AGENT_DRAFT_ATTACHMENTS) on surface_action (0x89) for remove_snapshot.
 protocol_version = 160
 description = "Minga port protocol opcode registry"
 
@@ -4952,10 +4952,10 @@ values = [
 ]
 
 # Captured composer draft text snapshots displayed with filename and Remove action (protocol_version 160, #6700).
-# Omitting section 0x1F clears the displayed snapshot list. row_id is a 1-based index bound to section 0x0A draft_attachments.offer.
+# Omitting section 0x20 clears the displayed snapshot list. row_id is a 1-based index bound to section 0x0A draft_attachments.offer.
 [[sections]]
 opcode = "gui_agent_chat"
-id = 0x1F
+id = 0x20
 name = "draft_attachment_items"
 fields = [
   { name = "items", type = "counted_array", count_type = "u8", element = "draft_attachment_item" },

@@ -170,6 +170,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
       {:ready, _, _} ->
         {:unchanged, arm_remote_writer(ui, owner, session)}
         |> release_held_images()
+        |> release_held_texts()
 
       {:saving, _, _, _, _} when previous == session ->
         {:unchanged, UIState.project_draft_save(ui, DraftSave.renew_saving_driver(ui.draft_save))}
@@ -181,6 +182,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
         |> release_held_press(state, owner, {session, record})
         |> release_held_recall(owner)
         |> release_held_images()
+        |> release_held_texts()
 
       _other ->
         case initial_read_marker(pending) do
@@ -1134,7 +1136,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
        else: update_origin(state, owner, &capture_images(state, &1, owner, images, attempt))
   end
 
-  @doc "Refuses any composer image attaches held while waiting for a conversation to bind or save."
+  @doc "Refuses any composer image or text snapshot attaches held while waiting for a conversation to bind or save."
   @spec flush_held_image_attaches(
           State.t(),
           Conversation.id(),
@@ -1144,18 +1146,50 @@ defmodule MingaEditor.Agent.DraftWorkflow do
       when is_binary(owner) do
     case Conversations.fetch(state, owner) do
       {:ok, %Conversation{ui: conv_ui}} ->
-        {held, cleared_ui} = take_held_image_attaches_for(state, owner, conv_ui)
+        {held_images, ui1} = take_held_image_attaches_for(state, owner, conv_ui)
+        {held_texts, cleared_ui} = take_held_text_attaches_for(state, owner, ui1)
 
-        if held == [] do
+        if held_images == [] and held_texts == [] do
           state
         else
           next_state = clear_held_image_attaches_ui(state, owner, cleared_ui)
-          Enum.reduce(held, next_state, &refuse_held_image_attach(&2, &1, reason))
+
+          next_state =
+            Enum.reduce(held_images, next_state, &refuse_held_image_attach(&2, &1, reason))
+
+          Enum.reduce(held_texts, next_state, &refuse_held_text_attach(&2, &1, reason))
         end
 
       :error ->
         state
     end
+  end
+
+  @spec take_held_text_attaches_for(State.t(), Conversation.id(), UIState.t()) ::
+          {[ImageAttach.held_texts()], UIState.t()}
+  defp take_held_text_attaches_for(state, owner, conv_ui) do
+    case UIState.take_held_text_attaches(conv_ui) do
+      {[_ | _] = held, cleared} ->
+        {held, cleared}
+
+      {[], cleared} when state.last_conversation == owner ->
+        case UIState.take_held_text_attaches(state.workspace.agent_ui) do
+          {[_ | _] = active_held, cleared_active} -> {active_held, cleared_active}
+          {[], _cleared_active} -> {[], cleared}
+        end
+
+      {[], cleared} ->
+        {[], cleared}
+    end
+  end
+
+  @spec refuse_held_text_attach(
+          State.t(),
+          ImageAttach.held_texts(),
+          ImageAttach.not_attached_reason()
+        ) :: State.t()
+  defp refuse_held_text_attach(state, {attempt, snapshots}, reason) do
+    report(state, {:texts_not_attached, snapshots, reason, attempt.drop})
   end
 
   @spec clear_held_image_attaches_ui(State.t(), Conversation.id(), UIState.t()) :: State.t()
@@ -2635,6 +2669,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
         |> release_held_press(state, owner, {replacement, record})
         |> release_held_recall(owner)
         |> release_held_images()
+        |> release_held_texts()
     end
   end
 
@@ -2673,6 +2708,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
         |> release_held_press(state, owner, {replacement, record})
         |> release_held_recall(owner)
         |> release_held_images()
+        |> release_held_texts()
     end
   end
 
@@ -2688,12 +2724,17 @@ defmodule MingaEditor.Agent.DraftWorkflow do
     {:ok, failed} = DraftSave.failed(save, ref, :blocked)
     rebound = DraftSave.rebind_target(failed, replacement)
 
-    ui
-    |> UIState.project_draft_save(rebound)
-    |> ImageAttach.settle(ref, :failed, {:error, :session_restarted})
+    {outcome, settled_ui} =
+      ui
+      |> UIState.project_draft_save(rebound)
+      |> ImageAttach.settle(ref, :failed, {:error, :session_restarted})
+
+    {outcome, settled_ui}
+    |> then(fn {o, u} -> ImageAttach.settle_texts(u, ref, o, {:error, :session_restarted}) end)
     |> release_held_press(state, owner, {replacement, record})
     |> release_held_recall(owner)
     |> release_held_images()
+    |> release_held_texts()
   end
 
   defp reconcile_restarted_phase(
@@ -3509,7 +3550,8 @@ defmodule MingaEditor.Agent.DraftWorkflow do
            {:unchanged, retired}
            |> release_held_press(state, owner, {session, id})
            |> release_held_recall(owner)
-           |> release_held_images()}
+           |> release_held_images()
+           |> release_held_texts()}
 
         ui ->
           {:ignored, {:unchanged, ui}}
@@ -3539,7 +3581,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
            |> release_held_press(state, owner, {session, id})
            |> release_held_recall(owner)
            |> release_held_images()
-           |> release_held_texts(state, owner)}
+           |> release_held_texts()}
 
         ui ->
           {:ignored, {:unchanged, ui}}
@@ -3579,31 +3621,23 @@ defmodule MingaEditor.Agent.DraftWorkflow do
 
   defp release_held_images(result), do: result
 
-  @spec release_held_texts({term(), UIState.t()}, State.t(), Conversation.id()) ::
-          {term(), UIState.t()}
-  defp release_held_texts(
-         {outcome, %UIState{draft_save: %DraftSave{} = save} = ui} = result,
-         state,
-         owner
-       ) do
+  # Held text snapshot batches re-enter through the Editor mailbox just like
+  # held images so synchronous failures always report and remaining batches drain.
+  @spec release_held_texts({term(), UIState.t()}) :: {term(), UIState.t()}
+  defp release_held_texts({outcome, %UIState{draft_save: %DraftSave{} = save} = ui} = result) do
     if DraftSave.busy?(save) or match?({:awaiting_authority, _}, save.request) do
       result
     else
       {held, ui} = UIState.take_held_text_attaches(ui)
 
-      case held do
-        [{attempt, snapshots} | rest] ->
-          ui = Enum.reduce(rest, ui, &UIState.hold_text_attach(&2, &1))
-          {_chained, next_ui} = capture_texts(state, ui, owner, snapshots, attempt)
-          {outcome, next_ui}
+      for {attempt, snapshots} <- held,
+          do: send(self(), {:composer_texts_read, attempt, snapshots})
 
-        [] ->
-          result
-      end
+      {outcome, ui}
     end
   end
 
-  defp release_held_texts(result, _state, _owner), do: result
+  defp release_held_texts(result), do: result
 
   @spec apply_draft_result(
           State.t(),
@@ -4535,22 +4569,27 @@ defmodule MingaEditor.Agent.DraftWorkflow do
       |> Map.delete(:follow_up_texts)
       |> Map.put(:attached_images, files)
 
-    attempt = %{
-      owner: owner,
-      buffer: self(),
-      mark: "",
-      text: "",
-      paths: Enum.map(texts, &elem(&1, 1)),
-      mode: :normal,
-      drop: follow_up_drop
-    }
-
     _ = ImageAttach.record_attached_images(files, %{id: nil, skipped: [], source: :files})
-    attach_texts(state, owner, texts, attempt)
+    chain_follow_up_texts(state, owner, texts, follow_up_drop, :normal)
   end
 
   defp report_inactive(state, {:images_attached, _files, _drop} = outcome, _label),
     do: state |> ImageAttach.report(outcome) |> MingaEditor.schedule_render(16)
+
+  defp report_inactive(
+         state,
+         {:images_not_attached, files, reason, %{follow_up_texts: [_ | _] = texts} = drop},
+         owner
+       ) do
+    notice = ImageAttach.record_not_attached_images(files, reason, drop)
+
+    follow_up_drop =
+      drop
+      |> Map.delete(:follow_up_texts)
+      |> Map.put(:failed_images_notice, notice)
+
+    chain_follow_up_texts(state, owner, texts, follow_up_drop, :normal)
+  end
 
   defp report_inactive(state, {:images_not_attached, _files, _reason, _drop} = outcome, _label),
     do: report(state, outcome)
@@ -4691,23 +4730,13 @@ defmodule MingaEditor.Agent.DraftWorkflow do
       |> Map.delete(:follow_up_texts)
       |> Map.put(:attached_images, files)
 
-    state = state |> ImageAttach.focus_after_drop(outcome)
+    state = ImageAttach.focus_after_drop(state, outcome)
 
     if is_binary(owner) do
       # Log image lines now; the text batch sends the single combined drop answer.
       _ = ImageAttach.record_attached_images(files, %{id: nil, skipped: [], source: :files})
-
-      attempt = %{
-        owner: owner,
-        buffer: self(),
-        mark: "",
-        text: "",
-        paths: Enum.map(texts, &elem(&1, 1)),
-        mode: if(Minga.Editing.mode(state) == :insert, do: :insert, else: :normal),
-        drop: follow_up_drop
-      }
-
-      attach_texts(state, owner, texts, attempt)
+      mode = if(Minga.Editing.mode(state) == :insert, do: :insert, else: :normal)
+      chain_follow_up_texts(state, owner, texts, follow_up_drop, mode)
     else
       state |> ImageAttach.report(outcome) |> MingaEditor.schedule_render(16)
     end
@@ -4719,6 +4748,26 @@ defmodule MingaEditor.Agent.DraftWorkflow do
       |> ImageAttach.focus_after_drop(outcome)
       |> ImageAttach.report(outcome)
       |> MingaEditor.schedule_render(16)
+
+  defp report(
+         state,
+         {:images_not_attached, files, reason, %{follow_up_texts: [_ | _] = texts} = drop}
+       ) do
+    owner = front_owner(state)
+    notice = ImageAttach.record_not_attached_images(files, reason, drop)
+
+    follow_up_drop =
+      drop
+      |> Map.delete(:follow_up_texts)
+      |> Map.put(:failed_images_notice, notice)
+
+    if is_binary(owner) do
+      mode = if(Minga.Editing.mode(state) == :insert, do: :insert, else: :normal)
+      chain_follow_up_texts(state, owner, texts, follow_up_drop, mode)
+    else
+      ImageAttach.report(state, {:images_not_attached, files, reason, drop})
+    end
+  end
 
   defp report(state, {:images_not_attached, _files, _reason, _drop} = outcome),
     do: ImageAttach.report(state, outcome)
@@ -4869,6 +4918,33 @@ defmodule MingaEditor.Agent.DraftWorkflow do
   end
 
   defp report(state, :unchanged), do: state
+
+  @spec chain_follow_up_texts(
+          State.t(),
+          Conversation.id(),
+          [DraftAttachment.text_snapshot(), ...],
+          ImageAttach.drop(),
+          :insert | :normal
+        ) :: State.t()
+  defp chain_follow_up_texts(state, owner, texts, follow_up_drop, mode) do
+    buffer =
+      case Conversations.fetch(state, owner) do
+        {:ok, %Conversation{ui: %UIState{panel: %{prompt_buffer: buf}}}} when is_pid(buf) -> buf
+        _ -> self()
+      end
+
+    attempt = %{
+      owner: owner,
+      buffer: buffer,
+      mark: "",
+      text: "",
+      paths: Enum.map(texts, &elem(&1, 1)),
+      mode: mode,
+      drop: follow_up_drop
+    }
+
+    attach_texts(state, owner, texts, attempt)
+  end
 
   @doc "Reports whether the exact conversation owns the current composer projection."
   @spec active_owner?(State.t(), String.t()) :: boolean()

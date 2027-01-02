@@ -45,6 +45,7 @@ defmodule MingaEditor.Agent.ImageAttach do
           optional(:skip_reasons) => [{String.t(), String.t()}],
           optional(:follow_up_texts) => [DraftAttachment.text_snapshot()],
           optional(:attached_images) => [file()],
+          optional(:failed_images_notice) => String.t(),
           optional(:chooser?) => boolean()
         }
 
@@ -1164,6 +1165,12 @@ defmodule MingaEditor.Agent.ImageAttach do
     end
   end
 
+  def focus_after_drop(
+        %State{} = state,
+        {:texts_attached, _snapshots, %{attached_images: [_ | _]}}
+      ),
+      do: state
+
   def focus_after_drop(%State{} = state, {:texts_attached, _snapshots, %{} = _drop}) do
     if focus_after_drop?(state) do
       case PromptInput.focus_composer(state) do
@@ -1243,13 +1250,18 @@ defmodule MingaEditor.Agent.ImageAttach do
     record_drop_skips(drop)
     suffix = drop_skipped_suffix(drop, drop.skipped)
     prior_images = Map.get(drop, :attached_images, [])
+    failed_images_notice = Map.get(drop, :failed_images_notice)
 
     {announcement, notice} =
-      case prior_images do
-        [] ->
+      case {prior_images, failed_images_notice} do
+        {[], nil} ->
           {texts_announcement(snapshots) <> suffix, text_notice <> suffix}
 
-        images ->
+        {[], failed} when is_binary(failed) ->
+          combined = "#{texts_announcement(snapshots)} · #{failed}" <> suffix
+          {combined, combined}
+
+        {images, _} ->
           combined =
             "#{attached_announcement(images)} and #{texts_phrase(snapshots)}" <> suffix
 
@@ -1265,13 +1277,18 @@ defmodule MingaEditor.Agent.ImageAttach do
     text_notice = record_texts_not_attached(snapshots, reason)
     record_drop_skips(drop)
     prior_images = Map.get(drop, :attached_images, [])
+    failed_images_notice = Map.get(drop, :failed_images_notice)
+    suffix = drop_skipped_suffix(drop, drop.skipped)
 
-    case prior_images do
-      [] ->
+    case {prior_images, failed_images_notice} do
+      {[], nil} ->
         state |> answer(drop, :refused, text_notice) |> NoticeWorkflow.publish(text_notice)
 
-      images ->
-        suffix = drop_skipped_suffix(drop, drop.skipped)
+      {[], failed} when is_binary(failed) ->
+        combined = "#{failed} · #{text_notice}" <> suffix
+        state |> answer(drop, :refused, combined) |> NoticeWorkflow.publish(combined)
+
+      {images, _} ->
         combined = "#{attached_announcement(images)} · #{text_notice}" <> suffix
         state |> answer(drop, :attached, combined) |> NoticeWorkflow.publish(combined)
     end
@@ -1380,6 +1397,16 @@ defmodule MingaEditor.Agent.ImageAttach do
   @doc "Logs one `*Messages*` info line per attached image and returns the summary notice."
   @spec record_attached_images([file(), ...], drop() | nil) :: String.t()
   def record_attached_images(files, drop), do: record_attached(files, drop)
+
+  @doc "Logs one `*Messages*` warning line per refused image and returns the summary notice."
+  @spec record_not_attached_images(
+          [%{path: String.t()}, ...],
+          not_attached_reason(),
+          drop() | nil
+        ) ::
+          String.t()
+  def record_not_attached_images(files, reason, drop),
+    do: record_not_attached(files, reason, drop)
 
   @spec record_attached([file(), ...], drop() | nil) :: String.t()
   defp record_attached(files, drop) do
