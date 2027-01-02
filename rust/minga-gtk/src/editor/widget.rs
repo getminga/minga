@@ -901,7 +901,11 @@ impl EditorView {
                 && x < f64::from(c.bounds.x() + c.bounds.width())
         }) {
             let mid = f64::from(cap.bounds.x()) + f64::from(cap.bounds.width()) * 0.5;
-            let col = if x < mid {
+            let col = if presented.proportional
+                && let Some(shaped) = presented.shaped_row(row)
+            {
+                shaped.snap_col_at_x(x - origin_x, metrics.cell_w)
+            } else if x < mid {
                 u32::from(cap.start_col)
             } else {
                 u32::from(cap.end_col)

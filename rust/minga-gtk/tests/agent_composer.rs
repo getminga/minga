@@ -1496,6 +1496,100 @@ fn child() {
             start_beam.x()
         );
 
+        // Committed capsule after RTL draft (logical col 4) must draw on the visual LEFT (x=0),
+        // matching the drop marker at x=0, while a capsule before RTL draft (col 0) draws on the visual RIGHT.
+        struct RtlCapsuleSource {
+            row: Row<'static>,
+        }
+        impl minga_gtk::editor::EditorSource for RtlCapsuleSource {
+            fn row_count(&self) -> usize {
+                1
+            }
+            fn row(&self, index: usize) -> Option<Row<'_>> {
+                (index == 0).then(|| self.row.clone())
+            }
+            fn row_identity(&self, index: usize) -> Option<(u64, u32)> {
+                (index == 0).then_some((self.row.row_id, self.row.content_hash))
+            }
+            fn top_row(&self) -> usize {
+                0
+            }
+            fn caret(&self) -> Option<minga_gtk::editor::source::Caret> {
+                None
+            }
+            fn content_epoch(&self) -> u32 {
+                123
+            }
+        }
+        let rtl_after_text = "\u{05e9}\u{05dc}\u{05d5}\u{05dd}\u{F02E9} [Image 1]";
+        let rtl_after_row = Row {
+            row_id: 21,
+            content_hash: 21,
+            row_type: 0,
+            text: std::borrow::Cow::Borrowed(rtl_after_text),
+            spans: Vec::new(),
+            inline_objects: vec![SourceInlineObject {
+                start_col: 4,
+                end_col: 15,
+                kind: INLINE_OBJECT_IMAGE,
+                object_id: 21,
+                label: "\u{F02E9} [Image 1]".to_string(),
+                accessibility_label: "Image 1".to_string(),
+            }],
+        };
+        let shaped_after = shape_row_proportional(&ctx, &font, &metrics, &rtl_after_row);
+        composer.editor_view().set_source(Rc::new(RtlCapsuleSource {
+            row: rtl_after_row.clone(),
+        }));
+        settle(&window);
+        let after_bounds = composer
+            .editor_view()
+            .capsule_bounds(21)
+            .expect("committed RTL-end capsule has drawn bounds");
+        assert_eq!(
+            after_bounds.x(),
+            0,
+            "capsule dropped at logical end (col 4) of RTL draft must draw on visual left (x=0), got {}",
+            after_bounds.x()
+        );
+        assert!(
+            shaped_after.x_at_col(0, metrics.cell_w) >= f64::from(after_bounds.width()) - 1.0,
+            "RTL text must sit to the right of the visual-left capsule: text_x={}, cap_w={}",
+            shaped_after.x_at_col(0, metrics.cell_w),
+            after_bounds.width()
+        );
+
+        let rtl_before_text = "\u{F02E9} [Image 1]\u{05e9}\u{05dc}\u{05d5}\u{05dd}";
+        let rtl_before_row = Row {
+            row_id: 22,
+            content_hash: 22,
+            row_type: 0,
+            text: std::borrow::Cow::Borrowed(rtl_before_text),
+            spans: Vec::new(),
+            inline_objects: vec![SourceInlineObject {
+                start_col: 0,
+                end_col: 11,
+                kind: INLINE_OBJECT_IMAGE,
+                object_id: 22,
+                label: "\u{F02E9} [Image 1]".to_string(),
+                accessibility_label: "Image 1".to_string(),
+            }],
+        };
+        composer.editor_view().set_source(Rc::new(RtlCapsuleSource {
+            row: rtl_before_row,
+        }));
+        settle(&window);
+        let before_bounds = composer
+            .editor_view()
+            .capsule_bounds(22)
+            .expect("committed RTL-start capsule has drawn bounds");
+        assert!(
+            f64::from(before_bounds.x()) >= rtl_shaped.width_px - 1.0,
+            "capsule dropped at logical start (col 0) of RTL draft must draw on visual right (>= {}), got {}",
+            rtl_shaped.width_px,
+            before_bounds.x()
+        );
+
         // Fixed-grid shape_row must stay non-proportional so code editor line annotations anchor past the text (not at 0 px).
         let mono_font = FontSpec {
             family: "monospace".into(),

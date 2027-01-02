@@ -723,9 +723,40 @@ pub fn shape_row_proportional(
         }
     }
 
-    let mut visual_clusters: Vec<VisualCluster> = Vec::with_capacity(clusters.len());
-    let mut pen_pango = 0.0_f64;
+    /// Shapes a segment (either one styled text run or one inline capsule) in row-local coordinates starting at `0.0`.
+    struct ShapedSegment {
+        width_px: f64,
+        runs: Vec<GlyphRun>,
+        decorations: Vec<Decoration>,
+        capsules: Vec<Capsule>,
+        visual_clusters: Vec<VisualCluster>,
+    }
 
+    let shift_run = |run: &mut GlyphRun, offset_pango: i32| {
+        if offset_pango == 0 {
+            return;
+        }
+        for glyph in run.glyphs.glyph_info_mut() {
+            let g = glyph.geometry_mut();
+            g.set_x_offset(g.x_offset().saturating_add(offset_pango));
+        }
+    };
+
+    // Determine row base direction from visible non-capsule text so inline capsules
+    // inserted at the logical start/end of an RTL draft appear on the matching visual edge.
+    let mut visible_text = String::with_capacity(text.len());
+    for (i, cluster) in clusters.iter().enumerate() {
+        if style_of[i].is_some() {
+            let b0 = cluster.byte as usize;
+            let b1 = (cluster.byte + cluster.len) as usize;
+            if let Some(slice) = text.get(b0..b1) {
+                visible_text.push_str(slice);
+            }
+        }
+    }
+    let row_rtl = pango::find_base_dir(&visible_text) == pango::Direction::Rtl;
+
+    let mut segments: Vec<ShapedSegment> = Vec::new();
     let mut index = 0;
     while index < clusters.len() {
         let Some(style) = style_of[index] else {
@@ -738,9 +769,8 @@ pub fn shape_row_proportional(
             }) && let Some(kind) = CapsuleKind::from_wire(object.kind)
             {
                 let (start, end) = (u32::from(object.start_col), u32::from(object.end_col));
-                let cap_x = pen_pango / scale;
                 let icon_slot_w = (metrics.cell_h * CAPSULE_HEIGHT_RATIO).round().max(12.0);
-                let icon_x = cap_x + PROPORTIONAL_CAPSULE_ICON_PAD_LEFT;
+                let icon_x = PROPORTIONAL_CAPSULE_ICON_PAD_LEFT;
                 let caption_start_x = icon_x + icon_slot_w + PROPORTIONAL_CAPSULE_ICON_GAP;
 
                 let covering_span = row
@@ -784,28 +814,32 @@ pub fn shape_row_proportional(
                     + caption_width
                     + PROPORTIONAL_CAPSULE_TRAILING_PAD)
                     .max(cw * 2.0);
-                visual_clusters.push(VisualCluster {
-                    start_col: start,
-                    end_col: end,
-                    x: cap_x,
-                    width: cap_width,
-                    rtl: false,
-                });
-                pen_pango += cap_width * scale;
-                shaped.capsules.push(Capsule {
-                    kind,
-                    object_id: object.object_id,
-                    start_col: object.start_col,
-                    end_col: object.end_col,
-                    x: cap_x,
-                    width: cap_width,
-                    icon_x,
-                    icon_width: icon_slot_w,
-                    tint,
-                    fg,
-                    caption_runs,
-                    label: crate::assets::caption_for_label(&object.label),
-                    accessibility_label: object.accessibility_label.clone(),
+                segments.push(ShapedSegment {
+                    width_px: cap_width,
+                    runs: Vec::new(),
+                    decorations: Vec::new(),
+                    capsules: vec![Capsule {
+                        kind,
+                        object_id: object.object_id,
+                        start_col: object.start_col,
+                        end_col: object.end_col,
+                        x: 0.0,
+                        width: cap_width,
+                        icon_x,
+                        icon_width: icon_slot_w,
+                        tint,
+                        fg,
+                        caption_runs,
+                        label: crate::assets::caption_for_label(&object.label),
+                        accessibility_label: object.accessibility_label.clone(),
+                    }],
+                    visual_clusters: vec![VisualCluster {
+                        start_col: start,
+                        end_col: end,
+                        x: 0.0,
+                        width: cap_width,
+                        rtl: row_rtl,
+                    }],
                 });
                 while index < clusters.len() && clusters[index].col < end {
                     index += 1;
@@ -821,7 +855,9 @@ pub fn shape_row_proportional(
         }
         let start_byte = clusters[index].byte as usize;
         let end_byte = (clusters[end - 1].byte + clusters[end - 1].len) as usize;
-        let run_start_x = pen_pango / scale;
+        let mut seg_pen = 0.0_f64;
+        let mut seg_clusters = Vec::new();
+        let mut seg_shaped = ShapedRow::default();
         shape_run_proportional(
             context,
             font,
@@ -830,30 +866,69 @@ pub fn shape_row_proportional(
             start_byte,
             end_byte,
             style,
-            &mut pen_pango,
-            &mut visual_clusters,
-            &mut shaped,
+            &mut seg_pen,
+            &mut seg_clusters,
+            &mut seg_shaped,
         );
-        let run_end_x = pen_pango / scale;
-        let width = (run_end_x - run_start_x).max(0.0);
+        let width = (seg_pen / scale).max(0.0);
+        let mut seg_decorations = Vec::new();
         for (bit, kind) in [
             (attrs::UNDERLINE, DecorationKind::Underline),
             (attrs::CURL_UNDERLINE, DecorationKind::Curl),
             (attrs::STRIKETHROUGH, DecorationKind::Strike),
         ] {
             if style.attrs & bit != 0 && width > 0.0 {
-                shaped.decorations.push(Decoration {
+                seg_decorations.push(Decoration {
                     kind,
-                    x: run_start_x,
+                    x: 0.0,
                     width,
                     ink: style.ink,
                 });
             }
         }
+        segments.push(ShapedSegment {
+            width_px: width,
+            runs: seg_shaped.runs,
+            decorations: seg_decorations,
+            capsules: Vec::new(),
+            visual_clusters: seg_clusters,
+        });
         index = end;
     }
 
-    let width_px = (pen_pango / scale).max(0.0);
+    if row_rtl {
+        segments.reverse();
+    }
+
+    let mut visual_clusters: Vec<VisualCluster> = Vec::with_capacity(clusters.len());
+    let mut pen_px = 0.0_f64;
+    for mut seg in segments {
+        let offset_px = pen_px;
+        let offset_pango = (offset_px * scale).round() as i32;
+        for run in &mut seg.runs {
+            shift_run(run, offset_pango);
+            shaped.runs.push(run.clone());
+        }
+        for mut dec in seg.decorations {
+            dec.x += offset_px;
+            shaped.decorations.push(dec);
+        }
+        for mut cap in seg.capsules {
+            cap.x += offset_px;
+            cap.icon_x += offset_px;
+            for run in &mut cap.caption_runs {
+                shift_run(run, offset_pango);
+            }
+            shaped.capsules.push(cap);
+        }
+        for mut vc in seg.visual_clusters {
+            vc.x += offset_px;
+            visual_clusters.push(vc);
+        }
+        pen_px += seg.width_px;
+    }
+
+    let width_px = pen_px.max(0.0);
     visual_clusters.sort_by(|a, b| a.x.total_cmp(&b.x));
     let mut by_col: Vec<(u32, usize)> = visual_clusters
         .iter()
