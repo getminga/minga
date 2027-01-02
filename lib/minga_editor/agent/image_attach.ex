@@ -14,12 +14,14 @@ defmodule MingaEditor.Agent.ImageAttach do
   """
 
   alias Minga.Buffer
+  alias MingaAgent.DraftAttachment
   alias MingaAgent.DraftImages
   alias MingaAgent.ImageInput
   alias MingaEditor.Agent.DraftWorkflow
   alias MingaEditor.Agent.PromptBuffer
   alias MingaEditor.Agent.PromptInput
   alias MingaEditor.Agent.UIState
+  alias MingaEditor.Commands.BufferManagement
   alias MingaEditor.Commands.RemoteHosts
   alias MingaEditor.EffectScheduler
   alias MingaEditor.FocusOwner
@@ -30,12 +32,41 @@ defmodule MingaEditor.Agent.ImageAttach do
   alias MingaEditor.Shell.Traditional.SessionsSidebarWorkflow
   alias MingaEditor.Shell.Traditional.Workflow
   alias MingaEditor.State
+  alias MingaEditor.State.Conversations
 
   @typedoc "Where a drop's images came from: file paths or raw image bytes with an optional source app label."
   @type drop_source :: :files | {:data, String.t()}
 
-  @typedoc "A drop being attached: the id its answer echoes (or nil for a clipboard paste that sends no drop acknowledgement), the files skipped because they are not images Minga can attach, and where the drop came from."
-  @type drop :: %{id: non_neg_integer() | nil, skipped: [String.t()], source: drop_source()}
+  @typedoc "A drop or chooser attach being processed."
+  @type drop :: %{
+          required(:id) => non_neg_integer() | nil,
+          required(:skipped) => [String.t()],
+          required(:source) => drop_source(),
+          optional(:skip_reasons) => [{String.t(), String.t()}],
+          optional(:follow_up_texts) => [DraftAttachment.text_snapshot()],
+          optional(:attached_images) => [file()],
+          optional(:chooser?) => boolean()
+        }
+
+  @typedoc "Origin captured when opening the native multi-select file chooser for a draft."
+  @type chooser_origin :: %{
+          owner: String.t(),
+          buffer: pid(),
+          mark: String.t(),
+          mode: :insert | :normal
+        }
+
+  @typedoc "A text snapshot batch waiting for the session to store its copies."
+  @type pending_texts :: %{
+          buffer: pid(),
+          mark: String.t(),
+          mode: :insert | :normal,
+          snapshots: [DraftAttachment.text_snapshot(), ...],
+          drop: drop()
+        }
+
+  @typedoc "A text snapshot batch held while another draft write is in flight."
+  @type held_texts :: {attempt(), [DraftAttachment.text_snapshot(), ...]}
 
   @typedoc "A paste or drop being read: whose composer, where the markers go and what was pasted. `drop` is nil for a paste."
   @type attempt :: %{
@@ -80,12 +111,26 @@ defmodule MingaEditor.Agent.ImageAttach do
           {:images_attached, [file(), ...], drop() | nil}
           | {:images_not_attached, [%{path: String.t()}, ...], not_attached_reason(),
              drop() | nil}
+          | {:texts_attached, [DraftAttachment.text_snapshot(), ...], drop()}
+          | {:texts_not_attached, [DraftAttachment.text_snapshot(), ...], not_attached_reason(),
+             drop()}
 
-  @skip_reason "only PNG, JPEG, GIF or WebP images can be attached"
+  @skip_reason "only PNG, JPEG, GIF or WebP images and UTF-8 text files up to 32 KiB can be attached"
+  @unsupported_image_reason "only PNG, JPEG, GIF or WebP images can be attached"
+
+  @typedoc "What a mixed file drop or chooser worker read for one path."
+  @type mixed_entry ::
+          {:image, String.t(), {:ok, ImageInput.image()} | {:error, ImageInput.refusal()}}
+          | {:text, String.t(),
+             {:ok, DraftAttachment.text_snapshot()}
+             | {:error, DraftAttachment.text_file_refusal()}}
+          | {:skip, String.t(), String.t()}
 
   @typedoc "What the worker found for each path, in paste order, or `:unread` when it could not run."
   @type read_result ::
-          [{String.t(), {:ok, ImageInput.image()} | {:error, ImageInput.refusal()}}] | :unread
+          [{String.t(), {:ok, ImageInput.image()} | {:error, ImageInput.refusal()}}]
+          | {:mixed, [mixed_entry()]}
+          | :unread
 
   @doc """
   Starts attaching the images a paste names, or answers `:not_images` so the paste goes in as text.
@@ -120,47 +165,189 @@ defmodule MingaEditor.Agent.ImageAttach do
   end
 
   @doc """
-  Starts attaching the images among dropped files at a composer position, or at the composer's cursor.
+  Starts attaching supported images and eligible UTF-8 text files among dropped files at a composer position, or at the composer's cursor.
 
-  PNG, JPEG, GIF and WebP files (by their names) are read and attached in drop order; every other file is skipped. When no file can be attached, the view is read-only, or there is no composer to attach to, the drop is answered as refused straight away without changing focus or mode.
+  Supported image files (PNG, JPEG, GIF, WebP) become numbered inline markers; eligible UTF-8 text files (up to 32 KiB, non-empty, no NUL bytes) become saved Text snapshots; every other file is skipped with its reason. When the view is read-only or there is no composer to attach to, the drop is answered as refused straight away without changing focus or mode.
   """
   @spec drop(State.t(), non_neg_integer(), [String.t(), ...], Buffer.position() | :cursor) ::
           State.t()
   def drop(%State{} = state, drop_id, [_ | _] = paths, at) when is_integer(drop_id) do
-    {images, skipped} = Enum.split_with(paths, &ImageInput.image_path?/1)
-    drop = %{id: drop_id, skipped: skipped, source: :files}
+    drop = %{id: drop_id, skipped: [], source: :files}
 
     case SessionsSidebarWorkflow.read_only_peek_notice(state) do
       {:read_only, message} ->
         refuse_read_only_peek(state, paths, drop, message)
 
       :writable ->
-        start_file_drop(state, images, drop, at)
+        start_file_drop(state, paths, drop, at)
     end
   end
 
+  @doc """
+  Opens the platform-native multi-select file chooser bound to the active Agent composer.
+
+  Validates that the composer is live, writable, and connected before requesting the dialog. The initiating conversation id, buffer, mark, and editing mode are captured so a chat switch while the chooser is open can never attach files to a different draft.
+  """
+  @spec choose_files(State.t()) :: State.t()
+  def choose_files(%State{} = state) do
+    cond do
+      match?({:read_only, _}, SessionsSidebarWorkflow.read_only_peek_notice(state)) ->
+        {:read_only, message} = SessionsSidebarWorkflow.read_only_peek_notice(state)
+        state |> Notifications.conversation_read_only(message) |> NoticeWorkflow.publish(message)
+
+      RemoteHosts.disconnected(state) != nil ->
+        NoticeWorkflow.publish(
+          state,
+          "Reconnect to the remote conversation before attaching files."
+        )
+
+      true ->
+        open_file_chooser(state)
+    end
+  end
+
+  @spec open_file_chooser(State.t()) :: State.t()
+  defp open_file_chooser(state) do
+    with %UIState{panel: %{prompt_buffer: buffer}} when is_pid(buffer) <-
+           state.workspace.agent_ui,
+         owner when is_binary(owner) <- DraftWorkflow.front_owner(state),
+         {:ok, mark} <- mark_drop_point(buffer, :cursor) do
+      mode = if Minga.Editing.mode(state) == :insert, do: :insert, else: :normal
+      origin = %{owner: owner, buffer: buffer, mark: mark, mode: mode}
+      suggested_dir = chooser_initial_directory(state, owner)
+
+      case BufferManagement.request_attach_files_dialog(state, origin, suggested_dir) do
+        {:ok, next_state} ->
+          next_state
+
+        {:error, next_state} ->
+          _ = take_mark(buffer, mark)
+          next_state
+      end
+    else
+      :read_only ->
+        NoticeWorkflow.publish(state, "The composer is read-only.")
+
+      _no_composer ->
+        NoticeWorkflow.publish(state, "Open an Agent conversation before attaching files.")
+    end
+  end
+
+  @spec chooser_initial_directory(State.t(), String.t()) :: String.t()
+  defp chooser_initial_directory(state, owner) do
+    case Conversations.fetch(state, owner) do
+      {:ok, %{working_folder: {kind, dir}}}
+      when kind in [:project, :folder] and is_binary(dir) and dir != "" ->
+        dir
+
+      _ ->
+        ""
+    end
+  end
+
+  @doc """
+  Completes a native file chooser request opened by `choose_files/1`.
+
+  Cancelling deletes the reserved mark and leaves the draft, focus, caret, and mode untouched. Choosing files validates the initiating conversation is still present, writable, and connected, then reads and attaches all supported items to `origin.owner` (never to a different chat).
+  """
+  @spec finish_file_dialog(State.t(), chooser_origin(), :cancel | {:open, [String.t()]}) ::
+          State.t()
+  def finish_file_dialog(%State{} = state, %{buffer: buffer, mark: mark}, :cancel) do
+    _ = take_mark(buffer, mark)
+    state
+  end
+
+  def finish_file_dialog(%State{} = state, %{owner: owner, buffer: buffer, mark: mark} = origin, {
+        :open,
+        [_ | _] = paths
+      }) do
+    cond do
+      Conversations.fetch(state, owner) == :error ->
+        _ = take_mark(buffer, mark)
+        refuse_chooser_paths(state, paths, "the original conversation was closed")
+
+      state.last_conversation == owner and
+          match?({:read_only, _}, SessionsSidebarWorkflow.read_only_peek_notice(state)) ->
+        _ = take_mark(buffer, mark)
+        {:read_only, message} = SessionsSidebarWorkflow.read_only_peek_notice(state)
+        refuse_chooser_paths(state, paths, message)
+
+      state.last_conversation == owner and RemoteHosts.disconnected(state) != nil ->
+        _ = take_mark(buffer, mark)
+
+        refuse_chooser_paths(
+          state,
+          paths,
+          "the remote conversation is disconnected. Reconnect and try again"
+        )
+
+      not buffer_writable?(buffer) ->
+        _ = take_mark(buffer, mark)
+        refuse_chooser_paths(state, paths, "the composer is read-only or no longer available")
+
+      true ->
+        attempt = %{
+          owner: owner,
+          buffer: buffer,
+          mark: mark,
+          text: "",
+          paths: paths,
+          mode: origin.mode,
+          drop: %{id: nil, skipped: [], source: :files, chooser?: true}
+        }
+
+        read_mixed_off_editor(state, attempt)
+        state
+    end
+  end
+
+  def finish_file_dialog(%State{} = state, %{buffer: buffer, mark: mark}, {:open, []}) do
+    _ = take_mark(buffer, mark)
+    state
+  end
+
+  @spec buffer_writable?(pid()) :: boolean()
+  defp buffer_writable?(buffer) when is_pid(buffer) do
+    not Buffer.read_only?(buffer)
+  catch
+    :exit, _reason -> false
+  end
+
+  @spec refuse_chooser_paths(State.t(), [String.t()], String.t()) :: State.t()
+  defp refuse_chooser_paths(state, paths, reason) do
+    Enum.each(paths, fn path ->
+      Minga.Log.message(:warning, :agent, "Not attached: #{path}, because #{reason}")
+    end)
+
+    notice =
+      case paths do
+        [path] -> "Not attached: #{Path.basename(path)}, because #{reason}"
+        _many -> "Not attached: #{length(paths)} files, because #{reason}"
+      end
+
+    NoticeWorkflow.publish(state, notice)
+  end
+
   @spec start_file_drop(State.t(), [String.t()], drop(), Buffer.position() | :cursor) :: State.t()
-  defp start_file_drop(state, images, drop, at) do
-    with [_ | _] <- images,
-         %UIState{panel: %{prompt_buffer: buffer}} when is_pid(buffer) <-
+  defp start_file_drop(state, paths, drop, at) do
+    with %UIState{panel: %{prompt_buffer: buffer}} when is_pid(buffer) <-
            state.workspace.agent_ui,
          owner when is_binary(owner) <- DraftWorkflow.front_owner(state),
          {:ok, mark} <- mark_drop_point(buffer, draft_drop_position(state, at)) do
-      read_off_editor(state, %{
+      read_mixed_off_editor(state, %{
         owner: owner,
         buffer: buffer,
         mark: mark,
         text: "",
-        paths: images,
+        paths: paths,
         mode: if(Minga.Editing.mode(state) == :insert, do: :insert, else: :normal),
         drop: drop
       })
 
       state
     else
-      [] -> skip_all(state, drop)
-      :read_only -> report(state, {:images_not_attached, files(images), :read_only, drop})
-      _no_composer -> report(state, {:images_not_attached, files(images), :not_ready, drop})
+      :read_only -> report(state, {:images_not_attached, files(paths), :read_only, drop})
+      _no_composer -> report(state, {:images_not_attached, files(paths), :not_ready, drop})
     end
   end
 
@@ -350,20 +537,6 @@ defmodule MingaEditor.Agent.ImageAttach do
   @spec files([String.t()]) :: [%{path: String.t()}]
   defp files(paths), do: Enum.map(paths, &%{path: &1})
 
-  # Nothing in the drop is an image Minga can attach.
-  @spec skip_all(State.t(), drop()) :: State.t()
-  defp skip_all(state, %{skipped: skipped} = drop) do
-    record_skipped(skipped)
-
-    notice =
-      case skipped do
-        [path] -> "Not attached: #{Path.basename(path)}, because #{@skip_reason}"
-        _many -> "Not attached: #{length(skipped)} files, because #{@skip_reason}"
-      end
-
-    state |> answer(drop, :refused, notice) |> NoticeWorkflow.publish(notice)
-  end
-
   @spec insert_position(pid(), :insert | :normal) :: Buffer.position()
   defp insert_position(buffer, :insert), do: Buffer.cursor(buffer)
 
@@ -407,6 +580,50 @@ defmodule MingaEditor.Agent.ImageAttach do
   @spec read_files([String.t()]) :: read_result()
   defp read_files(paths) do
     Enum.map(paths, fn path -> {path, ImageInput.read(path)} end)
+  rescue
+    _error -> :unread
+  end
+
+  @spec read_mixed_off_editor(State.t(), attempt()) :: :ok
+  defp read_mixed_off_editor(%State{effect_scheduler: scheduler}, attempt)
+       when scheduler != nil do
+    editor = self()
+
+    read = fn ->
+      send(editor, {:composer_images_read, attempt, read_mixed_files(attempt.paths)})
+    end
+
+    case Task.Supervisor.start_child(EffectScheduler.task_supervisor(scheduler), read) do
+      {:ok, _worker} -> :ok
+      {:error, _reason} -> send(editor, {:composer_images_read, attempt, :unread})
+    end
+
+    :ok
+  end
+
+  # Bare test editors have no scheduler; the read happens here.
+  defp read_mixed_off_editor(%State{}, attempt) do
+    send(self(), {:composer_images_read, attempt, read_mixed_files(attempt.paths)})
+    :ok
+  end
+
+  @spec read_mixed_files([String.t()]) :: read_result()
+  defp read_mixed_files(paths) do
+    entries =
+      Enum.map(paths, fn path ->
+        cond do
+          ImageInput.image_path?(path) ->
+            {:image, path, ImageInput.read(path)}
+
+          ImageInput.image_like_path?(path) ->
+            {:skip, path, @unsupported_image_reason}
+
+          true ->
+            {:text, path, DraftAttachment.read_text_file(path)}
+        end
+      end)
+
+    {:mixed, entries}
   rescue
     _error -> :unread
   end
@@ -479,11 +696,41 @@ defmodule MingaEditor.Agent.ImageAttach do
     end
   end
 
-  @doc "Takes the worker's answer for a paste or drop and attaches, refuses, or pastes the text as typed."
+  @doc "Takes the worker's answer for a paste, drop, or chooser and attaches, refuses, or pastes the text as typed."
   @spec read(State.t(), attempt(), read_result()) :: State.t()
   def read(state, attempt, :unread) do
     files = Enum.map(attempt.paths, &{&1, {:error, {:unreadable, "it could not be read"}}})
     refuse(state, attempt, files)
+  end
+
+  def read(state, %{drop: %{source: :files} = drop} = attempt, {:mixed, entries}) do
+    {images, texts, skip_reasons} = partition_mixed_entries(entries)
+    skipped_paths = Enum.map(skip_reasons, &elem(&1, 0))
+
+    cond do
+      images == [] and texts == [] ->
+        _ = take_mark(attempt.buffer, attempt.mark)
+        skip_all_reasons(state, drop, skip_reasons)
+
+      images != [] ->
+        next_drop =
+          drop
+          |> Map.put(:skipped, skipped_paths)
+          |> Map.put(:skip_reasons, skip_reasons)
+          |> maybe_put_follow_up_texts(texts)
+
+        DraftWorkflow.attach_images(state, attempt.owner, images, %{attempt | drop: next_drop})
+
+      true ->
+        _ = take_mark(attempt.buffer, attempt.mark)
+
+        next_drop =
+          drop
+          |> Map.put(:skipped, skipped_paths)
+          |> Map.put(:skip_reasons, skip_reasons)
+
+        DraftWorkflow.attach_texts(state, attempt.owner, texts, %{attempt | drop: next_drop})
+    end
   end
 
   def read(state, attempt, results) do
@@ -498,6 +745,64 @@ defmodule MingaEditor.Agent.ImageAttach do
         images = for {_path, {:ok, image}} <- results, do: image
         DraftWorkflow.attach_images(state, attempt.owner, images, attempt)
     end
+  end
+
+  @spec partition_mixed_entries([mixed_entry()]) ::
+          {[ImageInput.image()], [DraftAttachment.text_snapshot()], [{String.t(), String.t()}]}
+  defp partition_mixed_entries(entries) do
+    {images, texts, skips} =
+      Enum.reduce(entries, {[], [], []}, fn
+        {:image, _path, {:ok, image}}, {imgs, txts, skps} ->
+          {[image | imgs], txts, skps}
+
+        {:image, path, {:error, reason}}, {imgs, txts, skps} ->
+          {imgs, txts, [{path, image_refusal_reason(path, reason)} | skps]}
+
+        {:text, _path, {:ok, snapshot}}, {imgs, txts, skps} ->
+          {imgs, [snapshot | txts], skps}
+
+        {:text, path, {:error, reason}}, {imgs, txts, skps} ->
+          {imgs, txts, [{path, DraftAttachment.text_file_refusal_reason(reason)} | skps]}
+
+        {:skip, path, reason}, {imgs, txts, skps} ->
+          {imgs, txts, [{path, reason} | skps]}
+      end)
+
+    {Enum.reverse(images), Enum.reverse(texts), Enum.reverse(skips)}
+  end
+
+  @spec image_refusal_reason(String.t(), ImageInput.refusal()) :: String.t()
+  defp image_refusal_reason(path, reason) do
+    prefix = "Not attached: #{Path.basename(path)}"
+    msg = ImageInput.refusal_message(Path.basename(path), reason)
+
+    cond do
+      String.starts_with?(msg, prefix <> ", because ") ->
+        String.replace_prefix(msg, prefix <> ", because ", "")
+
+      String.starts_with?(msg, prefix <> " ") ->
+        String.replace_prefix(msg, prefix <> " ", "")
+
+      true ->
+        msg
+    end
+  end
+
+  @spec maybe_put_follow_up_texts(drop(), [DraftAttachment.text_snapshot()]) :: drop()
+  defp maybe_put_follow_up_texts(drop, []), do: drop
+  defp maybe_put_follow_up_texts(drop, texts), do: Map.put(drop, :follow_up_texts, texts)
+
+  @spec skip_all_reasons(State.t(), drop(), [{String.t(), String.t()}]) :: State.t()
+  defp skip_all_reasons(state, drop, skip_reasons) do
+    record_skip_reasons(skip_reasons)
+
+    notice =
+      case skip_reasons do
+        [{path, reason}] -> "Not attached: #{Path.basename(path)}, because #{reason}"
+        many -> "Not attached: #{length(many)} files · #{format_skip_reasons(many)}"
+      end
+
+    state |> answer(drop, :refused, notice) |> NoticeWorkflow.publish(notice)
   end
 
   # A path that names no file means this was typed or copied text, not a drop.
@@ -787,10 +1092,47 @@ defmodule MingaEditor.Agent.ImageAttach do
     )
   end
 
-  @doc """
-  Focuses the composer and enters Insert mode after a successful image drop in a writable Vim chat.
+  @doc "Builds the held record for a text snapshot batch waiting for the draft's current write to finish."
+  @spec held_texts(attempt(), [DraftAttachment.text_snapshot(), ...]) :: held_texts()
+  def held_texts(attempt, snapshots), do: {attempt, snapshots}
 
-  Leaves CUA mode, pastes, refused drops, disconnected hosts, read-only views, and open exclusive modals untouched.
+  @doc "Builds the record kept while the session stores a text snapshot batch."
+  @spec pending_texts(attempt(), [DraftAttachment.text_snapshot(), ...]) :: pending_texts()
+  def pending_texts(attempt, snapshots),
+    do: %{
+      buffer: attempt.buffer,
+      mark: attempt.mark,
+      mode: attempt.mode,
+      snapshots: snapshots,
+      drop: attempt.drop
+    }
+
+  @doc """
+  Finishes the text snapshot attach a session answer belongs to. Answers that belong to no text attach pass through unchanged.
+  """
+  @spec settle_texts(UIState.t(), reference(), term(), term()) :: {term(), UIState.t()}
+  def settle_texts(%UIState{} = ui, ref, outcome, result) do
+    case UIState.take_text_attach(ui, ref) do
+      {nil, ui} -> {outcome, ui}
+      {pending, ui} -> settle_pending_texts(ui, pending, outcome, result)
+    end
+  end
+
+  @spec settle_pending_texts(UIState.t(), pending_texts(), term(), term()) ::
+          {term(), UIState.t()}
+  defp settle_pending_texts(ui, pending, outcome, _result)
+       when outcome in [:attached, :texts_attached] do
+    {{:texts_attached, pending.snapshots, pending.drop}, ui}
+  end
+
+  defp settle_pending_texts(ui, pending, _outcome, _result) do
+    {{:texts_not_attached, pending.snapshots, :not_saved, pending.drop}, ui}
+  end
+
+  @doc """
+  Focuses the composer and enters Insert mode after a successful file or image drop in a writable Vim chat.
+
+  Leaves CUA mode, pastes, native chooser attaches, refused drops, disconnected hosts, read-only views, and open exclusive modals untouched.
   """
   @spec focus_after_drop(State.t(), outcome()) :: State.t()
   def focus_after_drop(
@@ -799,7 +1141,30 @@ defmodule MingaEditor.Agent.ImageAttach do
       ),
       do: state
 
+  def focus_after_drop(
+        %State{} = state,
+        {:images_attached, _files, %{chooser?: true}}
+      ),
+      do: state
+
+  def focus_after_drop(
+        %State{} = state,
+        {:texts_attached, _snapshots, %{chooser?: true}}
+      ),
+      do: state
+
   def focus_after_drop(%State{} = state, {:images_attached, _files, %{} = _drop}) do
+    if focus_after_drop?(state) do
+      case PromptInput.focus_composer(state) do
+        {:ok, focused} -> enter_insert_if_normal(focused)
+        {:error, _reason} -> state
+      end
+    else
+      state
+    end
+  end
+
+  def focus_after_drop(%State{} = state, {:texts_attached, _snapshots, %{} = _drop}) do
     if focus_after_drop?(state) do
       case PromptInput.focus_composer(state) do
         {:ok, focused} -> enter_insert_if_normal(focused)
@@ -851,8 +1216,8 @@ defmodule MingaEditor.Agent.ImageAttach do
         NoticeWorkflow.publish(state, notice)
 
       %{skipped: skipped} ->
-        record_skipped(skipped)
-        suffix = skipped_suffix(skipped)
+        record_drop_skips(drop)
+        suffix = drop_skipped_suffix(drop, skipped)
 
         state
         |> answer(drop, :attached, attached_announcement(files) <> suffix)
@@ -867,9 +1232,48 @@ defmodule MingaEditor.Agent.ImageAttach do
       nil ->
         NoticeWorkflow.publish(state, notice)
 
-      %{skipped: skipped} ->
-        record_skipped(skipped)
+      %{} ->
+        record_drop_skips(drop)
         state |> answer(drop, :refused, notice) |> NoticeWorkflow.publish(notice)
+    end
+  end
+
+  def report(state, {:texts_attached, snapshots, drop}) do
+    text_notice = record_texts_attached(snapshots)
+    record_drop_skips(drop)
+    suffix = drop_skipped_suffix(drop, drop.skipped)
+    prior_images = Map.get(drop, :attached_images, [])
+
+    {announcement, notice} =
+      case prior_images do
+        [] ->
+          {texts_announcement(snapshots) <> suffix, text_notice <> suffix}
+
+        images ->
+          combined =
+            "#{attached_announcement(images)} and #{texts_phrase(snapshots)}" <> suffix
+
+          {combined, combined}
+      end
+
+    state
+    |> answer(drop, :attached, announcement)
+    |> NoticeWorkflow.publish(notice)
+  end
+
+  def report(state, {:texts_not_attached, snapshots, reason, drop}) do
+    text_notice = record_texts_not_attached(snapshots, reason)
+    record_drop_skips(drop)
+    prior_images = Map.get(drop, :attached_images, [])
+
+    case prior_images do
+      [] ->
+        state |> answer(drop, :refused, text_notice) |> NoticeWorkflow.publish(text_notice)
+
+      images ->
+        suffix = drop_skipped_suffix(drop, drop.skipped)
+        combined = "#{attached_announcement(images)} · #{text_notice}" <> suffix
+        state |> answer(drop, :attached, combined) |> NoticeWorkflow.publish(combined)
     end
   end
 
@@ -880,7 +1284,7 @@ defmodule MingaEditor.Agent.ImageAttach do
   defp log_name(path, _drop), do: path
 
   # Every drop is answered exactly once, when its outcome is known. Clipboard
-  # pastes carry `id: nil` and send no `gui_drop_result`.
+  # pastes and native chooser attaches carry `id: nil` and send no `gui_drop_result`.
   @spec answer(State.t(), drop(), :attached | :refused, String.t()) :: State.t()
   defp answer(state, %{id: nil}, _outcome, _announcement), do: state
 
@@ -895,6 +1299,71 @@ defmodule MingaEditor.Agent.ImageAttach do
 
   defp attached_announcement(files), do: "Attached #{length(files)} images"
 
+  @spec texts_announcement([DraftAttachment.text_snapshot(), ...]) :: String.t()
+  defp texts_announcement([{:file, _source, label, _text}]),
+    do: "Attached #{label} as Text snapshot"
+
+  defp texts_announcement(snapshots),
+    do: "Attached #{length(snapshots)} text snapshots"
+
+  @spec texts_phrase([DraftAttachment.text_snapshot(), ...]) :: String.t()
+  defp texts_phrase([{:file, _source, label, _text}]), do: "#{label} as Text snapshot"
+  defp texts_phrase(snapshots), do: "#{length(snapshots)} text snapshots"
+
+  @spec drop_skipped_suffix(drop(), [String.t()]) :: String.t()
+  defp drop_skipped_suffix(%{skip_reasons: [_ | _] = reasons}, _skipped),
+    do: " · skipped " <> format_skip_reasons(reasons)
+
+  defp drop_skipped_suffix(_drop, skipped), do: skipped_suffix(skipped)
+
+  @spec format_skip_reasons([{String.t(), String.t()}]) :: String.t()
+  defp format_skip_reasons(reasons) do
+    Enum.map_join(reasons, ", ", fn {path, reason} ->
+      "#{Path.basename(path)} (#{reason})"
+    end)
+  end
+
+  @spec record_drop_skips(drop()) :: :ok
+  defp record_drop_skips(%{skip_reasons: [_ | _] = reasons}), do: record_skip_reasons(reasons)
+  defp record_drop_skips(%{skipped: skipped}), do: record_skipped(skipped)
+
+  @spec record_skip_reasons([{String.t(), String.t()}]) :: :ok
+  defp record_skip_reasons(reasons) do
+    Enum.each(reasons, fn {path, reason} ->
+      Minga.Log.message(:warning, :agent, "Not attached: #{path}, because #{reason}")
+    end)
+  end
+
+  @spec record_texts_attached([DraftAttachment.text_snapshot(), ...]) :: String.t()
+  defp record_texts_attached(snapshots) do
+    Enum.each(snapshots, fn {_kind, source, _label, text} ->
+      Minga.Log.message(
+        :info,
+        :agent,
+        "Attached #{source} as Text snapshot · #{byte_size(text)} bytes"
+      )
+    end)
+
+    texts_announcement(snapshots)
+  end
+
+  @spec record_texts_not_attached(
+          [DraftAttachment.text_snapshot(), ...],
+          not_attached_reason()
+        ) :: String.t()
+  defp record_texts_not_attached(snapshots, reason) do
+    why = not_attached_reason(reason)
+
+    Enum.each(snapshots, fn {_kind, source, _label, _text} ->
+      Minga.Log.message(:warning, :agent, "Not attached: #{source}, because #{why}")
+    end)
+
+    case snapshots do
+      [{_kind, _source, label, _text}] -> "Not attached: #{label}, because #{why}"
+      _many -> "Not attached: #{length(snapshots)} text snapshots, because #{why}"
+    end
+  end
+
   @spec skipped_suffix([String.t()]) :: String.t()
   defp skipped_suffix([]), do: ""
 
@@ -907,6 +1376,10 @@ defmodule MingaEditor.Agent.ImageAttach do
       Minga.Log.message(:warning, :agent, "Not attached: #{path}, because #{@skip_reason}")
     end)
   end
+
+  @doc "Logs one `*Messages*` info line per attached image and returns the summary notice."
+  @spec record_attached_images([file(), ...], drop() | nil) :: String.t()
+  def record_attached_images(files, drop), do: record_attached(files, drop)
 
   @spec record_attached([file(), ...], drop() | nil) :: String.t()
   defp record_attached(files, drop) do

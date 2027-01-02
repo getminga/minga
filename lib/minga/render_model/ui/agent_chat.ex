@@ -116,6 +116,14 @@ defmodule Minga.RenderModel.UI.AgentChat do
   @typedoc "A thinking level the model in use offers, as `{level, label}`: the level's id and the name the menu shows."
   @type thinking_option :: {level :: String.t(), label :: String.t()}
 
+  @typedoc "One captured draft text snapshot shown in the desktop composer with its filename and Remove action."
+  @type draft_attachment_item :: %{
+          row_id: pos_integer(),
+          kind: :selection | :buffer | :file | :diagnostics,
+          label: String.t(),
+          byte_size: non_neg_integer()
+        }
+
   @typedoc "A reply's one footer, from the active approval or completed turn."
   @type reply_footer :: {:waiting, String.t()} | {:changed, String.t(), String.t()}
 
@@ -233,6 +241,7 @@ defmodule Minga.RenderModel.UI.AgentChat do
           prompt_presentation: pos_integer() | nil,
           draft_attachment_count: non_neg_integer(),
           draft_attachment_offer: pos_integer() | nil,
+          draft_attachment_items: [draft_attachment_item()],
           pending_question: Minga.RenderModel.UI.QuestionCard.t() | nil,
           stop_target: {String.t(), String.t()} | nil,
           stop_key_hint: String.t() | nil,
@@ -271,6 +280,7 @@ defmodule Minga.RenderModel.UI.AgentChat do
             prompt: "",
             draft_attachment_count: 0,
             draft_attachment_offer: nil,
+            draft_attachment_items: [],
             queue_target: nil,
             pending_question: nil,
             stop_target: nil,

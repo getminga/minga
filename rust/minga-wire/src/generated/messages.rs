@@ -19,6 +19,15 @@ pub struct ComposerHint {
     pub action: Vec<u8>,
 }
 
+/// The `draft_attachment_item` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DraftAttachmentItem {
+    pub row_id: u64,
+    pub kind: DraftAttachmentKind,
+    pub label: Vec<u8>,
+    pub byte_size: u32,
+}
+
 /// The `rect` structure.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Rect {
@@ -1677,6 +1686,12 @@ pub struct GuiAgentChatSendErrorRecovery {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiAgentChatStopping {
     pub pending: u8,
+}
+
+/// Section 31 (`draft_attachment_items`) of `gui_agent_chat`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiAgentChatDraftAttachmentItems {
+    pub items: Vec<DraftAttachmentItem>,
 }
 
 /// The leading fields of the `gui_theme` command; the rest is decoded by hand in `crate::hand::gui_theme`.

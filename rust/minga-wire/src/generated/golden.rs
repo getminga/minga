@@ -33,6 +33,15 @@ pub fn golden_composer_hint(value: &ComposerHint) -> GoldenValue {
     ])
 }
 
+pub fn golden_draft_attachment_item(value: &DraftAttachmentItem) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("RowID", GoldenValue::Int(value.row_id)),
+        ("Kind", GoldenValue::Int(u64::from(value.kind.to_wire()))),
+        ("Label", GoldenValue::Bytes(value.label.clone())),
+        ("ByteSize", GoldenValue::Int(u64::from(value.byte_size))),
+    ])
+}
+
 pub fn golden_rect(value: &Rect) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Row", GoldenValue::Int(u64::from(value.row))),
@@ -1693,6 +1702,12 @@ pub fn golden_gui_agent_chat_stopping(value: &GuiAgentChatStopping) -> GoldenVal
     ])
 }
 
+pub fn golden_gui_agent_chat_draft_attachment_items(value: &GuiAgentChatDraftAttachmentItems) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Items", GoldenValue::List(value.items.iter().map(golden_draft_attachment_item).collect())),
+    ])
+}
+
 pub fn golden_gui_theme_prefix(value: &GuiThemePrefix) -> GoldenValue {
     GoldenValue::Map(vec![
         ("ColorCount", GoldenValue::Int(u64::from(value.color_count))),
@@ -2145,6 +2160,7 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
         "GuiAgentChatContextUsage" => decode_gui_agent_chat_context_usage(&mut cursor).map(|v| golden_gui_agent_chat_context_usage(&v)),
         "GuiAgentChatContinueTarget" => decode_gui_agent_chat_continue_target(&mut cursor).map(|v| golden_gui_agent_chat_continue_target(&v)),
         "GuiAgentChatConversationTitle" => decode_gui_agent_chat_conversation_title(&mut cursor).map(|v| golden_gui_agent_chat_conversation_title(&v)),
+        "GuiAgentChatDraftAttachmentItems" => decode_gui_agent_chat_draft_attachment_items(&mut cursor).map(|v| golden_gui_agent_chat_draft_attachment_items(&v)),
         "GuiAgentChatDraftAttachments" => decode_gui_agent_chat_draft_attachments(&mut cursor).map(|v| golden_gui_agent_chat_draft_attachments(&v)),
         "GuiAgentChatHeader" => decode_gui_agent_chat_header(&mut cursor).map(|v| golden_gui_agent_chat_header(&v)),
         "GuiAgentChatLifecycle" => decode_gui_agent_chat_lifecycle(&mut cursor).map(|v| golden_gui_agent_chat_lifecycle(&v)),
@@ -2356,6 +2372,18 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
                 } else {
                     let mut again = Cursor::new(&out);
                     decode_gui_agent_chat_conversation_title(&mut again) == Ok(v) && again.is_at_end()
+                }
+            }
+            Err(_) => false,
+        }),
+        "GuiAgentChatDraftAttachmentItems" => Some(match decode_gui_agent_chat_draft_attachment_items(&mut Cursor::new(bytes)) {
+            Ok(v) => {
+                let mut out = Vec::new();
+                if encode_gui_agent_chat_draft_attachment_items(&v, &mut out).is_err() {
+                    false
+                } else {
+                    let mut again = Cursor::new(&out);
+                    decode_gui_agent_chat_draft_attachment_items(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,

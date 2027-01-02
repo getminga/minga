@@ -90,11 +90,14 @@ defmodule MingaEditor.Agent.UIState.Panel do
           image_attaches: %{reference() => MingaEditor.Agent.ImageAttach.pending()},
           # Newest first; `UIState.take_held_image_attaches/1` answers them oldest first.
           held_image_attaches: [MingaEditor.Agent.ImageAttach.held()],
+          text_attaches: %{reference() => MingaEditor.Agent.ImageAttach.pending_texts()},
+          # Newest first; `UIState.take_held_text_attaches/1` answers them oldest first.
+          held_text_attaches: [MingaEditor.Agent.ImageAttach.held_texts()],
           credentials_configured: boolean(),
           credential_readiness: Credentials.readiness()
         }
 
-  @derive {Inspect, except: [:held_image_attaches, :pasted_blocks]}
+  @derive {Inspect, except: [:held_image_attaches, :held_text_attaches, :pasted_blocks]}
   defstruct visible: false,
             scroll: %Scroll{},
             prompt_buffer: nil,
@@ -131,6 +134,8 @@ defmodule MingaEditor.Agent.UIState.Panel do
             draft_file_mentions: %MingaAgent.DraftFileMentions{},
             image_attaches: %{},
             held_image_attaches: [],
+            text_attaches: %{},
+            held_text_attaches: [],
             credentials_configured: false,
             credential_readiness: :unconfigured
 

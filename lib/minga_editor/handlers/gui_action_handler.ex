@@ -456,6 +456,10 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   defp dispatch_action(state, {:surface_action, 198, offer, action_id, row_id}),
     do: AgentCommands.run_send_error_recovery(state, offer, action_id, row_id)
 
+  defp dispatch_action(state, {:surface_action, 200, offer, "remove_snapshot", row_id})
+       when offer > 0 and row_id > 0,
+       do: MingaEditor.Agent.DraftWorkflow.remove_snapshot_by_offer(state, offer, row_id)
+
   defp dispatch_action(state, {:surface_action, 3, offer, action_id, row_id}) do
     case {action_id, row_id} do
       {"close", 0} ->

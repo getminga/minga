@@ -5,7 +5,7 @@ defmodule MingaEditor.Frontend.FileDialogProtocolTest do
   alias MingaEditor.Frontend.Protocol
   alias MingaEditor.Frontend.Protocol.GUI
 
-  test "encodes correlated Open and Save As requests" do
+  test "encodes correlated Open, Save As, and Attach Files requests" do
     assert <<opcode, 7::16, 42::32, 0, 0::16>> = Protocol.encode_gui_request(42, :open)
     assert opcode == Opcodes.gui_request()
 
@@ -16,6 +16,14 @@ defmodule MingaEditor.Frontend.FileDialogProtocolTest do
 
     assert payload_length == 7 + byte_size(path)
     assert path_length == byte_size(path)
+
+    dir = "/tmp/project"
+
+    assert <<^opcode, attach_len::16, 44::32, 2, dir_len::16, ^dir::binary>> =
+             Protocol.encode_gui_request(44, :attach_files, dir)
+
+    assert attach_len == 7 + byte_size(dir)
+    assert dir_len == byte_size(dir)
   end
 
   test "decodes cancel, multi-open, and Save As results" do

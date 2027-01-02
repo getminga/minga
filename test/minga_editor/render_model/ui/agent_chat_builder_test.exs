@@ -2897,6 +2897,53 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
              false
   end
 
+  test "draft_attachment_items projects saved text snapshots with 1-based row_id" do
+    session = fake_session_pid()
+    panel = synced_panel([])
+
+    ref1 = %MingaAgent.Tool.Output.Reference{
+      token: "tok-1",
+      sha256: "abc",
+      bytes: 420,
+      media_type: "text/plain"
+    }
+
+    ref2 = %MingaAgent.Tool.Output.Reference{
+      token: "tok-2",
+      sha256: "def",
+      bytes: 128,
+      media_type: "text/plain"
+    }
+
+    save = %MingaEditor.Agent.DraftSave{
+      target: {session, "conv-1"},
+      buffer: panel.prompt_buffer,
+      request: {:ready, 1, nil},
+      offer: 99,
+      attachments: [
+        {:file, "/tmp/notes.md", "notes.md", "abc", {:snapshot, ref1}},
+        {:selection, "lib/app.ex", "lib/app.ex:1-4", "def", {:snapshot, ref2}}
+      ]
+    }
+
+    ctx = context(session, panel)
+
+    ctx = %{
+      ctx
+      | workspace: %{ctx.workspace | agent_ui: %{ctx.workspace.agent_ui | draft_save: save}}
+    }
+
+    model = AgentChatBuilder.build(ctx)
+
+    assert model.draft_attachment_count == 2
+    assert model.draft_attachment_offer == 99
+
+    assert model.draft_attachment_items == [
+             %{row_id: 1, kind: :file, label: "notes.md", byte_size: 420},
+             %{row_id: 2, kind: :selection, label: "lib/app.ex:1-4", byte_size: 128}
+           ]
+  end
+
   defp stop_hints(model), do: Enum.filter(model.composer_hints, &match?({_keys, "stop"}, &1))
 
   defp fake_session_pid do

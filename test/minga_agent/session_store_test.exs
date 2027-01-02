@@ -657,6 +657,45 @@ defmodule MingaAgent.SessionStoreTest do
       assert {:error, :enoent} = SessionStore.load(id, dir, opts)
     end
 
+    test "attach_texts commits multiple text snapshots atomically and rolls back on refused write or invalid entry",
+         %{tmp_dir: dir} do
+      runtime = start_artifact_runtime(dir)
+      id = "batch-text-snapshots"
+      opts = [artifact_runtime: runtime]
+      {:ok, store} = ArtifactStores.ensure_record(id, runtime)
+      draft = draft_snapshot("Draft text")
+      first = {:file, Path.join(dir, "a.md"), "a.md", "alpha\n"}
+      second = {:file, Path.join(dir, "b.md"), "b.md", "beta\n"}
+
+      assert {:ok, 1} = SessionStore.save_presentation(id, 0, draft, dir, opts)
+
+      # Invalid entry rejects the entire batch before storing any artifact.
+      invalid = {:file, Path.join(dir, "empty.md"), "empty.md", ""}
+
+      assert {:error, :invalid_attachment_text} =
+               SessionStore.attach_texts(id, 1, draft, [first, invalid], dir, opts)
+
+      assert {:ok, 1, ^draft} = SessionStore.read_presentation(id, dir, opts)
+
+      # Refused rename releases all staged delivery pins.
+      refused = [fault_injector: %{before_session_snapshot_rename: {:error, :refused}}] ++ opts
+
+      assert {:error, :refused} =
+               SessionStore.attach_texts(id, 1, draft, [first, second], dir, refused)
+
+      assert {:ok, 1, ^draft} = SessionStore.read_presentation(id, dir, opts)
+      assert {:ok, 2} = ArtifactStore.cleanup_unreferenced(store)
+
+      # Valid batch commits atomically in one draft revision.
+      assert {:ok, 2, {:texts, [att1, att2]}} =
+               SessionStore.attach_texts(id, 1, draft, [first, second], dir, opts)
+
+      assert {:ok, 0} = ArtifactStore.cleanup_unreferenced(store)
+
+      assert {:ok, 2, %DraftSnapshot{text: "Draft text", attachments: [^att2, ^att1]}} =
+               SessionStore.read_presentation(id, dir, opts)
+    end
+
     test "image capture rolls back as a batch and resolves only marked images, including large captures",
          %{tmp_dir: dir, artifact_runtime: runtime} do
       id = "image-draft"

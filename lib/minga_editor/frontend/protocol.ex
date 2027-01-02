@@ -176,7 +176,7 @@ defmodule MingaEditor.Frontend.Protocol do
   @type application_quit_outcome :: :needs_decision | :proceeding | :cancelled | :save_failed
 
   @typedoc "A native file dialog the BEAM asks the frontend to present."
-  @type file_dialog_request_type :: :open | :save_as
+  @type file_dialog_request_type :: :open | :save_as | :attach_files
 
   @typedoc "Stable frontend frame-transaction rejection reason."
   @type frame_rejection_reason ::
@@ -1053,9 +1053,10 @@ defmodule MingaEditor.Frontend.Protocol do
     }
   end
 
-  @spec encode_file_dialog_request_type(file_dialog_request_type()) :: 0..1
+  @spec encode_file_dialog_request_type(file_dialog_request_type()) :: 0..2
   defp encode_file_dialog_request_type(:open), do: 0
   defp encode_file_dialog_request_type(:save_as), do: 1
+  defp encode_file_dialog_request_type(:attach_files), do: 2
 
   @spec encode_application_quit_outcome(application_quit_outcome()) :: 0..3
   defp encode_application_quit_outcome(:needs_decision), do: 0

@@ -285,10 +285,10 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       before = focus(ctx)
       assert before.mode == :normal
       refute before.input_focused
-      notes = Path.join(dir, "notes.txt")
-      File.write!(notes, "plain text")
+      binary = Path.join(dir, "archive.bin")
+      File.write!(binary, <<1, 2, 0, 3, 4>>)
 
-      drop(ctx, 18, :transcript, [notes])
+      drop(ctx, 18, :transcript, [binary])
 
       wait_until(ctx, fn _state ->
         Enum.any?(drop_results(ctx), &match?({18, :refused, _}, &1))
@@ -296,6 +296,7 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
 
       assert focus(ctx) == before
       assert DraftImages.empty?(draft_images(ctx))
+      assert editor_state(ctx).workspace.agent_ui.draft_save.attachments == []
     end
 
     test "read-only peek conversation refuses drop and leaves mode and focus unchanged", %{
@@ -1326,6 +1327,207 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
         ] do
       {id, Enum.at([:attached, :refused, :opened], outcome), text}
     end
+  end
+
+  describe "text snapshots and native chooser (#6700)" do
+    test "dropping an eligible UTF-8 text file attaches it as a Text snapshot", %{
+      editor_ctx: ctx,
+      dir: dir
+    } do
+      notes = Path.join(dir, "notes.md")
+      File.write!(notes, "Important context\n")
+
+      drop(ctx, 70, :transcript, [notes])
+
+      wait_until(ctx, fn state ->
+        length(state.workspace.agent_ui.draft_save.attachments) == 1
+      end)
+
+      assert [{:file, ^notes, "notes.md", _rev, {:snapshot, _ref}}] =
+               editor_state(ctx).workspace.agent_ui.draft_save.attachments
+
+      assert DraftImages.empty?(draft_images(ctx))
+      assert drop_results(ctx) == [{70, :attached, "Attached notes.md as Text snapshot"}]
+      assert_logged(:info, "Attached #{notes} as Text snapshot · 18 bytes")
+    end
+
+    test "dropping mixed images, text files, binary files, and unsupported images attaches valid items and reports skips",
+         %{editor_ctx: ctx, dir: dir} do
+      shot = write_png(dir, "shot.png")
+      notes = Path.join(dir, "notes.md")
+      File.write!(notes, "First note\n")
+      readme = Path.join(dir, "readme.txt")
+      File.write!(readme, "Second note\n")
+      binary = Path.join(dir, "archive.bin")
+      File.write!(binary, <<1, 2, 0, 3>>)
+      bmp = Path.join(dir, "legacy.bmp")
+      File.write!(bmp, "BMfake")
+
+      drop(ctx, 71, :transcript, [shot, notes, readme, binary, bmp])
+
+      wait_until(ctx, fn state ->
+        length(DraftImages.live_ids(state.workspace.agent_ui.panel.draft_images, prompt(ctx))) ==
+          1 and length(state.workspace.agent_ui.draft_save.attachments) == 2
+      end)
+
+      results = Enum.filter(drop_results(ctx), &match?({71, _, _}, &1))
+      assert [{71, :attached, announcement}] = results
+      assert announcement =~ "Attached shot.png as Image 1 and 2 text snapshots"
+      assert announcement =~ "skipped archive.bin"
+      assert announcement =~ "legacy.bmp"
+
+      assert_logged(:info, "Attached #{shot} as Image 1")
+      assert_logged(:info, "Attached #{notes} as Text snapshot")
+      assert_logged(:info, "Attached #{readme} as Text snapshot")
+      assert_logged(:warning, "Not attached: #{binary}")
+      assert_logged(:warning, "Not attached: #{bmp}")
+    end
+
+    test "surface_action 200 remove_snapshot removes only the matching offer and row_id", %{
+      editor_ctx: ctx,
+      dir: dir
+    } do
+      first = Path.join(dir, "first.md")
+      File.write!(first, "first snapshot\n")
+      second = Path.join(dir, "second.md")
+      File.write!(second, "second snapshot\n")
+
+      drop(ctx, 72, :transcript, [first, second])
+
+      wait_until(ctx, fn state ->
+        length(state.workspace.agent_ui.draft_save.attachments) == 2
+      end)
+
+      offer = editor_state(ctx).workspace.agent_ui.draft_save.offer
+      assert is_integer(offer) and offer > 0
+
+      # Stale offer does nothing.
+      Call.replace_state(ctx.editor, fn state ->
+        GuiActionHandler.dispatch(
+          state,
+          {:surface_action, 200, offer + 999, "remove_snapshot", 1}
+        )
+      end)
+
+      assert length(editor_state(ctx).workspace.agent_ui.draft_save.attachments) == 2
+
+      # Matching offer and row_id removes that snapshot.
+      Call.replace_state(ctx.editor, fn state ->
+        GuiActionHandler.dispatch(state, {:surface_action, 200, offer, "remove_snapshot", 1})
+      end)
+
+      wait_until(ctx, fn state ->
+        length(state.workspace.agent_ui.draft_save.attachments) == 1
+      end)
+
+      assert [{:file, ^first, "first.md", _rev, {:snapshot, _ref}}] =
+               editor_state(ctx).workspace.agent_ui.draft_save.attachments
+    end
+
+    test "agent_attach_files opens native chooser, cancel preserves draft/focus/mode, and multi-select attaches to the initiating draft",
+         %{editor_ctx: ctx, dir: dir} do
+      lifecycle = start_lifecycle_port(self())
+      install_lifecycle_port(ctx.editor, lifecycle)
+      send_keys_sync(ctx, "hello<Esc>")
+      before = focus(ctx)
+      assert before.mode == :normal
+
+      Call.replace_state(ctx.editor, &MingaEditor.Agent.ImageAttach.choose_files/1)
+
+      assert_receive {:chooser_cmd, <<opcode, len::16, payload::binary-size(len)>>}
+      assert opcode == Opcodes.gui_request()
+      <<req_id::32, 2, path_len::16, _dir::binary-size(path_len)>> = payload
+
+      # Cancel leaves draft, focus, and mode untouched.
+      send(ctx.editor, {:minga_input, {:gui_action, {:file_dialog_result, req_id, :cancel}}})
+      _ = Call.state(ctx.editor)
+      assert focus(ctx) == before
+      assert prompt(ctx) == "hello"
+      assert editor_state(ctx).workspace.agent_ui.draft_save.attachments == []
+
+      # Re-open and attach multiple files (one image + one text file).
+      shot = write_png(dir, "chosen.png")
+      notes = Path.join(dir, "chosen.md")
+      File.write!(notes, "chosen text\n")
+
+      Call.replace_state(ctx.editor, &MingaEditor.Agent.ImageAttach.choose_files/1)
+      assert_receive {:chooser_cmd, <<^opcode, len2::16, payload2::binary-size(len2)>>}
+      <<req_id2::32, 2, _::binary>> = payload2
+
+      send(
+        ctx.editor,
+        {:minga_input, {:gui_action, {:file_dialog_result, req_id2, {:open, [shot, notes]}}}}
+      )
+
+      wait_until(ctx, fn state ->
+        length(DraftImages.live_ids(state.workspace.agent_ui.panel.draft_images, prompt(ctx))) ==
+          1 and length(state.workspace.agent_ui.draft_save.attachments) == 1
+      end)
+
+      # Chooser preserves initiating mode instead of forcing Insert mode.
+      assert focus(ctx) == before
+
+      assert [{:file, ^notes, "chosen.md", _rev, {:snapshot, _ref}}] =
+               editor_state(ctx).workspace.agent_ui.draft_save.attachments
+    end
+
+    test "switching conversations while the chooser is open attaches strictly to the initiating draft",
+         %{editor_ctx: ctx, dir: dir} do
+      lifecycle = start_lifecycle_port(self())
+      install_lifecycle_port(ctx.editor, lifecycle)
+      origin_id = editor_state(ctx).last_conversation
+      notes = Path.join(dir, "origin-note.md")
+      File.write!(notes, "belongs to origin\n")
+
+      Call.replace_state(ctx.editor, &MingaEditor.Agent.ImageAttach.choose_files/1)
+      assert_receive {:chooser_cmd, <<_opcode, len::16, payload::binary-size(len)>>}
+      <<req_id::32, 2, _::binary>> = payload
+
+      # Simulate switching to a different conversation while the chooser is open.
+      Call.replace_state(ctx.editor, fn state ->
+        other_ui = %UIState{}
+        other = MingaEditor.State.Conversation.new("other-conv", other_ui)
+
+        %{state | last_conversation: "other-conv"}
+        |> MingaEditor.State.Conversations.open(other)
+        |> Workflow.install_agent_ui(other_ui)
+      end)
+
+      send(
+        ctx.editor,
+        {:minga_input, {:gui_action, {:file_dialog_result, req_id, {:open, [notes]}}}}
+      )
+
+      wait_until(ctx, fn state ->
+        case MingaEditor.State.Conversations.fetch(state, origin_id) do
+          {:ok, conv} -> length(conv.ui.draft_save.attachments) == 1
+          :error -> false
+        end
+      end)
+
+      assert editor_state(ctx).last_conversation == "other-conv"
+      assert editor_state(ctx).workspace.agent_ui.draft_save == nil
+    end
+  end
+
+  defp start_lifecycle_port(parent) do
+    {:ok, pid} = Task.start_link(fn -> lifecycle_loop(parent) end)
+    pid
+  end
+
+  defp lifecycle_loop(parent) do
+    receive do
+      {:"$gen_call", from, {:send_lifecycle_command, command}} ->
+        send(parent, {:chooser_cmd, command})
+        GenServer.reply(from, :accepted)
+        lifecycle_loop(parent)
+    end
+  end
+
+  defp install_lifecycle_port(editor, port_manager) do
+    Call.replace_state(editor, fn state ->
+      %{state | frontend: %{state.frontend | port_manager: port_manager}}
+    end)
   end
 
   defp focus(ctx) do

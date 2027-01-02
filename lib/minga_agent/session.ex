@@ -926,6 +926,8 @@ defmodule MingaAgent.Session do
           | {:remove_attachment, SessionStore.draft_revision(), DraftSnapshot.t() | nil}
           | {:attach_text, SessionStore.draft_revision(), DraftSnapshot.t(),
              DraftAttachment.text_snapshot()}
+          | {:attach_texts, SessionStore.draft_revision(), DraftSnapshot.t(),
+             [DraftAttachment.text_snapshot(), ...]}
           | {:attach_images, SessionStore.draft_revision(), DraftSnapshot.t(),
              [SessionStore.image_capture(), ...]}
 
@@ -21241,6 +21243,19 @@ defmodule MingaAgent.Session do
       expected,
       draft,
       snapshot,
+      state.session_store_dir,
+      artifact_store_opts(state)
+    )
+  end
+
+  defp composer_draft(state, record_id, {:attach_texts, expected, draft, [_ | _] = snapshots})
+       when is_integer(expected) and expected >= 0 and is_struct(draft, DraftSnapshot) and
+              is_list(draft.attachments) do
+    SessionStore.attach_texts(
+      record_id,
+      expected,
+      draft,
+      snapshots,
       state.session_store_dir,
       artifact_store_opts(state)
     )

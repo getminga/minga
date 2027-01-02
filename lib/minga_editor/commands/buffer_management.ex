@@ -1251,11 +1251,56 @@ defmodule MingaEditor.Commands.BufferManagement do
     |> NoticeWorkflow.publish_failure("Could not open native file dialog")
   end
 
+  @doc "Opens the native multi-select file chooser bound to the initiating Agent composer."
+  @spec request_attach_files_dialog(state(), map(), String.t()) ::
+          {:ok, state()} | {:error, state()}
+  def request_attach_files_dialog(%EditorState{} = state, origin, suggested_dir)
+      when is_map(origin) and is_binary(suggested_dir) do
+    if FrontendCapabilities.gui?(state.frontend.capabilities) do
+      case FrontendState.begin_file_dialog(state.frontend, {:attach_files, origin}) do
+        {:ok, request_id, frontend} ->
+          next_state = EditorState.accept_file_dialog_transition(state, frontend)
+          emit_attach_files_dialog(next_state, request_id, suggested_dir)
+
+        {:error, :busy} ->
+          {:error, NoticeWorkflow.publish(state, "A file dialog is already open")}
+      end
+    else
+      {:error, NoticeWorkflow.publish(state, "Native file dialogs require a desktop GUI")}
+    end
+  end
+
+  @spec emit_attach_files_dialog(state(), non_neg_integer(), String.t()) ::
+          {:ok, state()} | {:error, state()}
+  defp emit_attach_files_dialog(state, request_id, suggested_dir) do
+    command = Protocol.encode_gui_request(request_id, :attach_files, suggested_dir)
+
+    case MingaEditor.Frontend.send_lifecycle_command(state.frontend.port_manager, command) do
+      :accepted -> {:ok, state}
+      admission -> {:error, reject_file_dialog_request(state, request_id, admission)}
+    end
+  catch
+    :exit, reason -> {:error, reject_file_dialog_request(state, request_id, reason)}
+  end
+
   @spec apply_file_dialog_result(
           state(),
           FrontendState.file_dialog_request(),
           :cancel | {:open, [String.t()]} | {:save_as, String.t()}
         ) :: state()
+  defp apply_file_dialog_result(state, {:attach_files, _request_id, origin}, result)
+       when result == :cancel or (is_tuple(result) and elem(result, 0) == :open),
+       do: MingaEditor.Agent.ImageAttach.finish_file_dialog(state, origin, result)
+
+  defp apply_file_dialog_result(state, {:attach_files, _request_id, origin}, result) do
+    Minga.Log.warning(
+      :editor,
+      "Ignored mismatched native attach-files result: result=#{inspect(result)}"
+    )
+
+    MingaEditor.Agent.ImageAttach.finish_file_dialog(state, origin, :cancel)
+  end
+
   defp apply_file_dialog_result(state, _request, :cancel), do: state
 
   defp apply_file_dialog_result(state, {:open, _request_id}, {:open, paths}),

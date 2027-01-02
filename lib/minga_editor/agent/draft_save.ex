@@ -729,6 +729,26 @@ defmodule MingaEditor.Agent.DraftSave do
 
   def attached(%__MODULE__{}, _ref, _revision, _attachment), do: :stale
 
+  @doc "Records an ordered batch of saved text snapshot attachments on the current draft."
+  @spec texts_attached(t(), reference(), revision(), [DraftSnapshot.attachment(), ...]) ::
+          {:ok, t()} | :stale
+  def texts_attached(
+        %__MODULE__{request: {:attaching, ref, _, _, marker}} = save,
+        ref,
+        revision,
+        [_ | _] = attachments
+      ) do
+    {:ok,
+     %{
+       save
+       | request: {:ready, revision, marker},
+         attachments: Enum.reverse(attachments) ++ save.attachments,
+         offer: next_offer()
+     }}
+  end
+
+  def texts_attached(%__MODULE__{}, _ref, _revision, _attachments), do: :stale
+
   @doc "Confirms the save that stored a composer's images. The images live on the panel, not here."
   @spec images_attached(t(), reference(), revision()) :: {:ok, t()} | :stale
   def images_attached(

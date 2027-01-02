@@ -738,6 +738,28 @@ defmodule MingaAgent.SessionStore do
     end
   end
 
+  @doc "Captures an ordered batch of explicit text snapshots and commits them atomically at the exact composer revision."
+  @spec attach_texts(
+          String.t(),
+          draft_revision(),
+          DraftSnapshot.t(),
+          [DraftAttachment.text_snapshot(), ...],
+          String.t() | nil,
+          keyword()
+        ) ::
+          {:ok, draft_revision(), {:texts, [DraftSnapshot.attachment(), ...]}} | {:error, term()}
+  def attach_texts(id, expected, %DraftSnapshot{} = draft, [_ | _] = snapshots, config_dir, opts) do
+    path = session_record_path(id, config_dir)
+
+    with :ok <- validate_presentation_id(id),
+         :ok <- validate_artifact_opts(opts),
+         :ok <- DraftAttachment.validate_text_batch(snapshots) do
+      with_record_workflow(path, fn ->
+        attach_texts_at_revision(path, id, expected, draft, snapshots, opts)
+      end)
+    end
+  end
+
   @typedoc "An image read for a composer draft and waiting to be stored: its object id, display number, name and bytes."
   @type image_capture :: %{
           required(:object_id) => DraftImages.object_id(),
@@ -1044,6 +1066,72 @@ defmodule MingaAgent.SessionStore do
     else
       {:error, _reason} = error -> error
       {revision, _draft} -> {:error, {:stale_draft_revision, revision}}
+    end
+  end
+
+  @spec attach_texts_at_revision(
+          String.t(),
+          String.t(),
+          draft_revision(),
+          DraftSnapshot.t(),
+          [DraftAttachment.text_snapshot(), ...],
+          keyword()
+        ) ::
+          {:ok, draft_revision(), {:texts, [DraftSnapshot.attachment(), ...]}} | {:error, term()}
+  defp attach_texts_at_revision(path, id, expected, draft, snapshots, opts) do
+    with {:ok, record, %{presentation: current} = facts} <- read_record_for_write(path, id, opts),
+         {^expected, _draft} <- current,
+         {:ok, store} <- ensure_artifact_store(id, opts) do
+      case capture_text_batch(store, snapshots, [], []) do
+        {:ok, attachments, pins} ->
+          updated = %{draft | attachments: Enum.reverse(attachments) ++ draft.attachments}
+
+          result =
+            with {:ok, encoded} <- encode_draft(updated),
+                 {:ok, revision} <-
+                   save_presentation_revision(
+                     path,
+                     id,
+                     {record, facts},
+                     expected,
+                     encoded,
+                     opts,
+                     :attach_draft
+                   ) do
+              {:ok, revision, {:texts, attachments}}
+            end
+
+          Enum.each(pins, &ArtifactStore.release(store, &1))
+          result
+
+        {:error, reason, pins} ->
+          Enum.each(pins, &ArtifactStore.release(store, &1))
+          {:error, reason}
+      end
+    else
+      {:error, _reason} = error -> error
+      {revision, _draft} -> {:error, {:stale_draft_revision, revision}}
+    end
+  end
+
+  @spec capture_text_batch(
+          GenServer.server(),
+          [DraftAttachment.text_snapshot()],
+          [DraftSnapshot.attachment()],
+          [tuple()]
+        ) ::
+          {:ok, [DraftSnapshot.attachment()], [tuple()]}
+          | {:error, term(), [tuple()]}
+  defp capture_text_batch(_store, [], attachments, pins),
+    do: {:ok, Enum.reverse(attachments), pins}
+
+  defp capture_text_batch(store, [snapshot | rest], attachments, pins) do
+    case DraftAttachment.capture_text(store, snapshot) do
+      {:ok, attachment, pin} ->
+        capture_text_batch(store, rest, [attachment | attachments], [pin | pins])
+
+      {:error, reason} ->
+        {:error, reason, pins}
     end
   end
 

@@ -22,6 +22,7 @@ defmodule MingaEditor.State.Frontend do
           :idle
           | {:open, file_dialog_request_id()}
           | {:save_as, file_dialog_request_id(), pid()}
+          | {:attach_files, file_dialog_request_id(), map()}
 
   @typedoc """
   Whether the frontend is in the foreground: the terminal has the window focus, or the macOS app is active.
@@ -306,6 +307,18 @@ defmodule MingaEditor.State.Frontend do
      }}
   end
 
+  def begin_file_dialog(%__MODULE__{file_dialog: :idle} = frontend, {:attach_files, origin})
+      when is_map(origin) do
+    request_id = frontend.next_file_dialog_request_id
+
+    {:ok, request_id,
+     %{
+       frontend
+       | file_dialog: {:attach_files, request_id, origin},
+         next_file_dialog_request_id: next_request_id(request_id)
+     }}
+  end
+
   def begin_file_dialog(%__MODULE__{}, _request), do: {:error, :busy}
 
   @doc "Takes the matching file-dialog origin and rejects stale or mismatched results."
@@ -319,6 +332,12 @@ defmodule MingaEditor.State.Frontend do
 
   def take_file_dialog(
         %__MODULE__{file_dialog: {:save_as, request_id, _buffer}} = frontend,
+        request_id
+      ),
+      do: {:ok, frontend.file_dialog, %{frontend | file_dialog: :idle}}
+
+  def take_file_dialog(
+        %__MODULE__{file_dialog: {:attach_files, request_id, _origin}} = frontend,
         request_id
       ),
       do: {:ok, frontend.file_dialog, %{frontend | file_dialog: :idle}}

@@ -205,7 +205,8 @@ version = "2.0.0"
 # Reserved for #6459: gui_overlay_collection (BEAM-to-frontend 0xC6, len32).
 # Register it with the next protocol version at activation, after the sidebar allocation at v158 (#6743).
 # protocol_version 159 (#3449) reserves optional gui_agent_chat (0x78) section 0x1E (stopping) carrying pending(u8) for in-flight turn stop requests.
-protocol_version = 159
+# protocol_version 160 (#6700) extends gui_request (0x87) request_type with 2 (attach_files), adds optional gui_agent_chat (0x78) section 0x1F (draft_attachment_items) with enum draft_attachment_kind and structure draft_attachment_item, and reserves singleton surface_id 200 (SURFACE_AGENT_DRAFT_ATTACHMENTS) on surface_action (0x89) for remove_snapshot.
+protocol_version = 160
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -1043,9 +1044,10 @@ consumers = ["swift", "go", "rust"]
 framing = "len32"
 
 # Out-of-band native file-dialog request. Payload:
-# request_id(u32) + request_type(u8: 0=open, 1=save_as) + suggested_path(string16).
+# request_id(u32) + request_type(u8: 0=open, 1=save_as, 2=attach_files) + suggested_path(string16).
 # The request id correlates the frontend result with BEAM-owned request state;
-# suggested_path is empty for Open and the current buffer path/name for Save As.
+# suggested_path is empty for Open, the current buffer path/name for Save As, and
+# the initiating conversation's working directory (or empty) for Attach Files.
 [[opcodes]]
 category = "gui_semantic"
 name = "gui_request"
@@ -1838,6 +1840,7 @@ value = 0x88
 # The BEAM validates surface_id and offer against the displayed surface and drops stale or unknown actions. On snapshot_drawer (8), "finish_filter" and "clear_filter" use row_id 0 and must echo the exact filter_offer metadata value as u64. Drawer controls use row_id 0 and row actions use the offered positive row ID. Install Output (3) alone may honor a stale "close" with row_id 0. Hosts on surface 3 may honor a displayed Cancel or Disconnect receipt only with its original offer and row ID for the same visible grant. Other actions require the current row offer.
 # The blame column uses dedicated surface 197 with its actual published offer, never the constant 1 convention. "detail" and "activate" echo the positive group_id; "close" requires row_id == 0. All three require the exact current offer.
 # Native extension focus uses the host-only singleton extension_card_focus (199). The "enter" and "leave" observations name the exact nonzero committed extension_panel (131) offer; "rail_enter" and "rail_leave" name the exact nonzero committed extension-provider sidebar (7) offer, not Sessions. All require row_id == 0. No payload action is defined on 199.
+# Composer draft attachments use singleton surface_id 200 (SURFACE_AGENT_DRAFT_ATTACHMENTS) with offer = draft_attachments.offer, action_id = "remove_snapshot", and row_id = item.row_id (> 0, 1-based index into the displayed attachment list).
 [[gui_actions]]
 name = "surface_action"
 value = 0x89
@@ -2282,6 +2285,15 @@ name = "composer_hint"
 fields = [
   { name = "keys", type = "string16" },
   { name = "action", type = "string16" },
+]
+
+[[structures]]
+name = "draft_attachment_item"
+fields = [
+  { name = "row_id", type = "u64" },
+  { name = "kind", type = "enum", enum = "draft_attachment_kind" },
+  { name = "label", type = "string16" },
+  { name = "byte_size", type = "u32" },
 ]
 
 [[structures]]
@@ -4925,6 +4937,28 @@ id = 0x1E
 name = "stopping"
 fields = [
   { name = "pending", type = "u8" },
+]
+
+# Source kind of a captured composer draft text snapshot (protocol_version 160, #6700).
+[[enums]]
+name = "draft_attachment_kind"
+repr = "u8"
+default = "file"
+values = [
+  { name = "selection", value = 0 },
+  { name = "buffer", value = 1 },
+  { name = "file", value = 2 },
+  { name = "diagnostics", value = 3 },
+]
+
+# Captured composer draft text snapshots displayed with filename and Remove action (protocol_version 160, #6700).
+# Omitting section 0x1F clears the displayed snapshot list. row_id is a 1-based index bound to section 0x0A draft_attachments.offer.
+[[sections]]
+opcode = "gui_agent_chat"
+id = 0x1F
+name = "draft_attachment_items"
+fields = [
+  { name = "items", type = "counted_array", count_type = "u8", element = "draft_attachment_item" },
 ]
 
 # ── Command field layouts for custom-framed commands ───────────────────────
