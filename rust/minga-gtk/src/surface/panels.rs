@@ -334,6 +334,7 @@ struct SidebarStructuredListView {
     user_width: Rc<Cell<Option<i32>>>,
     default_width: Cell<i32>,
     focused: Cell<bool>,
+    pending_marked_rail: Cell<Option<CommittedRailFocus>>,
     vertical_dividers: Cell<usize>,
     observatory: Rc<StructuredListDrawer>,
     extensions: RefCell<HashMap<u64, Rc<StructuredListDrawer>>>,
@@ -453,6 +454,7 @@ impl SidebarStructuredListView {
             user_width,
             default_width,
             focused: Cell::new(false),
+            pending_marked_rail: Cell::new(None),
             vertical_dividers: Cell::new(0),
             observatory,
             extensions: RefCell::new(HashMap::new()),
@@ -546,7 +548,8 @@ impl SidebarStructuredListView {
     }
 
     fn has_pending_focus(&self) -> bool {
-        self.observatory.has_pending_focus()
+        self.pending_marked_rail.get().is_some()
+            || self.observatory.has_pending_focus()
             || self
                 .extensions
                 .borrow()
@@ -555,10 +558,59 @@ impl SidebarStructuredListView {
     }
 
     fn clear_pending_focus(&self) {
+        self.pending_marked_rail.set(None);
         self.observatory.clear_pending_focus();
         for drawer in self.extensions.borrow().values() {
             drawer.clear_pending_focus();
         }
+    }
+
+    fn marked_drawer(&self, target: CommittedRailFocus) -> Option<Rc<StructuredListDrawer>> {
+        self.extensions
+            .borrow()
+            .get(&target.instance)
+            .filter(|drawer| drawer.matches_marked_rail(target.offer))
+            .cloned()
+    }
+
+    fn request_committed_focus(&self, target: CommittedRailFocus) -> bool {
+        let Some(drawer) = self.marked_drawer(target) else {
+            return false;
+        };
+        let widget = drawer.root_widget();
+        if widget.is_mapped() {
+            return Self::focus_drawer(&drawer, &widget);
+        }
+        let Some(root) = self.root.root() else {
+            return false;
+        };
+        self.pending_marked_rail.set(Some(target));
+        // While allocation catches up, the displaced rail must not handle Return.
+        root.set_focus(None::<&gtk::Widget>);
+        true
+    }
+
+    fn finish_committed_focus(&self) {
+        let Some(target) = self.pending_marked_rail.get() else {
+            return;
+        };
+        let Some(drawer) = self.marked_drawer(target) else {
+            self.pending_marked_rail.set(None);
+            return;
+        };
+        let widget = drawer.root_widget();
+        if !widget.is_mapped() {
+            return;
+        }
+        self.pending_marked_rail.set(None);
+        if widget.root().and_then(|root| root.focus()).is_none() || widget_has_focus(&widget) {
+            Self::focus_drawer(&drawer, &widget);
+        }
+    }
+
+    fn focus_drawer(drawer: &StructuredListDrawer, widget: &gtk::Widget) -> bool {
+        drawer.focus_rail_rows()
+            || find_first_focusable_control(widget).is_some_and(|w| w.grab_focus())
     }
 
     fn dispatch_hint_key(&self, key_char: char) -> bool {
@@ -577,6 +629,11 @@ impl SidebarStructuredListView {
     fn present(&self, model: Presented<'_>) {
         if let Some(right) = &self.trailing {
             right.present(model);
+        }
+        if let Some(target) = self.pending_marked_rail.get()
+            && CommittedRailFocus::marked(model.chrome) != Some(target)
+        {
+            self.pending_marked_rail.set(None);
         }
         let obs = model
             .chrome
@@ -1239,16 +1296,7 @@ impl Panel {
             StructuredListPlacement::SidebarRight => left.trailing.as_deref(),
             _ => None,
         };
-        let Some(column) = column.filter(|view| view.root.is_mapped()) else {
-            return false;
-        };
-        let drawer = column.extensions.borrow().get(&target.instance).cloned();
-        let Some(drawer) = drawer.filter(|drawer| drawer.can_focus_marked_rail(target.offer))
-        else {
-            return false;
-        };
-        drawer.focus_rail_rows()
-            || find_first_focusable_control(&drawer.root_widget()).is_some_and(|w| w.grab_focus())
+        column.is_some_and(|column| column.request_committed_focus(target))
     }
 
     pub fn extension_rail_keyboard_focus(&self, chrome: &Chrome) -> Option<(u64, gtk::Widget)> {

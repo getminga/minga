@@ -510,6 +510,56 @@ fn exercise_committed_rail_focus() {
     present(vec![]);
     press_native_keys(&window, &["Return"]);
     assert_eq!(sent.take(), [visit(501, 1)]);
+
+    window.set_default_size(510, 600);
+    settle(&window);
+    let leading = sidebar.widget();
+    assert!(!leading.is_mapped(), "right owns the only fitted column");
+
+    present(vec![
+        mark(&left, 1),
+        Command::GuiStructuredList(GuiStructuredList {
+            offer: 0,
+            focused: 0,
+            replace_rows: 0,
+            rows: Vec::new(),
+            ..right.clone()
+        }),
+    ]);
+    assert!(
+        !leading.is_mapped(),
+        "frame application precedes allocation"
+    );
+    assert!(sidebar.has_pending_focus());
+    settle(&window);
+    assert!(leading.is_mapped());
+    press_native_keys(&window, &["Tab", "Return"]);
+    assert_eq!(sent.take(), [visit(501, 2)]);
+
+    let reopened = GuiStructuredList {
+        offer: 503,
+        focused: 1,
+        ..right
+    };
+    present(vec![
+        Command::GuiStructuredList(reopened.clone()),
+        Command::GuiStructuredList(GuiStructuredList {
+            offer: 0,
+            focused: 0,
+            replace_rows: 0,
+            rows: Vec::new(),
+            ..left
+        }),
+    ]);
+    assert!(sidebar.has_pending_focus());
+
+    present(vec![mark(&reopened, 0)]);
+    settle(&window);
+    press_native_keys(&window, &["Return"]);
+    assert!(
+        sent.take().is_empty(),
+        "an unmarked offer cannot take focus"
+    );
     window.close();
 }
 

@@ -157,6 +157,8 @@ mod imp {
             place(left.root.upcast_ref(), 0, if tree { 0 } else { a }, height);
             place(&children.panes, a, width - a - b, height);
             place(right.root.upcast_ref(), width - b, b, height);
+            left.finish_committed_focus();
+            right.finish_committed_focus();
         }
     }
 }

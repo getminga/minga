@@ -2081,9 +2081,9 @@ impl StructuredListDrawer {
         self.frame.clone().upcast()
     }
 
-    pub(super) fn can_focus_marked_rail(&self, offer: u64) -> bool {
+    pub(super) fn matches_marked_rail(&self, offer: u64) -> bool {
         let state = self.view_state.get();
-        state.offer == offer && state.focused && state.allows_hits && self.frame.is_mapped()
+        state.offer == offer && state.focused && state.allows_hits
     }
 
     pub(super) fn focus_rail_rows(&self) -> bool {
