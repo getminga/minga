@@ -2013,18 +2013,40 @@ defmodule MingaAgent.Providers.Native do
   @spec verify_project_mcp_trust(map(), MCPServerConfig.t()) :: :ok | {:error, String.t()}
   defp verify_project_mcp_trust(
          state,
-         %MCPServerConfig{source: {:project, source_root}, name: name}
+         %MCPServerConfig{
+           source: {:project, source_root},
+           name: name,
+           command: command,
+           executable_digest: approved_digest
+         }
        )
        when is_binary(source_root) do
-    if Consent.trusted?(source_root, consent_opts_for(state.consent_store)) do
-      :ok
-    else
-      {:error,
-       "MCP server #{name} withheld because project trust is no longer valid. Review with :trust and approve the changes."}
+    cond do
+      not Consent.trusted?(source_root, consent_opts_for(state.consent_store)) ->
+        {:error,
+         "MCP server #{name} withheld because project trust is no longer valid. Review with :trust and approve the changes."}
+
+      not executable_matches_digest?(command, approved_digest) ->
+        {:error,
+         "MCP server #{name} withheld because its executable changed since approval. Review with :trust and approve the changes."}
+
+      true ->
+        :ok
     end
   end
 
   defp verify_project_mcp_trust(_state, _non_project), do: :ok
+
+  @spec executable_matches_digest?(String.t(), binary() | nil) :: boolean()
+  defp executable_matches_digest?(_command, nil), do: true
+
+  defp executable_matches_digest?(command, approved_digest) when is_binary(approved_digest) do
+    Minga.Project.Sources.executable_digest(
+      command,
+      Minga.Project.Trust.current_user_id(),
+      []
+    ) == approved_digest
+  end
 
   @spec remove_mcp_server_tools(map(), String.t()) :: map()
   defp remove_mcp_server_tools(state, server_name) do

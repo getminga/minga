@@ -1516,11 +1516,12 @@ defmodule Minga.Config.Loader do
         # declared it differently, or failed before reaching it, the extension start must not see a missing or changed
         # declaration: a missing one would terminate its tree mid-stream.
         restore_busy_declarations(busy)
+        {revoked_busy, restorable_busy} = split_revoked_project_busy(busy, project)
         pending_installs = pending_installs_now(inputs)
 
         start_all_error =
           unless user_module_mode == :compile and inputs.extension_start == :deferred do
-            maybe_start_all_extensions(inputs, busy, pending_installs)
+            maybe_start_all_extensions(inputs, restorable_busy, pending_installs, revoked_busy)
           end
 
         StartupTimer.mark(:config_extensions_started)
@@ -1902,8 +1903,9 @@ defmodule Minga.Config.Loader do
 
   # Starts the declared extensions, then gives each busy one, which kept running through the reload, back the
   # contributions the reload reset, and says why it was not reloaded.
-  @spec maybe_start_all_extensions(inputs(), [busy_extension()], [atom()]) :: String.t() | nil
-  defp maybe_start_all_extensions(inputs, busy, pending_installs) do
+  @spec maybe_start_all_extensions(inputs(), [busy_extension()], [atom()], [busy_extension()]) ::
+          String.t() | nil
+  defp maybe_start_all_extensions(inputs, busy, pending_installs, revoked_busy \\ []) do
     start_error =
       if extensions_load?(inputs) do
         start_all_extensions(inputs, pending_installs)
@@ -1912,8 +1914,29 @@ defmodule Minga.Config.Loader do
     merge_error_messages([
       start_error,
       restore_busy_extensions(busy, inputs.cleanup_callbacks),
-      busy_extensions_message(busy)
+      busy_extensions_message(busy),
+      revoked_busy_extensions_message(revoked_busy)
     ])
+  end
+
+  @spec split_revoked_project_busy([busy_extension()], trusted_project()) ::
+          {[busy_extension()], [busy_extension()]}
+  defp split_revoked_project_busy(busy, {:untrusted, canonical, _reason}) do
+    Enum.split_with(busy, fn %{entry: %{command_visibility: visibility}} ->
+      visibility == {:project, canonical}
+    end)
+  end
+
+  defp split_revoked_project_busy(busy, _trusted_or_other), do: {[], busy}
+
+  @spec revoked_busy_extensions_message([busy_extension()]) :: String.t() | nil
+  defp revoked_busy_extensions_message([]), do: nil
+
+  defp revoked_busy_extensions_message(revoked_busy) do
+    names = Enum.map_join(revoked_busy, ", ", &Atom.to_string(&1.extension))
+
+    "Withdrew commands and contributions for untrusted project extensions (#{names}); " <>
+      "running code stays resident until in-flight work finishes."
   end
 
   @spec extensions_load?(inputs()) :: boolean()
@@ -2479,7 +2502,12 @@ defmodule Minga.Config.Loader do
   defp project_server(%MingaAgent.MCP.ServerConfig{} = server, %Sources{} = sources) do
     case Sources.process(sources, server.command, server.args, server.env) do
       {:ok, process} ->
-        {:ok, MingaAgent.MCP.ServerConfig.started_from(server, process.executable, process.cwd)}
+        digest = Sources.executable_digest(process.executable, sources.user_id, [])
+
+        {:ok,
+         server
+         |> MingaAgent.MCP.ServerConfig.started_from(process.executable, process.cwd)
+         |> MingaAgent.MCP.ServerConfig.with_executable_digest(digest)}
 
       {:error, reason} ->
         {:error, "MCP server #{server.name} not loaded: #{Trust.explain(reason)}"}

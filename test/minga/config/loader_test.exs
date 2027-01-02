@@ -4401,6 +4401,87 @@ defmodule Minga.Config.LoaderTest do
       assert ExtRegistry.get(:revoked_ext_probe) == :error
       assert Loader.project_config(pid) == {:untrusted, canonical, :never_trusted}
     end
+
+    test "revoking trust withdraws commands from an in-use project extension while its lease drains" do
+      ensure_extension_runtime()
+      suffix = System.unique_integer([:positive])
+      ext_name = :"revoked_busy_ext_#{suffix}"
+      ext_module = Module.concat(["RevokedBusyExt#{suffix}"])
+      cmd_name = :"revoked_busy_cmd_#{suffix}"
+      {_dir, config_home, cleanup} = make_config_dir("use Minga.Config\nset :tab_width, 2\n")
+      on_exit(cleanup)
+
+      root = Path.join(System.tmp_dir!(), "minga_revoke_busy_#{suffix}")
+      ext_dir = Path.join(root, "ext")
+      File.mkdir_p!(ext_dir)
+      on_exit(fn -> File.rm_rf!(root) end)
+
+      File.write!(Path.join(ext_dir, "extension.ex"), """
+      defmodule #{inspect(ext_module)} do
+        use Minga.Extension
+        @impl true
+        def name, do: #{inspect(ext_name)}
+        @impl true
+        def description, do: "Revoked busy project extension"
+        @impl true
+        def version, do: "1.0.0"
+        @impl true
+        def init(_config) do
+          cmd = %Minga.Command{
+            name: #{inspect(cmd_name)},
+            description: "Busy project command",
+            execute: fn state -> state end
+          }
+
+          :ok =
+            Minga.Command.Registry.register_command(
+              Minga.Command.Registry,
+              {:extension, #{inspect(ext_name)}},
+              cmd
+            )
+
+          {:ok, %{}}
+        end
+      end
+      """)
+
+      File.write!(
+        Path.join(root, ".minga.exs"),
+        """
+        use Minga.Config
+        set :tab_width, 8
+        extension #{inspect(ext_name)}, path: "ext"
+        """
+      )
+
+      {:ok, canonical} = Minga.Project.Root.canonical_path(root)
+      store = test_consent_store(config_home)
+      {:ok, ^canonical, _digest} = Consent.trust!(root, store_path: store, broadcast?: false)
+
+      pid =
+        start_supervised_loader(
+          name: nil,
+          config_home: config_home,
+          project_root: root,
+          consent_store: store,
+          load_extensions: true
+        )
+
+      assert Options.get(test_options_server(), :tab_width) == 8
+      assert {:ok, %{status: :running, pid: ext_pid}} = ExtRegistry.get(ext_name)
+      assert {:ok, _cmd} = CommandRegistry.lookup(CommandRegistry, cmd_name)
+
+      assert {:ok, lease} = CodeLease.lease({:extension, ext_name}, ext_module, :inference_route)
+      on_exit(fn -> CodeLease.release(lease) end)
+
+      :ok = Consent.untrust!(root, store_path: store, broadcast?: false)
+      assert {:error, message} = Loader.reload(pid)
+      assert message =~ "Withdrew commands and contributions for untrusted project extensions"
+      assert Options.get(test_options_server(), :tab_width) == 2
+      assert CommandRegistry.lookup(CommandRegistry, cmd_name) == :error
+      assert Process.alive?(ext_pid)
+      assert Loader.project_config(pid) == {:untrusted, canonical, :never_trusted}
+    end
   end
 
   # ── Helpers ─────────────────────────────────────────────────────────────────

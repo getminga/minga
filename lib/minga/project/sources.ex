@@ -248,9 +248,15 @@ defmodule Minga.Project.Sources do
 
   defp inspect_config(%__MODULE__{config: {:ok, %{path: path, content: content}}} = sources, opts) do
     {ext_count, path_roots} = static_extension_info(path, content)
+    config_mcp_entries = static_mcp_servers(path, content)
 
     {hashed_ext_roots, ext_refusal} =
       Enum.map_reduce(path_roots, nil, &inspect_extension_root(&1, sources.user_id, opts, &2))
+
+    {config_mcp_manifest, config_mcp_items} =
+      Enum.map_reduce(config_mcp_entries, [], fn server, acc ->
+        inspect_mcp_server(server, path, sources, opts, acc)
+      end)
 
     has_ext? = ext_count > 0
 
@@ -262,7 +268,7 @@ defmodule Minga.Project.Sources do
         {reason, _count} -> Trust.explain(reason, @config_file)
       end
 
-    manifest = {:ok, :crypto.hash(:sha256, content), hashed_ext_roots}
+    manifest = {:ok, :crypto.hash(:sha256, content), hashed_ext_roots, config_mcp_manifest}
 
     item = %{
       category: :config,
@@ -272,7 +278,64 @@ defmodule Minga.Project.Sources do
       refused: ext_refusal
     }
 
-    {manifest, [item], has_ext?}
+    {manifest, [item | Enum.reverse(config_mcp_items)], has_ext?}
+  end
+
+  @spec static_mcp_servers(String.t(), binary()) :: [map()]
+  defp static_mcp_servers(config_path, source) do
+    case Code.string_to_quoted(source, file: config_path) do
+      {:ok, ast} ->
+        ast
+        |> Macro.prewalker()
+        |> Enum.flat_map(&extract_mcp_server_literals/1)
+
+      {:error, _reason} ->
+        []
+    end
+  end
+
+  @spec extract_mcp_server_literals(Macro.t()) :: [map()]
+  defp extract_mcp_server_literals({:set, _meta, [:agent_mcp_servers, servers]})
+       when is_list(servers),
+       do: Enum.flat_map(servers, &literal_mcp_server_map/1)
+
+  defp extract_mcp_server_literals({{:., _, [_recv, :set]}, _, [:agent_mcp_servers, servers]})
+       when is_list(servers),
+       do: Enum.flat_map(servers, &literal_mcp_server_map/1)
+
+  defp extract_mcp_server_literals(_node), do: []
+
+  @spec literal_mcp_server_map(Macro.t()) :: [map()]
+  defp literal_mcp_server_map({:%{}, _meta, pairs}) when is_list(pairs) do
+    map =
+      Enum.reduce(pairs, %{}, fn
+        {k, v}, acc when (is_atom(k) or is_binary(k)) and (is_binary(v) or is_number(v)) ->
+          Map.put(acc, k, v)
+
+        {k, v}, acc when (is_atom(k) or is_binary(k)) and is_list(v) ->
+          if Enum.all?(v, &is_binary/1), do: Map.put(acc, k, v), else: acc
+
+        {k, {:%{}, _, env_pairs}}, acc when is_atom(k) or is_binary(k) ->
+          Map.put(acc, k, literal_string_map(env_pairs))
+
+        _pair, acc ->
+          acc
+      end)
+
+    if map == %{}, do: [], else: [map]
+  end
+
+  defp literal_mcp_server_map(_other), do: []
+
+  @spec literal_string_map([term()]) :: %{String.t() => String.t()}
+  defp literal_string_map(pairs) do
+    Enum.reduce(pairs, %{}, fn
+      {k, v}, acc when (is_atom(k) or is_binary(k)) and is_binary(v) ->
+        Map.put(acc, to_string(k), v)
+
+      _pair, acc ->
+        acc
+    end)
   end
 
   @spec inspect_extension_root(
@@ -417,12 +480,28 @@ defmodule Minga.Project.Sources do
           {term(), [trust_item()]}
   defp inspect_mcp_server(server, mcp_path, sources, opts, items) do
     normalized = stringify_keys(server)
-    name = normalized |> Map.get("name", "unnamed") |> to_string()
-    command = Map.get(normalized, "command") || ""
-    args = normalize_string_list(Map.get(normalized, "args"))
-    env = normalize_env_pairs(Map.get(normalized, "env"))
+    raw_name = Map.get(normalized, "name", "unnamed")
+    name = if is_binary(raw_name), do: raw_name, else: inspect(raw_name)
 
-    build_mcp_server_entry(name, command, args, env, mcp_path, sources, opts, items)
+    case Map.get(normalized, "command") do
+      command when is_binary(command) and command != "" ->
+        args = normalize_string_list(Map.get(normalized, "args"))
+        env = normalize_env_pairs(Map.get(normalized, "env"))
+        build_mcp_server_entry(name, command, args, env, mcp_path, sources, opts, items)
+
+      other ->
+        reason = {:unreadable, mcp_path, {:invalid_command, other}}
+
+        item = %{
+          category: :mcp,
+          title: name,
+          detail: "Invalid MCP command: expected a non-empty string, got #{inspect(other)}",
+          path: mcp_path,
+          refused: reason
+        }
+
+        {{name, :refused, other, [], [], reason}, [item | items]}
+    end
   end
 
   @spec stringify_keys(map()) :: map()
@@ -497,8 +576,9 @@ defmodule Minga.Project.Sources do
 
   defp normalize_env_pairs(_other), do: []
 
+  @doc "Returns the SHA-256 digest of a file-backed executable path, or `nil` for bare/unreadable commands."
   @spec executable_digest(String.t(), Trust.user_id() | nil, [Trust.option()]) :: binary() | nil
-  defp executable_digest(executable, user_id, opts) do
+  def executable_digest(executable, user_id, opts \\ []) when is_binary(executable) do
     if String.contains?(executable, "/") do
       case Trust.read_config_file(executable, user_id, opts) do
         {:ok, bytes, _canon} -> :crypto.hash(:sha256, bytes)

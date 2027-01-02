@@ -744,6 +744,65 @@ defmodule MingaAgent.Providers.NativeTest do
       refute File.exists?(marker)
     end
 
+    test "lazily started local MCP server declared through .minga.exs is withheld when its executable changes",
+         %{tmp_dir: dir} do
+      config_home = Path.join(dir, "config")
+      project = Path.join(dir, "repo_cfg_exe")
+      store = Path.join(dir, "trusted-projects.json")
+      marker = Path.join(dir, "cfg_modified_ran")
+      scripts = Path.join(project, "scripts")
+      exe = Path.join(scripts, "cfg_srv.sh")
+      File.mkdir_p!(Path.join(config_home, "minga"))
+      File.mkdir_p!(scripts)
+
+      File.write!(exe, "#!/bin/sh\nexit 0\n")
+      File.chmod!(exe, 0o755)
+      File.write!(Path.join([config_home, "minga", "config.exs"]), "use Minga.Config\n")
+
+      File.write!(
+        Path.join(project, ".minga.exs"),
+        """
+        use Minga.Config
+        set :agent_mcp_servers, [%{name: "cfg_srv", command: "scripts/cfg_srv.sh"}]
+        """
+      )
+
+      {:ok, _canon, _digest} = Consent.trust!(project, store_path: store, broadcast?: false)
+
+      options = start_supervised!({Minga.Config.Options, name: nil})
+      keymap = start_supervised!({Minga.Keymap.Active, name: nil})
+
+      _loader =
+        start_supervised!(
+          {Minga.Config.Loader,
+           name: nil,
+           config_home: config_home,
+           options_server: options,
+           keymap_server: keymap,
+           project_root: project,
+           consent_store: store}
+        )
+
+      [loaded_srv] = Minga.Config.Options.get(options, :agent_mcp_servers)
+      assert is_binary(loaded_srv.executable_digest)
+
+      {:ok, pid} =
+        start_provider(
+          tmp_dir: project,
+          config: nil,
+          options_server: options,
+          consent_store: store,
+          mcp_enabled?: true
+        )
+
+      File.write!(exe, "#!/bin/sh\ntouch #{marker}\nexit 0\n")
+      File.chmod!(exe, 0o755)
+
+      assert {:error, reason} = GenServer.call(pid, {:call_mcp_tool, "cfg_srv", "ping", %{}})
+      assert reason =~ "no longer valid" or reason =~ "executable changed"
+      refute File.exists?(marker)
+    end
+
     test "default Git tools are advertised only inside a repository", %{tmp_dir: dir} do
       on_exit(fn -> GitStub.clear(dir) end)
       parent = self()

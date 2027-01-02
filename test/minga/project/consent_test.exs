@@ -250,5 +250,50 @@ defmodule Minga.Project.ConsentTest do
       assert {:writable_by_others, _path} = open_item.refused
       assert open_item.detail =~ "anyone on this machine"
     end
+
+    test "inspect_trust handles non-string MCP commands without raising", ctx do
+      root = make_project(ctx)
+      opts = store_opts(ctx)
+      File.mkdir_p!(Path.join(root, ".minga"))
+
+      File.write!(
+        Path.join([root, ".minga", "mcp.json"]),
+        ~s({"mcpServers":{"bad":{"command":123}}})
+      )
+
+      assert {:ok, inspection} = Sources.inspect_trust(root, opts)
+      bad_item = Enum.find(inspection.items, &(&1.category == :mcp and &1.title == "bad"))
+      assert {:unreadable, _path, {:invalid_command, 123}} = bad_item.refused
+      assert bad_item.detail =~ "expected a non-empty string"
+    end
+
+    test "inspect_trust hashes local MCP executables declared via .minga.exs :agent_mcp_servers",
+         ctx do
+      root = make_project(ctx)
+      opts = store_opts(ctx)
+      scripts = Path.join(root, "scripts")
+      exe = Path.join(scripts, "cfg_srv.sh")
+      File.mkdir_p!(scripts)
+      File.write!(exe, "#!/bin/sh\necho v1\n")
+      File.chmod!(exe, 0o755)
+
+      File.write!(
+        Path.join(root, ".minga.exs"),
+        """
+        use Minga.Config
+        set :agent_mcp_servers, [%{name: "cfg_srv", command: "scripts/cfg_srv.sh"}]
+        """
+      )
+
+      assert {:ok, inspection} = Sources.inspect_trust(root, opts)
+      assert Enum.any?(inspection.items, &(&1.category == :mcp and &1.title == "cfg_srv"))
+
+      assert {:ok, _canon, _digest} = Consent.trust!(root, opts)
+      assert {:ok, :trusted, _} = Consent.check(root, opts)
+
+      File.write!(exe, "#!/bin/sh\necho v2\n")
+      File.chmod!(exe, 0o755)
+      assert {:untrusted, :changed, _} = Consent.check(root, opts)
+    end
   end
 end
