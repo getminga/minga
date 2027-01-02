@@ -420,5 +420,35 @@ defmodule Minga.Project.ConsentTest do
 
       assert is_binary(digest)
     end
+
+    test "returns store errors instead of raising when store directory cannot be created", ctx do
+      root = make_project(ctx)
+      File.write!(Path.join(root, ".minga.exs"), "use Minga.Config\nset :tab_width, 8\n")
+      blocking_file = Path.join(ctx.tmp_dir, "not-a-dir")
+      File.write!(blocking_file, "blocker")
+      store = Path.join(blocking_file, "trusted-projects.json")
+      opts = [store_path: store, broadcast?: false]
+
+      assert {:error, {:store_error, :enotdir}} = Consent.trust!(root, opts)
+      assert {:error, :enotdir} = Consent.untrust!(root, opts)
+    end
+
+    test "does not chmod an existing unwritable store directory back to writable", ctx do
+      root = make_project(ctx)
+      File.write!(Path.join(root, ".minga.exs"), "use Minga.Config\nset :tab_width, 8\n")
+      store_dir = Path.join(ctx.tmp_dir, "readonly-store")
+      File.mkdir_p!(store_dir)
+      store = Path.join(store_dir, "trusted-projects.json")
+      opts = [store_path: store, broadcast?: false]
+
+      assert {:ok, _canon, _digest} = Consent.trust!(root, opts)
+      assert Consent.trusted?(root, opts)
+
+      File.chmod!(store_dir, 0o500)
+      on_exit(fn -> File.chmod(store_dir, 0o700) end)
+
+      assert {:error, :eacces} = Consent.untrust!(root, opts)
+      assert Consent.trusted?(root, opts)
+    end
   end
 end

@@ -177,24 +177,48 @@ defmodule MingaEditor.Shell.Traditional.ProjectTrustDrawerWorkflow do
       %ProjectTrustDrawer{status: :trusted} = drawer ->
         target = drawer.canonical_root || drawer.root
         consent_opts = consent_opts(drawer.consent_store)
-        :ok = Consent.untrust!(target, consent_opts)
         folder = UserPaths.collapse_home(target)
 
-        refreshed =
-          ProjectTrustDrawer.inspect_root(
-            GroupedDrawer.next_offer(),
-            target,
-            consent_store: drawer.consent_store
-          )
+        case Consent.untrust!(target, consent_opts) do
+          :ok ->
+            refreshed =
+              ProjectTrustDrawer.inspect_root(
+                GroupedDrawer.next_offer(),
+                target,
+                consent_store: drawer.consent_store
+              )
 
-        state
-        |> replace(refreshed)
-        |> reload_after_trust_change(target, drawer.consent_store)
-        |> NoticeWorkflow.publish("Revoked trust for #{folder}")
+            state
+            |> replace(refreshed)
+            |> reload_after_trust_change(target, drawer.consent_store)
+            |> NoticeWorkflow.publish("Revoked trust for #{folder}")
+
+          {:error, reason} ->
+            publish_revoke_failure(state, target, folder, reason, consent_opts)
+        end
 
       _other ->
         state
     end
+  end
+
+  @spec publish_revoke_failure(
+          EditorState.t(),
+          String.t(),
+          String.t(),
+          term(),
+          [Consent.option()]
+        ) :: EditorState.t()
+  defp publish_revoke_failure(state, target, folder, reason, consent_opts) do
+    status =
+      if Consent.trusted?(target, consent_opts),
+        do: "Project is still trusted.",
+        else: "Project is not trusted."
+
+    NoticeWorkflow.publish_failure(
+      state,
+      "Cannot revoke trust for #{folder}: #{inspect(reason)}. #{status}"
+    )
   end
 
   @impl true

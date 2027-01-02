@@ -67,6 +67,37 @@ defmodule MingaEditor.Commands.ProjectTrustTest do
     assert revoked_state.shell_runtime.state.notice.message =~ "Revoked trust for"
   end
 
+  test ":untrust reports a failure without claiming revocation when the store is unwritable", %{
+    tmp_dir: dir
+  } do
+    %{editor: editor} = ctx = start_editor("")
+    root = Path.join(dir, "proj_ro")
+    store_dir = Path.join(dir, "store_ro")
+    File.mkdir_p!(store_dir)
+    store = Path.join(store_dir, "trusted-projects.json")
+    opts = [store_path: store, broadcast?: false, reload?: false]
+    File.mkdir_p!(root)
+    File.write!(Path.join(root, "AGENTS.md"), "Project instructions\n")
+
+    assert {:ok, _canon, _digest} = Consent.trust!(root, opts)
+    assert Consent.trusted?(root, opts)
+
+    File.chmod!(store_dir, 0o500)
+    on_exit(fn -> File.chmod(store_dir, 0o700) end)
+
+    Minga.Test.Call.replace_state(editor, &attach_project(&1, root))
+    state = editor_state(ctx)
+
+    failed_state = ProjectCommands.untrust_project(state, opts)
+    assert Consent.trusted?(root, opts)
+
+    assert Enum.any?(
+             failed_state.feedback.notifications.items,
+             &(&1.level == :error and &1.message =~ "Cannot revoke trust" and
+                 &1.message =~ "Project is still trusted")
+           )
+  end
+
   test ":project_trust commands handle missing active project calmly", _ctx do
     state = editor_state(start_editor(""))
     state = attach_project(state, nil)

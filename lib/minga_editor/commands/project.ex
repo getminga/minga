@@ -187,14 +187,33 @@ defmodule MingaEditor.Commands.Project do
         NoticeWorkflow.publish(state, "No active project")
 
       root ->
-        :ok = Consent.untrust!(root, consent_opts)
         folder = UserPaths.collapse_home(root)
 
-        state
-        |> ProjectTrustDrawerWorkflow.close()
-        |> maybe_reload_project_config(root, reload?, consent_opts)
-        |> NoticeWorkflow.publish("Revoked trust for #{folder}")
+        case Consent.untrust!(root, consent_opts) do
+          :ok ->
+            state
+            |> ProjectTrustDrawerWorkflow.close()
+            |> maybe_reload_project_config(root, reload?, consent_opts)
+            |> NoticeWorkflow.publish("Revoked trust for #{folder}")
+
+          {:error, reason} ->
+            publish_revoke_failure(state, root, folder, reason, consent_opts)
+        end
     end
+  end
+
+  @spec publish_revoke_failure(state(), String.t(), String.t(), term(), [Consent.option()]) ::
+          state()
+  defp publish_revoke_failure(state, root, folder, reason, consent_opts) do
+    status =
+      if Consent.trusted?(root, consent_opts),
+        do: "Project is still trusted.",
+        else: "Project is not trusted."
+
+    NoticeWorkflow.publish_failure(
+      state,
+      "Cannot revoke trust for #{folder}: #{inspect(reason)}. #{status}"
+    )
   end
 
   @spec active_project?(GenServer.server()) :: boolean()

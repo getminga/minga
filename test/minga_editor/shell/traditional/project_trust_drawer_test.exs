@@ -244,4 +244,34 @@ defmodule MingaEditor.Shell.Traditional.ProjectTrustDrawerTest do
     assert approved.shell_runtime.state.notice.message =~ "Trusted project"
     assert Minga.Config.Loader.project_config() == before_project_config
   end
+
+  test "drawer keeps trusted state and reports failure when revoking against an unwritable store",
+       %{tmp_dir: _dir} = raw_ctx do
+    ctx = Map.merge(raw_ctx, start_editor(""))
+    {root, _unused_store} = make_untrusted_project(ctx)
+    store_dir = Path.join(ctx.tmp_dir, "drawer_ro_store")
+    File.mkdir_p!(store_dir)
+    store = Path.join(store_dir, "trusted-projects.json")
+    assert {:ok, _canon, _digest} = Consent.trust!(root, store_path: store, broadcast?: false)
+
+    Minga.Test.Call.replace_state(ctx.editor, fn state ->
+      ProjectTrustDrawerWorkflow.open(state, root: root, consent_store: store)
+    end)
+
+    File.chmod!(store_dir, 0o500)
+    on_exit(fn -> File.chmod(store_dir, 0o700) end)
+
+    state = editor_state(ctx)
+    assert %ProjectTrustDrawer{status: :trusted} = ProjectTrustDrawerWorkflow.shown(state)
+
+    failed = ProjectTrustDrawerWorkflow.revoke(state)
+    assert %ProjectTrustDrawer{status: :trusted} = ProjectTrustDrawerWorkflow.shown(failed)
+    assert Consent.trusted?(root, store_path: store)
+
+    assert Enum.any?(
+             failed.feedback.notifications.items,
+             &(&1.level == :error and &1.message =~ "Cannot revoke trust" and
+                 &1.message =~ "Project is still trusted")
+           )
+  end
 end

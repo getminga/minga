@@ -323,25 +323,28 @@ defmodule Minga.Project.Consent do
   @spec write_store(String.t(), %{String.t() => map()}) :: :ok | {:error, term()}
   defp write_store(path, projects) do
     dir = Path.dirname(path)
-    File.mkdir_p!(dir)
-    _ = File.chmod(dir, 0o700)
+    existed? = File.dir?(dir)
 
-    payload =
-      JSON.encode!(%{
-        "version" => @store_version,
-        "projects" => projects
-      })
+    with :ok <- File.mkdir_p(dir) do
+      if not existed?, do: _ = File.chmod(dir, 0o700)
 
-    temp = path <> ".#{System.unique_integer([:positive])}.tmp"
+      payload =
+        JSON.encode!(%{
+          "version" => @store_version,
+          "projects" => projects
+        })
 
-    with :ok <- File.write(temp, payload, [:exclusive]),
-         :ok <- File.chmod(temp, 0o600),
-         :ok <- File.rename(temp, path) do
-      :ok
-    else
-      {:error, reason} ->
-        _ = File.rm(temp)
-        {:error, reason}
+      temp = path <> ".#{System.unique_integer([:positive])}.tmp"
+
+      with :ok <- File.write(temp, payload, [:exclusive]),
+           :ok <- File.chmod(temp, 0o600),
+           :ok <- File.rename(temp, path) do
+        :ok
+      else
+        {:error, reason} ->
+          _ = File.rm(temp)
+          {:error, reason}
+      end
     end
   end
 end
