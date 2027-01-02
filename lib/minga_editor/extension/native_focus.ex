@@ -16,7 +16,7 @@ defmodule MingaEditor.Extension.NativeFocus do
   @typep frame_id :: {non_neg_integer(), non_neg_integer()}
   @type scope :: {Publication.source(), ExtensionShortcuts.scope(), String.t()}
   @type in_flight :: {frame_id(), reference(), scope() | nil}
-  @typep outside_owner :: :document | :legacy
+  @typep outside_owner :: :document | :legacy | :covered
   @type selection ::
           nil
           | {occurrence(), in_flight() | nil}
@@ -62,6 +62,15 @@ defmodule MingaEditor.Extension.NativeFocus do
   @spec observe(State.t(), surface(), :enter | :leave, pos_integer(), in_flight() | nil) ::
           State.t()
   def observe(state, surface, edge, offer, pending \\ nil)
+
+  def observe(
+        %{extension_surfaces: %{native_focus: {:outside, :covered, _, _}}} = state,
+        _surface,
+        _edge,
+        _offer,
+        _pending
+      ),
+      do: state
 
   def observe(
         %{extension_surfaces: %{native_focus: {{surface, offer, _}, _}}} = state,
@@ -182,12 +191,32 @@ defmodule MingaEditor.Extension.NativeFocus do
     end
   end
 
-  @doc "Retires the current occurrence's keyboard authority across an exclusive cover."
+  @doc "Suspends rail keyboard authority while an exclusive surface is open."
   @spec interrupt(State.t()) :: State.t()
-  def interrupt(%{extension_surfaces: %{native_focus: {focus, _}}} = state),
+  def interrupt(%{extension_surfaces: %{native_focus: {{:rail, _, _} = focus, _}}} = state),
+    do: outside(state, :covered, focus)
+
+  def interrupt(%{extension_surfaces: %{native_focus: {{:card, _, _} = focus, _}}} = state),
     do: outside(state, :document, focus)
 
   def interrupt(state), do: state
+
+  @doc "Requests fresh native focus only for the still-selected rail that the modal covered."
+  @spec restore_covered_rail(State.t()) :: State.t()
+  def restore_covered_rail(
+        %{extension_surfaces: %{native_focus: {:outside, :covered, {:rail, offer, lineage}, _}}} =
+          state
+      ) do
+    with %{selected: key, slot: %{key: key}} <-
+           View.by_offer(state.extension_surfaces.sidebar_view, offer),
+         {^key, _, _, ^offer} <- SidebarOffers.native_keyboard_witness(state, offer, lineage) do
+      outside(state, :legacy, nil)
+    else
+      _retired -> outside(state, :document, nil)
+    end
+  end
+
+  def restore_covered_rail(state), do: state
 
   @doc "Returns the native occurrence independently of its display status."
   @spec occurrence(State.t()) :: occurrence() | nil
@@ -252,14 +281,32 @@ defmodule MingaEditor.Extension.NativeFocus do
     end
   end
 
-  @doc "Starts host-directed rail focus after an explicit click or focus request."
-  @spec select_legacy_rail(State.t()) :: State.t()
-  def select_legacy_rail(
-        %{extension_surfaces: %{native_focus: {:outside, :document, reported, _}}} = state
-      ),
-      do: outside(state, :legacy, reported)
+  @doc "Applies an explicit host selection without retaining authority on a different rail."
+  @spec select_legacy_rail(State.t(), String.t() | nil) :: State.t()
+  def select_legacy_rail(state, id) do
+    case state.extension_surfaces.native_focus do
+      {{:rail, _, _} = focus, _} ->
+        choose_rail(state, id, focus, focus)
 
-  def select_legacy_rail(state), do: state
+      {:outside, :covered, {:rail, _, _} = focus, _} ->
+        choose_rail(state, id, focus, nil)
+
+      {:outside, :document, reported, _} when is_binary(id) ->
+        outside(state, :legacy, reported)
+
+      _other ->
+        state
+    end
+  end
+
+  @spec choose_rail(State.t(), String.t() | nil, occurrence(), occurrence() | nil) :: State.t()
+  defp choose_rail(state, id, {:rail, offer, _}, reported) do
+    case View.by_offer(state.extension_surfaces.sidebar_view, offer) do
+      %{entry: %{id: ^id}} -> state
+      _other when is_nil(id) -> outside(state, :document, reported)
+      _other -> outside(state, :legacy, reported)
+    end
+  end
 
   @doc "Returns the selected scope, with a witness only for a live acknowledged offer."
   @spec keyboard_scope(State.t()) :: {scope(), witness() | nil} | :unbound | :legacy
@@ -268,8 +315,9 @@ defmodule MingaEditor.Extension.NativeFocus do
   def keyboard_scope(%{extension_surfaces: %{native_focus: {:outside, :legacy, _, _}}}),
     do: :legacy
 
-  def keyboard_scope(%{extension_surfaces: %{native_focus: {:outside, :document, _, _}}}),
-    do: :unbound
+  def keyboard_scope(%{extension_surfaces: %{native_focus: {:outside, owner, _, _}}})
+      when owner in [:document, :covered],
+      do: :unbound
 
   def keyboard_scope(%{extension_surfaces: %{native_focus: {focus, pending}}} = state) do
     if FocusOwner.exclusive_modal(state) == :none do

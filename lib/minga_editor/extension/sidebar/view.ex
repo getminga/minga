@@ -118,7 +118,8 @@ defmodule MingaEditor.Extension.Sidebar.View do
 
     state =
       case candidate do
-        %Entry{id: "file_tree"} when prior.left_fitted? and not left_fit ->
+        %Entry{id: "file_tree", focused?: focused?}
+        when not left_fit and (prior.left_fitted? or focused?) ->
           MingaEditor.Commands.FileTree.defer(state)
 
         _other ->
@@ -226,7 +227,7 @@ defmodule MingaEditor.Extension.Sidebar.View do
 
   defp install_selection(state, %{}, %{}, id) do
     state
-    |> NativeFocus.select_legacy_rail()
+    |> NativeFocus.select_legacy_rail(id)
     |> SidebarWorkflow.apply_selection(id)
     |> SessionsSidebarWorkflow.sidebar_focused(id)
   end

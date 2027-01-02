@@ -78,10 +78,20 @@ defmodule MingaEditor.SidebarCapacityTest do
     {%{id: "bookmarks", focused?: false}, {:pair, retained, _}} = View.frame(focused)
     assert retained.offer == left.offer
     assert %{id: "notebook", focused?: true} = View.right_frame(focused)
+
+    :ok = Sidebar.focus(host, :config, "bookmarks")
+    left_focused = View.capture(focused)
+
+    assert {%{id: "bookmarks", focused?: true}, {:pair, same_left, same_right}} =
+             View.frame(left_focused)
+
+    assert same_left.offer == left.offer
+    assert same_right.offer == right.offer
+    assert %{focused?: false} = View.right_frame(left_focused)
   end
 
   test "native Notebook focus survives narrow picker cover and does not give the slot to File Tree" do
-    {state, _host} = with_empty_tree()
+    {state, host} = with_empty_tree()
     state = state |> SidebarCapacity.connect() |> View.capture() |> acknowledge() |> resize(1, 2)
     state = FileTree.focus_tree(state)
     {_, right} = View.frame(state)
@@ -98,6 +108,27 @@ defmodule MingaEditor.SidebarCapacityTest do
     assert %{id: "notebook", offer: offer, focused?: false} = View.right_frame(covered)
     assert offer == right.offer
     assert %{status: :hidden} = file_tree_model(covered)
+
+    uncovered = covered |> NativeFocus.observe(:rail, :leave, offer) |> PickerUI.close()
+    assert %{id: "notebook", offer: ^offer, focused?: true} = View.right_frame(uncovered)
+    assert %{surface: :sessions_sidebar} = FocusOwner.derive(uncovered)
+    assert %{status: :hidden} = file_tree_model(uncovered)
+
+    :ok = Sidebar.unregister(host, :config, "notebook")
+    removed = View.capture(covered)
+
+    :ok =
+      Sidebar.register(host, :config,
+        id: "notebook",
+        display_name: "Replacement",
+        placement: :right,
+        visible?: true
+      )
+
+    replaced = removed |> resize(3, 2) |> acknowledge() |> PickerUI.close()
+    assert %{id: "notebook", offer: new_offer, focused?: false} = View.right_frame(replaced)
+    assert new_offer != offer
+    refute Offers.offered?(replaced, {:simple, offer, "close", 0})
   end
 
   test "withdrawing a focused File Tree releases keyboard scope and invalidates its old close" do
@@ -110,6 +141,11 @@ defmodule MingaEditor.SidebarCapacityTest do
     zero = resize(state, 2, 0)
     assert %{status: :hidden} = file_tree_model(zero)
     refute FocusOwner.derive(zero).surface == :file_tree
+
+    reopened = zero |> FileTree.dismiss() |> FileTree.toggle()
+    assert %{status: :hidden} = file_tree_model(reopened)
+    assert %{surface: :editor} = FocusOwner.derive(reopened)
+
     recovered = resize(zero, 3, 2)
     assert %{status: :empty, close_hint: %{id: fresh_id}} = file_tree_model(recovered)
     assert fresh_id != close_id
