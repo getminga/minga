@@ -16,6 +16,7 @@ use gtk4 as gtk;
 use minga_model::design_tokens::SpineState;
 use minga_wire::hand::agent_conversation::{MessageBody, TranscriptMessage};
 
+use super::markdown;
 use super::pane_label::{MARK_SIZE_PX, build_state_mark};
 use super::tool_card::{
     ToolSentenceParts, build_chevron, build_command_sentence_row, build_rail_check_mark,
@@ -26,6 +27,38 @@ use super::transcript::{LIVE_THINKING_LINES, build_brain_icon, last_lines};
 use crate::editor::columns::checked_text;
 use crate::style::metrics;
 use crate::surface::IntentSink;
+
+type SharedRailIdEntry = (glib::WeakRef<gtk::Box>, Rc<Cell<u32>>);
+
+thread_local! {
+    static RAIL_SHARED_IDS: RefCell<HashMap<usize, SharedRailIdEntry>> =
+        RefCell::new(HashMap::new());
+}
+
+fn register_shared_rail_id(root: &gtk::Box, initial_id: u32) -> Rc<Cell<u32>> {
+    let shared = Rc::new(Cell::new(initial_id));
+    let key = root.as_ptr() as usize;
+    let weak = root.downgrade();
+    RAIL_SHARED_IDS.with(|map| {
+        let mut map = map.borrow_mut();
+        map.retain(|_, (w, _)| w.upgrade().is_some());
+        map.insert(key, (weak, Rc::clone(&shared)));
+    });
+    shared
+}
+
+fn update_shared_rail_id(root: &gtk::Box, next_id: u32) -> Option<Rc<Cell<u32>>> {
+    let key = root.as_ptr() as usize;
+    RAIL_SHARED_IDS.with(|map| {
+        let map = map.borrow();
+        map.get(&key).and_then(|(w, shared)| {
+            w.upgrade().map(|_| {
+                shared.set(next_id);
+                Rc::clone(shared)
+            })
+        })
+    })
+}
 
 /// Distance from the bottom within which an expanded rail still follows the tail.
 pub const RAIL_BOTTOM_SLACK: f64 = 4.0;
@@ -555,6 +588,7 @@ pub fn render_activity_rail_with_stop_keys(
         .hexpand(true)
         .css_classes(["minga-agent-rail"])
         .build();
+    let shared_rail_id = register_shared_rail_id(&root, rail_id);
 
     let running_stop_key =
         if folded && info.state == SpineState::Working && analysis.live_thinking.is_none() {
@@ -568,7 +602,7 @@ pub fn render_activity_rail_with_stop_keys(
         };
 
     let header = build_header_bar(
-        rail_id,
+        &shared_rail_id,
         entries,
         &analysis,
         &info,
@@ -587,7 +621,7 @@ pub fn render_activity_rail_with_stop_keys(
                 != Some(*id)
         });
         root.append(&build_expanded_body(
-            rail_id,
+            &shared_rail_id,
             entries,
             &analysis,
             pending_attention_id,
@@ -601,8 +635,250 @@ pub fn render_activity_rail_with_stop_keys(
     root
 }
 
+/// Updates an existing activity rail widget in place when leading steps are trimmed or trailing steps change, preserving the rail container and surviving entry widgets.
+#[allow(clippy::too_many_arguments)]
+pub fn try_update_activity_rail_in_place(
+    widget: &gtk::Widget,
+    old_entries: &[Arc<TranscriptMessage>],
+    old_is_active_phase: bool,
+    old_followed_by_prose: bool,
+    old_folded: bool,
+    old_stop_keys: &HashMap<u32, String>,
+    new_rail_id: u32,
+    new_entries: &[Arc<TranscriptMessage>],
+    new_is_active_phase: bool,
+    new_followed_by_prose: bool,
+    new_folded: bool,
+    new_unacknowledged_attention_id: Option<u32>,
+    actions_enabled: bool,
+    new_stop_keys: &HashMap<u32, String>,
+    sink: &IntentSink,
+    scroll_states: &Rc<RefCell<HashMap<u32, RailScrollState>>>,
+    on_ui_action: Rc<dyn Fn(u32, RailUiAction)>,
+) -> bool {
+    if old_folded != new_folded || new_entries.is_empty() {
+        return false;
+    }
+    let Some(root) = widget.downcast_ref::<gtk::Box>() else {
+        return false;
+    };
+    let Some(shared_rail_id) = update_shared_rail_id(root, new_rail_id) else {
+        return false;
+    };
+
+    let new_analysis =
+        RailAnalysis::inspect(new_entries, new_is_active_phase, new_followed_by_prose);
+    if !new_folded {
+        let pending_attention_id = new_unacknowledged_attention_id.filter(|id| {
+            scroll_states
+                .borrow()
+                .get(&new_rail_id)
+                .and_then(|s| s.last_scrolled_attention_id)
+                != Some(*id)
+        });
+        if pending_attention_id.is_some() {
+            return false;
+        }
+        let Some(scroller) = root
+            .first_child()
+            .and_then(|header| header.next_sibling())
+            .and_then(|w| w.downcast::<gtk::ScrolledWindow>().ok())
+        else {
+            return false;
+        };
+        let Some(vbox) = scroller.child().and_then(|c| {
+            if let Some(vp) = c.downcast_ref::<gtk::Viewport>() {
+                vp.child()
+                    .and_then(|inner| inner.downcast::<gtk::Box>().ok())
+            } else {
+                c.downcast::<gtk::Box>().ok()
+            }
+        }) else {
+            return false;
+        };
+
+        let mut old_children = Vec::new();
+        let mut cur = vbox.first_child();
+        while let Some(child) = cur {
+            cur = child.next_sibling();
+            old_children.push(child);
+        }
+        if old_children.len() != old_entries.len() {
+            return false;
+        }
+
+        if new_analysis.has_failure {
+            vbox.add_css_class("minga-agent-rail-body-failed");
+        } else {
+            vbox.remove_css_class("minga-agent-rail-body-failed");
+        }
+        if new_analysis.is_working {
+            vbox.add_css_class("minga-agent-rail-body-working");
+        } else {
+            vbox.remove_css_class("minga-agent-rail-body-working");
+        }
+
+        let old_analysis =
+            RailAnalysis::inspect(old_entries, old_is_active_phase, old_followed_by_prose);
+        let old_live_id = old_analysis.live_thinking.map(|m| m.id);
+        let new_live_id = new_analysis.live_thinking.map(|m| m.id);
+
+        let mut old_slots: Vec<Option<(Arc<TranscriptMessage>, gtk::Widget)>> = old_entries
+            .iter()
+            .cloned()
+            .zip(old_children)
+            .map(Some)
+            .collect();
+        let mut search_from = 0usize;
+        let mut prev_widget: Option<gtk::Widget> = None;
+
+        for new_entry in new_entries {
+            let new_is_live = Some(new_entry.id) == new_live_id;
+            let new_stop = new_stop_keys.get(&new_entry.id).map(String::as_str);
+            let match_idx = (search_from..old_slots.len()).find(|&idx| {
+                old_slots[idx]
+                    .as_ref()
+                    .is_some_and(|(old_entry, _)| old_entry.id == new_entry.id && new_entry.id > 0)
+            });
+
+            if let Some(idx) = match_idx {
+                for slot in &mut old_slots[search_from..idx] {
+                    if let Some((_, removed)) = slot.take() {
+                        vbox.remove(&removed);
+                    }
+                }
+                if let Some((old_entry, old_row)) = old_slots[idx].take() {
+                    let old_is_live = Some(old_entry.id) == old_live_id;
+                    let old_stop = old_stop_keys.get(&old_entry.id).map(String::as_str);
+                    let row = if (old_entry == *new_entry
+                        && old_is_live == new_is_live
+                        && old_stop == new_stop)
+                        || (old_is_live == new_is_live
+                            && try_update_thinking_row_in_place(&old_row, &old_entry, new_entry))
+                    {
+                        old_row
+                    } else {
+                        let replacement = render_rail_entry(
+                            new_entry,
+                            new_is_live,
+                            actions_enabled,
+                            new_stop,
+                            sink,
+                        );
+                        replacement.insert_after(&vbox, Some(&old_row));
+                        vbox.remove(&old_row);
+                        replacement
+                    };
+                    prev_widget = Some(row);
+                }
+                search_from = idx + 1;
+            } else {
+                let row =
+                    render_rail_entry(new_entry, new_is_live, actions_enabled, new_stop, sink);
+                if let Some(ref prev) = prev_widget {
+                    row.insert_after(&vbox, Some(prev));
+                } else {
+                    vbox.prepend(&row);
+                }
+                prev_widget = Some(row);
+            }
+        }
+
+        for slot in &mut old_slots[search_from..] {
+            if let Some((_, removed)) = slot.take() {
+                vbox.remove(&removed);
+            }
+        }
+    }
+
+    let info = new_analysis.summary(new_entries, new_folded);
+    let running_stop_key = if new_folded
+        && info.state == SpineState::Working
+        && new_analysis.live_thinking.is_none()
+    {
+        new_analysis
+            .running_tool
+            .and_then(|msg| new_stop_keys.get(&msg.id))
+            .map(String::as_str)
+            .filter(|k| !k.is_empty())
+    } else {
+        None
+    };
+
+    if let Some(old_header) = root.first_child() {
+        let had_focus =
+            find_toggle_btn(&old_header).is_some_and(|btn| btn.has_focus() || btn.is_focus());
+        let new_header = build_header_bar(
+            &shared_rail_id,
+            new_entries,
+            &new_analysis,
+            &info,
+            new_folded,
+            running_stop_key,
+            &on_ui_action,
+        );
+        root.prepend(&new_header);
+        root.remove(&old_header);
+        if had_focus && let Some(btn) = find_toggle_btn(new_header.upcast_ref()) {
+            btn.grab_focus();
+        }
+    }
+
+    true
+}
+
+fn find_toggle_btn(root: &gtk::Widget) -> Option<gtk::Button> {
+    if let Ok(btn) = root.clone().downcast::<gtk::Button>()
+        && btn.has_css_class("minga-agent-rail-toggle-btn")
+    {
+        return Some(btn);
+    }
+    let mut child = root.first_child();
+    while let Some(c) = child {
+        if let Some(found) = find_toggle_btn(&c) {
+            return Some(found);
+        }
+        child = c.next_sibling();
+    }
+    None
+}
+
+fn try_update_thinking_row_in_place(
+    row: &gtk::Widget,
+    old_entry: &TranscriptMessage,
+    new_entry: &TranscriptMessage,
+) -> bool {
+    let (MessageBody::Thinking { .. }, MessageBody::Thinking { text: new_text, .. }) =
+        (&old_entry.body, &new_entry.body)
+    else {
+        return false;
+    };
+    let Some(vbox) = row.downcast_ref::<gtk::Box>() else {
+        return false;
+    };
+    let mut child = vbox.first_child();
+    let mut labels = Vec::new();
+    while let Some(c) = child {
+        if let Ok(lbl) = c.clone().downcast::<gtk::Label>() {
+            labels.push(lbl);
+        }
+        child = c.next_sibling();
+    }
+    if labels.len() != 1 {
+        return false;
+    }
+    let text_str = checked_text(new_text);
+    let updated = if labels[0].has_css_class("minga-agent-rail-thinking-tail") {
+        last_lines(text_str.as_ref(), LIVE_THINKING_LINES)
+    } else {
+        format!("Thought: {}", text_str.as_ref().trim())
+    };
+    markdown::update_label_preserving_selection(&labels[0], |l| l.set_label(&updated));
+    true
+}
+
 fn build_header_bar(
-    rail_id: u32,
+    shared_rail_id: &Rc<Cell<u32>>,
     entries: &[Arc<TranscriptMessage>],
     analysis: &RailAnalysis<'_>,
     info: &RailHeaderSummary,
@@ -684,10 +960,11 @@ fn build_header_bar(
     if can_toggle {
         toggle_btn.set_cursor_from_name(Some("pointer"));
         let cb = Rc::clone(on_ui_action);
+        let shared_id = Rc::clone(shared_rail_id);
         let attention_ids = analysis.attention_entry_ids.clone();
         toggle_btn.connect_clicked(move |_| {
             cb(
-                rail_id,
+                shared_id.get(),
                 RailUiAction::ToggleFold {
                     folded: !folded,
                     acknowledged_attention_ids: attention_ids.clone(),
@@ -783,7 +1060,7 @@ fn try_scroll_to_attention(
 
 #[allow(clippy::too_many_arguments)]
 fn build_expanded_body(
-    rail_id: u32,
+    shared_rail_id: &Rc<Cell<u32>>,
     entries: &[Arc<TranscriptMessage>],
     analysis: &RailAnalysis<'_>,
     pending_attention_id: Option<u32>,
@@ -834,12 +1111,13 @@ fn build_expanded_body(
     {
         let prog = Rc::clone(&programmatic);
         let states = Rc::clone(scroll_states);
+        let shared_id = Rc::clone(shared_rail_id);
         vadj.connect_value_changed(move |adj| {
             if prog.get() {
                 return;
             }
             let mut map = states.borrow_mut();
-            let st = map.entry(rail_id).or_default();
+            let st = map.entry(shared_id.get()).or_default();
             record_user_scroll(st, adj.value(), adj.upper(), adj.page_size());
         });
     }
@@ -850,7 +1128,9 @@ fn build_expanded_body(
         let states = Rc::clone(scroll_states);
         let pending = Rc::clone(&pending_attention);
         let vbox_weak = vbox.downgrade();
+        let shared_id = Rc::clone(shared_rail_id);
         vadj.connect_upper_notify(move |adj| {
+            let rail_id = shared_id.get();
             let upper = adj.upper();
             let page_size = adj.page_size();
             if upper <= 0.0 || page_size <= 0.0 {

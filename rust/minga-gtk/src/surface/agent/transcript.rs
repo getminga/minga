@@ -25,7 +25,7 @@ use minga_wire::outbound::{GuiAction, SURFACE_AGENT_ERROR_RECOVERY, SubagentPeek
 
 use super::activity_rail::{
     RailAnalysis, RailScrollState, RailState, RailUiAction, render_activity_rail,
-    render_activity_rail_with_stop_keys,
+    render_activity_rail_with_stop_keys, try_update_activity_rail_in_place,
 };
 use super::image_preview;
 use super::inline_code;
@@ -2546,7 +2546,20 @@ impl TranscriptView {
         let theme_generation = self.theme_generation.get();
         let cache_for_sig = self.asset_cache.borrow().as_ref().map(|(c, _)| c.clone());
         let mut rail_states = self.rail_states.borrow_mut();
+        let mut rail_scroll_states = self.rail_scroll_states.borrow_mut();
         let mut rendered = self.rendered_turns.borrow_mut();
+
+        let prior_rail_entries: Vec<(u32, Vec<u32>)> = rendered
+            .iter()
+            .flat_map(|t| t.items.iter())
+            .filter_map(|ri| match &ri.snapshot.item {
+                DisplayItem::ActivityRail { id, entries, .. } => Some((
+                    *id,
+                    entries.iter().filter(|e| e.id > 0).map(|e| e.id).collect(),
+                )),
+                _ => None,
+            })
+            .collect();
 
         let mut make_snapshot = |item: DisplayItem| -> ItemSnapshot {
             let (rail_folded, unacknowledged_attention_id) = match &item {
@@ -2556,6 +2569,20 @@ impl TranscriptView {
                     is_active_phase,
                     followed_by_prose,
                 } => {
+                    if !rail_states.contains_key(id)
+                        && let Some((old_id, _)) =
+                            prior_rail_entries.iter().find(|(old_id, ids)| {
+                                old_id != id
+                                    && ids.iter().any(|oid| entries.iter().any(|e| e.id == *oid))
+                            })
+                    {
+                        if let Some(prev_state) = rail_states.remove(old_id) {
+                            rail_states.insert(*id, prev_state);
+                        }
+                        if let Some(prev_scroll) = rail_scroll_states.remove(old_id) {
+                            rail_scroll_states.insert(*id, prev_scroll);
+                        }
+                    }
                     let analysis =
                         RailAnalysis::inspect(entries, *is_active_phase, *followed_by_prose);
                     let st = rail_states.entry(*id).or_insert_with(|| RailState {
@@ -2670,6 +2697,30 @@ impl TranscriptView {
             })
             .collect();
         drop(rail_states);
+        drop(rail_scroll_states);
+
+        let item_snapshots_share_identity = |old: &ItemSnapshot, new: &ItemSnapshot| -> bool {
+            let nk = new.key();
+            if nk.has_nonzero_id() && old.key() == nk {
+                return true;
+            }
+            if let (
+                DisplayItem::ActivityRail {
+                    entries: old_entries,
+                    ..
+                },
+                DisplayItem::ActivityRail {
+                    entries: new_entries,
+                    ..
+                },
+            ) = (&old.item, &new.item)
+            {
+                return new_entries
+                    .iter()
+                    .any(|ne| ne.id > 0 && old_entries.iter().any(|oe| oe.id == ne.id));
+            }
+            false
+        };
 
         // Reconcile turns by stable turn/message identity so `trim_front > 0` evicts only leading widgets without tearing down surviving turn widgets or wiping text selection.
         let mut old_turns: Vec<Option<RenderedTurn>> = rendered.drain(..).map(Some).collect();
@@ -2685,8 +2736,9 @@ impl TranscriptView {
                 return true;
             }
             let has_shared_id = new.items.iter().any(|ni| {
-                let nk = ni.key();
-                nk.has_nonzero_id() && old.items.iter().any(|oi| oi.snapshot.key() == nk)
+                old.items
+                    .iter()
+                    .any(|oi| item_snapshots_share_identity(&oi.snapshot, ni))
             });
             if has_shared_id {
                 return true;
@@ -3227,9 +3279,27 @@ impl TranscriptView {
         for snap in new_items {
             let new_key = snap.key();
             let match_idx = (search_from..old_items.len()).find(|&idx| {
-                old_items[idx]
-                    .as_ref()
-                    .is_some_and(|old| old.snapshot.key() == new_key)
+                old_items[idx].as_ref().is_some_and(|old| {
+                    if old.snapshot.key() == new_key {
+                        return true;
+                    }
+                    if let (
+                        DisplayItem::ActivityRail {
+                            entries: old_entries,
+                            ..
+                        },
+                        DisplayItem::ActivityRail {
+                            entries: new_entries,
+                            ..
+                        },
+                    ) = (&old.snapshot.item, &snap.item)
+                    {
+                        return new_entries
+                            .iter()
+                            .any(|ne| ne.id > 0 && old_entries.iter().any(|oe| oe.id == ne.id));
+                    }
+                    false
+                })
             });
 
             if let Some(idx) = match_idx {
@@ -3297,7 +3367,7 @@ impl TranscriptView {
     }
 
     fn update_item_widget_in_place(
-        &self,
+        self: &Rc<Self>,
         widget: &gtk::Widget,
         old_snap: &ItemSnapshot,
         new_snap: &ItemSnapshot,
@@ -3309,6 +3379,49 @@ impl TranscriptView {
             || old_snap.message_images_sig != new_snap.message_images_sig
         {
             return false;
+        }
+        if let (
+            DisplayItem::ActivityRail {
+                entries: old_entries,
+                is_active_phase: old_active,
+                followed_by_prose: old_prose,
+                ..
+            },
+            DisplayItem::ActivityRail {
+                id: new_id,
+                entries: new_entries,
+                is_active_phase: new_active,
+                followed_by_prose: new_prose,
+            },
+        ) = (&old_snap.item, &new_snap.item)
+        {
+            let weak = Rc::downgrade(self);
+            let on_ui_action: Rc<dyn Fn(u32, RailUiAction)> = Rc::new(move |rail_id, action| {
+                if let Some(view) = weak.upgrade() {
+                    view.handle_rail_action(rail_id, action);
+                }
+            });
+            let old_stop_keys: HashMap<u32, String> = old_snap.stop_keys.iter().cloned().collect();
+            let new_stop_keys: HashMap<u32, String> = new_snap.stop_keys.iter().cloned().collect();
+            return try_update_activity_rail_in_place(
+                widget,
+                old_entries,
+                *old_active,
+                *old_prose,
+                old_snap.rail_folded,
+                &old_stop_keys,
+                *new_id,
+                new_entries,
+                *new_active,
+                *new_prose,
+                new_snap.rail_folded,
+                new_snap.unacknowledged_attention_id,
+                new_snap.actions_enabled,
+                &new_stop_keys,
+                &self.sink,
+                &self.rail_scroll_states,
+                on_ui_action,
+            );
         }
         let (DisplayItem::Single { msg: old_msg, .. }, DisplayItem::Single { msg: new_msg, .. }) =
             (&old_snap.item, &new_snap.item)

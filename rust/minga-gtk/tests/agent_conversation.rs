@@ -3281,6 +3281,162 @@ fn child() {
             (item_904_screen_after - item_904_screen_before).abs() <= 1.5,
             "surviving item #904 inside split multi-item turn must stay pinned on screen: before={item_904_screen_before} after={item_904_screen_after}"
         );
+
+        // 10f. User-expanded activity rail keeps its fold override, rail root, and surviving step widgets intact when trim_front evicts its first step and reassigns the leading rail ID.
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            36,
+            &frappe.roles,
+            vec![Command::GuiAgentTranscript(Transcript {
+                epoch: 11,
+                truncated: false,
+                update: TranscriptUpdate::FullReplace,
+                messages: vec![
+                    tool_call(
+                        1001,
+                        "read_file",
+                        "Reading lib/first.ex",
+                        ToolStatus::Complete,
+                        0,
+                        "",
+                        vec![],
+                    ),
+                    tool_call(
+                        1002,
+                        "read_file",
+                        "Reading lib/second.ex",
+                        ToolStatus::Complete,
+                        0,
+                        "",
+                        vec![],
+                    ),
+                    tool_call(
+                        1003,
+                        "grep",
+                        "Searching retained_output",
+                        ToolStatus::Complete,
+                        0,
+                        "",
+                        vec![],
+                    ),
+                ],
+            })],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+
+        let rail_toggle: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
+            b.has_css_class("minga-agent-rail-toggle-btn")
+        })
+        .expect("activity rail toggle button exists");
+        rail_toggle.emit_clicked();
+        settle(&window);
+
+        let step_1002_before: gtk::Label =
+            find_descendant(&widget, |l: &gtk::Label| l.text() == "lib/second.ex")
+                .expect("surviving step 1002 visible when expanded");
+        let step_1003_before: gtk::Label =
+            find_descendant(&widget, |l: &gtk::Label| l.text() == "retained_output")
+                .expect("surviving step 1003 visible when expanded");
+        let rail_root_before = {
+            let mut cur = step_1002_before.parent();
+            while let Some(ref p) = cur {
+                if p.has_css_class("minga-agent-rail") {
+                    break;
+                }
+                cur = p.parent();
+            }
+            cur.expect("rail root exists")
+        };
+
+        // Trim step 1001 (the rail's first step, shifting rail ID 1001 -> 1002) and append step 1004.
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            37,
+            &frappe.roles,
+            vec![Command::GuiAgentTranscript(Transcript {
+                epoch: 11,
+                truncated: true,
+                update: TranscriptUpdate::Append {
+                    trim_front: 1,
+                    base_count: 2,
+                },
+                messages: vec![tool_call(
+                    1004,
+                    "read_file",
+                    "Reading lib/fourth.ex",
+                    ToolStatus::Complete,
+                    0,
+                    "",
+                    vec![],
+                )],
+            })],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+
+        assert!(
+            find_descendant(widget.upcast_ref(), |l: &gtk::Label| l.text()
+                == "lib/first.ex")
+            .is_none(),
+            "trimmed leading step 1001 must be removed from the rail"
+        );
+        let step_1002_after: gtk::Label =
+            find_descendant(&widget, |l: &gtk::Label| l.text() == "lib/second.ex")
+                .expect("expanded rail must keep user fold override and show surviving step 1002");
+        let step_1003_after: gtk::Label =
+            find_descendant(&widget, |l: &gtk::Label| l.text() == "retained_output")
+                .expect("surviving step 1003 must remain visible");
+        assert!(
+            find_descendant(widget.upcast_ref(), |l: &gtk::Label| l.text()
+                == "lib/fourth.ex")
+            .is_some(),
+            "appended step 1004 must appear in the expanded rail"
+        );
+        assert_eq!(
+            step_1002_before, step_1002_after,
+            "surviving step 1002 widget must be reused in place"
+        );
+        assert_eq!(
+            step_1003_before, step_1003_after,
+            "surviving step 1003 widget must be reused in place"
+        );
+        let rail_root_after = {
+            let mut cur = step_1002_after.parent();
+            while let Some(ref p) = cur {
+                if p.has_css_class("minga-agent-rail") {
+                    break;
+                }
+                cur = p.parent();
+            }
+            cur.expect("rail root still exists")
+        };
+        assert_eq!(
+            rail_root_before, rail_root_after,
+            "rail container must be updated in place across leading-step trim"
+        );
+
+        // Clicking toggle after rail ID shifted (1001 -> 1002) must still fold cleanly.
+        let rail_toggle_after: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
+            b.has_css_class("minga-agent-rail-toggle-btn")
+        })
+        .expect("rail toggle button still exists after trim");
+        rail_toggle_after.emit_clicked();
+        settle(&window);
+        assert!(
+            find_descendant(widget.upcast_ref(), |l: &gtk::Label| l.text()
+                == "lib/second.ex")
+            .is_none(),
+            "clicking toggle after leading-step trim must fold the migrated rail"
+        );
     }
 
     window.destroy();
