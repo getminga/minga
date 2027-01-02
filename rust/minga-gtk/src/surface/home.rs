@@ -1079,9 +1079,10 @@ impl HomeSurface {
         Some(preview)
     }
 
-    /// Clears active drag outline and caption on the Home composer.
+    /// Clears active drag outline, caption, and refusal banner on the Home composer.
     pub fn clear_drop_feedback(&self) {
         self.inner.drop_overlay.clear();
+        self.inner.clear_refusal_feedback();
     }
 
     /// Commits a local file drop onto the Home composer bound to `composer_image_offer`.
@@ -1437,16 +1438,12 @@ impl HomeInner {
                     }
                 }
 
-                let accepts = active_drag
-                    .borrow()
-                    .preview
-                    .as_ref()
-                    .is_none_or(ConversationDropPreview::attaches_anything);
-                if accepts {
-                    gdk::DragAction::COPY
-                } else {
-                    gdk::DragAction::empty()
-                }
+                // Always advertise COPY while the Home drop target is offered so X11/GTK4
+                // delivers `connect_drop` on pointer release even when the drag preview
+                // flags unsupported files, letting validation show the refusal banner and
+                // log to `*Messages*`.
+                let _ = &active_drag;
+                gdk::DragAction::COPY
             })
         };
 

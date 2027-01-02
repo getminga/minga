@@ -13,7 +13,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gtk::prelude::*;
-use gtk::{gdk, glib, graphene};
+use gtk::{gdk, gio, glib, graphene};
 use gtk4 as gtk;
 use minga_gtk::shell::chrome::Chrome;
 use minga_gtk::shell::intents::IntentSink;
@@ -1248,6 +1248,172 @@ fn child() {
         buf.text(&buf.start_iter(), &buf.end_iter(), false).as_str(),
         "Keep my typed prompt!"
     );
+
+    // Native X11 DragSource drag + release over Home composer after preview flags an unsupported file.
+    {
+        surface.clear_drop_feedback();
+        sent_actions.borrow_mut().clear();
+        sent_logs.borrow_mut().clear();
+
+        let temp_dir = std::env::temp_dir().join(format!("minga-home-dnd-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&temp_dir);
+        let notes_path = temp_dir.join("notes.txt");
+        std::fs::write(&notes_path, b"not an image").expect("write unsupported fixture");
+
+        let source_handle = gtk::Label::new(Some("drag"));
+        source_handle.set_size_request(60, 60);
+        let source_win = gtk::Window::builder()
+            .decorated(false)
+            .default_width(60)
+            .default_height(60)
+            .child(&source_handle)
+            .build();
+        source_win.present();
+
+        let pump = |ms: u64| {
+            let done = Rc::new(Cell::new(false));
+            let flag = Rc::clone(&done);
+            glib::timeout_add_local_once(Duration::from_millis(ms), move || {
+                flag.set(true);
+            });
+            while !done.get() {
+                glib::MainContext::default().iteration(true);
+            }
+        };
+        let xdotool = |args: &[&str]| {
+            let output = ProcessCommand::new("xdotool")
+                .args(args)
+                .output()
+                .expect("xdotool must be installed for Home DND tests");
+            assert!(
+                output.status.success(),
+                "xdotool {args:?} failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+
+        let _ = settle_and_render_png(&window, &root, 1160, 820);
+        pump(120);
+        let dest_xid = window
+            .surface()
+            .and_downcast::<gdk_x11::X11Surface>()
+            .expect("dest X11 surface in Xvfb")
+            .xid()
+            .to_string();
+        let src_xid = source_win
+            .surface()
+            .and_downcast::<gdk_x11::X11Surface>()
+            .expect("source X11 surface in Xvfb")
+            .xid()
+            .to_string();
+        xdotool(&["windowmove", &src_xid, "0", "0"]);
+        xdotool(&["windowraise", &dest_xid]);
+        xdotool(&["windowraise", &src_xid]);
+        xdotool(&["windowfocus", "--sync", &src_xid]);
+        pump(80);
+
+        let file_list = gdk::FileList::from_array(&[gio::File::for_path(&notes_path)]);
+        let uri_bytes = glib::Bytes::from_owned(format!("file://{}\r\n", notes_path.display()));
+        let content = gdk::ContentProvider::new_union(&[
+            gdk::ContentProvider::for_value(&file_list.to_value()),
+            gdk::ContentProvider::for_bytes("text/uri-list", &uri_bytes),
+        ]);
+        let active_gdk_drag: Rc<RefCell<Option<gdk::Drag>>> = Rc::new(RefCell::new(None));
+        let click_drag_ctrl = gtk::GestureClick::new();
+        let active_gdk_drag_cb = Rc::clone(&active_gdk_drag);
+        let src_win_weak = source_win.downgrade();
+        click_drag_ctrl.connect_pressed(move |gesture, _, _, _| {
+            let Some(win) = src_win_weak.upgrade() else {
+                return;
+            };
+            let Some(gdk_surface) = win.surface() else {
+                return;
+            };
+            let Some(device) = gesture.current_event().and_then(|e| e.device()) else {
+                return;
+            };
+            let drag = gdk::Drag::begin(
+                &gdk_surface,
+                &device,
+                &content,
+                gdk::DragAction::COPY,
+                0.0,
+                0.0,
+            );
+            *active_gdk_drag_cb.borrow_mut() = drag;
+        });
+        source_handle.add_controller(click_drag_ctrl);
+
+        let composer_bounds = composer_view
+            .compute_bounds(&window)
+            .expect("compute composer bounds inside window");
+        let cx_num = (composer_bounds.x() + composer_bounds.width() / 2.0).round() as i32;
+        let cy_num = (composer_bounds.y() + composer_bounds.height() / 2.0).round() as i32;
+        let cx = cx_num.to_string();
+        let cy = cy_num.to_string();
+        let cx2 = (cx_num + 2).to_string();
+        let cy2 = (cy_num + 2).to_string();
+
+        xdotool(&["mousemove", "--window", &src_xid, "30", "30"]);
+        pump(40);
+        xdotool(&["mousedown", "1"]);
+        pump(80);
+        assert!(
+            active_gdk_drag.borrow().is_some(),
+            "expected gdk::Drag::begin to succeed on Xvfb"
+        );
+        xdotool(&["mousemove", &cx, &cy]);
+        pump(80);
+        xdotool(&["mousemove", &cx2, &cy2]);
+        pump(160);
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && !surface.drop_overlay().outline_widget().is_visible() {
+            pump(25);
+        }
+        assert!(
+            surface.drop_overlay().outline_widget().is_visible(),
+            "expected drop preview outline to appear on drag hover over Home composer"
+        );
+        assert!(
+            surface
+                .drop_overlay()
+                .outline_widget()
+                .has_css_class("minga-drop-outline-error"),
+            "expected refused preview style while hovering unsupported file"
+        );
+
+        xdotool(&["mouseup", "1"]);
+        let release_deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < release_deadline && surface.drop_refusal_message().is_none() {
+            pump(25);
+        }
+
+        assert!(sent_actions.borrow().is_empty());
+        assert!(
+            surface
+                .drop_refusal_message()
+                .is_some_and(|m| m.contains("notes.txt")),
+            "expected refusal banner after native drop release, got: {:?}",
+            surface.drop_refusal_message()
+        );
+        assert!(
+            sent_logs
+                .borrow()
+                .iter()
+                .any(|(lvl, msg)| *lvl == 1 && msg.contains("notes.txt")),
+            "expected *Messages* warning after native drop release, got: {:?}",
+            sent_logs.borrow()
+        );
+        assert_eq!(
+            buf.text(&buf.start_iter(), &buf.end_iter(), false).as_str(),
+            "Keep my typed prompt!"
+        );
+
+        source_win.close();
+        surface.clear_drop_feedback();
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
 
     // 9. Theme renders across astrodark, catppuccin_frappe, and catppuccin_latte (saved when MINGA_CAPTURE_DIR is set).
     let capture_dir = std::env::var_os(CAPTURE_ENV).map(PathBuf::from);
