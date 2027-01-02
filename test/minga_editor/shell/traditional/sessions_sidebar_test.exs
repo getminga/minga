@@ -7935,9 +7935,12 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
       assert stop_label =~ "Child researcher"
 
       # Local subagent with its own stop_target stops its running turn directly.
-      _stopped = MingaEditor.UI.Prompt.AgentSessionStopConfirm.on_submit("", asked, stop_ctx)
+      stopped = MingaEditor.UI.Prompt.AgentSessionStopConfirm.on_submit("", asked, stop_ctx)
       child_pid = child_entry.pid
       assert_receive {:fake_task_stopped, ^child_pid, {"fake", "request-1"}}
+
+      assert_receive msg, 2_000
+      assert {:handled, _settled} = MingaEditor.Agent.TurnRequest.response(stopped, msg)
 
       # A parent-managed child without a local stop_target stops via Session.stop_child on the parent.
       parent_managed =
@@ -7953,7 +7956,173 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
 
       child_id = child_entry.spawn.child_id
       assert_receive {:fake_child_stopped, ^parent, ^child_id}
-      assert confirmed.shell_runtime.state.notice.message == "Stopping #{child_id}..."
+
+      assert_receive reply_msg, 2_000
+      assert {:handled, settled} = MingaEditor.Agent.TurnRequest.response(confirmed, reply_msg)
+      assert settled.shell_runtime.state.notice.message == "Stopping #{child_id}..."
+    end
+
+    @tag rendering: :enabled
+    test "background retry countdown ticks once per second while foreground is idle with no input",
+         ctx do
+      fake =
+        Minga.Test.FakeTaskSession.start(ctx.editor, "Background retry", :waiting,
+          observer: self()
+        )
+
+      wait_until(ctx, fn st ->
+        case Map.get(st.agent_connection.tasks.entries, fake) do
+          %Entry{waiting: {:retry, _, _}} -> true
+          _ -> false
+        end
+      end)
+
+      _ = StoryboardSession.press(session(ctx), "SPC a l")
+      await_sessions_ack(ctx)
+
+      open_state = editor_state(ctx)
+      assert SessionsSidebarWorkflow.state(open_state).retry_countdown_timer != nil
+
+      initial_row = Enum.find(sessions_model(ctx).rows, &(&1.title == "Background retry"))
+      assert initial_row != nil
+      assert initial_row.subtitle =~ "Waiting · rate limited, retry in"
+      initial_subtitle = initial_row.subtitle
+
+      # With zero user input and an idle foreground, the 1-second timer advances the rendered countdown.
+      wait_until(
+        ctx,
+        fn _st ->
+          case Enum.find(sessions_model(ctx).rows, &(&1.title == "Background retry")) do
+            %{subtitle: sub} ->
+              sub =~ "Waiting · rate limited, retry in" and sub != initial_subtitle
+
+            _ ->
+              false
+          end
+        end,
+        timeout: 3_000
+      )
+
+      _ = StoryboardSession.press(session(ctx), "q")
+      assert SessionsSidebarWorkflow.state(editor_state(ctx)).retry_countdown_timer == nil
+    end
+
+    @tag rendering: :enabled
+    test "confirm_stop sends background turn and child stop requests asynchronously without blocking the Editor",
+         ctx do
+      test_pid = self()
+
+      slow_turn_pid =
+        spawn_link(fn ->
+          receive do
+            {:"$gen_call", from, {:stop_turn, target}} ->
+              send(test_pid, {:stop_turn_held, self(), target})
+
+              receive do
+                :release_stop -> GenServer.reply(from, :ok)
+              end
+          end
+        end)
+
+      on_exit(fn -> if Process.alive?(slow_turn_pid), do: Process.exit(slow_turn_pid, :kill) end)
+
+      :sys.replace_state(ctx.editor, fn st ->
+        put_fake_entry(st, slow_turn_pid, %Entry{
+          pid: slow_turn_pid,
+          seq: 9,
+          task_id: "slow-turn-task",
+          title: "Slow background turn",
+          started_at: System.os_time(:millisecond) - 2_000,
+          changed_at: System.os_time(:millisecond) - 1_000,
+          status: :thinking,
+          stop_target: {"slow", "req-turn"}
+        })
+      end)
+
+      _ = StoryboardSession.press(session(ctx), "SPC a l")
+      await_sessions_ack(ctx)
+
+      _ = StoryboardSession.press(session(ctx), "x")
+      mid_state = send_key_sync(ctx, ?y)
+
+      assert_receive {:stop_turn_held, ^slow_turn_pid, {"slow", "req-turn"}}
+
+      # Editor responds immediately even though the background Session has not replied yet.
+      assert %{modal: :none} = Runtime.state(mid_state.shell_runtime)
+      assert map_size(mid_state.agent_connection.turn_requests) == 1
+
+      send(slow_turn_pid, :release_stop)
+
+      wait_until(ctx, fn st ->
+        st.agent_connection.turn_requests == %{} and
+          st.shell_runtime.state.notice.message == "Stopped: Slow background turn"
+      end)
+
+      # Now verify parent-managed child stop is likewise nonblocking.
+      slow_parent =
+        spawn_link(fn ->
+          receive do
+            {:"$gen_call", from, {:stop_child, child_id}} ->
+              send(test_pid, {:stop_child_held, self(), child_id})
+
+              receive do
+                :release_child_stop -> GenServer.reply(from, :ok)
+              end
+          end
+        end)
+
+      child_pid = start_sidebar_session()
+      on_exit(fn -> if Process.alive?(slow_parent), do: Process.exit(slow_parent, :kill) end)
+
+      :sys.replace_state(ctx.editor, fn st ->
+        st
+        |> put_fake_entry(slow_parent, %Entry{
+          pid: slow_parent,
+          seq: 10,
+          task_id: "slow-parent",
+          title: "Slow parent",
+          started_at: System.os_time(:millisecond) - 2_000,
+          changed_at: System.os_time(:millisecond) - 1_000,
+          status: :thinking
+        })
+        |> put_fake_entry(child_pid, %Entry{
+          pid: child_pid,
+          parent: slow_parent,
+          spawn: %{child_id: "child-async-1", call: nil, session_id: "s-child", brief: "Sub"},
+          seq: 11,
+          task_id: "slow-child",
+          title: "Slow child",
+          started_at: System.os_time(:millisecond) - 1_500,
+          changed_at: System.os_time(:millisecond) - 500,
+          status: :thinking
+        })
+      end)
+
+      opened = editor_state(ctx)
+
+      asked_child =
+        SessionsSidebarWorkflow.confirm_stop(opened, %{
+          key: "subagent:session:slow-parent:slow-child",
+          title: "Slow child",
+          target: {:child, child_pid, slow_parent, "child-async-1"}
+        })
+
+      assert map_size(asked_child.agent_connection.turn_requests) == 1
+      assert_receive {:stop_child_held, ^slow_parent, "child-async-1"}
+
+      send(slow_parent, :release_child_stop)
+
+      settled_child =
+        receive do
+          msg ->
+            {:handled, next} = MingaEditor.Agent.TurnRequest.response(asked_child, msg)
+            next
+        after
+          2_000 -> flunk("expected nonblocking stop_child reply")
+        end
+
+      assert settled_child.agent_connection.turn_requests == %{}
+      assert settled_child.shell_runtime.state.notice.message == "Stopping child-async-1..."
     end
   end
 

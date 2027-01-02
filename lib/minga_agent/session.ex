@@ -1395,6 +1395,12 @@ defmodule MingaAgent.Session do
           :ok | {:error, :child_not_found | :already_ended}
   def stop_child(session, id) when is_binary(id), do: GenServer.call(session, {:stop_child, id})
 
+  @doc "Starts `stop_child/2` without blocking the caller; the reply is its answer, or the Session's exit."
+  @spec request_stop_child(pid(), ChildRecord.id()) :: :gen_server.request_id()
+  def request_stop_child(session, id)
+      when is_pid(session) and node(session) == node() and is_binary(id),
+      do: :gen_server.send_request(session, {:stop_child, id})
+
   @doc """
   Loads a previously saved session, replacing the current conversation history.
 

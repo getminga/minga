@@ -19,16 +19,17 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   alias MingaEditor.Agent.ConversationRestore
   alias MingaEditor.Agent.ConversationWorkflow
   alias MingaEditor.Agent.DraftWorkflow
-  alias MingaEditor.Agent.ErrorWords
   alias MingaEditor.Agent.SessionFollowUp
   alias MingaEditor.Agent.SessionOrganization
   alias MingaEditor.Agent.StartFailure
   alias MingaEditor.Agent.Tasks
   alias MingaEditor.Agent.Tasks.Entry
   alias MingaEditor.Agent.TaskWorkflow
+  alias MingaEditor.Agent.TurnRequest
   alias MingaEditor.Agent.UIState
   alias MingaEditor.Agent.UIState.Panel
   alias MingaEditor.Agent.UIState.TranscriptProjection
+  alias MingaEditor.Agent.WorkspaceStatus
   alias MingaEditor.AgentLifecycle
   alias MingaEditor.BufferActivation
   alias MingaEditor.Commands.Agent, as: AgentCommands
@@ -96,6 +97,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
   @arming_ms 300
   @max_ephemeral_peeks 5
+  @retry_tick_ms 1_000
 
   @typedoc "A command atom bound in `Minga.Keymap.Scope.SessionsSidebar`."
   @type command ::
@@ -485,6 +487,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
       |> SessionsSidebar.open(open_opts)
       |> record_offer_from_index(idx, catalog_version, bucket)
     end)
+    |> sync_retry_countdown()
     |> sync_registry_only()
     |> Layout.invalidate()
   end
@@ -795,8 +798,72 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     editor
     |> release_selection()
     |> update(&SessionsSidebar.close/1)
+    |> sync_retry_countdown()
     |> sync_registry_only()
     |> Layout.invalidate()
+  end
+
+  @doc "Ensures a 1-second render tick is armed if and only if the Sessions sidebar is visible with an active retry wait."
+  @spec sync_retry_countdown(EditorState.t()) :: EditorState.t()
+  def sync_retry_countdown(
+        %EditorState{shell_runtime: %Runtime{state: %TraditionalState{}}} = editor
+      ) do
+    sidebar = state(editor)
+    should_tick? = sidebar.visible? and active_retry?(editor)
+
+    case {should_tick?, sidebar.retry_countdown_timer} do
+      {true, nil} ->
+        token = make_ref()
+
+        timer =
+          Process.send_after(self(), {:sessions_retry_countdown_tick, token}, @retry_tick_ms)
+
+        update(editor, &SessionsSidebar.set_retry_countdown_timer(&1, {timer, token}))
+
+      {true, {_timer, _token}} ->
+        editor
+
+      {false, {timer, _token}} ->
+        _ = Process.cancel_timer(timer)
+        update(editor, &SessionsSidebar.set_retry_countdown_timer(&1, nil))
+
+      {false, nil} ->
+        editor
+    end
+  end
+
+  def sync_retry_countdown(%EditorState{} = editor), do: editor
+
+  @doc "Handles a 1-second retry countdown tick, re-arming the next tick and requesting a render when current."
+  @spec handle_retry_countdown_tick(EditorState.t(), reference()) ::
+          {:render, EditorState.t()} | {:stale, EditorState.t()}
+  def handle_retry_countdown_tick(
+        %EditorState{shell_runtime: %Runtime{state: %TraditionalState{}}} = editor,
+        token
+      )
+      when is_reference(token) do
+    case state(editor).retry_countdown_timer do
+      {_timer, ^token} ->
+        next =
+          editor
+          |> update(&SessionsSidebar.set_retry_countdown_timer(&1, nil))
+          |> sync_retry_countdown()
+
+        if state(next).visible? and active_retry?(next),
+          do: {:render, next},
+          else: {:stale, next}
+
+      _other ->
+        {:stale, editor}
+    end
+  end
+
+  def handle_retry_countdown_tick(%EditorState{} = editor, _token), do: {:stale, editor}
+
+  @spec active_retry?(EditorState.t()) :: boolean()
+  defp active_retry?(%EditorState{} = editor) do
+    tasks = WorkspaceStatus.tasks_for_drawer(editor)
+    Enum.any?(tasks.entries, fn {_pid, entry} -> match?({:retry, _, _}, entry.waiting) end)
   end
 
   @doc "Releases keyboard focus from the sidebar without closing it."
@@ -3157,34 +3224,14 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     if Conversations.session(editor) == pid do
       AgentCommands.stop_displayed_turn(editor, target)
     else
-      stopped_notice(editor, Session.stop_turn(pid, target))
+      TurnRequest.stop(editor, pid, target)
     end
-  catch
-    :exit, _reason -> NoticeWorkflow.publish(editor, "That agent's session is not running")
   end
 
   @spec stop_verified_child(EditorState.t(), pid(), String.t()) :: EditorState.t()
   defp stop_verified_child(editor, parent, child_id) do
-    case Session.stop_child(parent, child_id) do
-      :ok -> NoticeWorkflow.publish(editor, "Stopping #{child_id}...")
-      {:error, _reason} -> NoticeWorkflow.publish(editor, "That agent is no longer running")
-    end
-  catch
-    :exit, _reason -> NoticeWorkflow.publish(editor, "That agent's session is not running")
+    TurnRequest.stop_child(editor, parent, child_id)
   end
-
-  @spec stopped_notice(
-          EditorState.t(),
-          :ok | {:error, :stale_turn | :stop_unconfirmed | :effect_reconciliation_failed}
-        ) :: EditorState.t()
-  defp stopped_notice(editor, :ok),
-    do: NoticeWorkflow.publish(editor, "Stopped. Queued messages stay queued.")
-
-  defp stopped_notice(editor, {:error, :stale_turn}),
-    do: NoticeWorkflow.publish(editor, "That agent is no longer running")
-
-  defp stopped_notice(editor, {:error, reason}),
-    do: NoticeWorkflow.publish(editor, ErrorWords.describe(reason))
 
   @spec retry_entry(EditorState.t(), SessionsSidebarBuilder.row_entry(), keyword()) ::
           EditorState.t()

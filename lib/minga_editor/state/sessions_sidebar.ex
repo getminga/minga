@@ -63,7 +63,8 @@ defmodule MingaEditor.State.SessionsSidebar do
           renaming_key: String.t() | nil,
           pending_review_session_id: String.t() | nil,
           awaited_key: Bindings.node_t() | nil,
-          armed_until_ms: integer() | nil
+          armed_until_ms: integer() | nil,
+          retry_countdown_timer: {reference(), reference()} | nil
         }
 
   defstruct visible?: false,
@@ -99,7 +100,8 @@ defmodule MingaEditor.State.SessionsSidebar do
             renaming_key: nil,
             pending_review_session_id: nil,
             awaited_key: nil,
-            armed_until_ms: nil
+            armed_until_ms: nil,
+            retry_countdown_timer: nil
 
   @scopes [:all, :active, :archived]
 
@@ -625,6 +627,11 @@ defmodule MingaEditor.State.SessionsSidebar do
       }
     end
   end
+
+  @doc "Stores or clears the correlated 1-second retry countdown timer."
+  @spec set_retry_countdown_timer(t(), {reference(), reference()} | nil) :: t()
+  def set_retry_countdown_timer(%__MODULE__{} = state, timer),
+    do: %{state | retry_countdown_timer: timer}
 
   @spec next_offer(t()) :: pos_integer()
   defp next_offer(%__MODULE__{offer: current, offer_seq: seq}) do

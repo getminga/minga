@@ -366,6 +366,36 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilderTest do
       assert row.badge =~ "Rule: #{offer.rule_text}"
     end
 
+    test "protected-file approval keeps preview headline and access line once without duplicating lines" do
+      now = 1_700_000_000_000
+      p_prot = spawn_dummy_session()
+
+      offer = Offer.single_request(["Protected file: .env"])
+      target = Target.new("prot-session", "tc-1", "req-1")
+      preview = Preview.new(:diff, ".env", ["PORT=4000"])
+      public = Public.new(target, "edit_file", %{"path" => ".env"}, preview, offer)
+      approval = PendingApproval.new(p_prot, public)
+
+      entries = %{
+        p_prot => %Entry{
+          pid: p_prot,
+          seq: 1,
+          task_id: "prot-session",
+          title: "Update local env",
+          started_at: now - 5_000,
+          changed_at: now - 1_000,
+          status: :tool_executing,
+          approval: approval
+        }
+      }
+
+      state = editor_with_tasks(entries)
+      list = SessionsSidebarBuilder.build_for_editor(state, true, now: now, saved_sessions: [])
+      [row] = list.rows
+
+      assert row.badge == "PORT=4000\nProtected file: .env"
+    end
+
     test "Offer.single_request card offers only Allow once, Diff, and Deny" do
       now = 1_700_000_000_000
       p_single = spawn_dummy_session()

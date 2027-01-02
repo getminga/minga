@@ -757,6 +757,12 @@ defmodule MingaEditor.Commands.Agent do
   def settle_turn_request(state, %TurnRequest{work: {:stop, _target}}, _unanswered),
     do: NoticeWorkflow.publish(state, "Could not confirm the Agent stop request.")
 
+  def settle_turn_request(state, %TurnRequest{work: {:stop_child, child_id}}, :ok),
+    do: NoticeWorkflow.publish(state, "Stopping #{child_id}...")
+
+  def settle_turn_request(state, %TurnRequest{work: {:stop_child, _child_id}}, _reason),
+    do: NoticeWorkflow.publish(state, "That agent is no longer running")
+
   def settle_turn_request(state, %TurnRequest{work: {:continue, _target}}, :ok), do: state
 
   def settle_turn_request(state, %TurnRequest{work: {:continue, _target}}, {:error, :stale_turn}),
