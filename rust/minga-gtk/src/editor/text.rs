@@ -235,6 +235,8 @@ pub struct ShapedRow {
     pub width_cols: u32,
     /// Whether this row was shaped proportionally (with variable glyph advances) rather than on a fixed cell grid.
     pub proportional: bool,
+    /// True when the row's base paragraph direction (from visible non-capsule text) is right-to-left.
+    pub row_rtl: bool,
     /// The row's shaped width in logical pixels. Only populated for proportional rows.
     pub width_px: f64,
     /// Laid-out clusters in visual left-to-right order (non-decreasing `x`). Empty for monospaced rows.
@@ -282,24 +284,39 @@ impl ShapedRow {
     }
 
     /// Visual x of the logical insertion boundary at `col` (for Insert beam carets and drop carets).
-    /// Respects bidi run direction so logical end of an RTL run sits at its visual left edge.
+    /// Uses the row's paragraph base direction for paragraph start/end and bidi segment seams so
+    /// preview markers and committed inline capsules always agree in LTR, RTL, and mixed drafts.
     pub fn insertion_x_at_col(&self, col: u32, cell_w: f64) -> f64 {
         if !self.proportional {
             return f64::from(col) * cell_w;
         }
+        if self.by_col.is_empty() {
+            return f64::from(col) * cell_w;
+        }
+        if col == 0 {
+            return if self.row_rtl { self.width_px } else { 0.0 };
+        }
+        if col >= self.width_cols {
+            return if self.row_rtl {
+                0.0
+            } else {
+                self.width_px + f64::from(col - self.width_cols) * cell_w
+            };
+        }
+        if let Some(idx) = self.by_col.iter().position(|&(c, _)| c == col) {
+            let cur = self.visual_clusters[self.by_col[idx].1];
+            if idx > 0 {
+                let prev = self.visual_clusters[self.by_col[idx - 1].1];
+                if prev.rtl != cur.rtl {
+                    return prev.trailing_edge_x();
+                }
+            }
+            return cur.leading_edge_x();
+        }
         if let Some(cluster) = self.cluster_at_col(col) {
             return cluster.leading_edge_x();
         }
-        if col >= self.width_cols {
-            if let Some(&(_, idx)) = self.by_col.last()
-                && let Some(last) = self.visual_clusters.get(idx)
-                && (col == self.width_cols || last.rtl)
-            {
-                return last.trailing_edge_x();
-            }
-            return self.width_px + f64::from(col - self.width_cols) * cell_w;
-        }
-        0.0
+        if self.row_rtl { 0.0 } else { self.width_px }
     }
 
     /// Horizontal `(x, width)` of the character or capsule covering display column `col`, for block and underline carets.
@@ -370,7 +387,8 @@ impl ShapedRow {
         self.width_cols
     }
 
-    /// Maps a row-local logical x coordinate to the nearest display-column insertion boundary (midpoint snapping for drop carets and capsule edges), respecting bidi run direction.
+    /// Maps a row-local logical x coordinate to the nearest display-column insertion boundary (for drop carets and capsule edges).
+    /// Minimizes visual distance to `insertion_x_at_col` across valid cluster boundaries and row ends so preview markers and committed placements always agree in LTR, RTL, and mixed drafts.
     pub fn snap_col_at_x(&self, local_x: f64, cell_w: f64) -> u32 {
         if !self.proportional {
             return if cell_w > 0.0 {
@@ -379,40 +397,23 @@ impl ShapedRow {
                 0
             };
         }
-        let Some(first) = self.visual_clusters.first() else {
+        if self.by_col.is_empty() {
             return 0;
-        };
-        if local_x <= first.x {
-            return if first.rtl {
-                first.end_col
-            } else {
-                first.start_col
-            };
         }
-        for cluster in &self.visual_clusters {
-            if local_x < cluster.x + cluster.width {
-                let mid = cluster.x + cluster.width * 0.5;
-                return if cluster.rtl {
-                    if local_x < mid {
-                        cluster.end_col
-                    } else {
-                        cluster.start_col
-                    }
-                } else if local_x < mid {
-                    cluster.start_col
-                } else {
-                    cluster.end_col
-                };
+        let mut best_col = self.by_col[0].0;
+        let mut best_dist = (local_x - self.insertion_x_at_col(best_col, cell_w)).abs();
+        for &(col, _) in &self.by_col[1..] {
+            let dist = (local_x - self.insertion_x_at_col(col, cell_w)).abs();
+            if dist < best_dist {
+                best_dist = dist;
+                best_col = col;
             }
         }
-        if let Some(last) = self.visual_clusters.last() {
-            return if last.rtl {
-                last.start_col
-            } else {
-                last.end_col
-            };
+        let end_dist = (local_x - self.insertion_x_at_col(self.width_cols, cell_w)).abs();
+        if end_dist < best_dist {
+            best_col = self.width_cols;
         }
-        self.width_cols
+        best_col
     }
 
     /// Right edge of the row's content in logical pixels.
@@ -937,6 +938,7 @@ pub fn shape_row_proportional(
         .collect();
     by_col.sort_by_key(|&(col, _)| col);
     by_col.dedup_by_key(|entry| entry.0);
+    shaped.row_rtl = row_rtl;
     shaped.width_px = width_px;
     shaped.visual_clusters = visual_clusters;
     shaped.by_col = by_col;
@@ -1407,6 +1409,7 @@ mod tests {
         let rtl = ShapedRow {
             width_cols: 4,
             proportional: true,
+            row_rtl: true,
             width_px: 33.0,
             visual_clusters: rtl_visual,
             by_col: rtl_by_col,
@@ -1430,6 +1433,91 @@ mod tests {
         assert_eq!(rtl.col_at_x(19.0, 10.0), 1);
         assert_eq!(rtl.col_at_x(28.0, 10.0), 0);
         assert_eq!(rtl.x_ranges_for_cols(0, 2, 10.0), vec![(15.0, 18.0)]);
+
+        // Mixed LTR+RTL row ("abc שלום", LTR base dir):
+        // "abc " at [0, 26), "שלום" at [26, 58) with visual order ם(7),ו(6),ל(5),ש(4).
+        let mixed_visual = vec![
+            VisualCluster {
+                start_col: 0,
+                end_col: 1,
+                x: 0.0,
+                width: 7.0,
+                rtl: false,
+            },
+            VisualCluster {
+                start_col: 1,
+                end_col: 2,
+                x: 7.0,
+                width: 7.0,
+                rtl: false,
+            },
+            VisualCluster {
+                start_col: 2,
+                end_col: 3,
+                x: 14.0,
+                width: 7.0,
+                rtl: false,
+            },
+            VisualCluster {
+                start_col: 3,
+                end_col: 4,
+                x: 21.0,
+                width: 5.0,
+                rtl: false,
+            },
+            VisualCluster {
+                start_col: 7,
+                end_col: 8,
+                x: 26.0,
+                width: 8.0,
+                rtl: true,
+            },
+            VisualCluster {
+                start_col: 6,
+                end_col: 7,
+                x: 34.0,
+                width: 6.0,
+                rtl: true,
+            },
+            VisualCluster {
+                start_col: 5,
+                end_col: 6,
+                x: 40.0,
+                width: 8.0,
+                rtl: true,
+            },
+            VisualCluster {
+                start_col: 4,
+                end_col: 5,
+                x: 48.0,
+                width: 10.0,
+                rtl: true,
+            },
+        ];
+        let mixed_by_col = vec![
+            (0, 0),
+            (1, 1),
+            (2, 2),
+            (3, 3),
+            (4, 7),
+            (5, 6),
+            (6, 5),
+            (7, 4),
+        ];
+        let mixed = ShapedRow {
+            width_cols: 8,
+            proportional: true,
+            row_rtl: false,
+            width_px: 58.0,
+            visual_clusters: mixed_visual,
+            by_col: mixed_by_col,
+            ..ShapedRow::default()
+        };
+        // Seam between "abc " and "שלום" is col 4 at x=26; paragraph end is col 8 at x=58.
+        assert_eq!(mixed.insertion_x_at_col(4, 10.0), 26.0);
+        assert_eq!(mixed.insertion_x_at_col(8, 10.0), 58.0);
+        assert_eq!(mixed.snap_col_at_x(26.0, 10.0), 4);
+        assert_eq!(mixed.snap_col_at_x(58.0, 10.0), 8);
 
         // Monospaced row stays on the fixed cell grid.
         let mono = ShapedRow {
