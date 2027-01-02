@@ -340,10 +340,16 @@ fn modeline() -> String {
     let hairline = spacing::HAIRLINE;
     let xs = spacing::XS;
     let sm = spacing::SM;
+    let md = spacing::MD;
+    let lg = spacing::LG;
     let radius_sm = radius::SM;
+    let radius_md = radius::MD;
+    let radius_lg = radius::LG;
     let pitch = metrics::ROW_PITCH;
+    let small = TypeStep::Small.px();
     let body = TypeStep::Body.px();
     let emphasis = TypeStep::Emphasis.px();
+    let title = TypeStep::Title.px();
     let mut css = format!(
         "
 .minga-semibold {{ font-weight: 600; }}
@@ -372,6 +378,97 @@ fn modeline() -> String {
 .minga-modeline button.minga-modeline-btn:hover {{ background-color: alpha(@minga_text, 0.08); }}
 .minga-modeline button.minga-modeline-btn:active {{ background-color: alpha(@minga_text, 0.14); }}
 .minga-modeline button.minga-modeline-btn:disabled {{ background-color: transparent; color: alpha(@minga_text, 0.42); }}
+
+.minga-modeline button.minga-modeline-mcp-icon-btn {{
+  min-width: 24px;
+  min-height: {height}px;
+  padding: 0;
+  border: none;
+  border-radius: {radius_sm}px;
+  background-color: transparent;
+}}
+.minga-modeline button.minga-modeline-mcp-icon-btn:hover {{ background-color: alpha(@minga_text, 0.08); }}
+.minga-modeline button.minga-modeline-mcp-icon-btn:active {{ background-color: alpha(@minga_text, 0.14); }}
+
+popover.minga-mcp-popover > contents {{
+  padding: 0;
+  background-color: @minga_surface;
+  border: 1px solid alpha(@minga_border, 0.45);
+  border-radius: {radius_lg}px;
+  color: @minga_text;
+}}
+popover.minga-mcp-popover > arrow {{
+  background-color: @minga_surface_bar;
+  border-color: alpha(@minga_border, 0.45);
+}}
+.minga-mcp-popover-card {{
+  background-color: @minga_surface;
+  border-radius: {radius_lg}px;
+  min-width: 280px;
+}}
+.minga-mcp-popover-header {{
+  min-height: 36px;
+  padding: 0 {lg}px;
+  background-color: @minga_surface_bar;
+  border-bottom: 1px solid alpha(@minga_border, 0.30);
+}}
+.minga-mcp-popover-title {{
+  font-size: {title}px;
+  font-weight: 600;
+  color: @minga_text;
+}}
+.minga-mcp-popover-badge {{
+  min-height: 20px;
+  padding: 0 {md}px;
+  border-radius: 10px;
+  font-size: {small}px;
+  font-weight: 600;
+}}
+.minga-mcp-popover-badge.minga-role-done {{
+  background-color: alpha(@minga_done, 0.14);
+  color: @minga_done;
+}}
+.minga-mcp-popover-badge.minga-role-warning {{
+  background-color: alpha(@minga_warning, 0.14);
+  color: @minga_warning;
+}}
+.minga-mcp-popover-body {{
+  padding: {md}px {lg}px;
+  background-color: @minga_surface;
+  font-size: {body}px;
+}}
+.minga-mcp-popover-warning {{
+  color: @minga_warning;
+  font-weight: 500;
+}}
+.minga-mcp-popover-kv-key {{
+  color: @minga_text_muted;
+}}
+.minga-mcp-popover-kv-val {{
+  color: @minga_text;
+}}
+.minga-mcp-popover-footer {{
+  min-height: 36px;
+  padding: 0 {lg}px;
+  background-color: @minga_surface_bar;
+  border-top: 1px solid alpha(@minga_border, 0.30);
+}}
+.minga-mcp-popover-action {{
+  min-height: 24px;
+  padding: 0 {md}px;
+  border-radius: {radius_md}px;
+  border: 1px solid alpha(@minga_border, 0.50);
+  background-color: alpha(@minga_text, 0.06);
+  color: @minga_text;
+  font-size: {body}px;
+}}
+.minga-mcp-popover-action:hover {{ background-color: alpha(@minga_text, 0.12); }}
+.minga-mcp-popover-action:active {{ background-color: alpha(@minga_text, 0.18); }}
+.minga-mcp-popover-action-key {{
+  font-family: monospace;
+  font-size: {small}px;
+  color: @minga_text_muted;
+}}
 
 .minga-modeline button.minga-mode-pill-btn:hover,
 .minga-modeline button.minga-mode-pill-btn:active {{

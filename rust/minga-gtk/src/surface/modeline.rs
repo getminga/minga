@@ -12,6 +12,8 @@ use gtk::{cairo, glib, pango};
 use gtk4 as gtk;
 use minga_model::design_tokens::{ColorRole, SpineState, StateShape};
 use minga_model::model::Theme;
+use minga_wire::generated::enums::{PopoverBlockKind, PopoverCardSurface, PopoverTone};
+use minga_wire::generated::messages::GuiPopoverCard;
 use minga_wire::hand::gui_status_bar::{GuiStatusBar, MODELINE_FORMAT_3, MODELINE_FORMAT_4};
 use minga_wire::outbound::{GuiAction, SemanticActivation};
 
@@ -42,6 +44,10 @@ const MARK_SIZE: f64 = TypeStep::Body.px() as f64;
 const STATE_MARK_SIZE: f64 = TypeStep::Caption.px() as f64;
 /// Side of a compact review button (`EmptyStateMetrics.actionPitch`, 24 px).
 const REVIEW_ICON_BUTTON_SIZE: i32 = 24;
+/// Exact hit width of the compact icon-only connected MCP modeline control.
+const MCP_ICON_HIT_WIDTH: f64 = 24.0;
+/// Surface id for the anchored MCP status popover (`gui_popover_card`, 0xBC).
+const MCP_POPOVER_SURFACE_ID: u8 = 132;
 /// Fallback layout width before the widget has been mapped and allocated.
 const INITIAL_WIDTH: f64 = 1200.0;
 
@@ -100,12 +106,27 @@ impl Segment {
         self.kind == "filename"
     }
 
+    /// True for the normal connected MCP indicator (`:mcp_server` on, `:mcp_commands` off).
+    pub fn is_compact_mcp_icon(&self) -> bool {
+        self.kind == "mcp" && self.drop != 0
+    }
+
+    /// True for active external command control (`:mcp_server` and `:mcp_commands` both on).
+    pub fn is_mcp_control(&self) -> bool {
+        self.kind == "mcp" && self.drop == 0
+    }
+
+    /// True for segments protected inside `FitResult::prefix`.
+    pub fn is_protected(&self) -> bool {
+        self.kind == "mode" || self.kind == "needs_you" || self.is_mcp_control()
+    }
+
     /// The typography step and semibold flag for this segment's words (`ModelineMetrics.face`).
     pub fn face(&self) -> (TypeStep, bool) {
         if self.is_primary() {
             (TypeStep::Emphasis, true)
         } else {
-            (TypeStep::Body, self.is_bold())
+            (TypeStep::Body, self.is_bold() || self.is_mcp_control())
         }
     }
 
@@ -372,6 +393,7 @@ pub fn icon_color_kind(icon: SegmentIcon) -> IconColorKind {
     match icon {
         SegmentIcon::Error => IconColorKind::Role(ColorRole::Failure),
         SegmentIcon::Warning => IconColorKind::Role(ColorRole::Warning),
+        SegmentIcon::Mcp => IconColorKind::Role(ColorRole::Done),
         SegmentIcon::Problem
         | SegmentIcon::Notices
         | SegmentIcon::MingaEdit
@@ -391,9 +413,7 @@ pub fn icon_color_kind_for_segment(icon: SegmentIcon, segment: &Segment) -> Icon
                 IconColorKind::Role(ColorRole::Warning)
             }
         }
-        SegmentIcon::Mcp if segment.kind == "mcp" && segment.drop == 0 => {
-            IconColorKind::Role(ColorRole::Warning)
-        }
+        SegmentIcon::Mcp if segment.is_mcp_control() => IconColorKind::Role(ColorRole::Warning),
         other => icon_color_kind(other),
     }
 }
@@ -449,7 +469,7 @@ impl<'a> FitResult<'a> {
         let mut all_protected_fit = true;
 
         for (idx, item) in self.left.iter().enumerate() {
-            if item.segment.kind != "mode" && item.segment.kind != "needs_you" {
+            if !item.segment.is_protected() {
                 continue;
             }
             let size =
@@ -648,6 +668,9 @@ pub fn measure_segment(metrics: &dyn TextMetrics, segment: &Segment, compact: bo
             false,
         ) + 2.0 * f64::from(spacing::SM);
     }
+    if segment.is_compact_mcp_icon() {
+        return MCP_ICON_HIT_WIDTH;
+    }
     let words = segment.words(compact);
     let (step, semibold) = segment.face();
     let weight = if semibold {
@@ -814,7 +837,7 @@ pub fn compute_row_fit<'a>(
     let protected: Vec<&Fitted<'a>> = full
         .left
         .iter()
-        .filter(|f| f.segment.kind == "mode" || f.segment.kind == "needs_you")
+        .filter(|f| f.segment.is_protected())
         .collect();
     let protected_w: f64 = protected
         .iter()
@@ -1493,10 +1516,14 @@ struct ModelineInner {
     refit_pending: Cell<bool>,
     last_needs_you: RefCell<Option<String>>,
     reduce_motion_handler: RefCell<Option<glib::SignalHandlerId>>,
+    mcp_card: RefCell<Option<GuiPopoverCard>>,
+    mcp_button: RefCell<Option<gtk::Widget>>,
+    mcp_popover: RefCell<Option<(gtk::Popover, Rc<Cell<bool>>)>>,
 }
 
 impl Drop for ModelineInner {
     fn drop(&mut self) {
+        self.teardown_mcp_popover();
         if let Some(handler) = self.reduce_motion_handler.borrow_mut().take()
             && let Some(settings) = gtk::Settings::default()
         {
@@ -1506,6 +1533,59 @@ impl Drop for ModelineInner {
 }
 
 impl ModelineInner {
+    fn teardown_mcp_popover(&self) {
+        if let Some((popover, suppressed)) = self.mcp_popover.borrow_mut().take() {
+            suppressed.set(true);
+            popover.popdown();
+            popover.unparent();
+        }
+    }
+
+    fn sync_mcp_popover(&self) {
+        self.teardown_mcp_popover();
+        let card_opt = self.mcp_card.borrow().clone();
+        let Some(card) = card_opt.filter(|c| c.offer != 0) else {
+            return;
+        };
+
+        let anchor = self
+            .mcp_button
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| self.row_box.clone().upcast());
+
+        let popover = gtk::Popover::new();
+        popover.add_css_class("minga-mcp-popover");
+        popover.set_has_arrow(true);
+        popover.set_autohide(true);
+        popover.set_position(gtk::PositionType::Top);
+        popover.set_offset(0, -(spacing::XS as i32));
+        let content = build_mcp_popover_content(&card, &self.sink);
+        popover.set_child(Some(&content));
+        popover.set_parent(&anchor);
+
+        let suppressed = Rc::new(Cell::new(false));
+        let suppressed_for_closed = Rc::clone(&suppressed);
+        let offer = card.offer;
+        let sink = self.sink.clone();
+        popover.connect_closed(move |_| {
+            if suppressed_for_closed.replace(true) {
+                return;
+            }
+            sink.action(GuiAction::SurfaceAction {
+                surface_id: MCP_POPOVER_SURFACE_ID,
+                offer,
+                action_id: b"dismiss".to_vec(),
+                row_id: 0,
+            });
+        });
+
+        let is_mapped = anchor.is_mapped();
+        *self.mcp_popover.borrow_mut() = Some((popover, suppressed));
+        if is_mapped && let Some((pop, _)) = self.mcp_popover.borrow().as_ref() {
+            pop.popup();
+        }
+    }
     fn current_width(&self) -> f64 {
         let root_w = self.root.width();
         if root_w > 0 {
@@ -1525,6 +1605,8 @@ impl ModelineInner {
     }
 
     fn rebuild(&self) {
+        self.teardown_mcp_popover();
+        *self.mcp_button.borrow_mut() = None;
         self.clear_row();
         let snapshot_ref = self.snapshot.borrow();
         let Some(snapshot) = snapshot_ref.as_ref() else {
@@ -1539,6 +1621,9 @@ impl ModelineInner {
         let theme_ref = self.theme.borrow();
         let theme = theme_ref.as_ref();
         self.build_modeline_row(snapshot, theme, width);
+        drop(theme_ref);
+        drop(snapshot_ref);
+        self.sync_mcp_popover();
     }
 
     fn build_connecting_state(&self) {
@@ -1670,6 +1755,15 @@ impl ModelineInner {
         let inner: gtk::Widget = if segment.kind == "mode" {
             let (bg, fg) = resolve_mode_colors(mode, theme);
             build_mode_pill(&segment.text, bg, fg)
+        } else if segment.is_compact_mcp_icon() {
+            let icon_area = build_icon_area(
+                |cr| draw_segment_icon_variant(cr, SegmentIcon::Mcp, false),
+                MARK_SIZE as i32,
+            );
+            icon_area.add_css_class(&role_class(ColorRole::Done));
+            icon_area.set_halign(gtk::Align::Center);
+            icon_area.set_valign(gtk::Align::Center);
+            icon_area.upcast()
         } else {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, spacing::SM as i32);
             row.set_valign(gtk::Align::Center);
@@ -1683,7 +1777,7 @@ impl ModelineInner {
             } else if let Some(icon) = SegmentIcon::from_name(&segment.icon) {
                 let emphasized_icon = match icon {
                     SegmentIcon::Notices => segment.drop == 0,
-                    SegmentIcon::Mcp => segment.kind == "mcp" && segment.drop == 0,
+                    SegmentIcon::Mcp => segment.is_mcp_control(),
                     _ => false,
                 };
                 let icon_area = match icon_color_kind_for_segment(icon, segment) {
@@ -1726,7 +1820,7 @@ impl ModelineInner {
                     word_label.add_css_class("minga-modeline-primary");
                 } else {
                     word_label.add_css_class("minga-modeline-body");
-                    if segment.is_bold() {
+                    if segment.is_bold() || segment.is_mcp_control() {
                         word_label.add_css_class("minga-semibold");
                     }
                 }
@@ -1786,8 +1880,17 @@ impl ModelineInner {
         let widget: gtk::Widget = if segment.command.is_empty() {
             inner
         } else {
-            self.make_command_button(&segment.command, inner, segment.kind == "mode")
+            let btn = self.make_command_button(&segment.command, inner, segment.kind == "mode");
+            if segment.is_compact_mcp_icon() {
+                btn.add_css_class("minga-modeline-mcp-icon-btn");
+                btn.set_size_request(MCP_ICON_HIT_WIDTH as i32, spacing::SECTION as i32);
+            }
+            btn
         };
+
+        if segment.kind == "mcp" {
+            *self.mcp_button.borrow_mut() = Some(widget.clone());
+        }
 
         let tooltip = segment.tooltip();
         if !tooltip.is_empty() {
@@ -2213,6 +2316,9 @@ impl Modeline {
             refit_pending: Cell::new(false),
             last_needs_you: RefCell::new(None),
             reduce_motion_handler: RefCell::new(None),
+            mcp_card: RefCell::new(None),
+            mcp_button: RefCell::new(None),
+            mcp_popover: RefCell::new(None),
         });
 
         let weak = Rc::downgrade(&inner);
@@ -2257,6 +2363,10 @@ impl Surface for Modeline {
     fn present(&self, model: Presented<'_>) {
         let next_snapshot = model.chrome.status_bar().map(StatusSnapshot::from_wire);
         let next_theme = model.committed.theme();
+        let next_mcp_card = model
+            .chrome
+            .popover_card(PopoverCardSurface::McpStatus, 0)
+            .map(|held| held.card.clone());
 
         let prev_needs_you = self.inner.last_needs_you.borrow().clone();
         let cur_needs_you = next_snapshot
@@ -2274,7 +2384,14 @@ impl Surface for Modeline {
 
         let snapshot_changed = *self.inner.snapshot.borrow() != next_snapshot;
         let theme_changed = self.inner.theme.borrow().as_ref() != Some(next_theme);
-        if !snapshot_changed && !theme_changed {
+        let mcp_card_changed = *self.inner.mcp_card.borrow() != next_mcp_card;
+        if !snapshot_changed && !theme_changed && !mcp_card_changed {
+            return;
+        }
+
+        *self.inner.mcp_card.borrow_mut() = next_mcp_card;
+        if !snapshot_changed && !theme_changed && mcp_card_changed {
+            self.inner.sync_mcp_popover();
             return;
         }
 
@@ -2285,6 +2402,141 @@ impl Surface for Modeline {
             .set(self.inner.current_width().round() as i32);
         self.inner.rebuild();
     }
+}
+
+fn build_mcp_popover_content(card: &GuiPopoverCard, sink: &IntentSink) -> gtk::Box {
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    root.add_css_class("minga-mcp-popover-card");
+
+    let header = gtk::Box::new(gtk::Orientation::Horizontal, spacing::MD as i32);
+    header.add_css_class("minga-mcp-popover-header");
+    let title = gtk::Label::builder()
+        .label(String::from_utf8_lossy(&card.title).into_owned())
+        .xalign(0.0)
+        .hexpand(true)
+        .valign(gtk::Align::Center)
+        .css_classes(["minga-mcp-popover-title"])
+        .build();
+    header.append(&title);
+
+    if !card.badge.is_empty() {
+        let is_control = card
+            .blocks
+            .iter()
+            .any(|b| b.kind == PopoverBlockKind::Paragraph && b.tone == PopoverTone::Warning);
+        let badge = gtk::Label::builder()
+            .label(String::from_utf8_lossy(&card.badge).into_owned())
+            .valign(gtk::Align::Center)
+            .css_classes([
+                "minga-mcp-popover-badge",
+                if is_control {
+                    "minga-role-warning"
+                } else {
+                    "minga-role-done"
+                },
+            ])
+            .build();
+        header.append(&badge);
+    }
+    root.append(&header);
+
+    let body = gtk::Box::new(gtk::Orientation::Vertical, spacing::MD as i32);
+    body.add_css_class("minga-mcp-popover-body");
+    for block in &card.blocks {
+        match block.kind {
+            PopoverBlockKind::Paragraph => {
+                let lbl = gtk::Label::builder()
+                    .label(String::from_utf8_lossy(&block.text).into_owned())
+                    .xalign(0.0)
+                    .wrap(true)
+                    .max_width_chars(38)
+                    .build();
+                if block.tone == PopoverTone::Warning {
+                    lbl.add_css_class("minga-mcp-popover-warning");
+                }
+                body.append(&lbl);
+            }
+            PopoverBlockKind::KeyValue => {
+                let row = gtk::Box::new(gtk::Orientation::Horizontal, spacing::LG as i32);
+                let key = gtk::Label::builder()
+                    .label(String::from_utf8_lossy(&block.label).into_owned())
+                    .xalign(0.0)
+                    .css_classes(["minga-mcp-popover-kv-key"])
+                    .build();
+                let val = gtk::Label::builder()
+                    .label(String::from_utf8_lossy(&block.text).into_owned())
+                    .xalign(1.0)
+                    .hexpand(true)
+                    .wrap(true)
+                    .max_width_chars(28)
+                    .css_classes(["minga-mcp-popover-kv-val"])
+                    .build();
+                row.append(&key);
+                row.append(&val);
+                body.append(&row);
+            }
+            _ => {}
+        }
+    }
+    root.append(&body);
+
+    let footer_actions: Vec<_> = card
+        .actions
+        .iter()
+        .filter(|a| a.action_id != b"dismiss")
+        .collect();
+    if !footer_actions.is_empty() {
+        let footer = gtk::Box::new(gtk::Orientation::Horizontal, spacing::MD as i32);
+        footer.add_css_class("minga-mcp-popover-footer");
+        let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        spacer.set_hexpand(true);
+
+        for (idx, action) in footer_actions.iter().enumerate() {
+            if idx == footer_actions.len().saturating_sub(1) && footer_actions.len() > 1 {
+                footer.append(&spacer);
+            }
+            let btn = gtk::Button::new();
+            btn.add_css_class("minga-mcp-popover-action");
+            btn.set_valign(gtk::Align::Center);
+            btn.set_focus_on_click(false);
+            btn.set_cursor_from_name(Some("pointer"));
+            let btn_row = gtk::Box::new(gtk::Orientation::Horizontal, spacing::MD as i32);
+            let label = gtk::Label::builder()
+                .label(String::from_utf8_lossy(&action.label).into_owned())
+                .single_line_mode(true)
+                .build();
+            btn_row.append(&label);
+            if !action.key.is_empty() {
+                let key = gtk::Label::builder()
+                    .label(String::from_utf8_lossy(&action.key).into_owned())
+                    .single_line_mode(true)
+                    .css_classes(["minga-mcp-popover-action-key"])
+                    .build();
+                btn_row.append(&key);
+            }
+            btn.set_child(Some(&btn_row));
+            if !action.accessibility_label.is_empty() {
+                btn.update_property(&[gtk::accessible::Property::Label(&String::from_utf8_lossy(
+                    &action.accessibility_label,
+                ))]);
+            }
+            let sink = sink.clone();
+            let offer = card.offer;
+            let action_id = action.action_id.clone();
+            btn.connect_clicked(move |_| {
+                sink.action(GuiAction::SurfaceAction {
+                    surface_id: MCP_POPOVER_SURFACE_ID,
+                    offer,
+                    action_id: action_id.clone(),
+                    row_id: 0,
+                });
+            });
+            footer.append(&btn);
+        }
+        root.append(&footer);
+    }
+
+    root
 }
 
 fn split_unsaved_marker<'a>(text: &'a str, kind: &str) -> (&'a str, bool) {
@@ -2642,7 +2894,7 @@ mod tests {
             ("problem", IconColorKind::InheritSegment),
             ("notices", IconColorKind::InheritSegment),
             ("filetype", IconColorKind::Role(ColorRole::TextMuted)),
-            ("mcp", IconColorKind::Role(ColorRole::TextMuted)),
+            ("mcp", IconColorKind::Role(ColorRole::Done)),
             (
                 "background_agents",
                 IconColorKind::Role(ColorRole::TextMuted),
@@ -2918,6 +3170,48 @@ mod tests {
             resolve_label_foreground(&mcp_ctrl),
             SegmentForeground::Role(ColorRole::Text)
         );
+        assert!(mcp_ctrl.is_mcp_control());
+        assert!(mcp_ctrl.is_protected());
+
+        let mut mcp_ok = seg("mcp", "MCP on \u{b7} 1 client");
+        mcp_ok.icon = "mcp".into();
+        mcp_ok.drop = 1;
+        assert_eq!(
+            icon_color_kind_for_segment(SegmentIcon::Mcp, &mcp_ok),
+            IconColorKind::Role(ColorRole::Done)
+        );
+        assert!(mcp_ok.is_compact_mcp_icon());
+        assert_eq!(measure_segment(&FixedMetrics, &mcp_ok, false), 24.0);
+        assert_eq!(measure_segment(&FixedMetrics, &mcp_ok, true), 24.0);
+
+        let mode = seg("mode", "NORMAL");
+        let long_file = seg(
+            "filename",
+            "a_very_long_filename_that_exceeds_narrow_budget.ex",
+        );
+        let result = FitResult {
+            left: vec![
+                Fitted {
+                    id: 0,
+                    segment: &mode,
+                    compact: false,
+                },
+                Fitted {
+                    id: 1,
+                    segment: &long_file,
+                    compact: false,
+                },
+                Fitted {
+                    id: 2,
+                    segment: &mcp_ctrl,
+                    compact: false,
+                },
+            ],
+            right: vec![],
+        };
+        let measure = |s: &Segment, c: bool| measure_segment(&FixedMetrics, s, c);
+        let narrow = result.prefix(180.0, 8.0, &measure);
+        assert_eq!(narrow.kinds(), vec!["mode", "mcp"]);
 
         let mut git = seg("git", "main");
         git.icon = "branch".into();

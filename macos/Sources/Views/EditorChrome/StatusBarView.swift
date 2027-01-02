@@ -26,6 +26,7 @@ public struct StatusBarView: View {
     public enum Action: Equatable, Sendable {
         case executeCommand(name: String)
         case togglePanel(panel: UInt8)
+        case mcpPopoverAction(offer: UInt64, actionID: String)
         case reviewBack(generation: UInt32, itemID: String)
         case reviewLatest(generation: UInt32, itemID: String)
         case reviewKeepMine(generation: UInt32, itemID: String)
@@ -35,18 +36,22 @@ public struct StatusBarView: View {
     public init(
         state: StatusBarState,
         feedbackState: FeedbackState? = nil,
+        mcpStatusCardState: PopoverCardState? = nil,
         onboardingVisible: Bool = false,
         sendAction: ViewActionHandler<Action>?
     ) {
         self.state = state
         self.feedbackState = feedbackState
+        self.mcpStatusCardState = mcpStatusCardState
         self.onboardingVisible = onboardingVisible
         self.sendAction = sendAction
     }
     public let state: StatusBarState
     public var feedbackState: FeedbackState?
+    public var mcpStatusCardState: PopoverCardState?
     public var onboardingVisible: Bool = false
     @Environment(\.themeColors) private var theme
+    @State private var showFallbackMCPPopover = false
 
     public let sendAction: ViewActionHandler<Action>?
 
@@ -113,7 +118,7 @@ public struct StatusBarView: View {
         let moreWidth = onboardingVisible ? 0 : ModelineMetrics.textWidth("More ›") + Spacing.md
         let overflow = full.width(gap: Spacing.md, measure: ModelineMetrics.width) > essentialBudget
             || ModelineMetrics.textWidth(state.pendingKeys, monospaced: true) > width / 3
-        let protected = full.left.filter { $0.segment.kind == "mode" || $0.segment.kind == "needs_you" }
+        let protected = full.left.filter { ModelineSegmentView.isProtected($0.segment) }
         let protectedWidth = protected.reduce(CGFloat(0)) { $0 + ModelineMetrics.width($1.segment, compact: $1.compact) }
             + CGFloat(max(0, protected.count - 1)) * Spacing.md
         let combined = !onboardingVisible && overflow && noticeMinimumWidth > 0 && essentialBudget - moreWidth < protectedWidth
@@ -147,6 +152,9 @@ public struct StatusBarView: View {
         let echo = fit.echo
         let echoGap = noticeMinimumWidth > 0 && echo < noticeMinimumWidth + 2 * (Spacing.xl - Spacing.md) ? Spacing.md : Spacing.xl
         let moreLabel = "More ›"
+        let hasRenderedMCP = (fitted.left + fitted.right).contains { $0.segment.kind == "mcp" }
+        let mcpCard = mcpStatusCardState?.card
+        let showFallbackAnchor = !hasRenderedMCP && mcpCard?.isVisible == true
 
         return HStack(spacing: 0) {
             cluster(fitted.left)
@@ -163,6 +171,36 @@ public struct StatusBarView: View {
                     .padding(.trailing, Spacing.md)
             }
             cluster(fitted.right)
+            if showFallbackAnchor, let card = mcpCard {
+                Color.clear
+                    .frame(width: Spacing.pixel, height: barHeight)
+                    .onAppear { showFallbackMCPPopover = true }
+                    .onChange(of: mcpCard?.offer) { _, next in showFallbackMCPPopover = (next ?? 0) != 0 }
+                    .popover(
+                        isPresented: Binding(
+                            get: { showFallbackMCPPopover && card.isVisible },
+                            set: { next in
+                                let wasOpen = showFallbackMCPPopover
+                                showFallbackMCPPopover = next
+                                if wasOpen && !next {
+                                    sendAction?(.mcpPopoverAction(offer: card.offer, actionID: "dismiss"))
+                                }
+                            }
+                        ),
+                        arrowEdge: .top
+                    ) {
+                        MCPStatusPopoverView(card: card) { actionID in
+                            showFallbackMCPPopover = false
+                            sendAction?(.mcpPopoverAction(offer: card.offer, actionID: actionID))
+                        }
+                        .environment(\.themeColors, theme)
+                        .presentationBackground(theme.roleColor(.surfaceBar))
+                        .onExitCommand {
+                            showFallbackMCPPopover = false
+                            sendAction?(.mcpPopoverAction(offer: card.offer, actionID: "dismiss"))
+                        }
+                    }
+            }
             if let target = fit.moreTarget {
                 let title = target == "inspect_modeline" ? "Inspect modeline" : "Inspect modeline and notice"
                 Button {
@@ -190,10 +228,18 @@ public struct StatusBarView: View {
     }
 
     private func cluster(_ fitted: [ModelineFit.Fitted]) -> some View {
-        HStack(spacing: Spacing.md) {
+        let mcpCard = mcpStatusCardState?.card
+        return HStack(spacing: Spacing.md) {
             ForEach(fitted) { kept in
-                ModelineSegmentView(segment: kept.segment, compact: kept.compact, mode: state.mode, barHeight: barHeight, sendAction: sendAction)
-                    .id(kept.segment) // A replaced fact cannot inherit the preceding button or tooltip.
+                ModelineSegmentView(
+                    segment: kept.segment,
+                    compact: kept.compact,
+                    mode: state.mode,
+                    barHeight: barHeight,
+                    mcpStatusCard: kept.segment.kind == "mcp" ? mcpCard : nil,
+                    sendAction: sendAction
+                )
+                .id(kept.segment.kind == "mcp" ? AnyHashable("mcp") : AnyHashable(kept.segment)) // Keep MCP popover anchored across client count updates while preventing replaced facts from inheriting button state.
             }
         }
         .fixedSize(horizontal: true, vertical: false)

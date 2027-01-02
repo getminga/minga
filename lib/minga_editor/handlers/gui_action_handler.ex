@@ -18,6 +18,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   alias MingaEditor.Shell.Traditional.HoverPopupWorkflow
   alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow
+  alias MingaEditor.Shell.Traditional.McpPopoverWorkflow
   alias MingaEditor.Shell.Traditional.OutputDrawerWorkflow
   alias MingaEditor.Shell.Traditional.QuickfixDrawerWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
@@ -224,6 +225,8 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     do: AgentCommands.scope_toggle_help(state)
 
   def execute_modeline_target(state, :agent_close), do: AgentCommands.scope_close(state)
+
+  def execute_modeline_target(state, :mcp_popover_toggle), do: McpPopoverWorkflow.toggle(state)
 
   def execute_modeline_target(
         state,
@@ -601,6 +604,9 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
          {:surface_action_payload, 131, offer, action_id, row_id, aux_id, payload}
        ),
        do: PanelOffers.dispatch(state, {:payload, offer, action_id, row_id, aux_id, payload})
+
+  defp dispatch_action(state, {:surface_action, 132, offer, action_id, row_id}),
+    do: McpPopoverWorkflow.handle_surface_action(state, offer, action_id, row_id)
 
   defp dispatch_action(state, {:surface_action, 192, 1, "composer_remove_image", id}),
     do: Commands.Launchpad.remove_composer_image(state, id)

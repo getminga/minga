@@ -2476,7 +2476,11 @@ defmodule MingaEditor do
   end
 
   def handle_info({:mcp_server_stopped, pid}, %{session: %{mcp_server: %{pid: pid}}} = state) do
-    {:noreply, state |> EditorState.clear_mcp_server() |> schedule_render(16)}
+    {:noreply,
+     state
+     |> EditorState.clear_mcp_server()
+     |> MingaEditor.Shell.Traditional.McpPopoverWorkflow.dismiss()
+     |> schedule_render(16)}
   end
 
   def handle_info({:mcp_server_stopped, _pid}, state) do
@@ -2704,7 +2708,11 @@ defmodule MingaEditor do
         {:DOWN, ref, :process, pid, _reason},
         %{session: %{mcp_server: %{pid: pid, monitor: ref}}} = state
       ) do
-    {:noreply, state |> EditorState.clear_mcp_server() |> schedule_render(16)}
+    {:noreply,
+     state
+     |> EditorState.clear_mcp_server()
+     |> MingaEditor.Shell.Traditional.McpPopoverWorkflow.dismiss()
+     |> schedule_render(16)}
   end
 
   def handle_info({ref, {:command_findings, id, result}}, state) when is_reference(ref) do

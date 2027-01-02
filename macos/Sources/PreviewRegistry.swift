@@ -115,6 +115,8 @@ enum PreviewRegistry {
             completionPreview()
         case "StatusBarView":
             statusBarPreview()
+        case "MCPStatusPopover":
+            mcpStatusPopoverPreview()
         case "EmptyStateView":
             emptyStatePreview()
         case "EmptyStateFirstRun":

@@ -9,6 +9,7 @@ defmodule MingaEditor.Commands.MCP do
   alias MingaEditor.Effects.McpSetup, as: McpSetupEffect
   alias MingaEditor.MCP.Server
   alias MingaEditor.Session.State, as: SessionWorkspace
+  alias MingaEditor.Shell.Traditional.McpPopoverWorkflow
   alias MingaEditor.Shell.Traditional.McpSetupDrawerWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
@@ -33,6 +34,7 @@ defmodule MingaEditor.Commands.MCP do
 
         state
         |> EditorState.clear_mcp_server()
+        |> McpPopoverWorkflow.dismiss()
         |> NoticeWorkflow.publish("MCP server stopped")
 
       nil ->

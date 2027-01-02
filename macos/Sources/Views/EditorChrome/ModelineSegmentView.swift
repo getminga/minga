@@ -40,7 +40,7 @@ public enum ModelineFit {
             var used: CGFloat = 0
             var allProtectedFit = true
 
-            for (index, item) in left.enumerated() where item.segment.kind == "mode" || item.segment.kind == "needs_you" {
+            for (index, item) in left.enumerated() where ModelineSegmentView.isProtected(item.segment) {
                 let size = measure(item.segment, item.compact) + (keptIndices.isEmpty ? 0 : gap)
                 if used + size > width {
                     allProtectedFit = false
@@ -142,13 +142,16 @@ public enum ModelineMetrics {
     /// The step a segment's words are set in, and whether they are semibold.
     static func face(_ segment: Wire.StatusBarSegment) -> (step: Typography.Step, semibold: Bool) {
         if isPrimary(segment) { return (primaryStep, true) }
-        return (detailStep, segment.isBold)
+        return (detailStep, segment.isBold || ModelineSegmentView.isMCPControl(segment))
     }
 
     /// The width of one segment as `ModelineSegmentView` draws it, in its full or compact form: its mark or icon, its words, and its detail.
     public static func width(_ segment: Wire.StatusBarSegment, compact: Bool) -> CGFloat {
         if segment.kind == "mode" {
             return textWidth(segment.text, weight: .semibold) + 2 * Spacing.sm
+        }
+        if ModelineSegmentView.isCompactMCPIcon(segment) {
+            return MCPPopoverMetrics.iconHitWidth
         }
         let rawWords = compact ? (segment.compact ?? "") : segment.text
         let (words, isUnsaved) = ModelineSegmentView.splitUnsavedMarker(rawWords, kind: segment.kind)
@@ -168,6 +171,17 @@ public enum ModelineMetrics {
     }
 }
 
+private struct StoryboardOpenPopoverKey: EnvironmentKey {
+    static let defaultValue: String? = nil
+}
+
+extension EnvironmentValues {
+    package var storyboardOpenPopover: String? {
+        get { self[StoryboardOpenPopoverKey.self] }
+        set { self[StoryboardOpenPopoverKey.self] = newValue }
+    }
+}
+
 /// One modeline segment: the mode pill, or an icon (a state's mark, or the picture for the BEAM's icon name) before the words and the dimmer detail.
 ///
 /// A segment with a command is a button that runs it, the same command its key runs. The tooltip names what the segment means and its key ("1 task needs you · SPC a a"); VoiceOver reads the meaning as the label and the key as the hint.
@@ -176,16 +190,34 @@ struct ModelineSegmentView: View {
     let compact: Bool
     let mode: EditorMode
     let barHeight: CGFloat
+    var mcpStatusCard: Wire.PopoverCard? = nil
     let sendAction: ViewActionHandler<StatusBarView.Action>?
 
     @Environment(\.themeColors) private var theme
+    @Environment(\.storyboardOpenPopover) private var storyboardOpenPopover
     @State private var isHovered = false
+    @State private var showMCPPopover = false
 
     /// The side of the box a state mark or icon sits in.
     static let markSize: CGFloat = Typography.Step.body.rawValue
 
     /// The side of a state's mark inside that box.
     static let stateMarkSize: CGFloat = Typography.Step.caption.rawValue
+
+    /// True for the normal connected MCP indicator (`:mcp_server` on, `:mcp_commands` off).
+    static func isCompactMCPIcon(_ segment: Wire.StatusBarSegment) -> Bool {
+        segment.kind == "mcp" && segment.drop != 0
+    }
+
+    /// True for active external command control (`:mcp_server` and `:mcp_commands` both on).
+    static func isMCPControl(_ segment: Wire.StatusBarSegment) -> Bool {
+        segment.kind == "mcp" && segment.drop == 0
+    }
+
+    /// True for segments protected inside `ModelineFit.Result.prefix`.
+    static func isProtected(_ segment: Wire.StatusBarSegment) -> Bool {
+        segment.kind == "mode" || segment.kind == "needs_you" || isMCPControl(segment)
+    }
 
     /// True when the segment draws a mark or an icon before its words.
     static func hasMark(_ segment: Wire.StatusBarSegment) -> Bool {
@@ -238,7 +270,40 @@ struct ModelineSegmentView: View {
         }
     }
 
+    @ViewBuilder
     var body: some View {
+        if segment.kind == "mcp" {
+            segmentBase
+                .onAppear {
+                    showMCPPopover = mcpStatusCard?.isVisible == true || storyboardOpenPopover == "mcp_status"
+                }
+                .onChange(of: mcpStatusCard?.offer) { _, _ in
+                    showMCPPopover = mcpStatusCard?.isVisible == true || storyboardOpenPopover == "mcp_status"
+                }
+                .onChange(of: storyboardOpenPopover) { _, target in
+                    if target == "mcp_status" { showMCPPopover = true }
+                }
+                .popover(isPresented: mcpPopoverPresentedBinding, arrowEdge: .top) {
+                    if let card = mcpStatusCard, card.isVisible {
+                        MCPStatusPopoverView(card: card) { actionID in
+                            showMCPPopover = false
+                            sendAction?(.mcpPopoverAction(offer: card.offer, actionID: actionID))
+                        }
+                        .environment(\.themeColors, theme)
+                        .presentationBackground(theme.roleColor(.surfaceBar))
+                        .onExitCommand {
+                            showMCPPopover = false
+                            sendAction?(.mcpPopoverAction(offer: card.offer, actionID: "dismiss"))
+                        }
+                    }
+                }
+        } else {
+            segmentBase
+        }
+    }
+
+    @ViewBuilder
+    private var segmentBase: some View {
         if segment.command.isEmpty {
             content
                 .help(tooltip)
@@ -262,8 +327,22 @@ struct ModelineSegmentView: View {
             .help(tooltip)
             .accessibilityLabel(accessibilityLabel)
             .accessibilityHint(segment.key.isEmpty ? "" : "Press \(segment.key)")
+            .accessibilityIdentifier(segment.kind == "mcp" ? "modeline-mcp-button" : "")
             .pointingHandCursor()
         }
+    }
+
+    private var mcpPopoverPresentedBinding: Binding<Bool> {
+        Binding(
+            get: { showMCPPopover && (mcpStatusCard?.isVisible == true) },
+            set: { next in
+                let wasOpen = showMCPPopover
+                showMCPPopover = next
+                if wasOpen && !next, let card = mcpStatusCard, card.isVisible {
+                    sendAction?(.mcpPopoverAction(offer: card.offer, actionID: "dismiss"))
+                }
+            }
+        )
     }
 
     /// Splits the trailing `" ●"` dirty indicator from a filename segment so it renders as a crisp 5 pt dot.
@@ -279,6 +358,9 @@ struct ModelineSegmentView: View {
         Group {
             if segment.kind == "mode" {
                 modePill
+            } else if Self.isCompactMCPIcon(segment) {
+                mark
+                    .frame(width: MCPPopoverMetrics.iconHitWidth, height: barHeight)
             } else {
                 let (step, semibold) = ModelineMetrics.face(segment)
                 let (displayName, isUnsaved) = Self.splitUnsavedMarker(words, kind: segment.kind)
@@ -349,7 +431,7 @@ struct ModelineSegmentView: View {
         case "error": return theme.roleColor(.failure)
         case "warning": return theme.roleColor(.warning)
         case "notices": return segment.drop == 0 ? theme.roleColor(.failure) : theme.roleColor(.warning)
-        case "mcp": return segment.kind == "mcp" && segment.drop == 0 ? theme.roleColor(.warning) : theme.roleColor(.textMuted)
+        case "mcp": return segment.kind == "mcp" && segment.drop == 0 ? theme.roleColor(.warning) : theme.roleColor(.done)
         case "problem", "minga_edit", "plan_limit": return rgbColor(segment.fgColor)
         default: return theme.roleColor(.textMuted)
         }

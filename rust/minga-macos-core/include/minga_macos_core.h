@@ -1411,6 +1411,7 @@ typedef struct MingaPopoverCard {
     MingaBytes title;
     MingaBytes subtitle;
     MingaBytes badge;
+    uint8_t chrome_anchor;
     size_t action_count;
     size_t block_count;
 } MingaPopoverCard;

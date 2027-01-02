@@ -30,6 +30,7 @@ defmodule MingaEditor.RenderModel.UI.PopoverCardBuilder do
   @hover_flags PopoverCard.surface_flags([:selectable_text, :protect_caret, :no_shadow])
   @signature_flags PopoverCard.surface_flags([:protect_caret, :occlude_pointer])
   @float_flags PopoverCard.surface_flags([:selectable_text, :dismiss_on_outside_click])
+  @mcp_status_flags PopoverCard.surface_flags([:dismiss_on_outside_click, :no_shadow])
   @compact_hide_flag PopoverCard.block_flags([:compact_hide])
   @selected_block_flag PopoverCard.block_flags([:selected])
 
@@ -39,7 +40,8 @@ defmodule MingaEditor.RenderModel.UI.PopoverCardBuilder do
     [
       build_hover(ctx),
       build_signature_help(ctx),
-      build_float_popup(ctx)
+      build_float_popup(ctx),
+      build_mcp_status(ctx)
       | build_extension_panels(ctx)
     ]
   end
@@ -523,6 +525,109 @@ defmodule MingaEditor.RenderModel.UI.PopoverCardBuilder do
       blocks: Enum.map(lines, &%Block{kind: :paragraph, text: &1})
     }
   end
+
+  # ── MCP Status (`surface_id = :mcp_status`, `card_id = 0`) ────────────────
+
+  @spec build_mcp_status(Context.t()) :: PopoverCard.t()
+  defp build_mcp_status(%Context{
+         intent: %{
+           frame:
+             %{
+               shell_state: %TraditionalState{mcp_popover_offer: offer},
+               status_bar_data: %{
+                 common: %{
+                   mcp_mode: mode,
+                   mcp_control?: control?,
+                   mcp_clients: clients
+                 }
+               }
+             } = frame
+         }
+       })
+       when is_integer(offer) and offer > 0 and mode in [:read_only, :sessions] do
+    grants = Map.get(frame, :mcp_grants, [])
+    subtitle = mcp_clients_subtitle(clients)
+    badge = if control?, do: "Command control", else: "Connected"
+
+    blocks =
+      []
+      |> maybe_add_mcp_warning(control?)
+      |> Enum.concat([
+        %Block{kind: :key_value, label: "Mode", text: Atom.to_string(mode)},
+        %Block{kind: :key_value, label: "Clients", text: subtitle}
+      ])
+      |> maybe_add_mcp_grants(grants)
+
+    %PopoverCard{
+      surface_id: :mcp_status,
+      card_id: 0,
+      offer: offer,
+      placement: :anchored_chrome,
+      chrome_anchor: :modeline_mcp,
+      size_hint: :compact,
+      extent_kind: :auto,
+      extent_value: 0,
+      anchor_row: 0,
+      anchor_col: 0,
+      focused?: true,
+      flags: @mcp_status_flags,
+      scroll_offset: 0,
+      title: "MCP Server",
+      subtitle: subtitle,
+      badge: badge,
+      actions: [
+        %Action{
+          action_id: "mcp_setup",
+          label: "MCP Setup…",
+          key: "",
+          accessibility_label: "Open MCP Setup",
+          tone: :none
+        },
+        %Action{
+          action_id: "mcp_stop",
+          label: "Stop MCP",
+          key: ":mcp-stop",
+          accessibility_label: "Stop MCP server",
+          tone: :warning
+        },
+        %Action{
+          action_id: "dismiss",
+          label: "Dismiss",
+          key: "esc",
+          accessibility_label: "Dismiss MCP popover",
+          tone: :muted
+        }
+      ],
+      blocks: blocks
+    }
+  end
+
+  defp build_mcp_status(%Context{}), do: PopoverCard.hidden(:mcp_status)
+
+  @spec maybe_add_mcp_warning([Block.t()], boolean()) :: [Block.t()]
+  defp maybe_add_mcp_warning(blocks, true),
+    do:
+      blocks ++
+        [
+          %Block{
+            kind: :paragraph,
+            tone: :warning,
+            text: "An outside tool can run commands in Minga."
+          }
+        ]
+
+  defp maybe_add_mcp_warning(blocks, false), do: blocks
+
+  @spec maybe_add_mcp_grants([Block.t()], [String.t()]) :: [Block.t()]
+  defp maybe_add_mcp_grants(blocks, []), do: blocks
+
+  defp maybe_add_mcp_grants(blocks, grants),
+    do: blocks ++ [%Block{kind: :key_value, label: "Grants", text: Enum.join(grants, ", ")}]
+
+  @spec mcp_clients_subtitle(non_neg_integer()) :: String.t()
+  defp mcp_clients_subtitle(0), do: "No clients connected"
+  defp mcp_clients_subtitle(1), do: "1 client connected"
+  defp mcp_clients_subtitle(count), do: "#{count} clients connected"
 
   # ── Extension Panels (`surface_id = :extension_panel`, `card_id > 0`) ─────
 

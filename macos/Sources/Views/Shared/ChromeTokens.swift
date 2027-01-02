@@ -438,3 +438,35 @@ extension TaskReviewMetrics {
     /// 0.80: rejected mark opacity.
     public static let rejectedMarkOpacity: Double = 0.80
 }
+
+/// Anchored MCP status popover and compact modeline plug hit metrics (`design/boards/MCP_Control.dc.html`).
+public enum MCPPopoverMetrics {
+    /// 312pt: popover card width (within the 280-340pt board range).
+    public static let width: CGFloat = 312
+    /// 24pt: exact hit width of the compact icon-only connected MCP modeline control.
+    public static let iconHitWidth: CGFloat = 24
+    /// 36pt: height of header and footer bands on `surface_bar`.
+    public static let bandHeight: CGFloat = 36
+    /// 20pt: status badge height inside the header band.
+    public static let badgeHeight: CGFloat = 20
+    /// 10pt: corner radius for the pill-shaped status badge.
+    public static let badgeRadius: CGFloat = 10
+    /// 24pt: footer action button height.
+    public static let actionHeight: CGFloat = 24
+    /// 10pt: vertical inset for the popover body on `surface`.
+    public static let bodyPaddingV: CGFloat = Spacing.md + Spacing.hairline
+    /// 12pt: horizontal inset for the popover body on `surface`.
+    public static let bodyPaddingH: CGFloat = Spacing.lg
+    /// 0.14: soft tint opacity behind the status badge.
+    public static let badgeWashOpacity: Double = 0.14
+    /// 0.30: subtle divider opacity between header/body and body/footer.
+    public static let dividerOpacity: Double = 0.30
+    /// 0.50: subtle outline opacity on footer action buttons.
+    public static let buttonBorderOpacity: Double = 0.50
+    /// 0.06: subtle resting fill opacity on footer action buttons.
+    public static let buttonFillOpacity: Double = 0.06
+    /// 0.12: hover fill opacity on footer action buttons.
+    public static let buttonHoverFillOpacity: Double = 0.12
+    /// 0.18: pressed fill opacity on footer action buttons.
+    public static let buttonPressedFillOpacity: Double = 0.18
+}

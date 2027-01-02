@@ -27,6 +27,7 @@ pub struct MingaPopoverCard {
     pub title: MingaBytes,
     pub subtitle: MingaBytes,
     pub badge: MingaBytes,
+    pub chrome_anchor: u8,
     pub action_count: usize,
     pub block_count: usize,
 }
@@ -90,6 +91,7 @@ fn card_header(held: &PopoverCardChrome) -> MingaPopoverCard {
         title: bytes(&c.title),
         subtitle: bytes(&c.subtitle),
         badge: bytes(&c.badge),
+        chrome_anchor: c.chrome_anchor.to_wire(),
         action_count: c.actions.len(),
         block_count: c.blocks.len(),
     }

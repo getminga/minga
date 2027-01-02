@@ -1365,6 +1365,7 @@ public struct ContentView<EditorSurface: View>: View {
         StatusBarView(
             state: input.statusBarState,
             feedbackState: input.feedbackState,
+            mcpStatusCardState: input.mcpStatusCardState,
             onboardingVisible: onboardingVisible,
             sendAction: translatedAction(FrontendActionComposition.outbound)
         )

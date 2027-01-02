@@ -26,7 +26,7 @@ extension PreviewRegistry {
             Wire.StatusBarSegment(id: 5, kind: "plan_limit", text: "Claude 82% · 5h", fgColor: 0xE0AF68, bgColor: 0x000000, attrs: 0, command: "agent_pick_model", icon: "plan_limit"),
         ]
         let rightSegments = [
-            Wire.StatusBarSegment(id: 0, kind: "mcp", text: "MCP on · 1 client", fgColor: 0xC0CAF5, bgColor: 0x000000, attrs: 0, command: "", compact: "MCP on", icon: "mcp"),
+            Wire.StatusBarSegment(id: 0, kind: "mcp", text: "MCP on · 1 client", fgColor: 0xC0CAF5, bgColor: 0x000000, attrs: 0, command: "mcp_popover_toggle", drop: 1, compact: "MCP on", label: "MCP server on · 1 client · click for details", icon: "mcp"),
             Wire.StatusBarSegment(id: 1, kind: "filetype", text: "Elixir", fgColor: 0xC0CAF5, bgColor: 0x000000, attrs: 0, command: "set_language", drop: 2, icon: "filetype"),
             Wire.StatusBarSegment(id: 2, kind: "position", text: "Ln 42, Col 9", fgColor: 0xC0CAF5, bgColor: 0x000000, attrs: 0, command: "goto_line", drop: 3),
         ]
@@ -49,6 +49,152 @@ extension PreviewRegistry {
             .frame(width: width, height: 28)
             .background(theme.editorBg)
             .environment(theme)
+    }
+
+    // MARK: - MCPStatusPopover (AstroDark, Catppuccin Frappé, Catppuccin Latte)
+
+    static func mcpStatusPopoverPreview() -> some View {
+        let frappe = mcpTheme(
+            surface: 0x303446, surfaceBar: 0x292c3c, text: 0xc6d0f5, textMuted: 0x838ba7,
+            border: 0x414559, focus: 0x8caaee, warning: 0xe5c890, done: 0xa6d189, modeFg: 0x232634
+        )
+        let astrodark = mcpTheme(
+            surface: 0x1a1d23, surfaceBar: 0x111317, text: 0xadb0bb, textMuted: 0x777c89,
+            border: 0x3a3e47, focus: 0x5eb7ff, warning: 0xd09214, done: 0x75ad47, modeFg: 0x111317
+        )
+        let latte = mcpTheme(
+            surface: 0xeff1f5, surfaceBar: 0xe6e9ef, text: 0x4c4f69, textMuted: 0x6c6f85,
+            border: 0xbcc0cc, focus: 0x1e66f5, warning: 0x694104, done: 0x388e25, modeFg: 0xeff1f5
+        )
+        return VStack(alignment: .leading, spacing: Spacing.lg) {
+            HStack(alignment: .top, spacing: Spacing.lg) {
+                mcpPreviewColumn(title: "Catppuccin Frappé", theme: frappe, control: false)
+                mcpPreviewColumn(title: "AstroDark", theme: astrodark, control: true)
+                mcpPreviewColumn(title: "Catppuccin Latte", theme: latte, control: false)
+            }
+            HStack(alignment: .top, spacing: Spacing.lg) {
+                mcpPreviewColumn(title: "Frappé · Control", theme: frappe, control: true)
+                mcpPreviewColumn(title: "Latte · Control", theme: latte, control: true)
+                VStack(alignment: .leading, spacing: Spacing.sm) {
+                    Text("Narrow 360 pt (protected)")
+                        .font(Typography.font(.caption, weight: .semibold))
+                        .foregroundStyle(Color(white: 0.72))
+                    mcpModelineBar(theme: frappe, control: true, width: 340)
+                        .clipShape(RoundedRectangle(cornerRadius: Radius.md))
+                }
+            }
+        }
+        .padding(Spacing.xl)
+        .frame(width: 1120, height: 520, alignment: .topLeading)
+        .background(Color(red: 0x23 / 255.0, green: 0x26 / 255.0, blue: 0x34 / 255.0))
+    }
+
+    private static func mcpTheme(
+        surface: UInt32, surfaceBar: UInt32, text: UInt32, textMuted: UInt32,
+        border: UInt32, focus: UInt32, warning: UInt32, done: UInt32, modeFg: UInt32
+    ) -> ThemeColors {
+        let colors: [UInt8: UInt32] = [
+            GUI_COLOR_EDITOR_BG: surface,
+            GUI_COLOR_EDITOR_FG: text,
+            GUI_COLOR_POPUP_BG: surface,
+            GUI_COLOR_POPUP_FG: text,
+            GUI_COLOR_POPUP_BORDER: border,
+            GUI_COLOR_MODELINE_BAR_BG: surfaceBar,
+            GUI_COLOR_MODELINE_BAR_FG: text,
+            GUI_COLOR_MODE_NORMAL_BG: focus,
+            GUI_COLOR_MODE_NORMAL_FG: modeFg,
+            GUI_COLOR_GUTTER_FG: textMuted,
+            GUI_COLOR_GUTTER_WARNING_FG: warning,
+            GUI_COLOR_AGENT_STATUS_DONE: done,
+            GUI_COLOR_ACCENT: focus,
+            0x7A: text, 0x7B: textMuted, 0x7C: surface, 0x7E: surfaceBar,
+            0x7F: border, 0x80: focus, 0x76: warning, 0x75: done,
+        ]
+        let t = ThemeColors()
+        t.applySlots(colors.sorted { $0.key < $1.key }.map { slot, rgb in
+            (slot, UInt8((rgb >> 16) & 0xFF), UInt8((rgb >> 8) & 0xFF), UInt8(rgb & 0xFF))
+        })
+        return t
+    }
+
+    private static func mcpPreviewColumn(title: String, theme: ThemeColors, control: Bool) -> some View {
+        let card = Wire.PopoverCard(
+            surface: .mcpStatus,
+            offer: 1,
+            placement: .anchoredChrome,
+            sizeHint: .compact,
+            focused: true,
+            flags: [.dismissOnOutsideClick, .noShadow],
+            title: "MCP Server",
+            subtitle: "1 client connected",
+            badge: control ? "Command control" : "Connected",
+            chromeAnchor: .modelineMcp,
+            actions: [
+                Wire.PopoverAction(actionID: "mcp_setup", label: "MCP Setup…", key: "", accessibilityLabel: "Open MCP Setup", tone: .none),
+                Wire.PopoverAction(actionID: "mcp_stop", label: "Stop MCP", key: ":mcp-stop", accessibilityLabel: "Stop MCP server", tone: .warning),
+                Wire.PopoverAction(actionID: "dismiss", label: "Dismiss", key: "esc", accessibilityLabel: "Dismiss MCP popover", tone: .muted),
+            ],
+            blocks: control ? [
+                Wire.PopoverBlock(kind: .paragraph, tone: .warning, text: "An outside tool can run commands in Minga."),
+                Wire.PopoverBlock(kind: .keyValue, label: "Mode", text: "sessions"),
+                Wire.PopoverBlock(kind: .keyValue, label: "Clients", text: "1 client connected"),
+                Wire.PopoverBlock(kind: .keyValue, label: "Grants", text: "agent_send, file_open"),
+            ] : [
+                Wire.PopoverBlock(kind: .keyValue, label: "Mode", text: "read_only"),
+                Wire.PopoverBlock(kind: .keyValue, label: "Clients", text: "1 client connected"),
+            ]
+        )
+        return VStack(alignment: .leading, spacing: Spacing.sm) {
+            Text(title)
+                .font(Typography.font(.caption, weight: .semibold))
+                .foregroundStyle(Color(white: 0.72))
+            VStack(alignment: .trailing, spacing: Spacing.xs) {
+                MCPStatusPopoverView(card: card) { _ in }
+                    .clipShape(RoundedRectangle(cornerRadius: Radius.lg))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: Radius.lg)
+                            .strokeBorder(theme.roleColor(.border).opacity(0.45), lineWidth: Spacing.pixel)
+                    )
+                    .environment(\.themeColors, theme)
+                mcpModelineBar(theme: theme, control: control, width: 340)
+            }
+            .environment(\.themeColors, theme)
+            .clipShape(RoundedRectangle(cornerRadius: Radius.md))
+        }
+    }
+
+    private static func mcpModelineBar(theme: ThemeColors, control: Bool, width: CGFloat) -> some View {
+        let state = StatusBarState()
+        let left: [Wire.StatusBarSegment] = control ? [
+            Wire.StatusBarSegment(id: 0, kind: "mode", text: "NORMAL", fgColor: 0, bgColor: 0, attrs: 1, command: ""),
+            Wire.StatusBarSegment(id: 1, kind: "git", text: "main", fgColor: 0, bgColor: 0, attrs: 0, command: "", drop: 4, icon: "branch"),
+            Wire.StatusBarSegment(id: 2, kind: "mcp", text: "MCP control", fgColor: 0, bgColor: 0, attrs: 1, command: "mcp_popover_toggle", drop: 0, label: "An outside tool can run commands in Minga · :mcp-stop to stop", icon: "mcp"),
+        ] : [
+            Wire.StatusBarSegment(id: 0, kind: "mode", text: "NORMAL", fgColor: 0, bgColor: 0, attrs: 1, command: ""),
+            Wire.StatusBarSegment(id: 1, kind: "git", text: "main", fgColor: 0, bgColor: 0, attrs: 0, command: "", drop: 4, icon: "branch"),
+        ]
+        let right: [Wire.StatusBarSegment] = control ? [
+            Wire.StatusBarSegment(id: 0, kind: "filetype", text: "elixir", fgColor: 0, bgColor: 0, attrs: 0, command: "", drop: 2),
+            Wire.StatusBarSegment(id: 1, kind: "position", text: "4:5", fgColor: 0, bgColor: 0, attrs: 0, command: "", drop: 3),
+        ] : [
+            Wire.StatusBarSegment(id: 0, kind: "mcp", text: "MCP on · 1 client", fgColor: 0, bgColor: 0, attrs: 0, command: "mcp_popover_toggle", drop: 1, compact: "MCP on", label: "MCP server on · 1 client · click for details", icon: "mcp"),
+            Wire.StatusBarSegment(id: 1, kind: "filetype", text: "elixir", fgColor: 0, bgColor: 0, attrs: 0, command: "", drop: 2),
+            Wire.StatusBarSegment(id: 2, kind: "position", text: "4:5", fgColor: 0, bgColor: 0, attrs: 0, command: "", drop: 3),
+        ]
+        state.update(from: StatusBarUpdate(
+            contentKind: 0, mode: 0, cursorLine: 4, cursorCol: 5,
+            lineCount: 20, flags: 0, lspStatus: 0, gitBranch: "main",
+            message: "", filetype: "elixir", errorCount: 0, warningCount: 0,
+            modelName: "", messageCount: 0, sessionStatus: 0,
+            infoCount: 0, hintCount: 0, macroRecording: 0, parserStatus: 0, agentStatus: 0,
+            activeToolName: "", gitAdded: 0, gitModified: 0, gitDeleted: 0,
+            icon: "", iconColorR: 0, iconColorG: 0, iconColorB: 0, filename: "storyboard.ex",
+            backgroundSubagentCount: 0, backgroundSubagentLabel: "",
+            modelineLeftSegments: left, modelineRightSegments: right
+        ))
+        return StatusBarView(state: state, sendAction: { _ in })
+            .frame(width: width, height: StatusBarView.height)
+            .environment(\.themeColors, theme)
     }
 
     // MARK: - EmptyStateView (project home, #4056, #6094)

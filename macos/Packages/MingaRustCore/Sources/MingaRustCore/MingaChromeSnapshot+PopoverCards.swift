@@ -80,6 +80,7 @@ extension MingaChromeSnapshot {
             title: MingaText.display(raw.title),
             subtitle: MingaText.display(raw.subtitle),
             badge: MingaText.display(raw.badge),
+            chromeAnchor: raw.chrome_anchor,
             actions: actions, blocks: blocks
         )
     }
@@ -102,6 +103,7 @@ public struct MingaPopoverCard: Sendable, Equatable {
     public let title: String
     public let subtitle: String
     public let badge: String
+    public let chromeAnchor: UInt8
     public let actions: [MingaPopoverAction]
     public let blocks: [MingaPopoverBlock]
 }

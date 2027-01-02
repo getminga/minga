@@ -525,6 +525,7 @@ public enum Wire {
         case signatureHelp = 129
         case floatPopup = 130
         case extensionPanel = 131
+        case mcpStatus = 132
     }
 
     /// Where a popover card surface is placed relative to the anchor or window.
@@ -534,6 +535,15 @@ public enum Wire {
         case floating = 2
         case dockBottom = 3
         case dockRight = 4
+        case anchoredChrome = 5
+    }
+
+    /// Semantic chrome trigger that a chrome-anchored popover attaches to.
+    public enum ChromeAnchor: UInt8, Equatable, Sendable {
+        case none = 0
+        case modelineMcp = 1
+        case headerNodes = 2
+        case modelineNodes = 3
     }
 
     /// Preferred sizing tier for a popover card.
@@ -729,6 +739,7 @@ public enum Wire {
         public let title: String
         public let subtitle: String
         public let badge: String
+        public let chromeAnchor: ChromeAnchor
         public let actions: [PopoverAction]
         public let blocks: [PopoverBlock]
 
@@ -742,6 +753,7 @@ public enum Wire {
             anchorRow: UInt16 = 0, anchorCol: UInt16 = 0, focused: Bool = false,
             flags: PopoverCardFlags = [], scrollOffset: UInt16 = 0,
             title: String = "", subtitle: String = "", badge: String = "",
+            chromeAnchor: ChromeAnchor = .none,
             actions: [PopoverAction] = [], blocks: [PopoverBlock] = []
         ) {
             self.surface = surface
@@ -759,6 +771,7 @@ public enum Wire {
             self.title = title
             self.subtitle = subtitle
             self.badge = badge
+            self.chromeAnchor = chromeAnchor
             self.actions = actions
             self.blocks = blocks
         }

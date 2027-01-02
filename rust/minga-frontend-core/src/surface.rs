@@ -66,11 +66,13 @@ pub enum SurfaceKind {
     /// bit positions were fixed, so it takes the next free one and stacks last.
     InstallOutputDrawer = 26,
     SnapshotDrawer = 27,
+    /// The anchored MCP status popover (`gui_popover_card`, surface 132).
+    McpStatus = 28,
 }
 
 impl SurfaceKind {
     /// Every surface in stacking order.
-    pub const ALL: [SurfaceKind; 28] = [
+    pub const ALL: [SurfaceKind; 29] = [
         Self::Editor,
         Self::Modeline,
         Self::EmptyState,
@@ -99,6 +101,7 @@ impl SurfaceKind {
         Self::Minibuffer,
         Self::InstallOutputDrawer,
         Self::SnapshotDrawer,
+        Self::McpStatus,
     ];
 
     /// Single-bit flag representing this surface in a `u32` open-surfaces bitmask.
@@ -164,6 +167,9 @@ impl SurfaceKind {
                 }
                 minga_wire::generated::enums::PopoverCardSurface::ExtensionPanel => {
                     (K::Extension, None)
+                }
+                minga_wire::generated::enums::PopoverCardSurface::McpStatus => {
+                    (K::McpStatus, Some(c.offer != 0))
                 }
                 #[allow(unreachable_patterns)]
                 _ => return None,
@@ -244,6 +250,7 @@ impl SurfaceKind {
             K::Minibuffer => "The command line",
             K::InstallOutputDrawer => "The install output drawer",
             K::SnapshotDrawer => "The list drawer",
+            K::McpStatus => "MCP Server",
         }
     }
 }

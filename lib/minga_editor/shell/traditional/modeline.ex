@@ -1417,6 +1417,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
         text: "MCP control",
         fg: Theme.role_color(ctx.theme, :warning),
         bg: ctx.bar_bg,
+        target: :mcp_popover_toggle,
         drop: @never,
         label: "An outside tool can run commands in Minga · :mcp-stop to stop",
         icon: :mcp
@@ -1431,15 +1432,19 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
 
       mode when mode in [:read_only, :sessions] ->
         clients = mcp_clients_words(Map.get(ctx.data, :mcp_clients, 0))
-        access = if mode == :read_only, do: "read-only", else: "can run agent sessions"
+
+        label =
+          if mode == :read_only,
+            do: "MCP server on · #{clients} · click for details",
+            else: "MCP server on (can run agent sessions) · #{clients} · click for details"
 
         segment = %{
           optional_segment(
             ctx,
             :mcp,
             "MCP on · #{clients}",
-            nil,
-            "Minga's MCP server is on (#{access}), #{clients} connected · :mcp-stop to stop"
+            :mcp_popover_toggle,
+            label
           )
           | icon: :mcp,
             compact: "MCP on"

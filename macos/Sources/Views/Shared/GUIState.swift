@@ -91,6 +91,7 @@ public final class GUIState {
         observatoryListState: observatoryListState,
         extensionSidebarsState: extensionSidebarsState,
         statusBarState: statusBarState, feedbackState: feedbackState,
+        mcpStatusCardState: mcpStatusCardState,
         agentChatState: agentChatState, outputDrawerState: outputDrawerState,
         minibufferState: minibufferState,
         editTimelineListState: editTimelineListState, extensionPanelsState: extensionPanelsState,
@@ -176,6 +177,7 @@ public final class GUIState {
         hoverCardState.hide()
         signatureHelpCardState.hide()
         floatPopupCardState.hide()
+        mcpStatusCardState.hide()
         editTimelineListState.hide()
         tasksDrawerState.hide()
         diagnosticsDrawerState.hide()
@@ -270,6 +272,9 @@ public final class GUIState {
     /// Float popup popover card state (`gui_popover_card`, surface 130).
     public let floatPopupCardState = PopoverCardState(surface: .floatPopup)
 
+    /// Anchored MCP status popover card state (`gui_popover_card`, surface 132).
+    public let mcpStatusCardState = PopoverCardState(surface: .mcpStatus)
+
     /// Edit timeline scrubber state.
     public let editTimelineListState = StructuredListState(surface: .editTimeline)
 
@@ -332,6 +337,7 @@ public final class ShellHostInput {
     public let extensionSidebarsState: StructuredListCollectionState
     public let statusBarState: StatusBarState
     public let feedbackState: FeedbackState
+    public let mcpStatusCardState: PopoverCardState
     public let agentChatState: AgentChatState
     public let outputDrawerState: StructuredListState
     public let minibufferState: MinibufferState
@@ -377,6 +383,7 @@ public final class ShellHostInput {
         observatoryListState: StructuredListState,
         extensionSidebarsState: StructuredListCollectionState,
         statusBarState: StatusBarState, feedbackState: FeedbackState,
+        mcpStatusCardState: PopoverCardState,
         agentChatState: AgentChatState, outputDrawerState: StructuredListState,
         minibufferState: MinibufferState,
         editTimelineListState: StructuredListState, extensionPanelsState: PopoverCardCollectionState,
@@ -393,6 +400,7 @@ public final class ShellHostInput {
         self.extensionSidebarsState = extensionSidebarsState
         self.statusBarState = statusBarState
         self.feedbackState = feedbackState
+        self.mcpStatusCardState = mcpStatusCardState
         self.agentChatState = agentChatState
         self.outputDrawerState = outputDrawerState
         self.minibufferState = minibufferState

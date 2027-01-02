@@ -63,6 +63,7 @@ defmodule MingaEditor.Shell.Traditional.State do
           act_menu: ActMenu.t() | nil,
           input: InputState.t(),
           signature_help: SignatureHelp.t() | nil,
+          mcp_popover_offer: pos_integer() | nil,
           tool_prompts: ToolPrompts.t()
         }
 
@@ -87,6 +88,7 @@ defmodule MingaEditor.Shell.Traditional.State do
             act_menu: nil,
             input: %InputState{},
             signature_help: nil,
+            mcp_popover_offer: nil,
             tool_prompts: %ToolPrompts{}
 
   @doc "Returns presentation state safe to retain outside the input owner."
@@ -284,12 +286,23 @@ defmodule MingaEditor.Shell.Traditional.State do
   def dismiss_signature_help(%__MODULE__{} = state),
     do: %{state | signature_help: SignatureHelp.dismiss(state.signature_help)}
 
+  @doc "Opens the anchored MCP status popover with the given offer identity."
+  @spec open_mcp_popover(t(), pos_integer()) :: t()
+  def open_mcp_popover(%__MODULE__{} = state, offer) when is_integer(offer) and offer > 0,
+    do: %{state | mcp_popover_offer: offer}
+
+  @doc "Dismisses the anchored MCP status popover."
+  @spec dismiss_mcp_popover(t()) :: t()
+  def dismiss_mcp_popover(%__MODULE__{mcp_popover_offer: nil} = state), do: state
+  def dismiss_mcp_popover(%__MODULE__{} = state), do: %{state | mcp_popover_offer: nil}
+
   @doc "Suppresses hover and signature help below a higher interactive surface."
   @spec suppress_lower_transients(t()) :: t()
   def suppress_lower_transients(%__MODULE__{} = state) do
     state
     |> dismiss_hover_popup()
     |> dismiss_signature_help()
+    |> dismiss_mcp_popover()
   end
 
   # ── Which-key ──────────────────────────────────────────────────────────────

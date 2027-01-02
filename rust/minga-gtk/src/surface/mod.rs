@@ -164,7 +164,7 @@ impl SurfacePlacement for SurfaceKind {
             K::Hover | K::SignatureHelp | K::FloatPopup => over(A::Center, A::Start),
             // The completion overlay computes the full rectangle, not just its anchor.
             K::Completion => over(A::Fill, A::Fill),
-            K::ActMenu => Placement::Window,
+            K::ActMenu | K::McpStatus => Placement::Window,
         }
     }
 }

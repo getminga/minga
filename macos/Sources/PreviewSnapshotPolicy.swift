@@ -61,6 +61,7 @@ enum PreviewSnapshotPolicy {
              "FileTreeEmpty", "FileTreeError", "FileTreeDeep": CGSize(width: 280, height: 600)
         case "CompletionOverlay": CGSize(width: 400, height: 300)
         case "StatusBarView": CGSize(width: 800, height: 28)
+        case "MCPStatusPopover": CGSize(width: 1120, height: 520)
         case "EmptyStateView", "EmptyStateFirstRun": CGSize(width: 900, height: 640)
         case "NotificationCenterView", "NotificationStack": CGSize(width: 800, height: 600)
         case "OutputDrawer", "OutputDrawerEmpty", "OutputDrawerWarnings": CGSize(width: 800, height: 250)

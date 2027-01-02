@@ -1295,6 +1295,7 @@ struct PreparedChrome: Sendable {
     var hoverCard: Wire.PopoverCard??
     var signatureHelpCard: Wire.PopoverCard??
     var floatPopupCard: Wire.PopoverCard??
+    var mcpStatusCard: Wire.PopoverCard??
     var fileTree: FileTreeProjection?
     var fileTreeSelection: FileTreeSelectionProjection?
     var diagnosticsDrawer: StructuredListProjection??
@@ -1350,6 +1351,9 @@ struct PreparedChrome: Sendable {
         }
         if !chrome.hasSamePopoverCard(for: Wire.PopoverCardSurface.floatPopup.rawValue, cardID: 0, as: previous) {
             out.floatPopupCard = .some(Wire.PopoverCard.projected(surface: .floatPopup, from: chrome))
+        }
+        if !chrome.hasSamePopoverCard(for: Wire.PopoverCardSurface.mcpStatus.rawValue, cardID: 0, as: previous) {
+            out.mcpStatusCard = .some(Wire.PopoverCard.projected(surface: .mcpStatus, from: chrome))
         }
         // Sidebar surfaces.
         if !chrome.hasSameFileTree(as: previous) { out.fileTree = FileTreeProjection.projected(from: chrome) }
@@ -1999,6 +2003,14 @@ extension CommandDispatcher {
             }
             impact.formUnion(.windowOverlay)
         }
+        if let mcp = chrome.mcpStatusCard {
+            if let mcp {
+                guiState.mcpStatusCardState.update(mcp)
+            } else {
+                guiState.mcpStatusCardState.hide()
+            }
+            impact.formUnion(.shell)
+        }
     }
 }
 
@@ -2073,6 +2085,7 @@ extension Wire.PopoverCard {
             title: card.title,
             subtitle: card.subtitle,
             badge: card.badge,
+            chromeAnchor: Wire.ChromeAnchor(rawValue: card.chromeAnchor) ?? .none,
             actions: card.actions.map {
                 Wire.PopoverAction(
                     actionID: $0.actionID, label: $0.label, key: $0.key,
