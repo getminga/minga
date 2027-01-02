@@ -101,6 +101,11 @@ defmodule MingaEditor.Extension.SidebarRelocationTest do
     Offers.dispatch(state, {:simple, left.offer, "visit", 2})
     assert_received {:visited, "two"}
 
+    :ok = Sidebar.publish_snapshot(host, :config, "moving", %{rows: [%{id: "new", text: "New"}]})
+    state = View.capture(state)
+    assert {%{id: "bookmarks"}, {:pair, retained, _}} = View.frame(state)
+    assert retained.offer == left.offer
+
     :ok = Sidebar.focus(host, :config, "moving")
     {%{id: "moving", focused?: true}, {:pair, activated, peer}} = View.frame(View.capture(state))
     refute activated.offer == moving.offer

@@ -5,6 +5,7 @@ defmodule MingaEditor.Extension.Sidebar.View do
   alias MingaEditor.Extension.{NativeFocus, Sidebar}
   alias MingaEditor.Extension.Sidebar.{Entry, Offers}
   alias MingaEditor.Shell.Traditional.{SessionsSidebarWorkflow, SidebarWorkflow}
+  alias MingaEditor.Sidebar.BuiltinSurfaces
   alias MingaEditor.SidebarCapacity
   alias MingaEditor.State
 
@@ -20,6 +21,7 @@ defmodule MingaEditor.Extension.Sidebar.View do
     :peer,
     :layout,
     :left_selected,
+    eligible_placements: %{},
     left_fitted?: true
   ]
 
@@ -35,6 +37,7 @@ defmodule MingaEditor.Extension.Sidebar.View do
           peer: t() | nil,
           layout: SidebarCapacity.t() | nil,
           left_selected: String.t() | nil,
+          eligible_placements: %{Publication.key() => Entry.placement()},
           left_fitted?: boolean()
         }
 
@@ -85,21 +88,49 @@ defmodule MingaEditor.Extension.Sidebar.View do
     id = if requested, do: requested.value.id, else: active_id
     slots = candidates(state, host, prior, head)
     selected = selection(state, slots, id, requested)
-    left = prepare(state, slots, selected, :left, head, host)
-    right = prepare(state, slots, selected, :right, head, host)
+
+    prior =
+      if prior.head == head,
+        do: prior,
+        else: preserve_relocation_destination(state, prior, slots)
+
+    left = prepare(state, slots, selected, :left, head, host, prior.left_selected)
+    right = prepare(state, slots, selected, :right, head, host, nil)
+
+    placements =
+      if prior.head == head,
+        do: prior.eligible_placements,
+        else: Map.new(slots, &{&1.key, &1.value.placement})
 
     if Publication.sidebar_head(host) == head do
       state
       |> install_selection(requested, selected, id)
-      |> install_layout(prior, left, right)
+      |> install_layout(prior, left, right, placements)
     else
       state
     end
   end
 
-  @spec install_layout(State.t(), t(), t(), t()) :: State.t()
-  defp install_layout(state, prior, left, right) do
-    candidate = Sidebar.left_candidate(state, left.entry)
+  defp preserve_relocation_destination(state, prior, slots) do
+    moved_left? =
+      Enum.any?(slots, fn slot ->
+        slot.value.placement == :left and prior.eligible_placements[slot.key] == :right
+      end)
+
+    if moved_left? do
+      case left_candidate(state, edge(state, :left).entry, prior.left_selected) do
+        %Entry{id: id} -> %{prior | left_selected: id}
+        nil -> prior
+      end
+    else
+      prior
+    end
+  end
+
+  @spec install_layout(State.t(), t(), t(), t(), %{Publication.key() => Entry.placement()}) ::
+          State.t()
+  defp install_layout(state, prior, left, right, placements) do
+    candidate = left_candidate(state, left.entry, prior.left_selected)
     left_selected = retain_left_selection(candidate, prior.left_selected)
 
     {left_fit, right_fit} =
@@ -132,6 +163,7 @@ defmodule MingaEditor.Extension.Sidebar.View do
       view
       | layout: prior.layout,
         left_selected: left_selected,
+        eligible_placements: placements,
         left_fitted?: left_fit
     })
   end
@@ -179,15 +211,16 @@ defmodule MingaEditor.Extension.Sidebar.View do
     end
   end
 
-  defp prepare(state, slots, selected, placement, head, host) do
+  defp prepare(state, slots, selected, placement, head, host, retained_id) do
     prior = edge(state, placement)
     eligible = Enum.filter(slots, &(&1.value.placement == placement))
     retained = Enum.find(eligible, &(prior.slot && prior.slot.key == &1.key))
 
     slot =
-      if selected && selected.value.placement == placement,
-        do: selected,
-        else: retained || List.first(eligible)
+      case selected do
+        %{value: %{placement: ^placement}} -> selected
+        _other -> fallback(placement, retained, eligible, retained_id)
+      end
 
     if slot do
       focused = slot == selected
@@ -208,6 +241,11 @@ defmodule MingaEditor.Extension.Sidebar.View do
       %__MODULE__{head: head}
     end
   end
+
+  # The stock leading edge resolves by priority until a resident is selected.
+  defp fallback(:left, %{value: %{id: id}} = retained, _eligible, id), do: retained
+  defp fallback(:left, _retained, eligible, _id), do: List.first(eligible)
+  defp fallback(:right, retained, eligible, _id), do: retained || List.first(eligible)
 
   defp defer(view) do
     entry = if view.entry, do: Entry.set_focused(view.entry, false)
@@ -254,12 +292,48 @@ defmodule MingaEditor.Extension.Sidebar.View do
     {offer, Offers.bind(offer, slot, advice)}
   end
 
+  @doc "Reads the fitted leading sidebar from Editor state without querying the registry."
+  @spec left_entry(State.t()) :: Entry.t() | nil
+  def left_entry(%State{extension_surfaces: %{sidebar_view: %{left_fitted?: false}}}), do: nil
+
+  def left_entry(%State{extension_surfaces: %{sidebar_view: view}} = state),
+    do: left_candidate(state, edge(state, :left).entry, view.left_selected)
+
+  @spec left_candidate(State.t(), Entry.t() | nil, String.t() | nil) :: Entry.t() | nil
+  defp left_candidate(state, candidate, selected) do
+    builtins = BuiltinSurfaces.all(state)
+    active_id = SidebarWorkflow.active_id(state)
+    focus = Enum.find(builtins, &(&1.id == active_id and &1.visible? and &1.focused?))
+
+    retained =
+      case candidate do
+        %Entry{id: ^selected, visible?: true} -> candidate
+        _other -> Enum.find(builtins, &(&1.id == selected and &1.visible?))
+      end
+
+    cond do
+      focus != nil -> focus
+      match?(%Entry{focused?: true}, candidate) -> candidate
+      retained != nil -> retained
+      true -> Enum.reduce(builtins, candidate, &prefer_active_sidebar/2)
+    end
+  end
+
+  @spec prefer_active_sidebar(Entry.t() | nil, Entry.t() | nil) :: Entry.t() | nil
+  defp prefer_active_sidebar(%Entry{visible?: true} = entry, nil), do: entry
+
+  defp prefer_active_sidebar(%Entry{visible?: true} = entry, active) do
+    if {not entry.focused?, entry.priority, entry.id} <
+         {not active.focused?, active.priority, active.id},
+       do: entry,
+       else: active
+  end
+
+  defp prefer_active_sidebar(_hidden, active), do: active
+
   @spec frame(State.t()) :: {Entry.t() | nil, Offers.target() | nil}
   def frame(state) do
-    left_entry =
-      if state.extension_surfaces.sidebar_view.left_fitted?, do: Sidebar.active_left(state)
-
-    {left, binding} = project(state, left_entry, edge(state, :left))
+    {left, binding} = project(state, left_entry(state), edge(state, :left))
     right = edge(state, :right)
     {left, Offers.pair(binding, right.offered)}
   end

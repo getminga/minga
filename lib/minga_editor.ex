@@ -2998,7 +2998,7 @@ defmodule MingaEditor do
   defp observe_native_extension_focus(state, surface, edge, offer, pending) do
     case MingaEditor.Extension.NativeFocus.observe(state, surface, edge, offer, pending) do
       ^state -> state
-      next -> schedule_render(next, 0)
+      next -> next |> Input.Ordered.observe_native_handoff(state) |> schedule_render(0)
     end
   end
 

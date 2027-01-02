@@ -17,6 +17,7 @@ defmodule MingaEditor.RenderModel.UI.FileTreeFramesTest do
   alias MingaEditor.Frontend.Emit.Context
   alias MingaEditor.RenderModel.UI.FileTreeBuilder
   alias MingaEditor.RenderPipeline.TestHelpers
+  alias MingaEditor.Session.State, as: Workspace
   alias MingaEditor.State.Buffers
   alias MingaEditor.State.FileTree, as: FileTreeState
   alias MingaEditor.UI.Theme
@@ -296,9 +297,11 @@ defmodule MingaEditor.RenderModel.UI.FileTreeFramesTest do
   defp open(tree), do: FileTreeState.open(%FileTreeState{}, tree, nil)
 
   defp context(file_tree, opts \\ []) do
-    ctx = TestHelpers.base_state(port_manager: nil) |> Context.from_editor_state()
+    state = TestHelpers.base_state(port_manager: nil)
+    workspace = Workspace.set_file_tree(state.workspace, file_tree)
+    ctx = Context.from_editor_state(%{state | workspace: workspace})
     buffers = Keyword.get(opts, :buffers, %Buffers{})
-    workspace = %{ctx.workspace | file_tree: file_tree, buffers: buffers}
+    workspace = %{ctx.workspace | buffers: buffers}
 
     frame = %{
       ctx.intent.frame

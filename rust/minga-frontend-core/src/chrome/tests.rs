@@ -4601,9 +4601,17 @@ mod drawers {
             Command::GuiStructuredList(GuiStructuredList {
                 surface_id,
                 instance_id,
-                placement: StructuredListPlacement::Drawer,
+                placement: match (surface_id, instance_id) {
+                    (StructuredListSurface::ExtensionSidebar, 10) => {
+                        StructuredListPlacement::Sidebar
+                    }
+                    (StructuredListSurface::ExtensionSidebar, 20) => {
+                        StructuredListPlacement::SidebarRight
+                    }
+                    _ => StructuredListPlacement::Drawer,
+                },
                 offer,
-                focused: 1,
+                focused: u8::from(surface_id != ext || instance_id == 10),
                 flags,
                 replace_rows,
                 first_retained_id,

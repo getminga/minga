@@ -407,29 +407,6 @@ defmodule MingaEditor.Extension.Sidebar do
     end
   end
 
-  @spec left_candidate(State.t(), entry() | nil) :: entry() | nil
-  def left_candidate(state, candidate) do
-    selected = state.extension_surfaces.sidebar_view.left_selected
-    builtins = BuiltinSurfaces.all(state)
-    active_id = SidebarWorkflow.active_id(state)
-
-    focus =
-      Enum.find(builtins, &(&1.id == active_id and &1.visible? and &1.focused?))
-
-    retained =
-      case candidate do
-        %Entry{id: ^selected, visible?: true} -> candidate
-        _other -> Enum.find(builtins, &(&1.id == selected and &1.visible?))
-      end
-
-    cond do
-      focus != nil -> focus
-      match?(%Entry{focused?: true}, candidate) -> candidate
-      retained != nil -> retained
-      true -> Enum.reduce(builtins, candidate, &prefer_active_sidebar/2)
-    end
-  end
-
   @doc "Reads the active rail pinned in a renderer or emit frame."
   @spec active_in_frame(map()) :: entry() | nil
   def active_in_frame(%{intent: %{frame: frame}}), do: Map.get(frame, :active_left_sidebar)
@@ -439,10 +416,7 @@ defmodule MingaEditor.Extension.Sidebar do
   @spec active_left() :: entry() | nil
   def active_left(table \\ @default)
 
-  def active_left(%State{extension_surfaces: %{sidebar_view: %{left_fitted?: false}}}), do: nil
-
-  def active_left(%State{} = state),
-    do: left_candidate(state, __MODULE__.View.edge(state, :left).entry)
+  def active_left(%State{} = state), do: __MODULE__.View.left_entry(state)
 
   def active_left(table) do
     with {:ok, host} <- Publication.host(table),
@@ -455,16 +429,6 @@ defmodule MingaEditor.Extension.Sidebar do
       _missing -> nil
     end
   end
-
-  @spec prefer_active_sidebar(entry() | nil, entry() | nil) :: entry() | nil
-  defp prefer_active_sidebar(%Entry{visible?: true} = entry, nil), do: entry
-
-  defp prefer_active_sidebar(%Entry{visible?: true} = entry, active) do
-    if {not entry.focused?, entry.priority, entry.id} <
-         {not active.focused?, active.priority, active.id}, do: entry, else: active
-  end
-
-  defp prefer_active_sidebar(_hidden, active), do: active
 
   @spec sort([entry()]) :: [entry()]
   defp sort(entries), do: Enum.sort_by(entries, &{&1.priority, &1.id})
