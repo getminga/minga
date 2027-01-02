@@ -3541,7 +3541,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     case verification do
       %{job_id: job_id, job_epoch: job_epoch, output_ref: %OutputReference{} = ref}
       when is_binary(job_id) and is_integer(job_epoch) and job_epoch > 0 ->
-        if Process.alive?(session) do
+        if node(session) == node() and Process.alive?(session) do
           AgentRetainedOutputSource.open_job(state, session, review.task, job_id, job_epoch, ref)
         else
           open_verification_fallback(state, session, review.task, verification)

@@ -2729,4 +2729,77 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     assert Buffer.buffer_name(active_buf) == "*job-output:#{@task}:job-7:3*"
     assert Buffer.content(active_buf) == "1) test failure\nAssertion with == failed"
   end
+
+  test "verification output falls back cleanly for a remote session PID with an output_ref", %{
+    state: state,
+    buffer: buffer
+  } do
+    edit(buffer, @first, "one")
+
+    node_name = "remote@host"
+
+    remote_session =
+      :erlang.binary_to_term(
+        <<131, 88, 119, byte_size(node_name), node_name::binary, 1::32, 0::32, 1::32>>
+      )
+
+    connection = %ConnectionSnapshot{
+      target: ConnectionTarget.new(remote_session, @task, nil, make_ref()),
+      credential_readiness: :configured,
+      model_selection: nil,
+      provider_phase: :running,
+      operation: :idle,
+      problem: nil
+    }
+
+    state =
+      Workflow.install_agent_ui(
+        state,
+        UIState.project_connection(state.workspace.agent_ui, connection)
+      )
+
+    now = DateTime.utc_now()
+
+    {:ok, token} =
+      MingaAgent.Tool.Output.Reference.token(@task, String.duplicate("x", 32))
+
+    output_ref = %MingaAgent.Tool.Output.Reference{
+      token: token,
+      media_type: "text/plain",
+      bytes: 22,
+      items: 1,
+      sha256: MingaAgent.Tool.Output.Reference.digest("remote failure preview")
+    }
+
+    job = %MingaAgent.Session.JobLedger.Record{
+      id: "job-remote",
+      epoch: 1,
+      command: "mix test",
+      cwd: SessionState.project_root(state.workspace) || ".",
+      background?: false,
+      timeout_secs: 60,
+      started_at: now,
+      finished_at: now,
+      status: {:terminal, :failed, 1},
+      output_ref: output_ref,
+      preview: "remote failure preview"
+    }
+
+    entry =
+      MingaEditor.Agent.Tasks.Entry.new(remote_session, 1, 10)
+      |> MingaEditor.Agent.Tasks.Entry.bind_conversation(@task)
+      |> MingaEditor.Agent.Tasks.Entry.name("Verify remote")
+      |> Map.put(:jobs, [job])
+
+    tasks = %{state.agent_connection.tasks | entries: %{remote_session => entry}}
+    state = %{state | agent_connection: %{state.agent_connection | tasks: tasks}}
+
+    {opened, review_buf, _review_win, _source} = open_review(state)
+    assert Buffer.content(review_buf) =~ "Verification failed · exit 1"
+
+    after_open = press(opened, semantic_target(opened, :task_review_verification))
+    active_buf = after_open.workspace.buffers.active
+    assert Buffer.buffer_name(active_buf) == "*job-output:#{@task}:job-remote:1*"
+    assert Buffer.content(active_buf) == "remote failure preview"
+  end
 end
