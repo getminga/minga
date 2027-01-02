@@ -144,6 +144,11 @@ defmodule Minga.Config.Loader do
            commands: Publication.command_bindings()
          }
 
+  @typep snapshot_content :: binary() | :absent
+  @typep config_snapshot :: {String.t(), snapshot_content()}
+  @typep withdrawal_overrides ::
+           {config_snapshot(), config_snapshot(), declaration_fingerprints()}
+
   @typep load_report :: %{
            config_path: String.t(),
            load_error: String.t() | nil,
@@ -154,6 +159,8 @@ defmodule Minga.Config.Loader do
            modules_errors: [String.t()],
            modules_fingerprint: binary(),
            extension_declarations_fingerprints: declaration_fingerprints(),
+           admitted_config_bytes: snapshot_content(),
+           admitted_gui_settings_bytes: snapshot_content(),
            project_config_path: String.t() | nil,
            project_config_error: String.t() | nil,
            project_config: project_config(),
@@ -963,10 +970,70 @@ defmodule Minga.Config.Loader do
       admitted = %{state | inputs: %{inputs | project_root: root}}
       reload_current_extension_generation(server, admitted, project, verified_config)
     else
-      {:error, message} -> reject_reload(server, message)
-      message when is_binary(message) -> reject_reload(server, message)
+      message when is_binary(message) ->
+        maybe_withdraw_project_despite_restart(server, state, root, message)
+
+      {:error, message} ->
+        reject_reload(server, message)
     end
   end
+
+  @spec maybe_withdraw_project_despite_restart(
+          GenServer.server(),
+          state(),
+          String.t() | nil,
+          String.t()
+        ) :: reload_outcome()
+  defp maybe_withdraw_project_despite_restart(
+         server,
+         %{report: report, inputs: inputs} = state,
+         root,
+         "Extension declarations changed; restart Minga before config reload" = message
+       ) do
+    project = trusted_project(root, inputs)
+
+    if withdrawing_loaded_project?(report, project) do
+      overrides = {
+        {report.config_path, report.admitted_config_bytes},
+        {report.gui_settings_path, report.admitted_gui_settings_bytes},
+        report.extension_declarations_fingerprints
+      }
+
+      admitted = %{state | inputs: %{inputs | project_root: root}}
+
+      case reload_current_extension_generation(server, admitted, project, nil, overrides) do
+        {:evaluated, :ok, eval_failure, project_line} ->
+          {:evaluated, {:error, message}, eval_failure, project_line}
+
+        {:evaluated, {:error, reload_error}, eval_failure, project_line} ->
+          {:evaluated, {:error, merge_error_messages([message, reload_error])}, eval_failure,
+           project_line}
+
+        other ->
+          other
+      end
+    else
+      reject_reload(server, message)
+    end
+  end
+
+  defp maybe_withdraw_project_despite_restart(server, _state, _root, message),
+    do: reject_reload(server, message)
+
+  @spec withdrawing_loaded_project?(load_report(), trusted_project()) :: boolean()
+  defp withdrawing_loaded_project?(
+         %{project_config: {:loaded, loaded_root, _files, _left_out}},
+         {:untrusted, loaded_root, _reason}
+       ),
+       do: true
+
+  defp withdrawing_loaded_project?(
+         %{project_config: {:loaded, loaded_root, _files, _left_out}},
+         {:ok, %Sources{root: loaded_root, config: :absent, plugins: :absent}}
+       ),
+       do: true
+
+  defp withdrawing_loaded_project?(_report, _project), do: false
 
   @spec verified_bytes({String.t(), binary()} | nil) :: binary() | nil
   defp verified_bytes({_path, bytes}) when is_binary(bytes), do: bytes
@@ -1051,16 +1118,29 @@ defmodule Minga.Config.Loader do
           GenServer.server(),
           state(),
           trusted_project(),
-          {String.t(), binary()} | nil
+          {String.t(), binary()} | nil,
+          withdrawal_overrides() | nil
         ) ::
           reload_outcome()
-  defp reload_current_extension_generation(server, state, project, verified_config) do
+  defp reload_current_extension_generation(
+         server,
+         state,
+         project,
+         verified_config,
+         withdrawal_overrides \\ nil
+       ) do
     changed = ExtSupervisor.pending_artifact_restarts(Minga.Extension.Registry)
     blocking = Enum.reject(changed, &withdrawn_project_extension?(&1, project))
 
     case blocking do
       [] ->
-        reload_with_verified_config(server, state, project, verified_config)
+        reload_with_verified_config(
+          server,
+          state,
+          project,
+          verified_config,
+          withdrawal_overrides
+        )
 
       names ->
         formatted = Enum.map_join(names, ", ", &Atom.to_string/1)
@@ -1308,9 +1388,16 @@ defmodule Minga.Config.Loader do
           GenServer.server(),
           state(),
           trusted_project(),
-          {String.t(), binary()} | nil
+          {String.t(), binary()} | nil,
+          withdrawal_overrides() | nil
         ) :: reload_outcome()
-  defp reload_with_verified_config(server, state, project, verified_config) do
+  defp reload_with_verified_config(
+         server,
+         state,
+         project,
+         verified_config,
+         withdrawal_overrides
+       ) do
     %{inputs: inputs, report: report, publication_host: host} = state
     {generation, :reloading} = command_generation(server)
     publish_generation(server, generation, {:rebuilding, self()})
@@ -1345,7 +1432,8 @@ defmodule Minga.Config.Loader do
               project,
               report,
               busy,
-              verified_config
+              verified_config,
+              withdrawal_overrides
             )
           after
             maybe_publish_option_changes(inputs.options_server, options_baseline)
@@ -1436,7 +1524,8 @@ defmodule Minga.Config.Loader do
           trusted_project(),
           load_report() | nil,
           [busy_extension()],
-          {String.t(), binary()} | nil
+          {String.t(), binary()} | nil,
+          withdrawal_overrides() | nil
         ) ::
           load_report()
   defp load_all(
@@ -1446,7 +1535,8 @@ defmodule Minga.Config.Loader do
          project,
          previous_report \\ nil,
          busy \\ [],
-         verified_config \\ nil
+         verified_config \\ nil,
+         withdrawal_overrides \\ nil
        )
        when is_boolean(safe_mode?) do
     %{keymap_server: keymap_server, options_server: options_server} = inputs
@@ -1492,6 +1582,9 @@ defmodule Minga.Config.Loader do
         # 3. Eval global config
         custom_config? = config_source == :cli
 
+        {effective_config, admitted_config_bytes} =
+          resolve_global_config_source(config_path, verified_config, withdrawal_overrides)
+
         config_eval_failure =
           with_config_source(:config, fn ->
             eval_global_config_with_gateways(
@@ -1499,7 +1592,7 @@ defmodule Minga.Config.Loader do
               config_path,
               custom_config?,
               previous_failure,
-              verified_config
+              effective_config
             )
           end)
 
@@ -1521,9 +1614,9 @@ defmodule Minga.Config.Loader do
         # 5. Eval generated GUI settings overlay
         gui_settings_path = Path.join(config_dir, "gui_settings.exs")
 
-        gui_settings_error =
+        {gui_settings_error, admitted_gui_settings_bytes} =
           with_config_source(:gui_settings, fn ->
-            LoadFailure.message(eval_if_exists(gui_settings_path))
+            eval_gui_settings(gui_settings_path, withdrawal_overrides)
           end)
 
         # 6. Eval after.exs
@@ -1595,7 +1688,13 @@ defmodule Minga.Config.Loader do
           modules_errors: modules_errors,
           modules_fingerprint: modules_fingerprint,
           extension_declarations_fingerprints:
-            extension_declarations_fingerprints(config_path, gui_settings_path),
+            effective_declaration_fingerprints(
+              config_path,
+              gui_settings_path,
+              withdrawal_overrides
+            ),
+          admitted_config_bytes: admitted_config_bytes,
+          admitted_gui_settings_bytes: admitted_gui_settings_bytes,
           project_config_path: project_part_path(project_file),
           project_config_error: project_config_error,
           project_config:
@@ -1641,6 +1740,8 @@ defmodule Minga.Config.Loader do
       modules_fingerprint: user_modules_fingerprint(config_dir),
       extension_declarations_fingerprints:
         extension_declarations_fingerprints(config_path, gui_settings_path),
+      admitted_config_bytes: snapshot_file_bytes(config_path),
+      admitted_gui_settings_bytes: snapshot_file_bytes(gui_settings_path),
       project_config_path: nil,
       project_config_error: nil,
       project_config: :none,
@@ -2712,7 +2813,7 @@ defmodule Minga.Config.Loader do
           String.t(),
           boolean(),
           LoadFailure.t() | nil,
-          {String.t(), binary()} | nil
+          config_snapshot() | nil
         ) ::
           LoadFailure.t() | nil
   defp eval_global_config_with_gateways(
@@ -2738,8 +2839,10 @@ defmodule Minga.Config.Loader do
           String.t(),
           boolean(),
           LoadFailure.t() | nil,
-          {String.t(), binary()} | nil
+          config_snapshot() | nil
         ) :: LoadFailure.t() | nil
+  defp eval_global_config(path, _custom?, _previous_failure, {path, :absent}), do: nil
+
   defp eval_global_config(path, _custom?, _previous_failure, {path, bytes})
        when is_binary(bytes) do
     instrumented = instrument_managed_block(bytes)
@@ -2875,6 +2978,61 @@ defmodule Minga.Config.Loader do
     case {begins, ends} do
       {[b], [e]} when b < e -> {:ok, b, e}
       _other -> :error
+    end
+  end
+
+  @spec resolve_global_config_source(
+          String.t(),
+          {String.t(), binary()} | nil,
+          withdrawal_overrides() | nil
+        ) :: {config_snapshot() | nil, snapshot_content()}
+  defp resolve_global_config_source(_config_path, _verified, {cfg_snapshot, _gui, _fps}),
+    do: {cfg_snapshot, elem(cfg_snapshot, 1)}
+
+  defp resolve_global_config_source(config_path, {config_path, bytes}, nil)
+       when is_binary(bytes),
+       do: {{config_path, bytes}, bytes}
+
+  defp resolve_global_config_source(config_path, _verified, nil) do
+    case snapshot_file_bytes(config_path) do
+      bytes when is_binary(bytes) -> {{config_path, bytes}, bytes}
+      :absent -> {nil, :absent}
+    end
+  end
+
+  @spec eval_gui_settings(String.t(), withdrawal_overrides() | nil) ::
+          {String.t() | nil, snapshot_content()}
+  defp eval_gui_settings(path, {_cfg, {path, :absent}, _fps}), do: {nil, :absent}
+
+  defp eval_gui_settings(path, {_cfg, {path, bytes}, _fps}) when is_binary(bytes) do
+    {LoadFailure.message(eval_config_bytes_or_file(path, bytes)), bytes}
+  end
+
+  defp eval_gui_settings(path, _overrides) do
+    case snapshot_file_bytes(path) do
+      bytes when is_binary(bytes) ->
+        {LoadFailure.message(eval_config_bytes_or_file(path, bytes)), bytes}
+
+      :absent ->
+        {nil, :absent}
+    end
+  end
+
+  @spec effective_declaration_fingerprints(
+          String.t(),
+          String.t(),
+          withdrawal_overrides() | nil
+        ) :: declaration_fingerprints()
+  defp effective_declaration_fingerprints(_config_path, _gui_path, {_cfg, _gui, fps}), do: fps
+
+  defp effective_declaration_fingerprints(config_path, gui_path, nil),
+    do: extension_declarations_fingerprints(config_path, gui_path)
+
+  @spec snapshot_file_bytes(String.t()) :: snapshot_content()
+  defp snapshot_file_bytes(path) do
+    case File.read(path) do
+      {:ok, bytes} -> bytes
+      {:error, _reason} -> :absent
     end
   end
 

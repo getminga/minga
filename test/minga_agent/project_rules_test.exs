@@ -81,6 +81,31 @@ defmodule MingaAgent.ProjectRulesTest do
     assert ProjectRules.savable?(root, store_path: store)
   end
 
+  test "add/3 fails when consent store cannot be persisted on first trust or refresh", context do
+    root = project(context)
+    blocking = Path.join(context.tmp_dir, "blocking-file")
+    File.write!(blocking, "blocker")
+    unwritable_store = Path.join(blocking, "trusted-projects.json")
+
+    assert {:error, {:write_failed, {:store_error, :enotdir}}} =
+             ProjectRules.add(root, [@network], store_path: unwritable_store)
+
+    # Already-trusted project with an unwritable store directory must also report failure.
+    root2 = Path.join(context.tmp_dir, "proj-refresh")
+    File.mkdir_p!(root2)
+    File.chmod!(root2, 0o700)
+    store_dir = Path.join(context.tmp_dir, "ro-store-dir")
+    File.mkdir_p!(store_dir)
+    store = Path.join(store_dir, "trusted-projects.json")
+    assert {:ok, [@network]} = ProjectRules.add(root2, [@network], store_path: store)
+
+    File.chmod!(store_dir, 0o500)
+    on_exit(fn -> File.chmod(store_dir, 0o700) end)
+
+    assert {:error, {:write_failed, :eacces}} =
+             ProjectRules.add(root2, [@writes], store_path: store)
+  end
+
   test "a rules file anyone can write is refused, not read", context do
     root = project(context)
     opts = store_opts(context)

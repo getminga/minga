@@ -130,17 +130,10 @@ defmodule MingaAgent.ProjectRules do
          :ok <- check_project_trusted(canonical, opts),
          was_empty? <- consent_empty?(canonical, opts),
          {:ok, saved} <- read_rules(canonical, opts),
-         :ok <- ensure_folder(canonical, opts) do
-      rules = change.(saved)
-
-      case write(canonical, rules) do
-        {:ok, written} ->
-          sync_consent_after_write(canonical, written, was_empty?, opts)
-          {:ok, written}
-
-        error ->
-          error
-      end
+         :ok <- ensure_folder(canonical, opts),
+         {:ok, written} <- write(canonical, change.(saved)),
+         :ok <- sync_consent_after_write(canonical, written, was_empty?, opts) do
+      {:ok, written}
     end
   end
 
@@ -166,19 +159,29 @@ defmodule MingaAgent.ProjectRules do
     end
   end
 
-  @spec sync_consent_after_write(String.t(), [Rule.t()], boolean(), [option()]) :: :ok
+  @spec sync_consent_after_write(String.t(), [Rule.t()], boolean(), [option()]) ::
+          :ok | {:error, {:write_failed, term()}}
   defp sync_consent_after_write(canonical, rules, was_empty?, opts) do
     if Keyword.has_key?(opts, :trusted?) do
       :ok
     else
-      c_opts = consent_opts(opts)
+      persist_consent_after_write(canonical, rules, was_empty?, consent_opts(opts))
+    end
+  end
 
-      if was_empty? and rules != [] do
-        _ = Consent.trust!(canonical, Keyword.put(c_opts, :broadcast?, false))
-        :ok
-      else
-        Consent.refresh_if_trusted(canonical, c_opts)
-      end
+  @spec persist_consent_after_write(String.t(), [Rule.t()], boolean(), [Consent.option()]) ::
+          :ok | {:error, {:write_failed, term()}}
+  defp persist_consent_after_write(canonical, rules, true, c_opts) when rules != [] do
+    case Consent.trust!(canonical, Keyword.put(c_opts, :broadcast?, false)) do
+      {:ok, _canon, _digest} -> :ok
+      {:error, reason} -> {:error, {:write_failed, reason}}
+    end
+  end
+
+  defp persist_consent_after_write(canonical, _rules, _was_empty?, c_opts) do
+    case Consent.refresh_if_trusted(canonical, c_opts) do
+      :ok -> :ok
+      {:error, reason} -> {:error, {:write_failed, reason}}
     end
   end
 

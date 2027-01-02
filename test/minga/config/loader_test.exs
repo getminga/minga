@@ -4774,6 +4774,65 @@ defmodule Minga.Config.LoaderTest do
 
       assert is_binary(digest)
     end
+
+    test "revoking trust withdraws project settings and hooks even when global extension declaration changed" do
+      {minga_dir, config_home, cleanup} =
+        make_config_dir("""
+        use Minga.Config
+        set :tab_width, 2
+        """)
+
+      on_exit(cleanup)
+
+      root =
+        Path.join(
+          System.tmp_dir!(),
+          "minga_withdraw_pending_global_#{System.unique_integer([:positive])}"
+        )
+
+      File.mkdir_p!(root)
+      on_exit(fn -> File.rm_rf!(root) end)
+
+      File.write!(
+        Path.join(root, ".minga.exs"),
+        """
+        use Minga.Config
+        set :tab_width, 8
+        on :after_save, fn pid -> send(pid, :revoked_hook_ran) end
+        """
+      )
+
+      store = test_consent_store(config_home)
+      {:ok, canonical} = Minga.Project.Root.canonical_path(root)
+      {:ok, ^canonical, _digest} = Consent.trust!(root, store_path: store, broadcast?: false)
+
+      pid = start_loader(config_home, root, consent_store: store, trust?: false)
+      assert {:loaded, ^canonical, [_], []} = Loader.project_config(pid)
+      assert Options.get(test_options_server(), :tab_width) == 8
+      Minga.Config.Hooks.run(:after_save, [self()])
+      assert_receive :revoked_hook_ran
+
+      # Edit global config.exs to add an extension declaration that requires restart, and set a sentinel option.
+      File.write!(
+        Path.join(minga_dir, "config.exs"),
+        """
+        use Minga.Config
+        set :tab_width, 6
+        extension :pending_global_ext, path: "/nonexistent/pending_global_ext"
+        """
+      )
+
+      :ok = Consent.untrust!(root, store_path: store, broadcast?: false)
+
+      assert {:error, error} = Loader.reload(pid)
+      assert error =~ "Extension declarations changed; restart Minga before config reload"
+      assert {:untrusted, ^canonical, :never_trusted} = Loader.project_config(pid)
+      assert Options.get(test_options_server(), :tab_width) == 2
+      Minga.Config.Hooks.run(:after_save, [self()])
+      :sys.get_state(Minga.Config.Hooks)
+      refute_received :revoked_hook_ran
+      assert :error = ExtRegistry.get(:pending_global_ext)
+    end
   end
 
   # ── Helpers ─────────────────────────────────────────────────────────────────

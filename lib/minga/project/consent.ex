@@ -165,8 +165,8 @@ defmodule Minga.Project.Consent do
 
   Used when Minga itself updates `.minga/permissions.local.toml` in an already-trusted project after the user chooses "Always for this project".
   """
-  @spec refresh_if_trusted(String.t()) :: :ok
-  @spec refresh_if_trusted(String.t(), [option()]) :: :ok
+  @spec refresh_if_trusted(String.t()) :: :ok | {:error, term()}
+  @spec refresh_if_trusted(String.t(), [option()]) :: :ok | {:error, term()}
   def refresh_if_trusted(root, opts \\ []) when is_binary(root) and is_list(opts) do
     case Sources.inspect_trust(root, trust_opts(opts)) do
       {:ok, %{sources: %{root: canonical}, digest: digest}} ->
@@ -202,13 +202,11 @@ defmodule Minga.Project.Consent do
     Keyword.drop(opts, [:trusted?, :consent_store])
   end
 
-  @spec refresh_canonical_entry(String.t(), String.t(), String.t()) :: :ok
+  @spec refresh_canonical_entry(String.t(), String.t(), String.t()) :: :ok | {:error, term()}
   defp refresh_canonical_entry(store_path, canonical, digest) do
     update_store(store_path, fn projects ->
       update_trusted_hash(projects, canonical, digest)
     end)
-
-    :ok
   end
 
   @spec update_trusted_hash(map(), String.t(), String.t()) :: map()
