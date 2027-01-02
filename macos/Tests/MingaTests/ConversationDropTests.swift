@@ -90,7 +90,7 @@ struct ConversationDropPreviewTests {
         #expect(preview.caret == caret)
     }
 
-    @Test("transcript file drops refuse when the composer cursor position cannot be captured")
+    @Test("transcript file drops pin the displayed draft presentation when cursor is offscreen and refuse without one")
     @MainActor
     func transcriptDropRequiresPinnedComposerPosition() throws {
         _ = NSApplication.shared
@@ -105,8 +105,23 @@ struct ConversationDropPreviewTests {
             coreTextRenderer: ctRenderer,
             fontManager: fm
         )
-        #expect(editor.conversationDropTarget(for: .transcript(caret: nil)) == nil)
+        // With no presentation at all, even allowOffscreenCursor refuses.
+        #expect(editor.conversationDropTarget(for: .transcript(caret: nil), allowOffscreenCursor: true) == nil)
         #expect(guiState.conversationDropState.refusalFlashes == 1)
+
+        // With a live composer presentation (e.g. long draft scrolled offscreen), file drops pin that draft's identity with row/offset 0 so the core attaches at its real cursor or refuses after a chat switch.
+        guiState.agentChatState.update(
+            visible: true, status: .idle, model: "", thinkingLevel: "",
+            prompt: "long draft", promptLineCount: 1, promptCursorLine: 0, promptCursorCol: 1,
+            promptMode: .insert, promptVisibleRows: 2, promptCompletion: nil,
+            promptPresentation: 901, promptFocused: false
+        )
+        #expect(
+            editor.conversationDropTarget(for: .transcript(caret: nil), allowOffscreenCursor: true)
+                == .text(EditorTextTarget(windowID: EditorNSView.composerWindowID, presentationID: 901, rowIndex: 0, rowID: 0, utf16Offset: 0))
+        )
+        // Raw image drops keep requiring a visible cursor row.
+        #expect(editor.conversationDropTarget(for: .transcript(caret: nil), allowOffscreenCursor: false) == nil)
     }
 }
 

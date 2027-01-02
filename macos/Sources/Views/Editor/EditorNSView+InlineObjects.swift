@@ -202,7 +202,7 @@ extension EditorNSView {
                 let candidates = files.candidates
                 // Nothing in it attaches, so releasing does nothing (the preview said why).
                 guard ConversationDropPreview(files: candidates, caret: nil).attachesAnything else { return false }
-                guard let target = conversationDropTarget(for: zone) else { return false }
+                guard let target = conversationDropTarget(for: zone, allowOffscreenCursor: true) else { return false }
                 // The BEAM focuses the composer and enters Insert mode for Vim on a successful drop; rejected/read-only drops leave both unchanged.
                 sendDrop(files, target: target, acceptable: true)
                 return true
@@ -245,20 +245,41 @@ extension EditorNSView {
         }
     }
 
-    package func conversationDropTarget(for zone: EditorDropZone) -> DropFilesTarget? {
+    package func conversationDropTarget(
+        for zone: EditorDropZone,
+        allowOffscreenCursor: Bool = false
+    ) -> DropFilesTarget? {
         switch zone {
         case .composer(let position, _):
             return .text(position)
         case .transcript:
-            guard let position = composerCursorTextTarget() else {
-                dispatcher.guiState.conversationDropState.flashRefusal()
-                announce("Not attached: scroll the draft back to its cursor or drop directly in the composer")
-                return nil
+            if let position = composerCursorTextTarget() {
+                return .text(position)
             }
-            return .text(position)
+            if allowOffscreenCursor, let presentationID = composerPresentationID(), presentationID != 0 {
+                return .text(EditorTextTarget(
+                    windowID: Self.composerWindowID,
+                    presentationID: presentationID,
+                    rowIndex: 0,
+                    rowID: 0,
+                    utf16Offset: 0
+                ))
+            }
+            dispatcher.guiState.conversationDropState.flashRefusal()
+            announce("Not attached: scroll the draft back to its cursor or drop directly in the composer")
+            return nil
         case .homeComposer, .pane:
             return nil
         }
+    }
+
+    private func composerPresentationID() -> UInt64? {
+        let panePresentation = dispatcher.visibleEditorPresentation?.textLayout?.panes
+            .first(where: { $0.windowID == Self.composerWindowID && $0.presentationID != 0 })?
+            .presentationID
+        if let panePresentation { return panePresentation }
+        let chatPresentation = dispatcher.guiState.agentChatState.promptPresentation
+        return chatPresentation != 0 ? chatPresentation : nil
     }
 
     package func handleRawImageDrop(
