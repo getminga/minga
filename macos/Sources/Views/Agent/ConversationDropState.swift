@@ -38,23 +38,14 @@ nonisolated public struct DroppedFileCandidate: Equatable, Sendable {
         "bmp", "heic", "heif", "svg", "tif", "tiff", "avif", "ico"
     ]
 
-    /// Known non-text binary extensions refused in drag previews; the BEAM still validates bytes on release.
-    public static let binaryExtensions: Set<String> = [
-        "bin", "pdf", "zip", "tar", "gz", "tgz", "xz", "bz2", "7z", "rar",
-        "dmg", "pkg", "iso", "exe", "dll", "so", "dylib", "o", "a", "wasm",
-        "mp3", "mp4", "m4a", "mov", "avi", "mkv", "wav", "flac", "ogg",
-        "woff", "woff2", "ttf", "otf", "eot",
-        "db", "sqlite", "sqlite3", "class", "pyc", "beam", "jar", "war",
-        "doc", "docx", "xls", "xlsx", "ppt", "pptx", "pages", "numbers", "key"
-    ]
-
-    /// A file judged by its name's extension, case-insensitively.
+    /// A file judged by its name's extension, case-insensitively, matching the BEAM's `ImageAttach.read_mixed_files/1` split.
+    /// Non-image names stay advisory text candidates so the core decides eligibility identically for drop and chooser.
     public init(url: URL) {
         let ext = url.pathExtension.lowercased()
         let kind: Kind
         if Self.imageExtensions.contains(ext) {
             kind = .image
-        } else if Self.unsupportedImageExtensions.contains(ext) || Self.binaryExtensions.contains(ext) {
+        } else if Self.unsupportedImageExtensions.contains(ext) {
             kind = .unsupported
         } else {
             kind = .text

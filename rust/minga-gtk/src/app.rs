@@ -989,6 +989,7 @@ impl Shell {
                 && composer.prompt_presentation() == initiating_presentation
         };
         if focus_is_agent
+            && initiating_presentation != 0
             && same_active_chat
             && composer.widget().is_visible()
             && composer.editor_view().is_mapped()

@@ -78,6 +78,36 @@ struct ConversationDropPreviewTests {
         #expect(preview.caption == "Attach 2")
         #expect(preview.reason == "· skip 1")
     }
+
+    @Test("non-image names like exported-public.key stay advisory text candidates matching the core")
+    func advisoryTextExtension() {
+        let preview = ConversationDropPreview(files: files("exported-public.key"), caret: caret)
+        #expect(preview.verdict == .attach)
+        #expect(preview.contentKind == .text)
+        #expect(preview.attachesAnything)
+        #expect(preview.caption == "Drop to attach exported-public.key")
+        #expect(preview.reason == "· Text snapshot")
+        #expect(preview.caret == caret)
+    }
+
+    @Test("transcript file drops refuse when the composer cursor position cannot be captured")
+    @MainActor
+    func transcriptDropRequiresPinnedComposerPosition() throws {
+        _ = NSApplication.shared
+        let spy = SpyEncoder()
+        let guiState = GUIState()
+        let disp = CommandDispatcher(cols: 80, rows: 24, guiState: guiState)
+        let fm = FontManager(name: "Menlo", size: 13.0, scale: 1.0)
+        let ctRenderer = try #require(makeOffscreenRenderer(factories: offscreenNativeTestFactories(), fontManager: fm))
+        let editor = EditorNSView(
+            encoder: spy,
+            dispatcher: disp,
+            coreTextRenderer: ctRenderer,
+            fontManager: fm
+        )
+        #expect(editor.conversationDropTarget(for: .transcript(caret: nil)) == nil)
+        #expect(guiState.conversationDropState.refusalFlashes == 1)
+    }
 }
 
 @Suite("Inline object fade")

@@ -33,13 +33,6 @@ pub const IMAGE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
 pub const UNSUPPORTED_IMAGE_EXTENSIONS: [&str; 8] =
     ["bmp", "heic", "heif", "svg", "tif", "tiff", "avif", "ico"];
 
-/// Known non-text binary extensions refused in drag previews; the BEAM still validates bytes on release.
-pub const BINARY_EXTENSIONS: [&str; 39] = [
-    "bin", "pdf", "zip", "tar", "gz", "tgz", "xz", "bz2", "7z", "rar", "dmg", "pkg", "iso", "exe",
-    "dll", "so", "dylib", "o", "a", "wasm", "mp3", "mp4", "m4a", "mov", "avi", "mkv", "wav",
-    "flac", "ogg", "woff", "woff2", "ttf", "otf", "eot", "db", "sqlite", "sqlite3", "class", "pyc",
-];
-
 /// Supported raw image MIME types in preference order (lossless / native formats first).
 pub const RAW_IMAGE_MIMES: [&str; 4] = ["image/png", "image/webp", "image/gif", "image/jpeg"];
 
@@ -67,9 +60,7 @@ impl DroppedCandidate {
             .map(str::to_string);
         let kind = match path.extension().and_then(|e| e.to_str()) {
             Some(ext) if is_image_extension(ext) => CandidateKind::Image,
-            Some(ext) if is_unsupported_image_extension(ext) || is_binary_extension(ext) => {
-                CandidateKind::Unsupported
-            }
+            Some(ext) if is_unsupported_image_extension(ext) => CandidateKind::Unsupported,
             _ => CandidateKind::Text,
         };
         Self { name, kind }
@@ -126,12 +117,6 @@ pub fn is_image_extension(ext: &str) -> bool {
 pub fn is_unsupported_image_extension(ext: &str) -> bool {
     let lower = ext.to_ascii_lowercase();
     UNSUPPORTED_IMAGE_EXTENSIONS.contains(&lower.as_str())
-}
-
-/// Whether `ext` is a known non-text binary extension refused during drag previews.
-pub fn is_binary_extension(ext: &str) -> bool {
-    let lower = ext.to_ascii_lowercase();
-    BINARY_EXTENSIONS.contains(&lower.as_str()) || lower == "beam"
 }
 
 /// Whether `mime` is a raw image MIME type accepted by `drop_image_data`.
@@ -859,8 +844,15 @@ mod tests {
             "\u{00b7} Images or UTF-8 text files only"
         );
 
-        let refused_many = ConversationDropPreview::from_paths(&["/tmp/a.bmp", "/tmp/b.pdf"]);
+        let refused_many = ConversationDropPreview::from_paths(&["/tmp/a.bmp", "/tmp/b.heic"]);
         assert_eq!(refused_many.caption, "Can't attach 2 files");
+
+        // Non-image names stay advisory text candidates so the core decides eligibility identically for drop and chooser.
+        let key_export = ConversationDropPreview::from_paths(&["/tmp/exported-public.key"]);
+        assert_eq!(key_export.verdict, DropVerdict::Attach);
+        assert_eq!(key_export.content_kind, DropContentKind::Text);
+        assert_eq!(key_export.caption, "Drop to attach exported-public.key");
+        assert_eq!(key_export.reason, "\u{00b7} Text snapshot");
 
         let home_refused = ConversationDropPreview::images_only_from_paths(&["/tmp/notes.txt"]);
         assert_eq!(home_refused.verdict, DropVerdict::Refused);

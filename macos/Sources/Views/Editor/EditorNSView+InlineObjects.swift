@@ -130,7 +130,7 @@ final class InlineObjectPopoverDelegate: NSObject, NSPopoverDelegate {
 }
 
 /// Where a drag over the editor view would land.
-enum EditorDropZone: Equatable {
+package enum EditorDropZone: Equatable {
     /// The composer, at the text position under the pointer.
     case composer(EditorTextTarget, caret: CGRect?)
     /// The transcript: the files land at the composer's cursor.
@@ -202,7 +202,7 @@ extension EditorNSView {
                 let candidates = files.candidates
                 // Nothing in it attaches, so releasing does nothing (the preview said why).
                 guard ConversationDropPreview(files: candidates, caret: nil).attachesAnything else { return false }
-                let target: DropFilesTarget = if case .composer(let position, _) = zone { .text(position) } else { .agentTranscript }
+                guard let target = conversationDropTarget(for: zone) else { return false }
                 // The BEAM focuses the composer and enters Insert mode for Vim on a successful drop; rejected/read-only drops leave both unchanged.
                 sendDrop(files, target: target, acceptable: true)
                 return true
@@ -226,16 +226,9 @@ extension EditorNSView {
             case .homeComposer(let offer):
                 target = .homeComposer(offer: offer)
                 acceptable = false
-            case .composer(let position, _):
-                target = .text(position)
-                acceptable = true
-            case .transcript:
-                guard let position = composerCursorTextTarget() else {
-                    dispatcher.guiState.conversationDropState.flashRefusal()
-                    announce("Not attached: scroll the draft back to its cursor or drop directly in the composer")
-                    return false
-                }
-                target = .text(position)
+            case .composer, .transcript:
+                guard let resolved = conversationDropTarget(for: zone) else { return false }
+                target = resolved
                 acceptable = true
             case .pane:
                 // Raw image bytes have no backing file on disk for an editor pane to open.
@@ -249,6 +242,22 @@ extension EditorNSView {
                 target: target,
                 acceptable: acceptable
             )
+        }
+    }
+
+    package func conversationDropTarget(for zone: EditorDropZone) -> DropFilesTarget? {
+        switch zone {
+        case .composer(let position, _):
+            return .text(position)
+        case .transcript:
+            guard let position = composerCursorTextTarget() else {
+                dispatcher.guiState.conversationDropState.flashRefusal()
+                announce("Not attached: scroll the draft back to its cursor or drop directly in the composer")
+                return nil
+            }
+            return .text(position)
+        case .homeComposer, .pane:
+            return nil
         }
     }
 
@@ -1343,6 +1352,12 @@ private struct DraggedFiles {
         guard let type = UTType(identifier) else { return .unsupported }
         if [UTType.png, .jpeg, .gif, .webP].contains(where: { type.conforms(to: $0) }) {
             return .image
+        }
+        // Check unsupported image UTTypes (especially SVG, which conforms to XML) before text types.
+        if type.conforms(to: .svg) || type.conforms(to: .bmp) || type.conforms(to: .heic)
+            || type.conforms(to: .heif) || type.conforms(to: .tiff) || type.conforms(to: .ico)
+            || identifier.lowercased().contains("avif") {
+            return .unsupported
         }
         if [UTType.utf8PlainText, .plainText, .sourceCode, .json, .xml].contains(where: { type.conforms(to: $0) }) {
             return .text

@@ -1,3 +1,4 @@
+import AppKit
 import MingaCore
 import MingaProtocol
 @testable import MingaUI
@@ -292,6 +293,44 @@ extension AgentPromptPresentationTests {
         #expect(texts.contains("Text snapshot"))
         #expect(texts.contains("notes.txt"))
         #expect(texts.contains("Drop images or text files"))
+    }
+
+    @Test("Long snapshot filename truncates within a 300-point pane so Remove stays inside bounds")
+    @MainActor func longSnapshotChipFitsNarrowPane() throws {
+        let longName = String(repeating: "very_long_segment_", count: 4) + "notes.txt"
+        #expect(longName.count > 65)
+        let state = AgentChatState(prompt: "", promptMode: .insert, promptVisibleRows: 1)
+        state.update(
+            visible: true, status: .idle, model: "", thinkingLevel: "",
+            prompt: "", promptLineCount: 1, promptCursorLine: 0, promptCursorCol: 0,
+            promptMode: .insert, promptVisibleRows: 1, promptCompletion: nil,
+            draftAttachmentCount: 1, draftAttachmentOffer: 55, promptFocused: true
+        )
+        state.setDraftAttachmentItems([
+            AgentDraftAttachmentItem(rowID: 3, kind: .file, label: longName, byteSize: 420)
+        ])
+
+        let recorder = AnatomyPartRecorder()
+        let content = AgentPromptView(state: state, isInsertMode: true, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+            .environment(\.anatomyPartRecorder, recorder)
+            .frame(width: 300)
+        let host = NSHostingView(rootView: content)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 300, height: 220),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        host.display()
+
+        let chip = try #require(recorder.frames.first { $0.name == "conversation.draftSnapshotChip" })
+        let remove = try #require(recorder.frames.first { $0.name == "conversation.draftSnapshotRemove" })
+        #expect(chip.frame.maxX <= 300.5)
+        #expect(remove.frame.maxX <= chip.frame.maxX + 0.5)
+        #expect(remove.frame.maxX <= 300.5)
     }
 
 }

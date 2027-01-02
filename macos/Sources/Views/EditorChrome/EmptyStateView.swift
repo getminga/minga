@@ -1694,7 +1694,13 @@ struct HomeWrapFlowLayout: Layout {
         let limit = maxWidth.isFinite && maxWidth > 0 ? maxWidth : .infinity
 
         for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
+            let natural = subview.sizeThatFits(.unspecified)
+            let size: CGSize
+            if limit.isFinite && natural.width > limit {
+                size = subview.sizeThatFits(ProposedViewSize(width: limit, height: nil))
+            } else {
+                size = natural
+            }
             let needed = current.items.isEmpty ? size.width : current.width + horizontalSpacing + size.width
             if !current.items.isEmpty && needed > limit {
                 rows.append(current)
