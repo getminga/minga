@@ -130,52 +130,57 @@ defmodule MingaEditor.Agent.PromptInputTest do
       assert DraftImages.empty?(state.workspace.agent_ui.panel.draft_images)
     end
 
-    test "a file refused after reading refuses the whole drop", %{
-      scheduler: scheduler,
-      tmp_dir: dir
-    } do
+    test "a mixed drop with one valid image and one oversized image attaches the valid image and reports the skipped one",
+         %{
+           scheduler: scheduler,
+           tmp_dir: dir
+         } do
       fine = Path.join(dir, "fine.png")
       File.write!(fine, @png)
       big = oversized_image(dir)
       {state, port} = image_drop_state(scheduler)
+      owner = state.last_conversation
+      {state, session} = attach_draft_session(state, owner, dir)
 
       state = drop_image_paths(state, 5, [fine, big])
-      assert_receive {:composer_images_read, %{paths: [^fine, ^big]}, _result} = reply
+      assert_receive {:composer_images_read, %{paths: [^fine, ^big]}, {:mixed, _}} = reply
       assert {:noreply, state} = MingaEditor.handle_info(reply, state)
+      state = finish_image_attach(state, session, owner, 1)
 
-      notice = "Not attached: big.png is 25.1 MB, the limit is 25 MB"
-      assert_drop_reply(port, 5, 1, notice)
+      notice = "Attached fine.png as Image 1 · skipped big.png (is 25.1 MB, the limit is 25 MB)"
+      assert_drop_reply(port, 5, 0, notice)
       refute MinibufferData.from_state(state).visible
       assert NoticeWorkflow.message(state) == notice
 
       assert_drop_warning(
-        "[agent/warning] Not attached: #{fine}, because another file in the same drop could not be attached"
+        "[agent/warning] Not attached: #{big}, because is 25.1 MB, the limit is 25 MB"
       )
 
-      assert_drop_warning("[agent/warning] Not attached: #{big} is 25.1 MB, the limit is 25 MB")
-      assert composer_text(state) == ""
-      assert DraftImages.empty?(state.workspace.agent_ui.panel.draft_images)
+      images = state.workspace.agent_ui.panel.draft_images
+      assert [_] = DraftImages.live_ids(images, composer_text(state))
     end
 
     test "a drop with nothing attachable inserts nothing and says why", %{
       scheduler: scheduler,
       tmp_dir: dir
     } do
-      notes = Path.join(dir, "notes.txt")
-      File.write!(notes, "notes")
+      binary = Path.join(dir, "archive.bin")
+      File.write!(binary, <<1, 2, 0, 3>>)
       {state, port} = image_drop_state(scheduler)
 
-      state = drop_image_paths(state, 6, [notes])
+      state = drop_image_paths(state, 6, [binary])
+      assert_receive {:composer_images_read, %{paths: [^binary]}, {:mixed, _}} = reply
+      assert {:noreply, state} = MingaEditor.handle_info(reply, state)
 
       notice =
-        "Not attached: notes.txt, because only PNG, JPEG, GIF or WebP images can be attached"
+        "Not attached: archive.bin, because only PNG, JPEG, GIF or WebP images and UTF-8 text files can be attached"
 
       assert_drop_reply(port, 6, 1, notice)
       refute MinibufferData.from_state(state).visible
       assert NoticeWorkflow.message(state) == notice
 
       assert_drop_warning(
-        "[agent/warning] Not attached: #{notes}, because only PNG, JPEG, GIF or WebP images can be attached"
+        "[agent/warning] Not attached: #{binary}, because only PNG, JPEG, GIF or WebP images and UTF-8 text files can be attached"
       )
 
       assert composer_text(state) == ""
@@ -192,7 +197,10 @@ defmodule MingaEditor.Agent.PromptInputTest do
 
       state = drop_image_paths(state, 8, [image])
       closed = Conversations.close(state, owner)
-      assert_receive {:composer_images_read, %{owner: ^owner}, [{^image, {:ok, _image}}]} = reply
+
+      assert_receive {:composer_images_read, %{owner: ^owner},
+                      {:mixed, [{:image, ^image, {:ok, _image}}]}} = reply
+
       assert {:noreply, _state} = MingaEditor.handle_info(reply, closed)
 
       assert_drop_reply(
@@ -267,9 +275,9 @@ defmodule MingaEditor.Agent.PromptInputTest do
   @tag :tmp_dir
   test "a mixed drop with one image names the attached and skipped files", %{tmp_dir: dir} do
     shot = Path.join(dir, "shot.png")
-    notes = Path.join(dir, "notes.txt")
+    notes = Path.join(dir, "notes.bmp")
     File.write!(shot, @png)
-    File.write!(notes, "notes")
+    File.write!(notes, "BMfake")
     :ok = Events.subscribe(:log_message)
 
     {attached, port} = attach_drop(dir, 4, [notes, shot], [shot])
@@ -278,7 +286,9 @@ defmodule MingaEditor.Agent.PromptInputTest do
     assert {:ok, %{number: 1, name: ^shot}} = DraftImages.fetch(images, id)
     assert composer_text(attached) == DraftImages.marker(id) <> " "
 
-    notice = "Attached shot.png as Image 1 · skipped notes.txt"
+    notice =
+      "Attached shot.png as Image 1 · skipped notes.bmp (only PNG, JPEG, GIF or WebP images can be attached)"
+
     assert_drop_reply(port, 4, 0, notice)
     assert NoticeWorkflow.message(attached) == notice
 
@@ -296,10 +306,10 @@ defmodule MingaEditor.Agent.PromptInputTest do
   } do
     second = Path.join(dir, "second.png")
     first = Path.join(dir, "first.png")
-    z_notes = Path.join(dir, "z.txt")
-    a_notes = Path.join(dir, "a.txt")
+    z_notes = Path.join(dir, "z.bmp")
+    a_notes = Path.join(dir, "a.bmp")
     for image <- [second, first], do: File.write!(image, @png)
-    for notes <- [z_notes, a_notes], do: File.write!(notes, "notes")
+    for notes <- [z_notes, a_notes], do: File.write!(notes, "BMfake")
     :ok = Events.subscribe(:log_message)
 
     {attached, port} =
@@ -310,10 +320,18 @@ defmodule MingaEditor.Agent.PromptInputTest do
     assert {:ok, %{number: 1, name: ^second}} = DraftImages.fetch(images, one)
     assert {:ok, %{number: 2, name: ^first}} = DraftImages.fetch(images, two)
     assert composer_text(attached) == DraftImages.marker(one) <> DraftImages.marker(two) <> " "
-    assert_drop_reply(port, 4, 0, "Attached 2 images · skipped z.txt, a.txt")
+
+    reason = "only PNG, JPEG, GIF or WebP images can be attached"
+
+    assert_drop_reply(
+      port,
+      4,
+      0,
+      "Attached 2 images · skipped z.bmp (#{reason}), a.bmp (#{reason})"
+    )
 
     assert NoticeWorkflow.message(attached) ==
-             "Attached 2 images as Image 1 to Image 2 · skipped z.txt, a.txt"
+             "Attached 2 images as Image 1 to Image 2 · skipped z.bmp (#{reason}), a.bmp (#{reason})"
 
     for {path, number} <- [{second, 1}, {first, 2}] do
       text = "[agent/info] Attached #{path} as Image #{number} · PNG · 14 bytes"
@@ -321,9 +339,7 @@ defmodule MingaEditor.Agent.PromptInputTest do
     end
 
     for notes <- [z_notes, a_notes] do
-      assert_drop_warning(
-        "[agent/warning] Not attached: #{notes}, because only PNG, JPEG, GIF or WebP images can be attached"
-      )
+      assert_drop_warning("[agent/warning] Not attached: #{notes}, because #{reason}")
     end
   end
 
@@ -333,8 +349,11 @@ defmodule MingaEditor.Agent.PromptInputTest do
     {state, session} = attach_draft_session(state, owner, dir)
     state = drop_image_paths(state, id, paths)
 
-    assert_receive {:composer_images_read, %{owner: ^owner, drop: %{id: ^id}}, result} = reply
-    assert Enum.map(result, fn {path, {:ok, _image}} -> path end) == expected_images
+    assert_receive {:composer_images_read, %{owner: ^owner, drop: %{id: ^id}}, {:mixed, entries}} =
+                     reply
+
+    valid_images = for {:image, path, {:ok, _image}} <- entries, do: path
+    assert valid_images == expected_images
     assert {:noreply, state} = MingaEditor.handle_info(reply, state)
     {finish_image_attach(state, session, owner, 1), port}
   end
