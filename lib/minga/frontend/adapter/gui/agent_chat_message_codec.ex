@@ -47,7 +47,8 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatMessageCodec do
          footer_kind: kind,
          footer_label: label,
          footer_duration: duration,
-         occurred_at_unix_ms: Map.get(presentation, :occurred_at_unix_ms) || 0
+         occurred_at_unix_ms: Map.get(presentation, :occurred_at_unix_ms) || 0,
+         turn_number: Map.get(presentation, :turn_number) || 0
      }}
   end
 
@@ -105,7 +106,8 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatMessageCodec do
       footer_kind: 0,
       footer_label: "",
       footer_duration: "",
-      occurred_at_unix_ms: 0
+      occurred_at_unix_ms: 0,
+      turn_number: 0
     }
   end
 

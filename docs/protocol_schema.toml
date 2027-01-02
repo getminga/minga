@@ -208,7 +208,8 @@ version = "2.0.0"
 # protocol_version 160 (#6812) adds Capabilities v4 (chrome_flags bit 0x01 = has_header_bar), gui_header_bar (0xC7, len32, leaving 0xC6 reserved for #6459), singleton surface_id 200 (header_bar), structured_list_surface 9 (remote_nodes_popover) with structured_list_placement 4 (popover), popover_card_surface 132 (mcp_status) with popover_placement 5 (anchored_chrome), and closed chrome_anchor (0 = none, 1 = modeline_mcp, 2 = header_nodes, 3 = modeline_nodes) on gui_structured_list (0xBB) and gui_popover_card (0xBC).
 # protocol_version 161 (#6700) extends gui_request (0x87) request_type with 2 (attach_files), adds optional gui_agent_chat (0x78) section 0x20 (draft_attachment_items) with enum draft_attachment_kind and structure draft_attachment_item, and reserves singleton surface_id 201 (SURFACE_AGENT_DRAFT_ATTACHMENTS) on surface_action (0x89) for remove_snapshot.
 # protocol_version 162 (#1070) reserves optional gui_agent_chat (0x78) section 0x1F (model_routing) carrying secret-free route/protocol, credential profile, capabilities, context pressure percent/high-water mark, and session details key hint.
-protocol_version = 162
+# protocol_version 163 (#6757) appends turn_number (u32, 0 when non-user or unset, 1..N for user prompts) to agent_transcript_entry_details so frontends show authoritative active-transcript turn numbers regardless of display cuts, pinned reordering, or resident truncation.
+protocol_version = 163
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -3779,6 +3780,7 @@ fields = [
   { name = "footer_label", type = "string16" },
   { name = "footer_duration", type = "string16" },
   { name = "occurred_at_unix_ms", type = "u64" },
+  { name = "turn_number", type = "u32" },
 ]
 
 [[structures]]

@@ -15,7 +15,8 @@ defmodule MingaEditor.Agent.UIState.TranscriptProjection.Index do
   @type item :: {pos_integer(), term(), TranscriptProjection.rendered_message() | nil}
   @type annotations :: %{
           occurred_at: DateTime.t() | nil,
-          reply_summary: %{files_changed: pos_integer(), duration_ms: non_neg_integer()} | nil
+          reply_summary: %{files_changed: pos_integer(), duration_ms: non_neg_integer()} | nil,
+          turn_number: pos_integer() | nil
         }
   @type display_item :: item() | {:annotated, item(), annotations()}
   @type position :: {pos_integer(), term(), non_neg_integer(), Transcript.line_type()}
@@ -259,13 +260,13 @@ defmodule MingaEditor.Agent.UIState.TranscriptProjection.Index do
   @doc "Enumerates every displayed item with its stable display key, in display order."
   @spec presentation_entries(t()) :: [{display_key(), display_item()}]
   def presentation_entries(%__MODULE__{tree: tree, cut: cut} = index) do
-    prefix = Tree.reduce_range(tree, 0, cut, :pinned, [], &prepend_entry(&1, &2, 0))
+    prefix = Tree.reduce_range(tree, 0, cut, :pinned, [], &prepend_entry(&1, &2, 0, tree))
 
     prefix
     |> prepend_separators(index)
     |> then(
       &Tree.reduce_range(tree, cut, Tree.count(tree), :all, &1, fn row, acc ->
-        prepend_entry(row, acc, 3)
+        prepend_entry(row, acc, 3, tree)
       end)
     )
     |> Enum.reverse()
@@ -286,8 +287,8 @@ defmodule MingaEditor.Agent.UIState.TranscriptProjection.Index do
       |> merge_ordinals(cut_range(old.cut, new.cut))
       |> Enum.flat_map(fn ordinal ->
         entry_changes(
-          display_entry(Tree.fetch(old.tree, ordinal), old.cut),
-          display_entry(Tree.fetch(new.tree, ordinal), new.cut)
+          display_entry(Tree.fetch(old.tree, ordinal), old.cut, old.tree),
+          display_entry(Tree.fetch(new.tree, ordinal), new.cut, new.tree)
         )
       end)
 
@@ -298,17 +299,18 @@ defmodule MingaEditor.Agent.UIState.TranscriptProjection.Index do
     Enum.sort_by(separators ++ rows, &change_key/1)
   end
 
-  @spec display_entry(Row.t() | nil, non_neg_integer()) :: {display_key(), display_item()} | nil
-  defp display_entry(nil, _cut), do: nil
-  defp display_entry(%Row{group: :member}, _cut), do: nil
+  @spec display_entry(Row.t() | nil, non_neg_integer(), Tree.t()) ::
+          {display_key(), display_item()} | nil
+  defp display_entry(nil, _cut, _tree), do: nil
+  defp display_entry(%Row{group: :member}, _cut, _tree), do: nil
 
-  defp display_entry(%Row{entry: %Entry{ordinal: ordinal}} = row, cut) when ordinal >= cut,
-    do: {{3, ordinal}, display_item(row)}
+  defp display_entry(%Row{entry: %Entry{ordinal: ordinal}} = row, cut, tree) when ordinal >= cut,
+    do: {{3, ordinal}, display_item(row, tree)}
 
-  defp display_entry(%Row{entry: %Entry{ordinal: ordinal}, pinned?: true} = row, _cut),
-    do: {{0, ordinal}, display_item(row)}
+  defp display_entry(%Row{entry: %Entry{ordinal: ordinal}, pinned?: true} = row, _cut, tree),
+    do: {{0, ordinal}, display_item(row, tree)}
 
-  defp display_entry(%Row{}, _cut), do: nil
+  defp display_entry(%Row{}, _cut, _tree), do: nil
 
   defp pinned_entry(%__MODULE__{cut_weights: {_hidden, pin_slots}}) when pin_slots > 0,
     do: {{1, 0}, pinned_separator()}
@@ -350,17 +352,27 @@ defmodule MingaEditor.Agent.UIState.TranscriptProjection.Index do
     if cut > 0, do: [hidden_entry(index) | prefix], else: prefix
   end
 
-  defp prepend_entry(%Row{group: :member}, acc, _class), do: acc
+  defp prepend_entry(%Row{group: :member}, acc, _class, _tree), do: acc
 
-  defp prepend_entry(%Row{entry: %Entry{ordinal: ordinal}} = row, acc, class),
-    do: [{{class, ordinal}, display_item(row)} | acc]
+  defp prepend_entry(%Row{entry: %Entry{ordinal: ordinal}} = row, acc, class, tree),
+    do: [{{class, ordinal}, display_item(row, tree)} | acc]
 
-  @spec display_item(Row.t()) :: display_item()
-  defp display_item(%Row{entry: %Entry{occurred_at: nil, reply_summary: nil}} = row),
-    do: row_item(row)
+  @spec display_item(Row.t(), Tree.t()) :: display_item()
+  defp display_item(%Row{entry: %Entry{occurred_at: at, reply_summary: summary}} = row, tree) do
+    case {at, summary, turn_number(row, tree)} do
+      {nil, nil, nil} ->
+        row_item(row)
 
-  defp display_item(%Row{entry: %Entry{occurred_at: at, reply_summary: summary}} = row),
-    do: {:annotated, row_item(row), %{occurred_at: at, reply_summary: summary}}
+      {at, summary, turn} ->
+        {:annotated, row_item(row), %{occurred_at: at, reply_summary: summary, turn_number: turn}}
+    end
+  end
+
+  @spec turn_number(Row.t(), Tree.t()) :: pos_integer() | nil
+  defp turn_number(%Row{role: {:user, _}, entry: %Entry{ordinal: ordinal}}, tree),
+    do: Tree.prefix(tree, ordinal, :turns) + 1
+
+  defp turn_number(%Row{}, _tree), do: nil
 
   defp row_item(%Row{entry: %Entry{id: id}} = row),
     do: {id, Row.displayed_message(row), Row.displayed_style(row)}

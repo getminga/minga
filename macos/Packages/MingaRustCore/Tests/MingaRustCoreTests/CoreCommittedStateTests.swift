@@ -4561,6 +4561,7 @@ extension CoreCommittedStateTests {
             appendBytes16(&payload, presentation.label)
             appendBytes16(&payload, presentation.duration)
             for _ in stride(from: 56, through: 0, by: -8) { payload.append(0) }
+            for _ in 0..<4 { payload.append(0) }
         }
         var out = Data([OP_GUI_AGENT_TRANSCRIPT_DETAILS])
         appendU32(&out, UInt32(payload.count))

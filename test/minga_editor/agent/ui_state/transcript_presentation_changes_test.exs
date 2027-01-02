@@ -154,6 +154,7 @@ defmodule MingaEditor.Agent.UIState.TranscriptPresentationChangesTest do
     |> Enum.sort_by(&elem(&1, 0))
   end
 
+  defp item_without_key({_key, {:annotated, item, _details}}), do: item
   defp item_without_key({_key, item}), do: item
   defp change_key({:put, key, _item}), do: key
   defp change_key({:delete, key}), do: key

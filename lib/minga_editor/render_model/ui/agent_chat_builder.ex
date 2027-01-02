@@ -1257,27 +1257,36 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
     item
     |> maybe_style_message(decoration)
     |> to_core_message(context)
-    |> present_turn(details.occurred_at, details.reply_summary)
+    |> present_turn(details.occurred_at, details.reply_summary, details.turn_number)
   end
 
   defp derive_message(item, decoration, context) do
     item
     |> maybe_style_message(decoration)
     |> to_core_message(context)
-    |> present_turn(nil, nil)
+    |> present_turn(nil, nil, nil)
   end
 
-  @spec present_turn({pos_integer(), AgentChat.message_body()}, DateTime.t() | nil, map() | nil) ::
-          AgentChat.message()
-  defp present_turn({id, body} = message, at, summary) do
+  @spec present_turn(
+          {pos_integer(), AgentChat.message_body()},
+          DateTime.t() | nil,
+          map() | nil,
+          pos_integer() | nil
+        ) :: AgentChat.message()
+  defp present_turn({id, body} = message, at, summary, turn_number) do
     timestamp = if at, do: Minga.Log.LocalTime.format(at, "%-I:%M %p")
     occurred_at_unix_ms = if at, do: DateTime.to_unix(at, :millisecond)
     footer = reply_footer(body, summary)
 
-    if timestamp || occurred_at_unix_ms || footer,
+    if timestamp || occurred_at_unix_ms || footer || turn_number,
       do:
         {id, body,
-         %{timestamp: timestamp, occurred_at_unix_ms: occurred_at_unix_ms, footer: footer}},
+         %{
+           timestamp: timestamp,
+           occurred_at_unix_ms: occurred_at_unix_ms,
+           footer: footer,
+           turn_number: turn_number
+         }},
       else: message
   end
 

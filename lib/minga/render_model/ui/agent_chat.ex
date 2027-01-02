@@ -131,7 +131,8 @@ defmodule Minga.RenderModel.UI.AgentChat do
   @type turn_presentation :: %{
           timestamp: String.t() | nil,
           occurred_at_unix_ms: non_neg_integer() | nil,
-          footer: reply_footer() | nil
+          footer: reply_footer() | nil,
+          turn_number: pos_integer() | nil
         }
 
   @typedoc "A message with its stable identity and optional presentation facts, or a bare body."

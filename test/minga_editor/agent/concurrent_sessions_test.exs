@@ -292,8 +292,12 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
                queue_target: nil
              } = Minga.Test.AgentWorkflowDriver.chat_model(arrived)
 
-      assert {1, {:user, "retained conversation B"}} in messages
-      refute {1, {:user, "outgoing conversation A"}} in messages
+      assert Enum.any?(
+               messages,
+               &match?({1, {:user, "retained conversation B"}, %{turn_number: 1}}, &1)
+             )
+
+      refute Enum.any?(messages, &match?({1, {:user, "outgoing conversation A"}, _}, &1))
       assert epoch != baseline.transcript_epoch
 
       assert %{pending_approval: nil, error: nil} =

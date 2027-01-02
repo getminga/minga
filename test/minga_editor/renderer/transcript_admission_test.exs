@@ -235,7 +235,10 @@ defmodule MingaEditor.Renderer.TranscriptAdmissionTest do
     assert root === installed.agent_transcript
     assert root.identity == identity_b
 
-    assert [{1, {:user, "other tab"}}, {2, {:system, fallback, :error}} | _footer] =
+    assert [
+             {1, {:user, "other tab"}, %{turn_number: 1}},
+             {2, {:system, fallback, :error}} | _footer
+           ] =
              root |> AgentChatResident.resident_messages() |> elem(0)
 
     assert fallback == "Message too large to display"

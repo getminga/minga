@@ -97,9 +97,9 @@ defmodule Minga.Frontend.Adapter.GUI.AgentTranscriptEncoderTest do
     opcode = Opcodes.gui_agent_transcript_details()
 
     assert <<^opcode, size::32, 7::32, 1::32, 2::32, 1, 0::32, 1::32, 0::16, 0::64, 0::16, 0::16,
-             0, 0::16, 0::16, 0::64, transcript::binary>> = frame
+             0, 0::16, 0::16, 0::64, 0::32, transcript::binary>> = frame
 
-    assert size == 48
+    assert size == 52
     assert %{mode: @mode_append, base: 1, count: 1} = decode(transcript)
     assert ids(decode(transcript)) == [2]
     assert {nil, ^caches} = Encoder.encode(next, caches)
@@ -124,7 +124,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentTranscriptEncoderTest do
     opcode = Opcodes.gui_agent_transcript_details()
 
     assert <<^opcode, _size::32, 7::32, 1::32, 2::32, 0, 0::32, 0::32, 0::16, 0::64, 0::16, 7::16,
-             "8:55 PM", 2, 14::16, "1 file changed", 4::16, "12 s", 1_800_000_000_000::64,
+             "8:55 PM", 2, 14::16, "1 file changed", 4::16, "12 s", 1_800_000_000_000::64, 0::32,
              transcript::binary>> = frame
 
     assert %{mode: @mode_append, base: 1, count: 1} = decode(transcript)
