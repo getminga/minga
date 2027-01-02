@@ -263,6 +263,10 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
                         return .invalidPayload("Visit surface actions need a non-zero row id")
                     }
                 }
+            case .popoverCard(.mcpStatus):
+                if !["mcp_setup", "mcp_stop", "dismiss"].contains(actionID) || rowID != 0 {
+                    return .invalidPayload("MCP status popover actions require mcp_setup, mcp_stop, or dismiss with row id 0")
+                }
             case .popoverCard:
                 if ["open", "actions", "focus", "copy", "close"].contains(actionID), rowID != 0 {
                     return .invalidPayload("Known popover surface actions must carry row id 0")

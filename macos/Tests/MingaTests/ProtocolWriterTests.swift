@@ -437,6 +437,21 @@ struct PortLoggerTests {
 
         #expect(writer.send(.surfaceAction(surface: .structuredList(.diagnostics), offer: 2, actionID: "close", rowID: 0)) == .accepted)
         #expect(writer.send(.surfaceAction(surface: .popoverCard(.hover), offer: 2, actionID: "close", rowID: 0)) == .accepted)
+        #expect(writer.send(.surfaceAction(surface: .popoverCard(.mcpStatus), offer: 88, actionID: "mcp_setup", rowID: 0)) == .accepted)
+        #expect(writer.send(.surfaceAction(surface: .popoverCard(.mcpStatus), offer: 88, actionID: "mcp_stop", rowID: 0)) == .accepted)
+        #expect(writer.send(.surfaceAction(surface: .popoverCard(.mcpStatus), offer: 88, actionID: "dismiss", rowID: 0)) == .accepted)
+        guard case .rejected(.invalidPayload) = writer.send(.surfaceAction(surface: .popoverCard(.mcpStatus), offer: 0, actionID: "mcp_stop", rowID: 0)) else {
+            Issue.record("Expected offer 0 mcp_stop to be rejected")
+            return
+        }
+        guard case .rejected(.invalidPayload) = writer.send(.surfaceAction(surface: .popoverCard(.mcpStatus), offer: 88, actionID: "mcp_stop", rowID: 1)) else {
+            Issue.record("Expected nonzero rowID mcp_stop to be rejected")
+            return
+        }
+        guard case .rejected(.invalidPayload) = writer.send(.surfaceAction(surface: .popoverCard(.mcpStatus), offer: 88, actionID: "unknown", rowID: 0)) else {
+            Issue.record("Expected unknown mcp_status action to be rejected")
+            return
+        }
         #expect(writer.send(.surfaceActionPayload(surface: .structuredList(.output), offer: 2, actionID: "set_query", rowID: 0, auxID: 0, payload: "warn")) == .accepted)
     }
 
