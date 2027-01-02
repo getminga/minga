@@ -331,6 +331,25 @@ impl EditorSurface {
         state.panes.get(&active).map(|p| p.view.clone())
     }
 
+    /// Native Jump Bar height (in pixels) above the active pane body, or `0.0` when unlabelled.
+    ///
+    /// Wire grid anchors already include the pane's global grid row and column, so callers add
+    /// only this native header offset rather than the active view's full widget origin.
+    pub fn active_header_height(&self) -> f64 {
+        let state = self.state.borrow();
+        let Some(active) = state.active else {
+            return 0.0;
+        };
+        let Some(pane) = state.panes.get(&active) else {
+            return 0.0;
+        };
+        if pane.header.is_shown() {
+            f64::from(style_metrics::pane_header::HEIGHT_PX)
+        } else {
+            0.0
+        }
+    }
+
     /// Asks the BEAM to return keyboard focus from chrome to the active file pane.
     pub fn request_active_focus(&self) -> bool {
         let state = self.state.borrow();

@@ -466,6 +466,75 @@ fn child() {
     assert!(backdrop_png.len() > 256);
     editor_widget.unset_state_flags(gtk::StateFlags::BACKDROP);
 
+    // Grid anchor offset adds only the active pane's Jump Bar height, never the pane's widget origin.
+    assert_eq!(editor.active_header_height(), 32.0);
+
+    // Focus the right split pane: active_header_height stays 32 px while the global editor origin keeps x=0.
+    let right_focused_cmd = split_file_window(
+        2,
+        Rect {
+            row: 1,
+            col: 60,
+            width: 60,
+            height: 28,
+        },
+        PaneFileIdentity {
+            flags: 0x05, // focused + shows_label
+            basename: b"right.rs".to_vec(),
+            directory: b"rust/minga-gtk/src".to_vec(),
+            qualifier: Vec::new(),
+        },
+        None,
+        None,
+        21,
+    );
+    let left_unfocused_cmd = split_file_window(
+        1,
+        Rect {
+            row: 1,
+            col: 0,
+            width: 59,
+            height: 28,
+        },
+        PaneFileIdentity {
+            flags: 0x04, // unfocused + shows_label
+            basename: b"extremely_long_module_implementation_file_name_that_exceeds_pane_width.rs"
+                .to_vec(),
+            directory: b"rust/minga-gtk/src/surface".to_vec(),
+            qualifier: Vec::new(),
+        },
+        None,
+        None,
+        15,
+    );
+    apply_frame(
+        &mut model,
+        &mut chrome,
+        2,
+        vec![left_unfocused_cmd, right_focused_cmd],
+    );
+    editor.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    let _ = render_png(&window, &editor_widget, 960, 640);
+    assert_eq!(editor.active_header_height(), 32.0);
+    let right_view_pt = editor
+        .active_view()
+        .expect("active right split view")
+        .compute_point(&editor_widget, &gtk::graphene::Point::new(0.0, 0.0))
+        .expect("right view point");
+    assert!(
+        f64::from(right_view_pt.x()) > 100.0,
+        "right split view should sit past col 60, got x={}",
+        right_view_pt.x()
+    );
+    let host_pt = editor_widget
+        .compute_point(&editor_widget, &gtk::graphene::Point::new(0.0, 0.0))
+        .expect("editor host origin");
+    assert_eq!(f64::from(host_pt.x()), 0.0);
+    assert_eq!(f64::from(host_pt.y()) + editor.active_header_height(), 32.0);
+
     // Full window (shows_label = false) hides pane header.
     let full_cmd = split_file_window(
         1,
@@ -485,7 +554,7 @@ fn child() {
         None,
         22,
     );
-    apply_frame(&mut model, &mut chrome, 2, vec![full_cmd]);
+    apply_frame(&mut model, &mut chrome, 3, vec![full_cmd]);
     editor.present(Presented {
         committed: model.committed(),
         chrome: &chrome,
@@ -497,6 +566,7 @@ fn child() {
         .filter(|b| b.has_css_class("minga-pane-header") && b.is_visible())
         .count();
     assert_eq!(shown_headers, 0, "full window must hide SplitPaneHeader");
+    assert_eq!(editor.active_header_height(), 0.0);
 
     // 3. Agent split Jump Bar ("Session › title") + click-to-focus via PaneTarget.
     let (ag_sink, ag_sent) = recording_sink();
