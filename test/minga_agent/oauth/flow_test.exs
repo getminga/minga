@@ -471,16 +471,47 @@ defmodule MingaAgent.OAuth.FlowTest do
       refute Process.whereis(:minga_oauth_flow)
     end
 
-    test "begin_host_manual/3 and complete_host_manual/4 return typed atom errors without raw provider exchange text" do
-      {:ok, url, ref} = Flow.begin_host_manual(self(), 1455, timeout_ms: 60_000)
+    test "begin_remote_manual/4 and complete_remote_manual/5 return typed atom errors for host and session flows without raw provider exchange text" do
+      # Host-scoped flow (session_id: nil).
+      {:ok, host_url, host_ref} = Flow.begin_remote_manual(nil, self(), 1455, timeout_ms: 60_000)
 
-      state =
-        url |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query() |> Map.fetch!("state")
+      host_state =
+        host_url |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query() |> Map.fetch!("state")
 
       assert {:error, :exchange_failed} =
-               Flow.complete_host_manual(self(), ref, "code##{state}",
+               Flow.complete_remote_manual(nil, self(), host_ref, "code##{host_state}",
                  exchange_fun: fn _code, _verifier, _port ->
                    {:error, "HTTP 401 raw-provider-secret-body"}
+                 end
+               )
+
+      # Session-scoped flow enforces {session_id, client_pid} ownership and returns typed atoms.
+      {:ok, session_url, session_ref} =
+        Flow.begin_remote_manual("session-a", self(), 1457, timeout_ms: 60_000)
+
+      session_state =
+        session_url
+        |> URI.parse()
+        |> Map.fetch!(:query)
+        |> URI.decode_query()
+        |> Map.fetch!("state")
+
+      assert {:error, :wrong_owner} =
+               Flow.complete_remote_manual(
+                 "session-b",
+                 self(),
+                 session_ref,
+                 "code##{session_state}"
+               )
+
+      assert {:error, :exchange_failed} =
+               Flow.complete_remote_manual(
+                 "session-a",
+                 self(),
+                 session_ref,
+                 "code##{session_state}",
+                 exchange_fun: fn _code, _verifier, _port ->
+                   {:error, "HTTP 401 raw-session-secret-body"}
                  end
                )
     end

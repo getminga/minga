@@ -42,8 +42,8 @@ defmodule MingaAgent.OAuth.Flow do
           | :authorization_denied
           | {:complete_failed, atom()}
   @type external_result :: {:ok, :openai} | {:error, external_error()}
-  @type host_begin_error :: :too_many_pending_flows | :begin_failed
-  @type host_complete_error ::
+  @type remote_begin_error :: :too_many_pending_flows | :begin_failed
+  @type remote_complete_error ::
           :invalid_input
           | :expired
           | :unknown_flow
@@ -214,16 +214,17 @@ defmodule MingaAgent.OAuth.Flow do
     end
   end
 
-  @doc "Begins a host-level OAuth flow bound to `client_pid`, returning typed errors without raw diagnostic strings."
-  @spec begin_host_manual(pid(), pos_integer(), keyword()) ::
-          {:ok, String.t(), String.t()} | {:error, host_begin_error()}
-  def begin_host_manual(client_pid, port, opts \\ [])
-      when is_pid(client_pid) and is_integer(port) and port > 0 and is_list(opts) do
+  @doc "Begins a remote (session- or host-scoped) OAuth flow bound to `{session_id, client_pid}`, returning typed atom errors without raw diagnostic strings."
+  @spec begin_remote_manual(String.t() | nil, pid(), pos_integer(), keyword()) ::
+          {:ok, String.t(), String.t()} | {:error, remote_begin_error()}
+  def begin_remote_manual(session_id, client_pid, port, opts \\ [])
+      when (is_binary(session_id) or is_nil(session_id)) and is_pid(client_pid) and
+             is_integer(port) and port > 0 and is_list(opts) do
     pkce = OAuth.generate_pkce()
     state = generate_state()
     timeout_ms = Keyword.get(opts, :timeout_ms, @flow_timeout_ms)
     url = OAuth.openai_authorize_url(pkce.challenge, state, port)
-    flow = PendingFlow.Entry.new(pkce.verifier, state, port, nil, client_pid)
+    flow = PendingFlow.Entry.new(pkce.verifier, state, port, session_id, client_pid)
 
     case PendingFlow.put(flow, timeout_ms) do
       {:ok, ref} -> {:ok, url, ref}
@@ -232,16 +233,17 @@ defmodule MingaAgent.OAuth.Flow do
     end
   end
 
-  @doc "Completes a host-level OAuth flow bound to `client_pid`, returning typed atom errors so raw provider diagnostics never cross RPC boundaries."
-  @spec complete_host_manual(pid(), String.t(), String.t(), keyword()) ::
-          {:ok, :openai} | {:error, host_complete_error()}
-  def complete_host_manual(client_pid, ref, pasted, opts \\ [])
-      when is_pid(client_pid) and is_binary(ref) and is_binary(pasted) and is_list(opts) do
+  @doc "Completes a remote (session- or host-scoped) OAuth flow bound to `{session_id, client_pid}`, returning typed atom errors so raw provider diagnostics never cross RPC boundaries."
+  @spec complete_remote_manual(String.t() | nil, pid(), String.t(), String.t(), keyword()) ::
+          {:ok, :openai} | {:error, remote_complete_error()}
+  def complete_remote_manual(session_id, client_pid, ref, pasted, opts \\ [])
+      when (is_binary(session_id) or is_nil(session_id)) and is_pid(client_pid) and
+             is_binary(ref) and is_binary(pasted) and is_list(opts) do
     exchange_fun = Keyword.get(opts, :exchange_fun, &OAuth.exchange_code/3)
     write_fun = Keyword.get(opts, :write_fun, &OAuth.write_oauth_file/1)
 
     with {:ok, event} <- parse_host_callback(pasted),
-         {:ok, pending} <- take_host_pending(ref, client_pid),
+         {:ok, pending} <- take_remote_pending(ref, session_id, client_pid),
          {:ok, code} <- validate_host_event(event, pending),
          {:ok, tokens} <- exchange_host_code(code, pending.verifier, pending.port, exchange_fun) do
       write_host_tokens(tokens, write_fun)
@@ -609,10 +611,10 @@ defmodule MingaAgent.OAuth.Flow do
     end
   end
 
-  @spec take_host_pending(String.t(), pid()) ::
+  @spec take_remote_pending(String.t(), String.t() | nil, pid()) ::
           {:ok, PendingFlow.flow()} | {:error, :expired | :unknown_flow | :wrong_owner}
-  defp take_host_pending(ref, client_pid) do
-    case PendingFlow.take(ref, session_id: nil, client_pid: client_pid) do
+  defp take_remote_pending(ref, session_id, client_pid) do
+    case PendingFlow.take(ref, session_id: session_id, client_pid: client_pid) do
       {:ok, {pending, _writer, _op_ref}} -> {:ok, pending}
       {:error, :expired_flow} -> {:error, :expired}
       {:error, :unknown_flow} -> {:error, :unknown_flow}

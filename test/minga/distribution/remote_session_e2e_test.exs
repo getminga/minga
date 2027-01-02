@@ -690,24 +690,55 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       Process.exit(other_pid, :kill)
     end
 
-    # 2. Session-level {:begin_oauth, 1457} routes the requested port through Attachment -> RemoteAPI.
+    # 2. Session-level {:begin_oauth, 1457} routes the requested port through Attachment -> RemoteAPI,
+    # and {:complete_oauth, ...} returns typed atom errors over the daemon RPC (no raw provider text).
     {:ok, %{session_id: id, token: token, pid: session}} =
       SessionClient.start_session(server, provider: @stub)
 
     driver = attach_editor(id, session, token)
-    assert {:ok, session_url, _session_ref} = SessionClient.drive(driver, {:begin_oauth, 1457})
+    assert {:ok, session_url, session_ref} = SessionClient.drive(driver, {:begin_oauth, 1457})
     session_params = session_url |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
     assert session_params["redirect_uri"] == "http://localhost:1457/auth/callback"
+
+    denied_callback =
+      "http://localhost:1457/auth/callback?error=access_denied&error_description=rpc-secret-sentinel&state=#{session_params["state"]}"
+
+    assert {:error, :authorization_denied} =
+             SessionClient.drive(driver, {:complete_oauth, session_ref, denied_callback})
+
+    assert {:error, :unknown_flow} =
+             SessionClient.drive(driver, {:complete_oauth, session_ref, "code#state"})
   end
 
-  test "remote /login browser helper delivers success and falls back to manual instructions when ports are busy",
+  test "remote /login browser helper delivers success, verifies typed completion replies, and falls back to manual instructions when ports are busy",
        %{server: server} do
     {:ok, %{session_id: id, token: token, pid: session}} =
       SessionClient.start_session(server, provider: @stub)
 
     driver = attach_editor(id, session, token)
 
-    # 1. Success path reports connected without printing manual paste instructions.
+    # 1. Attached-session completion reply over the real daemon RPC returns typed atom errors.
+    assert :ok =
+             SlashCommand.run_remote_browser_oauth(driver,
+               flow_fun: fn begin_fun, complete_fun, _opts ->
+                 assert {:ok, url, ref} = begin_fun.(1455)
+                 assert url =~ "https://auth.openai.com/oauth/authorize?"
+                 assert {:error, :state_mismatch} = complete_fun.(ref, "code#wrong-state")
+                 {:error, {:complete_failed, :state_mismatch}}
+               end
+             )
+
+    assert_receive {:remote_agent_event, _, ^session, :messages_changed}
+
+    assert Enum.any?(Session.messages(session), fn
+             {:system, text, :error} ->
+               String.contains?(text, "Could not complete remote ChatGPT sign-in")
+
+             _other ->
+               false
+           end)
+
+    # 2. Success path reports connected without printing manual paste instructions.
     assert :ok =
              SlashCommand.run_remote_browser_oauth(driver,
                flow_fun: fn begin_fun, _complete_fun, _opts ->
@@ -724,7 +755,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
              _other -> false
            end)
 
-    # 2. Busy ports fall back cleanly to manual URL + /login --complete instructions.
+    # 3. Busy ports fall back cleanly to manual URL + /login --complete instructions.
     assert :ok =
              SlashCommand.run_remote_browser_oauth(driver,
                flow_fun: fn _begin_fun, _complete_fun, _opts -> {:error, :ports_unavailable} end
