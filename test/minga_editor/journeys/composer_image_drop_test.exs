@@ -940,6 +940,32 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       assert DraftImages.empty?(draft_images(ctx))
     end
 
+    test "Normal-mode mid-line paste_data with clipboard provenance pastes after cursor with paste trailing-space rule",
+         %{editor_ctx: ctx} do
+      send_keys_sync(ctx, "ab,c<Esc>hh")
+      before = focus(ctx)
+      assert before.mode == :normal
+
+      Call.replace_state(ctx.editor, fn state ->
+        MingaEditor.Agent.ImageAttach.paste_data(state, %{
+          media_type: "image/png",
+          suggested_name: "",
+          source_label: "clipboard",
+          data: @png
+        })
+      end)
+
+      await_markers(ctx, 1)
+      [id] = DraftImages.live_ids(draft_images(ctx), prompt(ctx))
+      assert prompt(ctx) == "ab" <> DraftImages.marker(id) <> " ,c"
+      assert focus(ctx) == before
+      assert_logged(:info, "Attached image.png (clipboard image) as Image 1 · PNG · 14 bytes")
+      assert drop_results(ctx) == []
+
+      send_keys_sync(ctx, "u")
+      assert prompt(ctx) == "ab,c"
+    end
+
     test "refuses file and raw image drops carrying the previous conversation's composer presentation when the editor switches before the frontend receives the new frame",
          %{editor_ctx: ctx, dir: dir} do
       send_keys_sync(ctx, "hello<Esc>")

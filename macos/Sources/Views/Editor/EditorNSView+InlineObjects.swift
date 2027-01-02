@@ -792,7 +792,9 @@ extension EditorNSView {
         let acceptable = inlineObjectState.acceptableDrops.remove(result.dropID) != nil
         let isClipboardPaste = inlineObjectState.clipboardDrops.remove(result.dropID) != nil
         if acceptable, result.outcome == .refused {
-            inlineObjectState.pendingVimDropFocus = false
+            if !isClipboardPaste {
+                inlineObjectState.pendingVimDropFocus = false
+            }
             dispatcher.guiState.conversationDropState.flashRefusal()
         } else if acceptable, !isClipboardPaste, result.outcome == .attached {
             let chat = dispatcher.guiState.agentChatState
@@ -1249,27 +1251,49 @@ package enum PasteboardImageDrop {
             return nil
         }
         let depth = (props[kCGImagePropertyDepth] as? NSNumber)?.intValue ?? 8
-        let bytesPerSample = max(1, (depth + 7) / 8)
-        let w64 = Int64(w)
-        let h64 = Int64(h)
+        return preflightTIFFProperties(width: w, height: h, depth: depth, encodedByteCount: tiffData.count)
+    }
+
+    /// Validates decoded TIFF dimensions, bit depth, and working-memory budget without risking integer overflow.
+    package static func preflightTIFFProperties(width w: Int, height h: Int, depth: Int, encodedByteCount: Int) -> String? {
+        guard w > 0, h > 0 else { return nil }
         if w > maxDimension || h > maxDimension {
             return "image dimensions (\(w)x\(h)) exceed the \(maxDimension)px limit"
         }
+        let maxDepth = 64
+        guard depth <= maxDepth else {
+            return "image decoded working memory (\(w)x\(h)) exceeds the 300 MiB safety limit"
+        }
+        let bytesPerSample = Int64(max(1, (max(0, depth) + 7) / 8))
+        let w64 = Int64(w)
+        let h64 = Int64(h)
+        let encoded64 = Int64(max(0, encodedByteCount))
         let (pixels, pixOverflow) = w64.multipliedReportingOverflow(by: h64)
         if pixOverflow || pixels > maxPixels {
             return "image decoded working memory (\(w)x\(h)) exceeds the 300 MiB safety limit"
         }
-        let decodedBytes = pixels * Int64(4 * bytesPerSample)
-        var peakBytes = decodedBytes + Int64(tiffData.count)
+        let (bytesPerPixel, bppOverflow) = bytesPerSample.multipliedReportingOverflow(by: 4)
+        let (decodedBytes, decOverflow) = pixels.multipliedReportingOverflow(by: bytesPerPixel)
+        let (basePeak, basePeakOverflow) = decodedBytes.addingReportingOverflow(encoded64)
+        if bppOverflow || decOverflow || basePeakOverflow || decodedBytes > maxAllocBytes || basePeak > maxAllocBytes {
+            return "image decoded working memory (\(w)x\(h)) exceeds the 300 MiB safety limit"
+        }
+        var peakBytes = basePeak
         let longEdge = max(w, h)
         if longEdge > maxLongEdge {
             let scale = Double(maxLongEdge) / Double(longEdge)
             let tw = min(maxLongEdge, max(1, Int((Double(w) * scale).rounded())))
             let th = min(maxLongEdge, max(1, Int((Double(h) * scale).rounded())))
-            let resizeBuf = w64 * Int64(th) * 16 + Int64(tw) * Int64(th) * 4
-            peakBytes = decodedBytes + resizeBuf + Int64(tiffData.count)
+            let (srcBuf, srcOverflow) = (w64 * Int64(th)).multipliedReportingOverflow(by: 16)
+            let (dstBuf, dstOverflow) = (Int64(tw) * Int64(th)).multipliedReportingOverflow(by: 4)
+            let (resizeBuf, resizeOverflow) = srcBuf.addingReportingOverflow(dstBuf)
+            let (totalPeak, totalOverflow) = basePeak.addingReportingOverflow(resizeBuf)
+            if srcOverflow || dstOverflow || resizeOverflow || totalOverflow {
+                return "image decoded working memory (\(w)x\(h)) exceeds the 300 MiB safety limit"
+            }
+            peakBytes = totalPeak
         }
-        if decodedBytes > maxAllocBytes || peakBytes > maxAllocBytes {
+        if peakBytes > maxAllocBytes {
             return "image decoded working memory (\(w)x\(h)) exceeds the 300 MiB safety limit"
         }
         return nil

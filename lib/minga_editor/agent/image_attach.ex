@@ -324,6 +324,7 @@ defmodule MingaEditor.Agent.ImageAttach do
   defp resolve_data_position(state, buffer, mode, drop, at) do
     case {draft_drop_position(state, at), drop} do
       {:cursor, nil} -> insert_position(buffer, mode)
+      {:cursor, %{id: nil}} -> insert_position(buffer, mode)
       {resolved, _drop} -> resolved
     end
   end
@@ -656,7 +657,7 @@ defmodule MingaEditor.Agent.ImageAttach do
   end
 
   @spec trailing_space(pid(), non_neg_integer(), String.t(), drop() | nil) :: String.t()
-  defp trailing_space(_buffer, _line, after_mark, nil) do
+  defp trailing_space(_buffer, _line, after_mark, drop) when drop == nil or drop.id == nil do
     if String.match?(after_mark, ~r/\A\s/u), do: "", else: " "
   end
 

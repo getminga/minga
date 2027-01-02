@@ -377,6 +377,15 @@ struct RawImageDropTests {
         #expect(spy.logCalls.last?.message == "Not attached: image is 25.0 MB, the limit is 25 MB")
     }
 
+    @Test("preflightTIFFProperties rejects malformed huge bit depths and dimensions without integer overflow")
+    func preflightTIFFDepthOverflowProtection() {
+        #expect(PasteboardImageDrop.preflightTIFFProperties(width: 4, height: 4, depth: 8, encodedByteCount: 128) == nil)
+        #expect(PasteboardImageDrop.preflightTIFFProperties(width: 4, height: 4, depth: 0, encodedByteCount: 128) == nil)
+        #expect(PasteboardImageDrop.preflightTIFFProperties(width: 4, height: 4, depth: 1_000_000_000, encodedByteCount: 128)?.contains("300 MiB safety limit") == true)
+        #expect(PasteboardImageDrop.preflightTIFFProperties(width: 4, height: 4, depth: Int.max, encodedByteCount: 128)?.contains("300 MiB safety limit") == true)
+        #expect(PasteboardImageDrop.preflightTIFFProperties(width: 17_000, height: 64, depth: 8, encodedByteCount: 128)?.contains("16384px limit") == true)
+    }
+
     @Test("resolves release-time composer cursor presentation from accessibilityCursor and refuses absent or out-of-range cursors")
     @MainActor
     func transcriptRawImageCursorTargetValidation() {
