@@ -1129,10 +1129,11 @@ defmodule MingaEditor.Agent.DraftWorkflow do
         ) ::
           State.t()
   def attach_images(state, owner, images, attempt) do
-    # A conversation closed while its files were read still answers the drop and records each file.
+    # A conversation closed while its files were read still answers the drop and records each file,
+    # and must never forward follow-up text snapshots to a different active composer.
     if Conversations.fetch(state, owner) == :error or
          MingaEditor.Agent.SessionFollowUp.attached_task_pending?(state, owner),
-       do: report(state, {:images_not_attached, files(images), :not_ready, attempt.drop}),
+       do: refuse_images_and_follow_up_texts(state, files(images), :not_ready, attempt.drop),
        else: update_origin(state, owner, &capture_images(state, &1, owner, images, attempt))
   end
 
@@ -1227,7 +1228,35 @@ defmodule MingaEditor.Agent.DraftWorkflow do
   defp refuse_held_image_attach(state, {attempt, results}, reason) do
     delete_attach_mark(attempt)
     images = for {_path, {:ok, image}} <- results, do: image
-    report(state, {:images_not_attached, files(images), reason, attempt.drop})
+    refuse_images_and_follow_up_texts(state, files(images), reason, attempt.drop)
+  end
+
+  @spec refuse_images_and_follow_up_texts(
+          State.t(),
+          [%{path: String.t()}],
+          ImageAttach.not_attached_reason(),
+          ImageAttach.drop() | nil
+        ) :: State.t()
+  defp refuse_images_and_follow_up_texts(
+         state,
+         image_files,
+         reason,
+         %{follow_up_texts: [_ | _] = texts} = drop
+       ) do
+    cleaned_drop = drop |> Map.delete(:follow_up_texts) |> Map.delete(:follow_up_owner)
+
+    failed_images_notice =
+      ImageAttach.record_not_attached_images(image_files, reason, cleaned_drop)
+
+    ImageAttach.report(
+      state,
+      {:texts_not_attached, texts, reason,
+       Map.put(cleaned_drop, :failed_images_notice, failed_images_notice)}
+    )
+  end
+
+  defp refuse_images_and_follow_up_texts(state, image_files, reason, drop) do
+    ImageAttach.report(state, {:images_not_attached, image_files, reason, drop})
   end
 
   @spec delete_attach_mark(ImageAttach.attempt()) :: :ok
@@ -4567,6 +4596,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
     follow_up_drop =
       drop
       |> Map.delete(:follow_up_texts)
+      |> Map.delete(:follow_up_owner)
       |> Map.put(:attached_images, files)
 
     _ = ImageAttach.record_attached_images(files, %{id: nil, skipped: [], source: :files})
@@ -4581,12 +4611,10 @@ defmodule MingaEditor.Agent.DraftWorkflow do
          {:images_not_attached, files, reason, %{follow_up_texts: [_ | _] = texts} = drop},
          owner
        ) do
-    notice = ImageAttach.record_not_attached_images(files, reason, drop)
+    cleaned_drop = drop |> Map.delete(:follow_up_texts) |> Map.delete(:follow_up_owner)
+    notice = ImageAttach.record_not_attached_images(files, reason, cleaned_drop)
 
-    follow_up_drop =
-      drop
-      |> Map.delete(:follow_up_texts)
-      |> Map.put(:failed_images_notice, notice)
+    follow_up_drop = Map.put(cleaned_drop, :failed_images_notice, notice)
 
     chain_follow_up_texts(state, owner, texts, follow_up_drop, :normal)
   end
@@ -4723,22 +4751,21 @@ defmodule MingaEditor.Agent.DraftWorkflow do
          state,
          {:images_attached, files, %{follow_up_texts: [_ | _] = texts} = drop} = outcome
        ) do
-    owner = front_owner(state)
-
-    follow_up_drop =
-      drop
-      |> Map.delete(:follow_up_texts)
-      |> Map.put(:attached_images, files)
+    owner = Map.get(drop, :follow_up_owner)
+    cleaned_drop = drop |> Map.delete(:follow_up_texts) |> Map.delete(:follow_up_owner)
+    follow_up_drop = Map.put(cleaned_drop, :attached_images, files)
 
     state = ImageAttach.focus_after_drop(state, outcome)
 
-    if is_binary(owner) do
+    if is_binary(owner) and Conversations.fetch(state, owner) != :error and
+         not MingaEditor.Agent.SessionFollowUp.attached_task_pending?(state, owner) do
       # Log image lines now; the text batch sends the single combined drop answer.
       _ = ImageAttach.record_attached_images(files, %{id: nil, skipped: [], source: :files})
       mode = if(Minga.Editing.mode(state) == :insert, do: :insert, else: :normal)
       chain_follow_up_texts(state, owner, texts, follow_up_drop, mode)
     else
-      state |> ImageAttach.report(outcome) |> MingaEditor.schedule_render(16)
+      _ = ImageAttach.record_attached_images(files, %{id: nil, skipped: [], source: :files})
+      ImageAttach.report(state, {:texts_not_attached, texts, :not_ready, follow_up_drop})
     end
   end
 
@@ -4753,19 +4780,17 @@ defmodule MingaEditor.Agent.DraftWorkflow do
          state,
          {:images_not_attached, files, reason, %{follow_up_texts: [_ | _] = texts} = drop}
        ) do
-    owner = front_owner(state)
-    notice = ImageAttach.record_not_attached_images(files, reason, drop)
+    owner = Map.get(drop, :follow_up_owner)
+    cleaned_drop = drop |> Map.delete(:follow_up_texts) |> Map.delete(:follow_up_owner)
 
-    follow_up_drop =
-      drop
-      |> Map.delete(:follow_up_texts)
-      |> Map.put(:failed_images_notice, notice)
-
-    if is_binary(owner) do
+    if is_binary(owner) and Conversations.fetch(state, owner) != :error and
+         not MingaEditor.Agent.SessionFollowUp.attached_task_pending?(state, owner) do
+      notice = ImageAttach.record_not_attached_images(files, reason, cleaned_drop)
+      follow_up_drop = Map.put(cleaned_drop, :failed_images_notice, notice)
       mode = if(Minga.Editing.mode(state) == :insert, do: :insert, else: :normal)
       chain_follow_up_texts(state, owner, texts, follow_up_drop, mode)
     else
-      ImageAttach.report(state, {:images_not_attached, files, reason, drop})
+      refuse_images_and_follow_up_texts(state, files, reason, drop)
     end
   end
 

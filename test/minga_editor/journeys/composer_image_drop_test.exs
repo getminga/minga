@@ -1526,6 +1526,7 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
         id: 76,
         skipped: [],
         source: :files,
+        follow_up_owner: owner,
         follow_up_texts: [{:file, notes, "valid.md", "kept snapshot\n"}]
       }
 
@@ -1656,6 +1657,86 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
 
       assert_logged(:warning, "Not attached: #{first}")
       assert_logged(:warning, "Not attached: #{second}")
+    end
+
+    test "mixed drop after originating conversation is gone refuses both image and text without touching the active composer",
+         %{editor_ctx: ctx, dir: dir} do
+      shot = write_png(dir, "gone.png")
+      notes = Path.join(dir, "gone.md")
+      File.write!(notes, "must not attach elsewhere\n")
+      {:ok, image} = MingaAgent.ImageInput.read(shot)
+      {:ok, snapshot} = MingaAgent.DraftAttachment.read_text_file(notes)
+
+      attempt = %{
+        owner: "closed-conversation-id",
+        buffer: editor_state(ctx).workspace.agent_ui.panel.prompt_buffer,
+        mark: "m-gone",
+        text: "",
+        paths: [shot, notes],
+        mode: :insert,
+        drop: %{id: 90, skipped: [], source: :files}
+      }
+
+      send(
+        ctx.editor,
+        {:composer_images_read, attempt,
+         {:mixed, [{:image, shot, {:ok, image}}, {:text, notes, {:ok, snapshot}}]}}
+      )
+
+      wait_until(ctx, fn _state ->
+        Enum.any?(drop_results(ctx), &match?({90, :refused, _}, &1))
+      end)
+
+      assert [{90, :refused, message}] = Enum.filter(drop_results(ctx), &match?({90, _, _}, &1))
+      assert message =~ "Not attached: gone.png"
+      assert message =~ "Not attached: gone.md"
+      assert DraftImages.empty?(draft_images(ctx))
+      assert editor_state(ctx).workspace.agent_ui.draft_save.attachments == []
+    end
+
+    test "flushing a held mixed drop refuses both image and follow-up text without touching the active composer",
+         %{editor_ctx: ctx, dir: dir} do
+      shot = write_png(dir, "held-gone.png")
+      notes = Path.join(dir, "held-gone.md")
+      File.write!(notes, "must not attach on flush\n")
+      {:ok, image} = MingaAgent.ImageInput.read(shot)
+      owner = editor_state(ctx).last_conversation
+
+      attempt = %{
+        owner: owner,
+        buffer: editor_state(ctx).workspace.agent_ui.panel.prompt_buffer,
+        mark: "m-held-gone",
+        text: "",
+        paths: [shot, notes],
+        mode: :insert,
+        drop: %{
+          id: 91,
+          skipped: [],
+          source: :files,
+          follow_up_owner: owner,
+          follow_up_texts: [{:file, notes, "held-gone.md", "must not attach on flush\n"}]
+        }
+      }
+
+      Call.replace_state(ctx.editor, fn state ->
+        ui =
+          UIState.hold_image_attach(state.workspace.agent_ui, {attempt, [{shot, {:ok, image}}]})
+
+        state
+        |> Workflow.install_agent_ui(ui)
+        |> MingaEditor.Agent.DraftWorkflow.flush_held_image_attaches(owner, :disconnected)
+      end)
+
+      assert [{91, :refused, message}] = Enum.filter(drop_results(ctx), &match?({91, _, _}, &1))
+      assert message =~ "Not attached: held-gone.png"
+      assert message =~ "Not attached: held-gone.md"
+      assert DraftImages.empty?(draft_images(ctx))
+      assert editor_state(ctx).workspace.agent_ui.draft_save.attachments == []
+    end
+
+    test "agent_attach_files is not exposed in the command picker before frontend decoder support lands" do
+      names = Enum.map(MingaEditor.Commands.Agent.__commands__(), & &1.name)
+      refute :agent_attach_files in names
     end
   end
 

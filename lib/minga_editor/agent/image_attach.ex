@@ -44,6 +44,7 @@ defmodule MingaEditor.Agent.ImageAttach do
           required(:source) => drop_source(),
           optional(:skip_reasons) => [{String.t(), String.t()}],
           optional(:follow_up_texts) => [DraftAttachment.text_snapshot()],
+          optional(:follow_up_owner) => String.t(),
           optional(:attached_images) => [file()],
           optional(:failed_images_notice) => String.t(),
           optional(:chooser?) => boolean()
@@ -718,7 +719,7 @@ defmodule MingaEditor.Agent.ImageAttach do
           drop
           |> Map.put(:skipped, skipped_paths)
           |> Map.put(:skip_reasons, skip_reasons)
-          |> maybe_put_follow_up_texts(texts)
+          |> maybe_put_follow_up_texts(texts, attempt.owner)
 
         DraftWorkflow.attach_images(state, attempt.owner, images, %{attempt | drop: next_drop})
 
@@ -789,9 +790,11 @@ defmodule MingaEditor.Agent.ImageAttach do
     end
   end
 
-  @spec maybe_put_follow_up_texts(drop(), [DraftAttachment.text_snapshot()]) :: drop()
-  defp maybe_put_follow_up_texts(drop, []), do: drop
-  defp maybe_put_follow_up_texts(drop, texts), do: Map.put(drop, :follow_up_texts, texts)
+  @spec maybe_put_follow_up_texts(drop(), [DraftAttachment.text_snapshot()], String.t()) :: drop()
+  defp maybe_put_follow_up_texts(drop, [], _owner), do: drop
+
+  defp maybe_put_follow_up_texts(drop, texts, owner),
+    do: drop |> Map.put(:follow_up_texts, texts) |> Map.put(:follow_up_owner, owner)
 
   @spec skip_all_reasons(State.t(), drop(), [{String.t(), String.t()}]) :: State.t()
   defp skip_all_reasons(state, drop, skip_reasons) do

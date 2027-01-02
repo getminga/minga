@@ -3394,12 +3394,6 @@ defmodule MingaEditor.Commands.Agent do
         execute: &MingaEditor.UI.Picker.DiagnosticAttachmentSource.open/1
       },
       %Minga.Command{
-        name: :agent_attach_files,
-        description: "Attach files directly to the current Agent draft",
-        requires_buffer: false,
-        execute: &MingaEditor.Agent.ImageAttach.choose_files/1
-      },
-      %Minga.Command{
         name: :agent_draft_attachments,
         description: "Inspect Agent draft attachments",
         requires_buffer: false,
