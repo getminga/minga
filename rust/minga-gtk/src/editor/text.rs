@@ -308,7 +308,11 @@ impl ShapedRow {
             if idx > 0 {
                 let prev = self.visual_clusters[self.by_col[idx - 1].1];
                 if prev.rtl != cur.rtl {
-                    return prev.trailing_edge_x();
+                    return if prev.rtl == self.row_rtl {
+                        prev.trailing_edge_x()
+                    } else {
+                        cur.leading_edge_x()
+                    };
                 }
             }
             return cur.leading_edge_x();
@@ -1518,6 +1522,55 @@ mod tests {
         assert_eq!(mixed.insertion_x_at_col(8, 10.0), 58.0);
         assert_eq!(mixed.snap_col_at_x(26.0, 10.0), 4);
         assert_eq!(mixed.snap_col_at_x(58.0, 10.0), 8);
+
+        // Mixed LTR+RTL+LTR row ("abc שלום xyz", LTR base dir): both seams around Hebrew are distinct and reachable.
+        let mut tri_visual = mixed.visual_clusters.clone();
+        tri_visual.extend([
+            VisualCluster {
+                start_col: 8,
+                end_col: 9,
+                x: 58.0,
+                width: 5.0,
+                rtl: false,
+            },
+            VisualCluster {
+                start_col: 9,
+                end_col: 10,
+                x: 63.0,
+                width: 7.0,
+                rtl: false,
+            },
+            VisualCluster {
+                start_col: 10,
+                end_col: 11,
+                x: 70.0,
+                width: 7.0,
+                rtl: false,
+            },
+            VisualCluster {
+                start_col: 11,
+                end_col: 12,
+                x: 77.0,
+                width: 7.0,
+                rtl: false,
+            },
+        ]);
+        let mut tri_by_col = mixed.by_col.clone();
+        tri_by_col.extend([(8, 8), (9, 9), (10, 10), (11, 11)]);
+        let tri = ShapedRow {
+            width_cols: 12,
+            proportional: true,
+            row_rtl: false,
+            width_px: 84.0,
+            visual_clusters: tri_visual,
+            by_col: tri_by_col,
+            ..ShapedRow::default()
+        };
+        assert_eq!(tri.insertion_x_at_col(4, 10.0), 26.0);
+        assert_eq!(tri.insertion_x_at_col(8, 10.0), 58.0);
+        assert_eq!(tri.snap_col_at_x(26.0, 10.0), 4);
+        assert_eq!(tri.snap_col_at_x(58.0, 10.0), 8);
+        assert_eq!(tri.snap_col_at_x(63.0, 10.0), 9);
 
         // Monospaced row stays on the fixed cell grid.
         let mono = ShapedRow {

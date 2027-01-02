@@ -1693,6 +1693,71 @@ fn child() {
             mixed_end_bounds.x()
         );
 
+        // Mixed LTR+RTL+LTR draft ("abc שלום xyz"): both boundaries around the Hebrew run
+        // (col 4 on the left, col 8 between Hebrew and " xyz") must be distinct, reachable, and match committed capsules.
+        let tri_text = "abc \u{05e9}\u{05dc}\u{05d5}\u{05dd} xyz";
+        let tri_row = Row {
+            row_id: 27,
+            content_hash: 27,
+            row_type: 0,
+            text: std::borrow::Cow::Borrowed(tri_text),
+            spans: Vec::new(),
+            inline_objects: Vec::new(),
+        };
+        let shaped_tri = shape_row_proportional(&ctx, &font, &metrics, &tri_row);
+        composer
+            .editor_view()
+            .set_source(Rc::new(RtlCapsuleSource { row: tri_row }));
+        settle(&window);
+        let tri_left_seam_x = shaped_tri.insertion_x_at_col(4, metrics.cell_w);
+        let tri_right_seam_x = shaped_tri.insertion_x_at_col(8, metrics.cell_w);
+        assert!(
+            (tri_right_seam_x - tri_left_seam_x) > 10.0,
+            "both seams around Hebrew run in {tri_text:?} must be distinct: left={tri_left_seam_x}, right={tri_right_seam_x}"
+        );
+        let (tri_left_cell, _) = composer
+            .editor_view()
+            .snapped_cell_at(tri_left_seam_x, metrics.pitch * 0.5);
+        assert_eq!(tri_left_cell.col, 4);
+        let (tri_right_cell, tri_right_caret) = composer
+            .editor_view()
+            .snapped_cell_at(tri_right_seam_x, metrics.pitch * 0.5);
+        assert_eq!(
+            tri_right_cell.col, 8,
+            "dropping between Hebrew word and following English phrase must select col 8, got {}",
+            tri_right_cell.col
+        );
+        let tri_right_marker_x = tri_right_caret.expect("tri right seam drop caret").0;
+        let tri_cap_text = "abc \u{05e9}\u{05dc}\u{05d5}\u{05dd}\u{F02E9} [Image 1] xyz";
+        let tri_cap_row = Row {
+            row_id: 28,
+            content_hash: 28,
+            row_type: 0,
+            text: std::borrow::Cow::Borrowed(tri_cap_text),
+            spans: Vec::new(),
+            inline_objects: vec![SourceInlineObject {
+                start_col: 8,
+                end_col: 19,
+                kind: INLINE_OBJECT_IMAGE,
+                object_id: 28,
+                label: "\u{F02E9} [Image 1]".to_string(),
+                accessibility_label: "Image 1".to_string(),
+            }],
+        };
+        composer
+            .editor_view()
+            .set_source(Rc::new(RtlCapsuleSource { row: tri_cap_row }));
+        settle(&window);
+        let tri_cap_bounds = composer
+            .editor_view()
+            .capsule_bounds(28)
+            .expect("committed tri seam capsule has drawn bounds");
+        assert!(
+            (f64::from(tri_cap_bounds.x()) - tri_right_marker_x).abs() <= 1.0,
+            "committed capsule at col 8 in {tri_text:?} must match preview marker ({tri_right_marker_x}), got {}",
+            tri_cap_bounds.x()
+        );
+
         // Fixed-grid shape_row must stay non-proportional so code editor line annotations anchor past the text (not at 0 px).
         let mono_font = FontSpec {
             family: "monospace".into(),
