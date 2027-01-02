@@ -116,18 +116,28 @@ defmodule MingaEditor.UI.Picker.AgentBranchTurnSource do
 
   @impl true
   @spec on_select(Item.t(), EditorState.t()) :: EditorState.t()
-  def on_select(%Item{meta: %{guard: guard, entry_index: entry_index, entry_id: entry_id}}, state)
+  def on_select(
+        %Item{
+          meta: %{
+            guard: guard,
+            entry_index: entry_index,
+            entry_id: entry_id,
+            turn_number: turn_number
+          }
+        },
+        state
+      )
       when is_integer(entry_index) and entry_index >= 0 and is_integer(entry_id) and entry_id > 0 do
     if current?(state, guard) do
-      case SlashCommand.offer_turn_branch(state, entry_index, entry_id) do
+      case SlashCommand.offer_turn_branch(state, entry_index, entry_id,
+             guard: guard,
+             turn_number: turn_number
+           ) do
         {:ok, next} -> next
         {:error, message} -> NoticeWorkflow.publish_failure(state, message)
       end
     else
-      NoticeWorkflow.publish_failure(
-        state,
-        "This conversation changed. Reopen /branch to pick a turn."
-      )
+      NoticeWorkflow.publish_failure(state, Branch.stale_notice())
     end
   end
 

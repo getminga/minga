@@ -202,7 +202,8 @@ defmodule MingaAgent.Session do
           line_id: pos_integer(),
           waiters: [GenServer.from()],
           deferred: [{term(), GenServer.from()}],
-          then: compaction_then()
+          then: compaction_then(),
+          display_turn: pos_integer() | nil
         }
 
   @typep summary_source :: :hook | {:model, PortableHistory.gateway_producer() | nil}
@@ -2282,13 +2283,30 @@ defmodule MingaAgent.Session do
   @typedoc "A move to another branch: back to a turn (`/branch`) or to a saved branch (`/switch`)."
   @type branch_target :: {:turn, non_neg_integer()} | {:branch, integer()}
 
+  @typedoc "Identity and revision snapshot validated by `Session` before accepting a picker-selected branch move."
+  @type branch_expectation :: %{
+          required(:entry_index) => non_neg_integer(),
+          required(:entry_id) => pos_integer(),
+          required(:boundary_index) => non_neg_integer(),
+          required(:boundary_id) => pos_integer(),
+          required(:revision) => non_neg_integer(),
+          required(:entry_count) => non_neg_integer(),
+          required(:last_entry_id) => pos_integer()
+        }
+
   @typedoc """
   Options for a move to another branch.
 
     * `:summarize` - carry the work on the branch being left into the one moved to as a summary (pi's branch summarization).
     * `:instructions` - extra focus for that summary.
+    * `:expected` - snapshot guard validated by `Session` before accepting the move.
+    * `:display_turn` - user-facing 1-based turn number shown in branch notices for bare `/branch`.
   """
-  @type branch_option :: {:summarize, boolean()} | {:instructions, String.t() | nil}
+  @type branch_option ::
+          {:summarize, boolean()}
+          | {:instructions, String.t() | nil}
+          | {:expected, branch_expectation()}
+          | {:display_turn, pos_integer()}
 
   @doc """
   Branches the conversation at the given turn index.
@@ -2302,10 +2320,10 @@ defmodule MingaAgent.Session do
   end
 
   @doc """
-  Resolves the exact 0-based `transcript.active` index of the completed branch boundary for the user turn starting at `{entry_index, entry_id}`.
+  Resolves the exact 0-based `transcript.active` index of the completed branch boundary and its stale-conversation expectation for the user turn starting at `{entry_index, entry_id}`.
   """
   @spec branch_point_for_turn(GenServer.server(), non_neg_integer(), pos_integer()) ::
-          {:ok, non_neg_integer()} | {:error, term()}
+          {:ok, non_neg_integer(), branch_expectation()} | {:error, term()}
   def branch_point_for_turn(session, entry_index, entry_id)
       when is_integer(entry_index) and entry_index >= 0 and is_integer(entry_id) and entry_id > 0 do
     GenServer.call(session, {:branch_point_for_turn, entry_index, entry_id})
@@ -4783,9 +4801,32 @@ defmodule MingaAgent.Session do
   end
 
   defp session_call({:branch_point_for_turn, entry_index, entry_id}, _from, state) do
-    entries = state.transcript |> Transcript.messages_with_ids() |> Enum.with_index()
+    raw_entries = Transcript.messages_with_ids(state.transcript)
+    entries = Enum.with_index(raw_entries)
     boundaries = MapSet.new(state.continuation.boundaries, & &1.transcript_id)
-    {:reply, resolve_turn_branch_point(entries, boundaries, entry_index, entry_id), state}
+
+    reply =
+      case resolve_turn_branch_point(entries, boundaries, entry_index, entry_id) do
+        {:ok, boundary_index, boundary_id} ->
+          {entry_count, last_entry_id} = entry_count_and_last_id(raw_entries)
+
+          expected = %{
+            entry_index: entry_index,
+            entry_id: entry_id,
+            boundary_index: boundary_index,
+            boundary_id: boundary_id,
+            revision: state.continuation.revision,
+            entry_count: entry_count,
+            last_entry_id: last_entry_id
+          }
+
+          {:ok, boundary_index, expected}
+
+        {:error, _reason} = error ->
+          error
+      end
+
+    {:reply, reply, state}
   end
 
   defp session_call(:list_branches, _from, state) do
@@ -8019,25 +8060,60 @@ defmodule MingaAgent.Session do
           {:reply, term(), state()}
   defp execute_branch_navigation(state, target, opts) do
     hooks = branch_switch_hooks(state)
+    display_turn = Keyword.get(opts, :display_turn)
 
-    case abandoned_messages(state, target) do
-      {:ok, abandoned} ->
-        preparation = branch_preparation(state, abandoned, Keyword.get(opts, :summarize, false))
+    with :ok <- validate_branch_expectation(state, Keyword.get(opts, :expected)),
+         {:ok, abandoned} <- abandoned_messages(state, target) do
+      preparation = branch_preparation(state, abandoned, Keyword.get(opts, :summarize, false))
 
-        if hooks == [] and is_nil(preparation),
-          do: move_to_branch(state, target, &{:ok, &1}),
-          else:
-            start_branch_switch(
-              state,
-              target,
-              preparation,
-              Keyword.get(opts, :instructions),
-              hooks
-            )
-
+      if hooks == [] and is_nil(preparation),
+        do: move_to_branch(state, target, &{:ok, &1}, display_turn),
+        else:
+          start_branch_switch(
+            state,
+            target,
+            preparation,
+            Keyword.get(opts, :instructions),
+            hooks,
+            display_turn
+          )
+    else
       {:error, reason} ->
         {:reply, {:error, reason}, state}
     end
+  end
+
+  @spec validate_branch_expectation(state(), branch_expectation() | nil) ::
+          :ok | {:error, String.t()}
+  defp validate_branch_expectation(_state, nil), do: :ok
+
+  defp validate_branch_expectation(state, %{} = expected) do
+    raw_entries = Transcript.messages_with_ids(state.transcript)
+    {entry_count, last_id} = entry_count_and_last_id(raw_entries)
+
+    if state.continuation.revision == expected.revision and
+         entry_count == expected.entry_count and
+         last_id == expected.last_entry_id and
+         entry_id_at?(raw_entries, expected.entry_index, expected.entry_id) and
+         entry_id_at?(raw_entries, expected.boundary_index, expected.boundary_id) do
+      :ok
+    else
+      {:error, Branch.stale_notice()}
+    end
+  end
+
+  @spec entry_count_and_last_id([{pos_integer(), Message.t()}]) ::
+          {non_neg_integer(), pos_integer() | nil}
+  defp entry_count_and_last_id(entries) do
+    Enum.reduce(entries, {0, nil}, fn {id, _message}, {count, _last} ->
+      {count + 1, id}
+    end)
+  end
+
+  @spec entry_id_at?([{pos_integer(), Message.t()}], non_neg_integer(), pos_integer()) ::
+          boolean()
+  defp entry_id_at?(entries, index, expected_id) do
+    match?({^expected_id, _message}, Enum.at(entries, index))
   end
 
   # What a requested summary covers, or nil when none was asked for or the branch holds nothing to summarize.
@@ -8076,7 +8152,7 @@ defmodule MingaAgent.Session do
           MapSet.t(pos_integer()),
           non_neg_integer(),
           pos_integer()
-        ) :: {:ok, non_neg_integer()} | {:error, String.t()}
+        ) :: {:ok, non_neg_integer(), pos_integer()} | {:error, String.t()}
   defp resolve_turn_branch_point(entries, boundaries, entry_index, entry_id) do
     case Enum.drop(entries, entry_index) do
       [{{^entry_id, _message}, ^entry_index} = head | rest] ->
@@ -8084,20 +8160,20 @@ defmodule MingaAgent.Session do
         latest_boundary_index(turn_entries, boundaries)
 
       _mismatch ->
-        {:error, "This conversation changed. Reopen /branch to pick a turn."}
+        {:error, Branch.stale_notice()}
     end
   end
 
   @spec latest_boundary_index(
           [{{pos_integer(), Message.t()}, non_neg_integer()}],
           MapSet.t(pos_integer())
-        ) :: {:ok, non_neg_integer()} | {:error, String.t()}
+        ) :: {:ok, non_neg_integer(), pos_integer()} | {:error, String.t()}
   defp latest_boundary_index(turn_entries, boundaries) do
     result =
       turn_entries
       |> Enum.reverse()
       |> Enum.find_value(fn {{id, _message}, idx} ->
-        if MapSet.member?(boundaries, id), do: {:ok, idx}
+        if MapSet.member?(boundaries, id), do: {:ok, idx, id}
       end)
 
     result || {:error, "This turn has no completed branch point yet."}
@@ -8150,9 +8226,10 @@ defmodule MingaAgent.Session do
           branch_target(),
           BranchSummary.Preparation.t() | nil,
           String.t() | nil,
-          [MingaAgent.Hooks.Hook.t()]
+          [MingaAgent.Hooks.Hook.t()],
+          pos_integer() | nil
         ) :: {:reply, term(), state()}
-  defp start_branch_switch(state, target, preparation, instructions, hooks) do
+  defp start_branch_switch(state, target, preparation, instructions, hooks, display_turn) do
     case branch_summarizer(state, preparation) do
       {:ok, summarize} ->
         {kind, index} = target
@@ -8182,7 +8259,8 @@ defmodule MingaAgent.Session do
           line_id: state.transcript.next_id,
           waiters: [],
           deferred: [],
-          then: :none
+          then: :none,
+          display_turn: display_turn
         }
 
         line =
@@ -8247,7 +8325,9 @@ defmodule MingaAgent.Session do
             "The conversation changed while the branch summary was made, so the move was cancelled."
           )
         else
-          state |> remove_transcript_line(run.line_id) |> move_with_summary(target, summary)
+          state
+          |> remove_transcript_line(run.line_id)
+          |> move_with_summary(target, summary, Map.get(run, :display_turn))
         end
 
       {:error, message} ->
@@ -8256,16 +8336,21 @@ defmodule MingaAgent.Session do
     |> notify_messages_changed()
   end
 
-  @spec move_with_summary(state(), branch_target(), {String.t(), ReqLLM.Message.t()} | nil) ::
+  @spec move_with_summary(
+          state(),
+          branch_target(),
+          {String.t(), ReqLLM.Message.t()} | nil,
+          pos_integer() | nil
+        ) ::
           state()
-  defp move_with_summary(state, target, summary) do
+  defp move_with_summary(state, target, summary, display_turn) do
     decorate = fn candidate ->
       candidate
-      |> append_system_message(moved_line(target), :info)
+      |> append_system_message(moved_line(target, display_turn), :info)
       |> add_branch_summary(summary)
     end
 
-    case move_to_branch(state, target, decorate) do
+    case move_to_branch(state, target, decorate, display_turn) do
       {:reply, {:error, reason}, unchanged} ->
         append_system_message(
           unchanged,
@@ -8331,12 +8416,13 @@ defmodule MingaAgent.Session do
     if String.ends_with?(text, [".", "!", "?"]), do: text, else: text <> "."
   end
 
-  @spec moved_line(branch_target()) :: String.t()
-  defp moved_line({:turn, turn_index}),
+  @spec moved_line(branch_target(), pos_integer() | nil) :: String.t()
+  defp moved_line({:turn, turn_index}, display_turn),
     do:
-      "Branched at turn #{turn_index}. The conversation as it was is saved as a branch.\n#{Branch.history_only_notice()}"
+      "Branched at turn #{display_turn || turn_index}. The conversation as it was is saved as a branch.\n#{Branch.history_only_notice()}"
 
-  defp moved_line({:branch, branch_index}), do: "Switched to branch #{branch_index}."
+  defp moved_line({:branch, branch_index}, _display_turn),
+    do: "Switched to branch #{branch_index}."
 
   # The running line belongs to the branch being left, so it goes before that branch is saved.
   @spec remove_transcript_line(state(), pos_integer()) :: state()
@@ -8367,19 +8453,24 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec move_to_branch(state(), branch_target(), (state() -> {:ok, state()} | {:error, term()})) ::
+  @spec move_to_branch(
+          state(),
+          branch_target(),
+          (state() -> {:ok, state()} | {:error, term()}),
+          pos_integer() | nil
+        ) ::
           {:reply, term(), state()}
-  defp move_to_branch(state, {:turn, turn_index}, decorate) do
+  defp move_to_branch(state, {:turn, turn_index}, decorate, display_turn) do
     case Transcript.branch_at(state.transcript, turn_index, DateTime.utc_now()) do
       {:ok, transcript, branch} ->
-        reply_to_branch_at(state, turn_index, transcript, branch, decorate)
+        reply_to_branch_at(state, turn_index, transcript, branch, decorate, display_turn)
 
       {:error, reason} ->
         {:reply, {:error, reason}, state}
     end
   end
 
-  defp move_to_branch(state, {:branch, branch_index}, decorate) do
+  defp move_to_branch(state, {:branch, branch_index}, decorate, _display_turn) do
     with :ok <- validate_branch_switch(state),
          {:ok, transcript} <- Transcript.switch_branch(state.transcript, branch_index) do
       %Branch{name: branch_name} =
@@ -8407,9 +8498,10 @@ defmodule MingaAgent.Session do
           pos_integer(),
           Transcript.t(),
           Branch.t(),
-          (state() -> {:ok, state()} | {:error, term()})
+          (state() -> {:ok, state()} | {:error, term()}),
+          pos_integer() | nil
         ) :: {:reply, term(), state()}
-  defp reply_to_branch_at(state, turn_index, transcript, branch, decorate) do
+  defp reply_to_branch_at(state, turn_index, transcript, branch, decorate, display_turn) do
     [{selected_id, _message} | _rest] =
       transcript |> Transcript.messages_with_ids() |> Enum.reverse()
 
@@ -8433,7 +8525,7 @@ defmodule MingaAgent.Session do
             checklist_archive: archive
         }
 
-        commit_branch_at(state, candidate, turn_index, branch.name, decorate)
+        commit_branch_at(state, candidate, turn_index, branch.name, decorate, display_turn)
 
       {:error, reason} ->
         {:reply, {:error, reason}, state}
@@ -8445,9 +8537,10 @@ defmodule MingaAgent.Session do
           state(),
           pos_integer(),
           String.t(),
-          (state() -> {:ok, state()} | {:error, term()})
+          (state() -> {:ok, state()} | {:error, term()}),
+          pos_integer() | nil
         ) :: {:reply, term(), state()}
-  defp commit_branch_at(state, candidate, turn_index, branch_name, decorate) do
+  defp commit_branch_at(state, candidate, turn_index, branch_name, decorate, display_turn) do
     with :ok <- validate_branch_model(candidate),
          :ok <- validate_external_branch_point(state, candidate),
          :ok <- maybe_fork_external_provider(state),
@@ -8457,7 +8550,7 @@ defmodule MingaAgent.Session do
 
       {:reply,
        {:ok,
-        "Branched at turn #{turn_index}. Branch saved as '#{branch_name}'.\n#{Branch.history_only_notice()}"},
+        "Branched at turn #{display_turn || turn_index}. Branch saved as '#{branch_name}'.\n#{Branch.history_only_notice()}"},
        publish_checklist(committed)}
     else
       {:error, reason, failed} ->

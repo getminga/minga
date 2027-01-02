@@ -210,6 +210,65 @@ defmodule MingaEditor.UI.Picker.AgentBranchTurnSourceTest do
     assert_received {:branched, 3}
   end
 
+  test "summary confirmation rejects a session that advanced while open and reports the display turn number",
+       ctx do
+    session = start_session(ctx)
+    run_turn(session, "Turn one prompt", "Reply one", tool: {"call-1", "read_file"})
+    run_turn(session, "Turn two prompt", "Reply two")
+
+    entries = session_entries(session)
+    state = editor_with_entries("sess-summary-guard", session, entries)
+
+    # Open bare /branch and press Enter on Turn 1.
+    assert {:ok, opened} = SlashCommand.execute(state, "/branch")
+    summary_open = PickerUI.handle_key(opened, ?\r, 0)
+
+    assert {:picker, %{picker_ui: %{source: BranchSummarySource, picker: %{items: [sum, skip]}}}} =
+             summary_open.shell_runtime.state.modal
+
+    assert sum.label == "Summarize and branch at turn 1"
+    assert skip.label == "Branch at turn 1 without a summary"
+
+    # Complete an unseen turn in the same session while the summary picker is open.
+    run_turn(session, "Unseen turn three", "Reply three")
+
+    # Move selection to "without a summary" and press Enter via the real picker key path.
+    on_skip = PickerUI.handle_key(summary_open, ?j, 0x02)
+
+    on_skip =
+      if match?(
+           %{
+             shell_runtime: %{state: %{modal: {:picker, %{picker_ui: %{picker: %{selected: 1}}}}}}
+           },
+           on_skip
+         ), do: on_skip, else: PickerUI.handle_key(summary_open, 0xF701, 0)
+
+    rejected = PickerUI.handle_key(on_skip, ?\r, 0)
+
+    assert rejected.shell_runtime.state.modal == :none
+
+    assert Enum.any?(
+             rejected.feedback.notifications.items,
+             &(&1.message == Branch.stale_notice())
+           )
+
+    assert Enum.any?(Session.messages(session), &match?({:user, "Unseen turn three"}, &1))
+
+    # Reopen on the current snapshot, pick Turn 1, confirm "without a summary", and verify display turn 1.
+    fresh_state = editor_with_entries("sess-summary-guard", session, session_entries(session))
+    assert {:ok, reopened} = SlashCommand.execute(fresh_state, "/branch")
+    reopened_summary = PickerUI.handle_key(reopened, ?\r, 0)
+
+    on_reopened_skip = PickerUI.handle_key(reopened_summary, 0xF701, 0)
+    branched = PickerUI.handle_key(on_reopened_skip, ?\r, 0)
+
+    assert branched.shell_runtime.state.modal == :none
+    assert branched.shell_runtime.state.notice.message =~ "Branched at turn 1."
+    refute Enum.any?(Session.messages(session), &match?({:user, "Unseen turn three"}, &1))
+    refute Enum.any?(Session.messages(session), &match?({:user, "Turn two prompt"}, &1))
+    assert Enum.any?(Session.messages(session), &match?({:assistant, "Reply one"}, &1))
+  end
+
   test "empty/1 preserves the history-only warning when filtering matches no turns" do
     empty = AgentBranchTurnSource.empty(%{query: "zzz", total: 2, context: %{}})
     assert empty.title == "No matching turns"
