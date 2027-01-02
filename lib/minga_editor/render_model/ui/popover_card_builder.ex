@@ -569,12 +569,14 @@ defmodule MingaEditor.RenderModel.UI.PopoverCardBuilder do
   @spec format_tokens_summary(TurnUsage.t()) :: String.t()
   defp format_tokens_summary(%TurnUsage{tokens_provenance: :unknown} = usage) do
     if usage.input > 0 or usage.output > 0 or usage.cache_read > 0 or usage.cache_write > 0 do
+      input_text = partial_token_count(usage.input)
+      output_text = partial_token_count(usage.output)
       cache_r = if usage.cache_read_reported?, do: delimit(usage.cache_read), else: "unavailable"
 
       cache_w =
         if usage.cache_write_reported?, do: delimit(usage.cache_write), else: "unavailable"
 
-      "in #{delimit(usage.input)} · out #{delimit(usage.output)} · cache r #{cache_r} / w #{cache_w} (partial)"
+      "in #{input_text} · out #{output_text} · cache r #{cache_r} / w #{cache_w} (partial)"
     else
       "Unknown (no usage reported)"
     end
@@ -587,6 +589,10 @@ defmodule MingaEditor.RenderModel.UI.PopoverCardBuilder do
 
     "#{prefix}in #{delimit(usage.input)} · out #{delimit(usage.output)} · cache r #{cache_r} / w #{cache_w}"
   end
+
+  @spec partial_token_count(non_neg_integer()) :: String.t()
+  defp partial_token_count(0), do: "unavailable"
+  defp partial_token_count(count), do: delimit(count)
 
   @spec context_progress_blocks(map()) :: [Block.t()]
   defp context_progress_blocks(%{context_window: window, pressure_percent: pct} = context)

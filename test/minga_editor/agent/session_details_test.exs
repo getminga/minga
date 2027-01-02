@@ -345,6 +345,56 @@ defmodule MingaEditor.Agent.SessionDetailsTest do
     text_dump = Enum.map_join(float.blocks, "\n", &"#{&1.label} #{&1.text}")
     assert text_dump =~ "in 150 · out 30 · cache r unavailable / w unavailable (partial)"
     assert text_dump =~ "Cost Unknown (partial: $0.02)"
+
+    one_direction =
+      TurnUsage.new(10, 0, 0, 0, 0.0,
+        tokens_provenance: :unknown,
+        cost_provenance: :unknown,
+        cache_read_reported?: false,
+        cache_write_reported?: false
+      )
+
+    one_dir_state =
+      ScopedInputHelpers.base_state(backend: :gui)
+      |> Workflow.install_agent_ui(
+        %UIState{panel: %UIState.Panel{visible: true}}
+        |> UIState.open_session_details(%{summary | usage: one_direction})
+      )
+
+    one_dir_float =
+      one_dir_state
+      |> Context.from_editor_state()
+      |> PopoverCardBuilder.build()
+      |> Enum.find(&(&1.surface_id == :float_popup))
+
+    one_dir_text = Enum.map_join(one_dir_float.blocks, "\n", &"#{&1.label} #{&1.text}")
+
+    assert one_dir_text =~
+             "in 10 · out unavailable · cache r unavailable / w unavailable (partial)"
+
+    reported_zero =
+      TurnUsage.new(10, 0, 0, 0, 0.0,
+        tokens_provenance: :reported,
+        cost_provenance: :reported,
+        cache_read_reported?: true,
+        cache_write_reported?: true
+      )
+
+    reported_state =
+      ScopedInputHelpers.base_state(backend: :gui)
+      |> Workflow.install_agent_ui(
+        %UIState{panel: %UIState.Panel{visible: true}}
+        |> UIState.open_session_details(%{summary | usage: reported_zero})
+      )
+
+    reported_float =
+      reported_state
+      |> Context.from_editor_state()
+      |> PopoverCardBuilder.build()
+      |> Enum.find(&(&1.surface_id == :float_popup))
+
+    reported_text = Enum.map_join(reported_float.blocks, "\n", &"#{&1.label} #{&1.text}")
+    assert reported_text =~ "in 10 · out 0 · cache r 0 / w 0"
   end
 
   test "Session Details renders unavailable prefix components and unreported cache counts honestly" do
