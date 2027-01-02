@@ -512,7 +512,15 @@ struct MingaMenuCommands: Commands {
             Button("Copy") { routeTextEditingCommand(.copy) { $0.send(.commandCopy) } }
                 .keyboardShortcut("c", modifiers: .command)
                 .disabled(!textEditingCommandIsAvailable(.copy))
-            Button("Paste") { routeTextEditingCommand(.paste) { $0.send(.pasteSystemClipboard) } }
+            Button("Paste") {
+                routeTextEditingCommand(.paste) { encoder in
+                    if let editorNSView = appState.editorNSView {
+                        editorNSView.performSystemPaste()
+                    } else {
+                        encoder.send(.pasteSystemClipboard)
+                    }
+                }
+            }
                 .keyboardShortcut("v", modifiers: .command)
                 .disabled(!textEditingCommandIsAvailable(.paste))
         }

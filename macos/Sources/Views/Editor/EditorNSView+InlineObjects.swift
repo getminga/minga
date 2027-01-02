@@ -11,6 +11,7 @@
 /// a right-click opens the act menu and a drag moves it. Each becomes an `inline_object_action`; the BEAM edits the draft.
 
 import AppKit
+import ImageIO
 import MingaProtocol
 import MingaUI
 import SwiftUI
@@ -94,6 +95,8 @@ package struct EditorInlineObjectState {
     var nextDropID: UInt32 = 0
     /// Drops released over the conversation that the preview said would attach; the BEAM refusing one flashes the outline.
     var acceptableDrops: Set<UInt32> = []
+    /// Clipboard image pastes awaiting a drop result: refuse flashes the outline, while attach never triggers Vim drop focus transitions.
+    var clipboardDrops: Set<UInt32> = []
     /// Temporary folders holding promised files, deleted once the BEAM answers their drop.
     var promiseFolders: [UInt32: URL] = [:]
     var pendingPromises: [UInt32: PendingPromises] = [:]
@@ -268,9 +271,78 @@ extension EditorNSView {
             _ = encoder.send(.log(level: PortLogger.Level.warning.rawValue, message: message))
             announce(message)
             return false
+        case .refused(let reason, let suggestedName):
+            let name = suggestedName.isEmpty ? "image" : suggestedName
+            let message = "Not attached: \(name) (\(reason))"
+            if acceptable {
+                dispatcher.guiState.conversationDropState.flashRefusal()
+            }
+            _ = encoder.send(.log(level: PortLogger.Level.warning.rawValue, message: message))
+            announce(message)
+            return false
         case .image(let image):
             return sendRawImageDrop(image, target: target, acceptable: acceptable)
         }
+    }
+
+    /// True when the agent composer is the active keyboard paste target (never source code buffers, modals, act menus, or prompts).
+    package var isComposerPasteTargetActive: Bool {
+        let owner = focusPolicy.focusOwnerState.decodedOwner
+        let chat = dispatcher.guiState.agentChatState
+        return owner?.ownsAgentConversation == true
+            && owner?.ownsActMenu != true
+            && owner?.ownsPrompt != true
+            && !dispatcher.guiState.newProjectModalState.visible
+            && chat.visible
+            && chat.promptFocused
+    }
+
+    /// Handles `Cmd+V` / Edit > Paste: when the agent composer is active and the pasteboard carries image data without plain text, sends `drop_image_data` (`0xB1`) with `sourceLabel: "clipboard"`; otherwise delegates to `:paste_system_clipboard`.
+    @discardableResult
+    package func performSystemPaste(from pasteboard: NSPasteboard = .general) -> Bool {
+        if isComposerPasteTargetActive,
+           Self.pasteboardPlainText(pasteboard) == nil,
+           PasteboardImageDrop.previewCandidate(from: pasteboard) != nil
+        {
+            return handleClipboardImagePaste(from: pasteboard)
+        }
+        return encoder.send(.pasteSystemClipboard).wasAccepted
+    }
+
+    private func handleClipboardImagePaste(from pasteboard: NSPasteboard) -> Bool {
+        switch PasteboardImageDrop.extract(from: pasteboard, sourceLabel: "clipboard") {
+        case .none:
+            return encoder.send(.pasteSystemClipboard).wasAccepted
+        case .tooLarge(let byteCount, let suggestedName):
+            let name = suggestedName.isEmpty ? "image" : suggestedName
+            let megabytes = String(format: "%.1f MB", Double(byteCount) / (1024.0 * 1024.0))
+            let message = "Not attached: \(name) is \(megabytes), the limit is 25 MB"
+            dispatcher.guiState.conversationDropState.flashRefusal()
+            _ = encoder.send(.log(level: PortLogger.Level.warning.rawValue, message: message))
+            announce(message)
+            return false
+        case .refused(let reason, let suggestedName):
+            let name = suggestedName.isEmpty ? "image" : suggestedName
+            let message = "Not attached: \(name) (\(reason))"
+            dispatcher.guiState.conversationDropState.flashRefusal()
+            _ = encoder.send(.log(level: PortLogger.Level.warning.rawValue, message: message))
+            announce(message)
+            return false
+        case .image(let image):
+            guard let target = composerCursorTextTarget() else {
+                let message = "Not attached: scroll the draft back to its cursor or paste directly in the composer"
+                dispatcher.guiState.conversationDropState.flashRefusal()
+                _ = encoder.send(.log(level: PortLogger.Level.warning.rawValue, message: message))
+                announce(message)
+                return false
+            }
+            return sendRawImageDrop(image, target: .text(target), acceptable: true, isClipboardPaste: true)
+        }
+    }
+
+    private static func pasteboardPlainText(_ pasteboard: NSPasteboard) -> String? {
+        guard let text = pasteboard.string(forType: .string), !text.isEmpty else { return nil }
+        return text
     }
 
     private func updateDrag(_ sender: NSDraggingInfo) -> NSDragOperation {
@@ -366,11 +438,17 @@ extension EditorNSView {
     }
 
     @discardableResult
-    private func sendRawImageDrop(_ image: DroppedImageData, target: DropFilesTarget, acceptable: Bool) -> Bool {
+    private func sendRawImageDrop(
+        _ image: DroppedImageData,
+        target: DropFilesTarget,
+        acceptable: Bool,
+        isClipboardPaste: Bool = false
+    ) -> Bool {
         inlineObjectState.nextDropID &+= 1
         if inlineObjectState.nextDropID == 0 { inlineObjectState.nextDropID = 1 }
         let dropID = inlineObjectState.nextDropID
         if acceptable { inlineObjectState.acceptableDrops.insert(dropID) }
+        if isClipboardPaste { inlineObjectState.clipboardDrops.insert(dropID) }
         return encoder.send(.dropImageData(dropID: dropID, target: target, image: image)).wasAccepted
     }
 
@@ -712,10 +790,11 @@ extension EditorNSView {
     /// The BEAM answered a drop: VoiceOver speaks the result, and a refusal the preview did not foresee flashes the outline once.
     package func dropDidFinish(_ result: DropResult) {
         let acceptable = inlineObjectState.acceptableDrops.remove(result.dropID) != nil
+        let isClipboardPaste = inlineObjectState.clipboardDrops.remove(result.dropID) != nil
         if acceptable, result.outcome == .refused {
             inlineObjectState.pendingVimDropFocus = false
             dispatcher.guiState.conversationDropState.flashRefusal()
-        } else if acceptable, result.outcome == .attached {
+        } else if acceptable, !isClipboardPaste, result.outcome == .attached {
             let chat = dispatcher.guiState.agentChatState
             let ready = Self.shouldReleaseNativePanelAfterDrop(
                 chatVisible: chat.visible,
@@ -1090,6 +1169,7 @@ package enum PasteboardImageExtraction: Equatable {
     case none
     case image(DroppedImageData)
     case tooLarge(byteCount: Int, suggestedName: String)
+    case refused(reason: String, suggestedName: String)
 }
 
 /// Extracts raw image payloads (PNG, WebP, GIF, JPEG, or TIFF converted to PNG) from an `NSPasteboard`
@@ -1097,6 +1177,10 @@ package enum PasteboardImageExtraction: Equatable {
 package enum PasteboardImageDrop {
     private static let urlNameType = NSPasteboard.PasteboardType("public.url-name")
     private static let maxUncompressedTiffBytes = 64 * 1024 * 1024
+    private static let maxDimension = 16_384
+    private static let maxPixels: Int64 = 67_108_864
+    private static let maxAllocBytes: Int64 = 300 * 1024 * 1024
+    private static let maxLongEdge = 1568
 
     private static let directTypes: [(NSPasteboard.PasteboardType, String)] = [
         (.png, "image/png"),
@@ -1134,6 +1218,9 @@ package enum PasteboardImageDrop {
             if tiffData.count > maxUncompressedTiffBytes {
                 return .tooLarge(byteCount: tiffData.count, suggestedName: suggestedName)
             }
+            if let refusal = preflightTIFF(tiffData) {
+                return .refused(reason: refusal, suggestedName: suggestedName)
+            }
             guard let rep = NSBitmapImageRep(data: tiffData),
                   let pngData = rep.representation(using: .png, properties: [:]),
                   !pngData.isEmpty else {
@@ -1150,6 +1237,42 @@ package enum PasteboardImageDrop {
             ))
         }
         return .none
+    }
+
+    private static func preflightTIFF(_ tiffData: Data) -> String? {
+        guard let source = CGImageSourceCreateWithData(tiffData as CFData, nil),
+              CGImageSourceGetCount(source) >= 1,
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let w = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
+              let h = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
+              w > 0, h > 0 else {
+            return nil
+        }
+        let depth = (props[kCGImagePropertyDepth] as? NSNumber)?.intValue ?? 8
+        let bytesPerSample = max(1, (depth + 7) / 8)
+        let w64 = Int64(w)
+        let h64 = Int64(h)
+        if w > maxDimension || h > maxDimension {
+            return "image dimensions (\(w)x\(h)) exceed the \(maxDimension)px limit"
+        }
+        let (pixels, pixOverflow) = w64.multipliedReportingOverflow(by: h64)
+        if pixOverflow || pixels > maxPixels {
+            return "image decoded working memory (\(w)x\(h)) exceeds the 300 MiB safety limit"
+        }
+        let decodedBytes = pixels * Int64(4 * bytesPerSample)
+        var peakBytes = decodedBytes + Int64(tiffData.count)
+        let longEdge = max(w, h)
+        if longEdge > maxLongEdge {
+            let scale = Double(maxLongEdge) / Double(longEdge)
+            let tw = min(maxLongEdge, max(1, Int((Double(w) * scale).rounded())))
+            let th = min(maxLongEdge, max(1, Int((Double(h) * scale).rounded())))
+            let resizeBuf = w64 * Int64(th) * 16 + Int64(tw) * Int64(th) * 4
+            peakBytes = decodedBytes + resizeBuf + Int64(tiffData.count)
+        }
+        if decodedBytes > maxAllocBytes || peakBytes > maxAllocBytes {
+            return "image decoded working memory (\(w)x\(h)) exceeds the 300 MiB safety limit"
+        }
+        return nil
     }
 
     /// Best-effort filename from `public.url-name` or a non-file URL carried alongside dragged image data.

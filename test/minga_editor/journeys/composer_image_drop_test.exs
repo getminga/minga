@@ -863,6 +863,83 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       assert DraftImages.empty?(draft_images(ctx))
     end
 
+    test "attaches clipboard-sourced raw image data with clipboard provenance, preserving mode, draft, and undo",
+         %{editor_ctx: ctx} do
+      send_keys_sync(ctx, "hello<Esc>")
+      before = focus(ctx)
+      assert before.mode == :normal
+      model = install_composer_reader(ctx, 45)
+      cursor_target = composer_position(model, "hello", 5)
+
+      drop_data(ctx, 45, cursor_target, %{
+        media_type: "image/png",
+        suggested_name: "",
+        source_label: "clipboard",
+        data: @png
+      })
+
+      await_markers(ctx, 1)
+      [id] = DraftImages.live_ids(draft_images(ctx), prompt(ctx))
+      assert prompt(ctx) == "hello" <> DraftImages.marker(id) <> " "
+      assert focus(ctx) == before
+      assert_logged(:info, "Attached image.png (clipboard image) as Image 1 · PNG · 14 bytes")
+
+      send_keys_sync(ctx, "u")
+      assert prompt(ctx) == "hello"
+    end
+
+    test "clipboard-sourced raw image pasted in Insert mode right after typing undoes cleanly without removing typed text",
+         %{editor_ctx: ctx} do
+      send_keys_sync(ctx, "hello")
+      before = focus(ctx)
+      assert before.mode == :insert
+      model = install_composer_reader(ctx, 46)
+      cursor_target = composer_position(model, "hello", 5)
+
+      drop_data(ctx, 46, cursor_target, %{
+        media_type: "image/png",
+        suggested_name: "",
+        source_label: "clipboard",
+        data: @png
+      })
+
+      await_markers(ctx, 1)
+      [id] = DraftImages.live_ids(draft_images(ctx), prompt(ctx))
+      assert prompt(ctx) == "hello" <> DraftImages.marker(id) <> " "
+      assert focus(ctx) == before
+
+      send_keys_sync(ctx, "<Esc>u")
+      assert prompt(ctx) == "hello"
+    end
+
+    test "refuses unsupported clipboard-sourced raw image data with clipboard provenance and preserves draft",
+         %{editor_ctx: ctx} do
+      send_keys_sync(ctx, "keep draft")
+      model = install_composer_reader(ctx, 47)
+      cursor_target = composer_position(model, "keep draft", 10)
+
+      drop_data(ctx, 47, cursor_target, %{
+        media_type: "image/bmp",
+        suggested_name: "clip.bmp",
+        source_label: "clipboard",
+        data: "BMnotanimage"
+      })
+
+      wait_until(ctx, fn _state ->
+        {47, :refused, "Not attached: clip.bmp isn't a PNG, JPEG, GIF or WebP image"} in drop_results(
+          ctx
+        )
+      end)
+
+      assert_logged(
+        :warning,
+        "Not attached: clip.bmp (clipboard image) isn't a PNG, JPEG, GIF or WebP image"
+      )
+
+      assert prompt(ctx) == "keep draft"
+      assert DraftImages.empty?(draft_images(ctx))
+    end
+
     test "refuses file and raw image drops carrying the previous conversation's composer presentation when the editor switches before the frontend receives the new frame",
          %{editor_ctx: ctx, dir: dir} do
       send_keys_sync(ctx, "hello<Esc>")

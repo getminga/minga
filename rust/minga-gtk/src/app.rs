@@ -1643,39 +1643,80 @@ impl Shell {
                             return;
                         }
                         let formats = clipboard_for_img.formats();
-                        let Some(mime) = agent::drop::preferred_raw_image_mime(&formats) else {
-                            return;
-                        };
-                        let weak_for_img = Rc::downgrade(&shell);
-                        clipboard_for_img.read_async(
-                            &[mime],
-                            glib::Priority::DEFAULT,
-                            None::<&gio::Cancellable>,
-                            move |res| {
-                                if let Ok((stream, resolved_mime)) = res {
-                                    let media_type = resolved_mime.to_string();
-                                    agent::drop::read_stream_capped(stream, move |bytes_res| {
-                                        let Some(shell) = weak_for_img.upgrade() else {
-                                            return;
-                                        };
-                                        if !shell.composer_focused() {
-                                            return;
-                                        }
-                                        if let Ok(bytes) = bytes_res
-                                            && let Some(chat) =
-                                                shell.agent_chat.as_ref().and_then(|s| s.as_chat())
-                                        {
-                                            chat.commit_pasted_raw_image(
+                        if let Some(mime) = agent::drop::preferred_raw_image_mime(&formats) {
+                            let weak_for_img = Rc::downgrade(&shell);
+                            clipboard_for_img.read_async(
+                                &[mime],
+                                glib::Priority::DEFAULT,
+                                None::<&gio::Cancellable>,
+                                move |res| {
+                                    if let Ok((stream, resolved_mime)) = res {
+                                        let media_type = resolved_mime.to_string();
+                                        agent::drop::read_stream_capped(stream, move |bytes_res| {
+                                            let Some(shell) = weak_for_img.upgrade() else {
+                                                return;
+                                            };
+                                            if !shell.composer_paste_target_matches(
                                                 &release_ctx,
-                                                expected_pos,
-                                                &media_type,
-                                                &bytes,
-                                            );
+                                                expected_pos.as_ref(),
+                                            ) {
+                                                return;
+                                            }
+                                            if let Ok(bytes) = bytes_res
+                                                && let Some(chat) = shell
+                                                    .agent_chat
+                                                    .as_ref()
+                                                    .and_then(|s| s.as_chat())
+                                            {
+                                                chat.commit_pasted_raw_image(
+                                                    &release_ctx,
+                                                    expected_pos,
+                                                    &media_type,
+                                                    &bytes,
+                                                );
+                                            }
+                                        });
+                                    }
+                                },
+                            );
+                        } else if agent::drop::offers_texture(&formats) {
+                            let weak_for_tex = Rc::downgrade(&shell);
+                            clipboard_for_img.read_texture_async(
+                                None::<&gio::Cancellable>,
+                                move |res| {
+                                    let Some(shell) = weak_for_tex.upgrade() else {
+                                        return;
+                                    };
+                                    if !shell.composer_paste_target_matches(
+                                        &release_ctx,
+                                        expected_pos.as_ref(),
+                                    ) {
+                                        return;
+                                    }
+                                    let Some(chat) =
+                                        shell.agent_chat.as_ref().and_then(|s| s.as_chat())
+                                    else {
+                                        return;
+                                    };
+                                    if let Ok(Some(texture)) = res {
+                                        if let Err(msg) = agent::drop::validate_texture_dimensions(
+                                            texture.width(),
+                                            texture.height(),
+                                        ) {
+                                            chat.report_pasted_image_refusal(&msg);
+                                            return;
                                         }
-                                    });
-                                }
-                            },
-                        );
+                                        let bytes = texture.save_to_png_bytes();
+                                        chat.commit_pasted_raw_image(
+                                            &release_ctx,
+                                            expected_pos,
+                                            "image/png",
+                                            bytes.as_ref(),
+                                        );
+                                    }
+                                },
+                            );
+                        }
                     });
                 }
                 KeyRoute::Ignore => {

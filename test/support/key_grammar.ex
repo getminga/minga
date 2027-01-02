@@ -269,7 +269,7 @@ defmodule Minga.Test.KeyGrammar do
 
   @cua_copy [:yank_visual_selection, :copy_or_interrupt, :agent_copy_code_block]
   @cua_cut [:delete_visual_selection]
-  @cua_paste [:paste_after]
+  @cua_paste [:paste_after, :paste_system_clipboard]
   @cua_undo [:undo]
   @cua_redo [:redo]
   @cua_select_all [:select_all]

@@ -2061,8 +2061,25 @@ fn child() {
         ));
         assert!(matches!(
             outbound.borrow().last(),
-            Some(Outbound::GuiAction(GuiAction::DropImageData { .. }))
+            Some(Outbound::GuiAction(GuiAction::DropImageData { source_label, .. }))
+                if source_label == b"clipboard"
         ));
+
+        // Oversized clipboard paste refuses cleanly with warning log and refusal flash without sending DropImageData.
+        outbound.borrow_mut().clear();
+        let oversized = vec![0x89u8; MAX_DROP_IMAGE_BYTES + 1];
+        assert!(!chat.commit_pasted_raw_image(
+            &captured_ctx,
+            captured_pos.clone(),
+            "image/png",
+            &oversized
+        ));
+        assert!(matches!(
+            outbound.borrow().last(),
+            Some(Outbound::LogMessage(log))
+                if log.level == 1 && String::from_utf8_lossy(&log.message).contains("25 MB")
+        ));
+        assert!(chat.drop_overlay().is_flashing());
 
         // Switching conversations before the async paste callback completes must reject silently without attaching.
         stage_split_frame_with_epoch(

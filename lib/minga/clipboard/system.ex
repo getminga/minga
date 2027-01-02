@@ -358,7 +358,7 @@ defmodule Minga.Clipboard.System do
        %{
          media_type: media_type,
          suggested_name: suggested_name,
-         source_label: "",
+         source_label: "clipboard",
          data: data
        }}
     else
@@ -409,7 +409,7 @@ defmodule Minga.Clipboard.System do
          %{
            media_type: mime,
            suggested_name: default_name,
-           source_label: "",
+           source_label: "clipboard",
            data: data
          }}
     end

@@ -442,6 +442,33 @@ pub fn preferred_raw_image_mime(formats: &gdk::ContentFormats) -> Option<&'stati
         .find(|mime| formats.contain_mime_type(mime))
 }
 
+/// Whether `formats` offers a `gdk::Texture` (for clipboards without a compressed image MIME type).
+pub fn offers_texture(formats: &gdk::ContentFormats) -> bool {
+    formats.contains_type(gdk::Texture::static_type())
+}
+
+/// Preflight guard for clipboard `gdk::Texture` dimensions before PNG encoding (matches the 16384 px / 67M px limits).
+pub fn validate_texture_dimensions(width: i32, height: i32) -> Result<(), String> {
+    const MAX_DIM: i64 = 16_384;
+    const MAX_PIXELS: i64 = 67_108_864;
+    if width <= 0 || height <= 0 {
+        return Err("Not attached: clipboard image is empty".to_string());
+    }
+    let w = i64::from(width);
+    let h = i64::from(height);
+    if w > MAX_DIM || h > MAX_DIM {
+        return Err(format!(
+            "Not attached: image (image dimensions ({w}x{h}) exceed the {MAX_DIM}px limit)"
+        ));
+    }
+    if w * h > MAX_PIXELS {
+        return Err(format!(
+            "Not attached: image (image decoded working memory ({w}x{h}) exceeds the 300 MiB safety limit)"
+        ));
+    }
+    Ok(())
+}
+
 /// Reads up to `MAX_DROP_IMAGE_BYTES + 1` bytes asynchronously from `stream` without blocking the GTK main loop.
 pub fn read_stream_capped(
     stream: gio::InputStream,
@@ -574,5 +601,16 @@ mod tests {
         let oversized = vec![0u8; MAX_DROP_IMAGE_BYTES + 1];
         let err = validate_raw_image_bytes(&oversized, "huge.png").unwrap_err();
         assert!(err.contains("huge.png") && err.contains("25 MB"));
+    }
+
+    #[test]
+    fn texture_dimension_preflight_enforces_empty_dim_and_pixel_limits() {
+        assert!(validate_texture_dimensions(64, 32).is_ok());
+        assert!(validate_texture_dimensions(16_384, 4_096).is_ok());
+        assert!(validate_texture_dimensions(0, 32).is_err());
+        let wide = validate_texture_dimensions(17_000, 64).unwrap_err();
+        assert!(wide.contains("16384px limit"));
+        let huge = validate_texture_dimensions(10_000, 10_000).unwrap_err();
+        assert!(huge.contains("300 MiB safety limit"));
     }
 }
