@@ -682,10 +682,11 @@ defmodule MingaEditor.Agent.TasksTest do
       assert Entry.words(entry(settled, pid), 3) == "Interrupted"
     end
 
-    test "check_failed? clears on Entry.restart/3 and on conversation switch", %{
-      pid: pid,
-      tasks: tasks
-    } do
+    test "check_failed? persists across Entry.restart/3 and clears on conversation switch or new turn",
+         %{
+           pid: pid,
+           tasks: tasks
+         } do
       {:ok, range} = MingaAgent.Tool.Output.Range.new(:full, :bytes, 0, 4, 4)
       {:ok, output} = MingaAgent.Tool.Output.new("boom", :complete, range)
 
@@ -706,7 +707,86 @@ defmodule MingaEditor.Agent.TasksTest do
       assert entry(failed, pid).check_failed?
 
       restarted = Entry.restart(entry(failed, pid), session(), 4)
-      refute restarted.check_failed?
+      assert restarted.check_failed?
+      assert Entry.state(restarted) == :failed
+      assert Entry.outcome(restarted) == :verification_failed
+
+      # A failed background verification job also prevents :done and survives restart.
+      now = DateTime.from_unix!(1_700_000_000)
+
+      failed_job =
+        MingaAgent.Session.JobLedger.Record.admit(
+          "job-1",
+          1,
+          %{command: "mix test", cwd: ".", background?: true, timeout_secs: 60},
+          now
+        )
+        |> MingaAgent.Session.JobLedger.Record.settle(
+          :failed,
+          1,
+          %{reference: nil, preview: "1 failure"},
+          now
+        )
+
+      passed_other =
+        MingaAgent.Session.JobLedger.Record.admit(
+          "job-2",
+          1,
+          %{
+            command: "mix format --check-formatted",
+            cwd: ".",
+            background?: true,
+            timeout_secs: 60
+          },
+          now
+        )
+        |> MingaAgent.Session.JobLedger.Record.settle(
+          :completed,
+          0,
+          %{reference: nil, preview: "ok"},
+          now
+        )
+
+      with_failed_job =
+        tasks
+        |> Tasks.observe(pid, {:status_changed, :thinking}, 1)
+        |> Tasks.observe(pid, {:status_changed, :idle}, 2)
+        |> Tasks.observe(pid, {:jobs_changed, [failed_job, passed_other]}, 3)
+
+      assert state(with_failed_job, pid) == :failed
+      assert Entry.outcome(entry(with_failed_job, pid)) == :verification_failed
+      assert Entry.words(entry(with_failed_job, pid), 3) == "Failed · verification failed"
+
+      restarted_from_job = Entry.restart(entry(with_failed_job, pid), session(), 4)
+      assert restarted_from_job.check_failed?
+      assert Entry.state(restarted_from_job) == :failed
+      assert Entry.outcome(restarted_from_job) == :verification_failed
+
+      # Re-running the same command and passing clears the failed verification job verdict.
+      passed_same =
+        MingaAgent.Session.JobLedger.Record.admit(
+          "job-3",
+          1,
+          %{command: "mix test", cwd: ".", background?: true, timeout_secs: 60},
+          now
+        )
+        |> MingaAgent.Session.JobLedger.Record.settle(
+          :completed,
+          0,
+          %{reference: nil, preview: "0 failures"},
+          now
+        )
+
+      rerun_passed =
+        Tasks.observe(
+          with_failed_job,
+          pid,
+          {:jobs_changed, [failed_job, passed_other, passed_same]},
+          5
+        )
+
+      assert state(rerun_passed, pid) == :done
+      assert Entry.outcome(entry(rerun_passed, pid)) == :done
 
       new_target = %MingaAgent.Session.ConnectionTarget{
         session: pid,

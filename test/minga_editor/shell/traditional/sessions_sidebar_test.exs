@@ -8454,13 +8454,110 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
 
       preview_buffers =
         Enum.filter(second_preview.workspace.buffers.list, fn buf ->
-          Minga.Buffer.buffer_name(buf) == "*job-output:job-preview*"
+          Minga.Buffer.buffer_name(buf) == "*job-output:job-sess:job-preview:3*"
         end)
 
       assert length(preview_buffers) == 1
 
       assert second_preview.shell_runtime.state.notice.message ==
                "Showing preview for job-preview."
+
+      # Preview-only jobs with the same job_id under different sessions use separate buffers.
+      other_session = spawn(fn -> Process.sleep(:infinity) end)
+      on_exit(fn -> if Process.alive?(other_session), do: Process.exit(other_session, :kill) end)
+
+      other_preview_job =
+        MingaAgent.Session.JobLedger.Record.admit(
+          "job-preview",
+          3,
+          %{command: "echo other", cwd: ".", background?: true, timeout_secs: 60},
+          dt
+        )
+        |> MingaAgent.Session.JobLedger.Record.settle(
+          :completed,
+          0,
+          %{reference: nil, preview: "other session preview"},
+          dt
+        )
+
+      two_session_tasks = %{
+        second_preview.agent_connection.tasks
+        | entries:
+            Map.put(second_preview.agent_connection.tasks.entries, other_session, %Entry{
+              pid: other_session,
+              seq: 4,
+              task_id: "other-job-sess",
+              title: "Other job owner",
+              started_at: now - 4_000,
+              changed_at: now - 1_000,
+              status: :idle,
+              turns: 1,
+              jobs: [other_preview_job]
+            })
+      }
+
+      two_session_state =
+        %{
+          second_preview
+          | agent_connection: %{second_preview.agent_connection | tasks: two_session_tasks}
+        }
+        |> SessionsSidebarWorkflow.open(now: now, saved_sessions: [])
+
+      two_session_list =
+        SessionsSidebarBuilder.build_for_editor(two_session_state, true,
+          now: now,
+          saved_sessions: []
+        )
+
+      other_preview_row =
+        Enum.find(
+          two_session_list.rows,
+          &(&1.title == "echo other" and &1.subtitle =~ "job-preview")
+        )
+
+      two_session_offer = SessionsSidebarWorkflow.state(two_session_state).offer
+
+      other_preview_opened =
+        SessionsSidebarWorkflow.handle_surface_action(
+          two_session_state,
+          two_session_offer,
+          "open_job_output",
+          other_preview_row.id,
+          now: now,
+          saved_sessions: []
+        )
+
+      other_buf =
+        Enum.find(other_preview_opened.workspace.buffers.list, fn buf ->
+          Minga.Buffer.buffer_name(buf) == "*job-output:other-job-sess:job-preview:3*"
+        end)
+
+      assert is_pid(other_buf)
+      assert Minga.Buffer.content(other_buf) == "other session preview"
+
+      first_buf = hd(preview_buffers)
+      assert Minga.Buffer.content(first_buf) == "hello preview"
+
+      # Moving through job rows with j/k does not open the retained output picker modal.
+      moved_to_job =
+        SessionsSidebarWorkflow.run(opened, :sessions_next, now: now, saved_sessions: [])
+        |> SessionsSidebarWorkflow.run(:sessions_next, now: now, saved_sessions: [])
+
+      assert SessionsSidebarWorkflow.state(moved_to_job).selected_key ==
+               "job:session:job-sess:job-2:3"
+
+      refute match?(
+               {:picker,
+                %{picker_ui: %{source: MingaEditor.UI.Picker.AgentRetainedOutputSource}}},
+               moved_to_job.shell_runtime.state.modal
+             )
+
+      # Explicit `o` (peek) still opens the retained output picker for the selected job row.
+      explicit_opened =
+        SessionsSidebarWorkflow.run(moved_to_job, :sessions_peek, now: now, saved_sessions: [])
+
+      assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentRetainedOutputSource}}} =
+               explicit_opened.shell_runtime.state.modal
 
       remote_stopped =
         SessionsSidebarWorkflow.handle_surface_action(

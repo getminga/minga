@@ -571,7 +571,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
         stop_target: nil,
         continue_target: nil,
         jobs: [],
-        check_failed?: false,
+        check_failed?: verification_failed?(entry),
         activity: Activity.finish_turn(entry.activity),
         output_commands: %{},
         changed_at: now
@@ -697,10 +697,33 @@ defmodule MingaEditor.Agent.Tasks.Entry do
   @spec running_job?(t()) :: boolean()
   def running_job?(%__MODULE__{jobs: jobs}), do: Enum.any?(jobs, &JobRecord.running?/1)
 
+  @doc "True when the latest retained record for any job command or service ended in failure, timeout, or crash."
+  @spec failed_verification_job?(t()) :: boolean()
+  def failed_verification_job?(%__MODULE__{jobs: jobs}) do
+    jobs
+    |> Enum.reduce(%{}, fn %JobRecord{} = job, latest ->
+      key = job.name || job.command
+      Map.put(latest, key, job)
+    end)
+    |> Map.values()
+    |> Enum.any?(fn %JobRecord{} = job ->
+      match?(
+        %JobRecord{status: {:terminal, outcome, _code}}
+        when outcome in [:failed, :timeout, :crashed],
+        job
+      )
+    end)
+  end
+
+  @doc "True when the entry has a failed shell verification verdict or a failed latest background job."
+  @spec verification_failed?(t()) :: boolean()
+  def verification_failed?(%__MODULE__{check_failed?: true}), do: true
+  def verification_failed?(%__MODULE__{} = entry), do: failed_verification_job?(entry)
+
   @doc """
   The state the task shows, derived in one place so the drawer, the modeline and notifications agree.
 
-  An open approval needs you before anything else, and so does a question or a file edit that waits for you to save; a retry or a usage limit is waiting, not failed; a finished turn with a failed shell verification check is `:failed`, with a blocked checklist item is `:waiting`, and with an interrupted job is `:stopped`, never `:done`.
+  An open approval needs you before anything else, and so does a question or a file edit that waits for you to save; a retry or a usage limit is waiting, not failed; a finished turn with a failed shell verification check or failed job verdict is `:failed`, with a blocked checklist item is `:waiting`, and with an interrupted job is `:stopped`, never `:done`.
   """
   @spec state(t()) :: state() | nil
   def state(%__MODULE__{approval: %PendingApproval{}}), do: :needs_you
@@ -717,7 +740,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
 
   def state(%__MODULE__{} = entry) do
     cond do
-      entry.check_failed? -> :failed
+      verification_failed?(entry) -> :failed
       blocked_checklist?(entry) -> :waiting
       interrupted_job?(entry) -> :stopped
       entry.turns > 0 -> :done
@@ -732,7 +755,9 @@ defmodule MingaEditor.Agent.Tasks.Entry do
   def outcome(%__MODULE__{} = entry) do
     case state(entry) do
       :failed ->
-        if entry.status != :error and entry.check_failed?, do: :verification_failed, else: :failed
+        if entry.status != :error and verification_failed?(entry),
+          do: :verification_failed,
+          else: :failed
 
       :waiting ->
         if is_nil(entry.waiting) and blocked_checklist?(entry), do: :blocked, else: :waiting
@@ -865,9 +890,10 @@ defmodule MingaEditor.Agent.Tasks.Entry do
 
   defp state_reason(:failed, %__MODULE__{status: :error} = entry, _now), do: entry.failure
 
-  defp state_reason(:failed, %__MODULE__{check_failed?: true}, _now), do: "verification failed"
+  defp state_reason(:failed, %__MODULE__{} = entry, _now) do
+    if verification_failed?(entry), do: "verification failed", else: entry.failure
+  end
 
-  defp state_reason(:failed, entry, _now), do: entry.failure
   defp state_reason(_state, _entry, _now), do: nil
 
   @spec failed_verification_tool?(MingaAgent.Event.ToolEnd.t()) :: boolean()

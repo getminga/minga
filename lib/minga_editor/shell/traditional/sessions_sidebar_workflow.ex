@@ -1773,6 +1773,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
           SessionsSidebarBuilder.row_entry() | nil,
           keyword()
         ) :: EditorState.t()
+  defp maybe_follow_peek_entry(editor, %{kind: :job}, _opts), do: editor
   defp maybe_follow_peek_entry(editor, %{} = entry, opts), do: peek_entry(editor, entry, opts)
   defp maybe_follow_peek_entry(editor, _entry, _opts), do: editor
 
@@ -3916,9 +3917,18 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     )
   end
 
-  defp open_job_output(editor, %{kind: :job, job_id: job_id, job_preview: preview})
+  defp open_job_output(
+         editor,
+         %{
+           kind: :job,
+           session_id: session_id,
+           job_id: job_id,
+           job_epoch: job_epoch,
+           job_preview: preview
+         }
+       )
        when is_binary(preview) and preview != "" do
-    buffer_name = "*job-output:#{job_id}*"
+    buffer_name = job_preview_buffer_name(session_id, job_id, job_epoch)
 
     case find_job_output_buffer(editor, buffer_name) do
       buf_pid when is_pid(buf_pid) ->
@@ -3936,6 +3946,16 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   end
 
   defp open_job_output(editor, _entry), do: editor
+
+  @spec job_preview_buffer_name(String.t() | nil, String.t(), pos_integer() | nil) :: String.t()
+  defp job_preview_buffer_name(session_id, job_id, job_epoch)
+       when is_binary(session_id) and is_integer(job_epoch),
+       do: "*job-output:#{session_id}:#{job_id}:#{job_epoch}*"
+
+  defp job_preview_buffer_name(_session_id, job_id, job_epoch) when is_integer(job_epoch),
+    do: "*job-output:#{job_id}:#{job_epoch}*"
+
+  defp job_preview_buffer_name(_session_id, job_id, _job_epoch), do: "*job-output:#{job_id}*"
 
   @spec find_job_output_buffer(EditorState.t(), String.t()) :: pid() | nil
   defp find_job_output_buffer(editor, buffer_name) do
