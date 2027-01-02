@@ -1114,7 +1114,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
             entry_project(conv, saved_meta, project_root, project_name)
 
           {state_kind, failed_start?, failure_reason, retryable?} =
-            resolve_entry_status(entry, conv, retryable_starts)
+            resolve_entry_status(entry, conv, saved_meta, retryable_starts)
 
           sort_at = live_sort_at(entry, state_kind, saved_meta)
           remote_host = remote_host(entry)
@@ -1258,10 +1258,20 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
     task_rows ++ extra_rows
   end
 
-  @spec resolve_entry_status(Entry.t(), Conversation.t() | nil, MapSet.t({pid(), String.t()})) ::
+  @spec resolve_entry_status(
+          Entry.t(),
+          Conversation.t() | nil,
+          map() | nil,
+          MapSet.t({pid(), String.t()})
+        ) ::
           {state_kind(), boolean(), String.t() | nil, boolean()}
-  defp resolve_entry_status(entry, conv, retryable_starts) do
-    raw_state = normalize_entry_state(Entry.outcome(entry))
+  defp resolve_entry_status(entry, conv, saved_meta, retryable_starts) do
+    raw_state =
+      case normalize_entry_state(Entry.outcome(entry)) do
+        :idle -> saved_entry_state(saved_meta)
+        other -> other
+      end
+
     attached_retry? = Entry.retry_action(entry, retryable_starts) == :retry_start
 
     case {raw_state, conv_failed_start(conv)} do
@@ -1616,7 +1626,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
     }
   end
 
-  @spec saved_entry_state(map()) :: state_kind()
+  @spec saved_entry_state(map() | nil) :: state_kind()
   defp saved_entry_state(%{saved_outcome: :interrupted}), do: :interrupted
   defp saved_entry_state(%{saved_outcome: :blocked}), do: :blocked
   defp saved_entry_state(%{saved_outcome: :unknown}), do: :unknown
@@ -2197,6 +2207,9 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
 
   defp entry_subtitle(_entry, :interrupted, _cross?, _proj, _saved_meta, _diff, _now, _failure),
     do: "Interrupted"
+
+  defp entry_subtitle(_entry, :unknown, _cross?, _proj, _saved_meta, _diff, _now, _failure),
+    do: "Unknown"
 
   defp entry_subtitle(
          %Entry{activity: %{active_action: text}},

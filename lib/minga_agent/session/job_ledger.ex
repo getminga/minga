@@ -147,11 +147,11 @@ defmodule MingaAgent.Session.JobLedger do
     |> Kernel.!=(%{})
   end
 
-  @doc "Returns a map from command or service key to its latest unresolved failed/timed-out/crashed record."
-  @spec unresolved_failed_records([Record.t()]) :: %{String.t() => Record.t()}
+  @doc "Returns a map from `{cwd, name_or_command}` key to its latest unresolved failed/timed-out/crashed record."
+  @spec unresolved_failed_records([Record.t()]) :: %{{String.t(), String.t()} => Record.t()}
   def unresolved_failed_records(records) when is_list(records) do
     Enum.reduce(records, %{}, fn %Record{} = record, failed ->
-      key = record.name || record.command
+      key = {record.cwd, record.name || record.command}
 
       case record.status do
         {:terminal, outcome, _code} when outcome in [:failed, :timeout, :crashed] ->

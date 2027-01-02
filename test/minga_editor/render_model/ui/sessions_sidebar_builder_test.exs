@@ -887,5 +887,57 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilderTest do
                "mix test test/worker_test.exs"
              ]
     end
+
+    test "reopening a saved Unknown session keeps its Unknown outcome until new work produces evidence" do
+      now = 1_700_000_000_000
+      ts = DateTime.to_iso8601(DateTime.from_unix!(div(now - 60_000, 1_000)))
+      p_reopened = spawn_dummy_session()
+
+      saved = [
+        %{
+          id: "reopened-unknown",
+          timestamp: ts,
+          last_message_at: ts,
+          title: "Reopened historical session",
+          custom_title: nil,
+          model_name: "claude-sonnet-4-6",
+          provider_name: "anthropic",
+          preview: "old prompt",
+          recent_messages: "",
+          message_count: 2,
+          turn_count: 1,
+          cost: 0.0,
+          archived?: false,
+          project_path: nil,
+          continuation_kind: :lossless,
+          saved_outcome: :unknown
+        }
+      ]
+
+      entries = %{
+        p_reopened => %Entry{
+          pid: p_reopened,
+          seq: 1,
+          task_id: "reopened-unknown",
+          title: "Reopened historical session",
+          started_at: now - 5_000,
+          changed_at: now - 1_000,
+          status: :idle,
+          turns: 0
+        }
+      }
+
+      state = editor_with_tasks(entries)
+      idx = SessionsSidebarBuilder.index(state, %SessionsSidebar{visible?: true}, now, saved, [])
+      row = Enum.find(idx.entries, &(&1.session_id == "reopened-unknown"))
+      assert row.state == :unknown
+      assert row.subtitle == "Unknown"
+
+      list = SessionsSidebarBuilder.build_for_editor(state, true, now: now, saved_sessions: saved)
+      wire_row = Enum.find(list.rows, &(&1.title == "Reopened historical session"))
+      assert wire_row.glyph == :waiting
+      assert wire_row.tone == :muted
+      assert wire_row.subtitle == "Unknown"
+    end
   end
 end

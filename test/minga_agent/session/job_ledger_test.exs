@@ -618,6 +618,46 @@ defmodule MingaAgent.Session.JobLedgerTest do
       refute JobLedger.failed_verification?(ledger)
       refute Enum.any?(JobLedger.summary(ledger), &(&1.id == failed_test.id))
     end
+
+    test "passing a test in a different cwd does not clear failed verification in the original cwd" do
+      {:ok, failed_a, ledger} =
+        JobLedger.admit(
+          JobLedger.new(),
+          %{command: "mix test", cwd: "/repo/wt-a", background?: true, timeout_secs: 60},
+          1,
+          @now
+        )
+
+      ledger =
+        JobLedger.settle(ledger, failed_a.id, failed_a.epoch, :failed, 1, @output, @later)
+
+      {:ok, passed_b, ledger} =
+        JobLedger.admit(
+          ledger,
+          %{command: "mix test", cwd: "/repo/wt-b", background?: true, timeout_secs: 60},
+          1,
+          @now
+        )
+
+      ledger =
+        JobLedger.settle(ledger, passed_b.id, passed_b.epoch, :completed, 0, @output, @later)
+
+      assert JobLedger.failed_verification?(ledger)
+      assert Enum.any?(JobLedger.summary(ledger), &(&1.id == failed_a.id))
+
+      {:ok, passed_a, ledger} =
+        JobLedger.admit(
+          ledger,
+          %{command: "mix test", cwd: "/repo/wt-a", background?: true, timeout_secs: 60},
+          1,
+          @now
+        )
+
+      ledger =
+        JobLedger.settle(ledger, passed_a.id, passed_a.epoch, :completed, 0, @output, @later)
+
+      refute JobLedger.failed_verification?(ledger)
+    end
   end
 
   # Fills retention with ended records, settling each so the running limit is not reached.
