@@ -571,12 +571,11 @@ defmodule MingaEditor.RenderModel.UI.PopoverCardBuilder do
     do: "Unknown (no usage reported)"
 
   defp format_tokens_summary(%TurnUsage{tokens_provenance: prov} = usage) do
-    total_tokens = usage.input + usage.output + usage.cache_read + usage.cache_write
-    base = TurnUsage.format_tokens(total_tokens, prov)
     cache_r = if usage.cache_read_reported?, do: delimit(usage.cache_read), else: "unavailable"
     cache_w = if usage.cache_write_reported?, do: delimit(usage.cache_write), else: "unavailable"
+    prefix = if prov == :estimated, do: "~", else: ""
 
-    "#{base} (in #{delimit(usage.input)} · out #{delimit(usage.output)} · cache r #{cache_r} / w #{cache_w})"
+    "#{prefix}in #{delimit(usage.input)} · out #{delimit(usage.output)} · cache r #{cache_r} / w #{cache_w}"
   end
 
   @spec context_progress_blocks(map()) :: [Block.t()]

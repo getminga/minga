@@ -5561,7 +5561,7 @@ defmodule MingaAgent.Providers.Native do
     tokens_provenance =
       if input_reported? and output_reported?, do: :reported, else: :unknown
 
-    {cost, cost_provenance} = normalized_cost(usage, tokens_provenance)
+    {cost, cost_provenance} = normalized_cost(usage)
 
     normalized = %MingaAgent.TurnUsage{
       input: if(input_reported? and is_integer(raw_input), do: raw_input, else: 0),
@@ -5590,9 +5590,9 @@ defmodule MingaAgent.Providers.Native do
 
   defp token_reported?(_reported, _key, raw_value), do: is_integer(raw_value)
 
-  @spec normalized_cost(map(), MingaAgent.TurnUsage.provenance()) ::
+  @spec normalized_cost(map()) ::
           {float(), MingaAgent.TurnUsage.provenance()}
-  defp normalized_cost(usage, tokens_provenance) do
+  defp normalized_cost(usage) do
     raw_provider_cost = Map.get(usage, :provider_cost) || Map.get(usage, "provider_cost")
     raw_catalog_cost = usage_value(usage, [:total_cost, :cost], nil)
 
@@ -5600,7 +5600,7 @@ defmodule MingaAgent.Providers.Native do
       amount when is_number(amount) ->
         {amount * 1.0, :reported}
 
-      nil when is_number(raw_catalog_cost) and tokens_provenance == :reported ->
+      nil when is_number(raw_catalog_cost) ->
         {raw_catalog_cost * 1.0, :estimated}
 
       _other ->
@@ -5626,9 +5626,10 @@ defmodule MingaAgent.Providers.Native do
     do: %{usage | cost: 0.0, cost_provenance: :unknown}
 
   defp priced_usage(
-         %MingaAgent.TurnUsage{tokens_provenance: :unknown, cost_provenance: :reported} = usage,
+         %MingaAgent.TurnUsage{tokens_provenance: :unknown, cost_provenance: prov} = usage,
          %ModelSelection{}
-       ),
+       )
+       when prov in [:reported, :estimated],
        do: usage
 
   defp priced_usage(

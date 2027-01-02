@@ -961,7 +961,6 @@ defmodule MingaAgent.Providers.NativeTest do
             fake_llm_client(chunks, %{
               input_tokens: 10,
               output_tokens: 0,
-              total_cost: 0.001,
               usage_reported: %{input: true, output: false}
             })
         )
@@ -975,6 +974,29 @@ defmodule MingaAgent.Providers.NativeTest do
                  cost_provenance: :unknown
                }
              } = List.last(events_partial)
+
+      {:ok, pid_partial_cost} =
+        start_provider(
+          tmp_dir: dir,
+          llm_client:
+            fake_llm_client(chunks, %{
+              input_tokens: 10,
+              output_tokens: 0,
+              total_cost: 0.001,
+              usage_reported: %{input: true, output: false}
+            })
+        )
+
+      assert :ok = send_prompt(pid_partial_cost, "Hi")
+      events_partial_cost = collect_run_events()
+
+      assert %Event.AgentEnd{
+               usage: %TurnUsage{
+                 cost: 0.001,
+                 tokens_provenance: :unknown,
+                 cost_provenance: :estimated
+               }
+             } = List.last(events_partial_cost)
     end
 
     test "accumulates usage across intermediate tool-call responses and final response",
