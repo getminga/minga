@@ -5687,8 +5687,9 @@ defmodule MingaAgent.Providers.Native do
   @spec normalized_cost(map()) ::
           {float(), MingaAgent.TurnUsage.provenance()}
   defp normalized_cost(usage) do
-    raw_provider_cost = usage_value(usage, [:provider_cost], nil)
-    raw_catalog_cost = usage_value(usage, [:total_cost, :cost], nil)
+    normalized = normalize_provider_cost_key(usage)
+    raw_provider_cost = Map.get(normalized, :provider_cost)
+    raw_catalog_cost = usage_value(normalized, [:total_cost, :cost], nil)
 
     case provider_cost_amount(raw_provider_cost) do
       amount when is_number(amount) ->
@@ -5699,6 +5700,14 @@ defmodule MingaAgent.Providers.Native do
 
       _other ->
         {0.0, :unknown}
+    end
+  end
+
+  @spec normalize_provider_cost_key(map()) :: map()
+  defp normalize_provider_cost_key(usage) do
+    case Map.pop(usage, "provider_cost") do
+      {nil, _rest} -> usage
+      {value, rest} -> Map.put_new(rest, :provider_cost, value)
     end
   end
 
