@@ -3449,6 +3449,125 @@ fn child() {
     );
     expanded_live_thinking_keeps_last_three_lines_on_append(&frappe.roles);
     expanded_rail_leading_trim_preserves_inner_reading_position(&frappe.roles);
+    streaming_bullet_list_item_preserves_selection(&frappe.roles);
+}
+
+fn streaming_bullet_list_item_preserves_selection(frappe_roles: &RoleColors) {
+    use minga_wire::hand::agent_conversation::{
+        MarkdownBlock, MarkdownContent, StyledLine, StyledRun,
+    };
+
+    let sink = IntentSink::new(|_| true);
+    let agent_surface = AgentSurface::new(SurfaceKind::AgentChat, sink);
+
+    let window = gtk::Window::new();
+    window.set_decorated(false);
+    window.set_default_size(900, 720);
+    window.set_child(Some(&agent_surface.widget()));
+    window.present();
+    settle(&window);
+
+    let mut model = Model::new();
+    let mut chrome = Chrome::default();
+    let widget = agent_surface.widget();
+
+    let make_bullet = |block_id: u32, text: &str| MarkdownBlock {
+        block_id,
+        flags: 0x01,
+        content: MarkdownContent::ListItem {
+            indent: 0,
+            ordered: false,
+            ordinal: 0,
+            lines: vec![StyledLine {
+                runs: vec![StyledRun {
+                    text: text.as_bytes().to_vec(),
+                    fg: 0,
+                    bg: 0,
+                    flags: 0,
+                    url: None,
+                }],
+            }],
+        },
+    };
+
+    publish_frame(
+        &mut model,
+        &mut chrome,
+        1,
+        frappe_roles,
+        vec![
+            Command::GuiAgentChat(GuiAgentChat {
+                sections: vec![AgentChatSection::Header(GuiAgentChatHeader {
+                    visible: 1,
+                    status: 2,
+                })],
+            }),
+            Command::GuiAgentTranscript(Transcript {
+                epoch: 22,
+                truncated: false,
+                update: TranscriptUpdate::FullReplace,
+                messages: vec![TranscriptMessage {
+                    id: 4001,
+                    body: MessageBody::AssistantMarkdown {
+                        blocks: vec![make_bullet(1, "- Bullet item streams")],
+                    },
+                }],
+            }),
+        ],
+    );
+    agent_surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    settle(&window);
+
+    let bullet_before: gtk::Label = find_descendant(&widget, |l: &gtk::Label| {
+        l.has_css_class("minga-agent-prose-line") && l.text() == "Bullet item streams"
+    })
+    .expect("bullet body label exists");
+    bullet_before.select_region(0, 6);
+    assert_eq!(bullet_before.selection_bounds(), Some((0, 6)));
+    settle(&window);
+
+    publish_frame(
+        &mut model,
+        &mut chrome,
+        2,
+        frappe_roles,
+        vec![Command::GuiAgentTranscript(Transcript {
+            epoch: 22,
+            truncated: false,
+            update: TranscriptUpdate::FullReplace,
+            messages: vec![TranscriptMessage {
+                id: 4001,
+                body: MessageBody::AssistantMarkdown {
+                    blocks: vec![make_bullet(1, "- Bullet item streams more words cleanly.")],
+                },
+            }],
+        })],
+    );
+    agent_surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    settle(&window);
+
+    let bullet_after: gtk::Label = find_descendant(&widget, |l: &gtk::Label| {
+        l.has_css_class("minga-agent-prose-line")
+            && l.text() == "Bullet item streams more words cleanly."
+    })
+    .expect("streaming bullet label updated in place");
+    assert_eq!(
+        bullet_before, bullet_after,
+        "streaming markdown list item must update its body label in place without replacing the widget"
+    );
+    assert_eq!(
+        bullet_after.selection_bounds(),
+        Some((0, 6)),
+        "active selection on a streaming markdown bullet must survive appended text"
+    );
+
+    window.destroy();
 }
 
 fn expanded_live_thinking_keeps_last_three_lines_on_append(frappe_roles: &RoleColors) {

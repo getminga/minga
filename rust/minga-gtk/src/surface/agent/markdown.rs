@@ -633,6 +633,27 @@ pub fn extract_list_marker(line: &StyledLine, fallback: &str) -> (String, Styled
     (marker, StyledLine { runs })
 }
 
+fn extract_list_item_parts(
+    ordered: bool,
+    ordinal: u32,
+    lines: &[StyledLine],
+) -> (String, Vec<StyledLine>) {
+    let fallback = if ordered {
+        format!("{ordinal}.")
+    } else {
+        "\u{2022}".to_string()
+    };
+    if let Some(first) = lines.first() {
+        let (m, stripped) = extract_list_marker(first, &fallback);
+        let mut rest = Vec::with_capacity(lines.len());
+        rest.push(stripped);
+        rest.extend(lines.iter().skip(1).cloned());
+        (m, rest)
+    } else {
+        (fallback, Vec::new())
+    }
+}
+
 /// Returns the vertical gap in pixels placed above `current` after `previous` (ignoring single-line spacers).
 pub fn markdown_block_top_spacing(
     previous: Option<&MarkdownContent>,
@@ -803,6 +824,45 @@ fn try_update_markdown_block_widget(
             }
         }
         (
+            MarkdownContent::ListItem {
+                indent: i1,
+                ordered: o1,
+                ordinal: n1,
+                lines: old_lines,
+            },
+            MarkdownContent::ListItem {
+                indent: i2,
+                ordered: o2,
+                ordinal: n2,
+                lines: new_lines,
+            },
+        ) if old_block.block_id == new_block.block_id && i1 == i2 && o1 == o2 && n1 == n2 => {
+            let (old_marker, old_body) = extract_list_item_parts(*o1, *n1, old_lines);
+            let (new_marker, new_body) = extract_list_item_parts(*o2, *n2, new_lines);
+            if old_marker != new_marker {
+                false
+            } else if let Some(row) = widget.downcast_ref::<gtk::Box>()
+                && let Some(body) = row
+                    .first_child()
+                    .and_then(|marker_lbl| marker_lbl.next_sibling())
+                    .and_then(|w| w.downcast::<gtk::Box>().ok())
+            {
+                reconcile_styled_lines_box(
+                    &body,
+                    &old_body,
+                    &new_body,
+                    TypeStep::Title,
+                    false,
+                    true,
+                    true,
+                    code_bg,
+                );
+                true
+            } else {
+                false
+            }
+        }
+        (
             MarkdownContent::Blockquote { lines: old_lines },
             MarkdownContent::Blockquote { lines: new_lines },
         ) => {
@@ -951,20 +1011,7 @@ fn render_visible_markdown_block(
             ordinal,
             lines,
         } => {
-            let fallback = if *ordered {
-                format!("{ordinal}.")
-            } else {
-                "\u{2022}".to_string()
-            };
-            let (marker, body_lines) = if let Some(first) = lines.first() {
-                let (m, stripped) = extract_list_marker(first, &fallback);
-                let mut rest = Vec::with_capacity(lines.len());
-                rest.push(stripped);
-                rest.extend(lines.iter().skip(1).cloned());
-                (m, rest)
-            } else {
-                (fallback, Vec::new())
-            };
+            let (marker, body_lines) = extract_list_item_parts(*ordered, *ordinal, lines);
             let row = gtk::Box::builder()
                 .orientation(gtk::Orientation::Horizontal)
                 .spacing(0)
