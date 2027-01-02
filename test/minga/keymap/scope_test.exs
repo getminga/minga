@@ -79,7 +79,7 @@ defmodule Minga.Keymap.ScopeTest do
       assert {:command, :agent_open_transcript_source} =
                Scope.resolve_key_in_node(g_node, {?f, 0})
 
-      assert {:command, :agent_read_retained_output} =
+      assert {:command, :agent_open_retained_output} =
                Scope.resolve_key_in_node(g_node, {?o, 0})
 
       for mode <- [:input_normal, :insert, :visual, :cua] do

@@ -38,27 +38,6 @@ defmodule MingaEditor.Agent.RetainedOutputTarget do
 
   def offer(_scope, _id, _tool), do: nil
 
-  @doc "Resolves the owning conversation, connection target, transcript projection, and focused item."
-  @spec origin_projection(State.t()) ::
-          {:ok, String.t(), ConnectionTarget.t(), TranscriptProjection.t(),
-           MingaEditor.Agent.TranscriptNav.target() | nil}
-          | {:error, :connection_unavailable}
-  def origin_projection(state) do
-    with {:ok, conversation, %{target: %ConnectionTarget{} = target}, _parent} <- origin(state),
-         {:ok,
-          %{
-            panel: %{
-              transcript: %TranscriptProjection{} = projection,
-              focused_transcript_item: focused
-            }
-          }} <-
-           ConnectionAction.owner(state, target) do
-      {:ok, conversation, target, projection, focused}
-    else
-      _unavailable -> {:error, :connection_unavailable}
-    end
-  end
-
   @doc "Opens only an unchanged, explicitly offered result in the originating conversation."
   @spec open(State.t(), t()) :: State.t()
   def open(state, %__MODULE__{offer: offer, message_id: id}) do

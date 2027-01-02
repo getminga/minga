@@ -3447,6 +3447,257 @@ fn child() {
         &sheet,
         capture_dir.as_deref(),
     );
+    expanded_live_thinking_keeps_last_three_lines_on_append(&frappe.roles);
+    expanded_rail_leading_trim_preserves_inner_reading_position(&frappe.roles);
+}
+
+fn expanded_live_thinking_keeps_last_three_lines_on_append(frappe_roles: &RoleColors) {
+    let sink = IntentSink::new(|_| true);
+    let agent_surface = AgentSurface::new(SurfaceKind::AgentChat, sink);
+
+    let window = gtk::Window::new();
+    window.set_decorated(false);
+    window.set_default_size(900, 720);
+    window.set_child(Some(&agent_surface.widget()));
+    window.present();
+    settle(&window);
+
+    let mut model = Model::new();
+    let mut chrome = Chrome::default();
+    let widget = agent_surface.widget();
+
+    let think_msg = |text: &str| TranscriptMessage {
+        id: 2001,
+        body: MessageBody::Thinking {
+            collapsed: false,
+            text: text.as_bytes().to_vec(),
+            duration_ms: 0,
+        },
+    };
+
+    publish_frame(
+        &mut model,
+        &mut chrome,
+        1,
+        frappe_roles,
+        vec![
+            Command::GuiAgentChat(GuiAgentChat {
+                sections: vec![AgentChatSection::Header(GuiAgentChatHeader {
+                    visible: 1,
+                    status: 2,
+                })],
+            }),
+            Command::GuiAgentTranscript(Transcript {
+                epoch: 20,
+                truncated: false,
+                update: TranscriptUpdate::FullReplace,
+                messages: vec![think_msg("One\nTwo\nThree\nFour")],
+            }),
+        ],
+    );
+    agent_surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    settle(&window);
+
+    let toggle: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
+        b.has_css_class("minga-agent-rail-toggle-btn")
+    })
+    .expect("live thinking rail toggle exists");
+    toggle.emit_clicked();
+    settle(&window);
+
+    let live_label_before: gtk::Label = find_descendant(&widget, |l: &gtk::Label| {
+        l.has_css_class("minga-agent-thinking-live")
+    })
+    .expect("expanded live thinking label exists");
+    assert_eq!(live_label_before.text().as_str(), "Two\nThree\nFour");
+
+    publish_frame(
+        &mut model,
+        &mut chrome,
+        2,
+        frappe_roles,
+        vec![Command::GuiAgentTranscript(Transcript {
+            epoch: 20,
+            truncated: false,
+            update: TranscriptUpdate::FullReplace,
+            messages: vec![think_msg("One\nTwo\nThree\nFour\nFive")],
+        })],
+    );
+    agent_surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    settle(&window);
+
+    let live_label_after: gtk::Label = find_descendant(&widget, |l: &gtk::Label| {
+        l.has_css_class("minga-agent-thinking-live")
+    })
+    .expect("live thinking label still exists after streaming append");
+    assert_eq!(
+        live_label_before, live_label_after,
+        "live thinking label must be updated in place"
+    );
+    assert_eq!(
+        live_label_after.text().as_str(),
+        "Three\nFour\nFive",
+        "expanded live thinking preview must keep showing only its last three lines"
+    );
+
+    window.destroy();
+}
+
+fn expanded_rail_leading_trim_preserves_inner_reading_position(frappe_roles: &RoleColors) {
+    let sink = IntentSink::new(|_| true);
+    let agent_surface = AgentSurface::new(SurfaceKind::AgentChat, sink);
+
+    let window = gtk::Window::new();
+    window.set_decorated(false);
+    window.set_default_size(900, 720);
+    window.set_child(Some(&agent_surface.widget()));
+    window.present();
+    settle(&window);
+
+    let mut model = Model::new();
+    let mut chrome = Chrome::default();
+    let widget = agent_surface.widget();
+
+    let mut messages = Vec::new();
+    for i in 1..=16u32 {
+        messages.push(tool_call(
+            3000 + i,
+            "read_file",
+            &format!("Read lib/rail_step_{i}.ex"),
+            ToolStatus::Complete,
+            10,
+            "ok",
+            vec![],
+        ));
+    }
+
+    publish_frame(
+        &mut model,
+        &mut chrome,
+        1,
+        frappe_roles,
+        vec![
+            Command::GuiAgentChat(GuiAgentChat {
+                sections: vec![AgentChatSection::Header(GuiAgentChatHeader {
+                    visible: 1,
+                    status: 2,
+                })],
+            }),
+            Command::GuiAgentTranscript(Transcript {
+                epoch: 21,
+                truncated: false,
+                update: TranscriptUpdate::FullReplace,
+                messages,
+            }),
+        ],
+    );
+    agent_surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    settle(&window);
+
+    let toggle: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
+        b.has_css_class("minga-agent-rail-toggle-btn")
+    })
+    .expect("long rail toggle exists");
+    toggle.emit_clicked();
+    settle(&window);
+
+    let rail_scroller: gtk::ScrolledWindow = find_descendant(&widget, |s: &gtk::ScrolledWindow| {
+        s.max_content_height() == 240
+    })
+    .expect("expanded rail scroller exists");
+    let vadj = rail_scroller.vadjustment();
+    assert!(
+        vadj.upper() > vadj.page_size() + 60.0,
+        "expanded rail must overflow its 240px cap so scrolling is testable (upper={}, page={})",
+        vadj.upper(),
+        vadj.page_size()
+    );
+
+    // Pick step 5 and scroll so it sits ~26px below the inner viewport top.
+    let target_before: gtk::Label =
+        find_descendant(&widget, |l: &gtk::Label| l.text() == "lib/rail_step_5.ex")
+            .expect("step 5 label exists");
+    let vbox = rail_scroller
+        .child()
+        .and_then(|c| c.downcast::<gtk::Viewport>().ok())
+        .and_then(|vp| vp.child())
+        .expect("rail inner vbox exists");
+    let step5_in_vbox = target_before
+        .compute_bounds(&vbox)
+        .expect("step 5 bounds in vbox");
+    let desired_offset = (f64::from(step5_in_vbox.y()) - 26.0)
+        .clamp(0.0, (vadj.upper() - vadj.page_size()).max(0.0));
+    vadj.set_value(desired_offset);
+    settle(&window);
+
+    let rel_before = target_before
+        .compute_bounds(&rail_scroller)
+        .expect("step 5 bounds relative to scroller")
+        .y();
+
+    // Trim leading step 3001 and append step 3017.
+    publish_frame(
+        &mut model,
+        &mut chrome,
+        2,
+        frappe_roles,
+        vec![Command::GuiAgentTranscript(Transcript {
+            epoch: 21,
+            truncated: true,
+            update: TranscriptUpdate::Append {
+                trim_front: 1,
+                base_count: 15,
+            },
+            messages: vec![tool_call(
+                3017,
+                "read_file",
+                "Reading lib/rail_step_17.ex",
+                ToolStatus::Running,
+                0,
+                "",
+                vec![],
+            )],
+        })],
+    );
+    agent_surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    settle(&window);
+
+    assert!(
+        find_descendant(widget.upcast_ref(), |l: &gtk::Label| {
+            l.text() == "lib/rail_step_1.ex"
+        })
+        .is_none(),
+        "trimmed leading step 3001 must be removed"
+    );
+    let target_after: gtk::Label =
+        find_descendant(&widget, |l: &gtk::Label| l.text() == "lib/rail_step_5.ex")
+            .expect("surviving step 5 label must remain");
+    assert_eq!(
+        target_before, target_after,
+        "surviving step 5 widget must be reused in place"
+    );
+    let rel_after = target_after
+        .compute_bounds(&rail_scroller)
+        .expect("step 5 bounds after trim")
+        .y();
+    assert!(
+        (rel_after - rel_before).abs() <= 1.5,
+        "surviving step 5 must stay anchored inside the rail scroller across leading trim (before={rel_before}, after={rel_after})"
+    );
+
+    window.destroy();
 }
 
 fn running_activity_rail_shows_cua_stop_hint_only_while_advertised(frappe_roles: &RoleColors) {

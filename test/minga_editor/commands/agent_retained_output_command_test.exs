@@ -19,8 +19,8 @@ defmodule MingaEditor.Commands.AgentRetainedOutputCommandTest do
   alias MingaEditor.State.{Conversation, Conversations, Windows}
 
   alias MingaEditor.UI.Picker.{
+    AgentRetainedOutputListSource,
     AgentRetainedOutputSource,
-    AgentTranscriptRetainedSource,
     FetchEffect
   }
 
@@ -60,7 +60,7 @@ defmodule MingaEditor.Commands.AgentRetainedOutputCommandTest do
     # Assistant reply (id 4) separates Rail 1 from Rail 2.
     # Rail 2 (id 5): one plain tool call without retained output (tc_plain).
     # Assistant reply (id 6) separates Rail 2 from Rail 3.
-    # Rail 3 (id 7): one retained tool call (tc_c).
+    # Rail 3 (ids 7, 8): a thinking entry followed by one retained tool call (tc_c).
     :ok =
       SessionStore.save(
         %{
@@ -74,9 +74,10 @@ defmodule MingaEditor.Commands.AgentRetainedOutputCommandTest do
             {:assistant, "first reply"},
             {:tool_call, tc_plain},
             {:assistant, "second reply"},
+            {:thinking, "checking gamma", true, nil},
             {:tool_call, tc_c}
           ],
-          message_ids: [1, 2, 3, 4, 5, 6, 7],
+          message_ids: [1, 2, 3, 4, 5, 6, 7, 8],
           continuation: Continuation.new(),
           usage: TurnUsage.new()
         },
@@ -107,21 +108,21 @@ defmodule MingaEditor.Commands.AgentRetainedOutputCommandTest do
                1
              )
 
-    assert [{7, %{id: "call-c"}}] =
+    assert [{8, %{id: "call-c"}}] =
              elem(
                TranscriptNav.retained_outputs(state.workspace.agent_ui.panel.transcript, {7, -1}),
                1
              )
 
-    # 1. Focused on Rail 3 (single retained output) opens AgentRetainedOutputSource directly.
+    # 1. Focused on Rail 3 anchor (thinking entry before a single retained output) opens AgentRetainedOutputSource directly.
     rail3_state = focus_item(state, {7, -1})
-    opened_direct = AgentCommands.scope_read_retained_output(rail3_state)
+    opened_direct = AgentCommands.scope_open_retained_output(rail3_state)
 
     assert {:picker,
             %{
               picker_ui: %{
                 source: AgentRetainedOutputSource,
-                context: %{message_id: 7, reference: ^ref_c}
+                context: %{message_id: 8, reference: ^ref_c}
               }
             }} = opened_direct.shell_runtime.state.modal
 
@@ -134,7 +135,7 @@ defmodule MingaEditor.Commands.AgentRetainedOutputCommandTest do
 
     # 2. Focused on Rail 2 (no retained output) publishes an accurate notice.
     rail2_state = focus_item(state, {5, -1})
-    no_output = AgentCommands.scope_read_retained_output(rail2_state)
+    no_output = AgentCommands.scope_open_retained_output(rail2_state)
     assert no_output.shell_runtime.state.modal == :none
 
     assert no_output.shell_runtime.state.notice.message ==
@@ -142,12 +143,24 @@ defmodule MingaEditor.Commands.AgentRetainedOutputCommandTest do
 
     # 3. Focused on Rail 1 (two retained outputs) opens a picker listing only Rail 1's steps.
     rail1_state = focus_item(state, {2, -1})
-    list_picker = AgentCommands.scope_read_retained_output(rail1_state)
+    # Note: id 2 itself has retained output, so focusing id 2 opens it directly.
+    direct_item2 = AgentCommands.scope_open_retained_output(rail1_state)
 
     assert {:picker,
             %{
               picker_ui: %{
-                source: AgentTranscriptRetainedSource,
+                source: AgentRetainedOutputSource,
+                context: %{message_id: 2, reference: ^ref_a}
+              }
+            }} = direct_item2.shell_runtime.state.modal
+
+    # Calling open_for_focus/2 on Rail 1's anchor lists only Rail 1's two retained outputs.
+    list_picker = AgentRetainedOutputListSource.open_for_focus(rail1_state, 2)
+
+    assert {:picker,
+            %{
+              picker_ui: %{
+                source: AgentRetainedOutputListSource,
                 picker: %{items: [item_a, item_b]}
               }
             }} = list_picker.shell_runtime.state.modal
@@ -171,12 +184,12 @@ defmodule MingaEditor.Commands.AgentRetainedOutputCommandTest do
 
     # 4. Unfocused or focused on a non-rail reply falls back to listing all retained outputs in the transcript.
     reply_state = focus_item(state, {6, -1})
-    all_picker = AgentCommands.scope_read_retained_output(reply_state)
+    all_picker = AgentCommands.scope_open_retained_output(reply_state)
 
     assert {:picker,
             %{
               picker_ui: %{
-                source: AgentTranscriptRetainedSource,
+                source: AgentRetainedOutputListSource,
                 picker: %{items: [_, _, _]}
               }
             }} = all_picker.shell_runtime.state.modal

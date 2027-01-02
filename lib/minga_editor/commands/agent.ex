@@ -2426,14 +2426,17 @@ defmodule MingaEditor.Commands.Agent do
   def scope_open_transcript_source(state),
     do: MingaEditor.UI.Picker.AgentTranscriptSource.open(state)
 
-  @doc "Opens retained output for the focused step or picks from retained outputs in the transcript."
+  @doc "Opens retained output for the focused step or activity rail, or picks from retained outputs in the focused rail or transcript."
   @spec scope_open_retained_output(state()) :: state()
   def scope_open_retained_output(state) do
     case focused_transcript_entry_id(state) do
       entry_id when is_integer(entry_id) and entry_id > 0 ->
         case AgentRetainedOutputListSource.target_for_message(state, entry_id) do
-          %RetainedOutputTarget{} = target -> RetainedOutputTarget.open(state, target)
-          nil -> AgentRetainedOutputListSource.open(state)
+          %RetainedOutputTarget{} = target ->
+            RetainedOutputTarget.open(state, target)
+
+          nil ->
+            AgentRetainedOutputListSource.open_for_focus(state, entry_id)
         end
 
       nil ->
